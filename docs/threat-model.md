@@ -11,7 +11,7 @@
 
 | Asset | Description | Sensitivity |
 |---|---|---|
-| **User AI provider keys** | Hosted web: readable IndexedDB/localStorage values at rest, sent to the backend over HTTPS per request. Desktop Settings: readable embedded-WebView browser values sent to the local backend over loopback. A Windows Credential Manager adapter exists but is not the current Settings primary store. | **Critical** |
+| **User AI provider keys** | Hosted web and desktop Settings: passphrase-encrypted browser-vault values at rest (AES-256-GCM via PBKDF2-HMAC-SHA-256, 600,000 iterations) in IndexedDB/localStorage; decrypted keys exist in memory only while the vault is unlocked. Web requests send them to the backend over HTTPS per request; desktop sends them to the local backend over loopback. A Windows Credential Manager adapter exists but is not the current Settings primary store. | **Critical** |
 | **JWT secret key** | Signs all user sessions in web mode. Compromise = full user impersonation. | **Critical** |
 | **Desktop token** | secrets.token_hex(32) generated at sidecar startup. Authorizes all local HTTP calls. | **High** |
 | **Conversation history** | Web: browser IndexedDB. Desktop: local SQLite. Web runs are not persisted by the backend. | **High** |

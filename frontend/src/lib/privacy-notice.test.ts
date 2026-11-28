@@ -27,7 +27,7 @@ describe("privacy-notice", () => {
   });
 
   it("discloses persistent web-key retention and request-scoped backend handling", () => {
-    expect(PRIVACY_NOTICE_VERSION).toBe(6);
+    expect(PRIVACY_NOTICE_VERSION).toBe(7);
     const webNotice = WEB_PRIVACY_PARAGRAPHS.join(" ");
     expect(webNotice).toContain("across refreshes");
     expect(webNotice).toContain("You can remove them in Settings");
@@ -42,7 +42,9 @@ describe("privacy-notice", () => {
     expect(webNotice).toContain("Tavily receives it only when available and selected by that path");
     expect(webNotice).toContain("the other listed services do not require a Tavily key");
     expect(webNotice).toContain("search fallback path");
-    expect(webNotice).toContain("not encrypted at rest");
+    expect(webNotice).toContain("Encryption at rest applies only to keys stored in the passphrase-protected vault");
+    expect(webNotice).toContain("Keys saved by earlier versions remain readable in browser storage until the vault is created");
+    expect(webNotice).toContain("a readable plaintext copy can remain even after the encrypted key is saved");
     expect(webNotice).toContain("same-origin JavaScript");
     expect(webNotice).toContain("XSS vulnerability");
     expect(webNotice).toContain("Hosting providers may process network traffic");
@@ -97,7 +99,7 @@ describe("privacy-notice", () => {
       expect(doc).toContain(p);
     }
     const publicPolicy = fs.readFileSync(path.resolve(__dirname, "../app/privacy/page.tsx"), "utf-8");
-    expect(publicPolicy).toContain("not encrypted at rest");
+    expect(publicPolicy).toContain("encrypted at rest with a passphrase");
     expect(publicPolicy).toContain("same-origin JavaScript");
     expect(publicPolicy).toContain("hosted Assembly backend over HTTPS");
     expect(publicPolicy).toContain("all saved model-provider keys");

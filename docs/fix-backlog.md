@@ -1,5 +1,24 @@
 # Fix backlog: items 5 to 14
 
+> **Status: historical task list, rechecked 2026-11-28.** This file is undated and
+> was written before the current tree. It is kept as a record of the intended
+> fixes, not as an open-work tracker. Verified against the current code:
+>
+> | Item | Status on 2026-11-28 | Evidence |
+> |---|---|---|
+> | 5 Search visibility | Implemented | `src/agents/synthesizer.py`, `src/orchestration/orchestrator.py` |
+> | 6 CORS + server banner | Implemented | `src/main.py`, `frontend/src/components/server-status-banner.tsx` |
+> | 7 Rate limits | Implemented | `src/core/rate_limit.py` |
+> | 8 TRUSTED_PROXY_COUNT | Implemented | `src/core/config.py` |
+> | 9 Auth-only key test | Implemented | `src/api/keys.py` |
+> | 10 Trim/mask on save | Implemented | `frontend/src/components/keys-manager.tsx` |
+> | 11 Family chip / nvidia | Not re-verified | Model picker shows families; no separate family-chip component |
+> | 12 beforeunload warning | Partially implemented | `frontend/src/app/chat/page.tsx` registers a `beforeunload` handler while `loading` is true and calls `preventDefault()`. The separate post-return message, "The run was cancelled when the page closed.", is not implemented. |
+> | 13 Real e2e replay test | Implemented | `frontend/tests/e2e.spec.ts`, `.github/workflows/ci.yml` |
+> | 14 npm/pip audit gates | Implemented | `frontend/package.json`, `scripts/audit_python.py`, CI |
+>
+> Recheck each item against the code before treating it as open work.
+
 ## Group 2 (high)
 5. Search visibility: when no search key is set and keyless sources return nothing, say so in the progress view and in the answer ("Web search returned nothing; no external sources were used").
 6. CORS: the development default allows http://localhost:3000 and http://127.0.0.1:3000. Production requires CORS_ALLOW_LIST, or startup fails with a clear message. If /api/catalog fails, the frontend shows a visible banner ("Can't reach the Assembly server at <url>") with a Retry button, never an empty Settings page.

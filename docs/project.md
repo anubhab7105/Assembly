@@ -1,3 +1,10 @@
+> **Historical Phase-1 log — not current state.**
+>
+> This log predates decision D8 and lists files, endpoints, and auth concepts that no
+> longer exist (`src/api/auth.py`, `src/core/security.py`, `src/static/`, JWT). It is
+> kept as project history. For current architecture see
+> [`docs/architecture.md`](architecture.md) and [`docs/PRD.md`](PRD.md).
+
 # Project Progress Log
 
 ## Phase 1 — MVP Foundation (Completed)

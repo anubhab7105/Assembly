@@ -1,6 +1,6 @@
 # Assembly — Product Requirements Document
 
-*Multi-Agent AI Consensus Platform · v1.3 · November 8, 2026 · Owner: Anubhab Das · Supersedes v1.1 (October 10, 2026)*
+*Multi-Agent AI Consensus Platform · v1.4 · November 28, 2026 · Owner: Anubhab Das · Supersedes v1.3 (November 8, 2026)*
 
 ## Status key
 
@@ -20,7 +20,7 @@ Assembly turns one question into a temporary team of AI agents. The agents solve
 
 ### What changed from v0.1
 
-| Topic | v0.1 | v1.0 (this document) |
+| Topic | v0.1 | v1.0 baseline |
 | --- | --- | --- |
 | Model access | OpenAI, Gemini, Groq, open-source | **Free-tier only.** OpenAI removed. Grok demoted to optional (no permanent free API). |
 | Who supplies capacity | Unspecified (implied: the operator) | **BYOK: each user brings their own free API keys.** |
@@ -62,7 +62,7 @@ Everything in the MVP exists to test and demonstrate this one hypothesis.
 ## 4. Non-goals (for this release)
 
 - No paid models, no billing, no pricing tiers (monetization is deferred until real costs are measured).
-- No manual team building or manual model selection by the user.
+- No manual team building. Model selection is picker-only (Auto is the default); the router still assigns models to roles by family and availability.
 - No exposure of full agent chain-of-thought as a default (see Insight Mode, section 11.4, for a deliberate exception).
 - No mobile app, no public API, no saved teams.
 - No guarantee of correctness. The product states uncertainty when consensus is weak.
@@ -149,13 +149,13 @@ Note on FR-14: the planner field `needs_code_execution` exists (`src/orchestrati
 | --- | --- | --- |
 | FR-30 | Key Setup wizard with per-provider instructions and a Test button. | M |
 | FR-31 | A Windows Credential Manager adapter exists, but the current Settings save/test flow still uses the embedded WebView browser vault. Do not claim Settings keys are OS-protected until the UI is integrated with the keyring adapter. | M (integration remains outstanding) |
-| FR-32 | Hosted web saves readable keys in IndexedDB with a localStorage fallback; they are not encrypted at rest and remain exposed to same-origin JavaScript (including XSS). If browser storage fails during removal, a key may remain saved. The browser sends all saved model-provider keys over HTTPS for preflight, independently of model selection; a key-test request sends only the provider key being tested; every run request sends all saved model-provider keys plus any saved Tavily key, even when search is not used; the Assembly application uses them transiently and does not write them to its database or disk. Application logs are metadata-focused and key values are scrubbed. Hosting providers may keep their own operational logs. | M |
+| FR-32 | Saved web and desktop Settings keys are encrypted at rest in the browser vault (`frontend/src/lib/key-vault.ts`): AES-256-GCM with a key derived from a user-chosen passphrase (PBKDF2-HMAC-SHA-256, 600,000 iterations), stored in IndexedDB with a localStorage fallback. The passphrase and derived key are never stored. Users create, unlock, and lock the vault; a lost passphrase cannot be recovered, and same-origin JavaScript (including injected code in an XSS incident) can read decrypted keys while the vault is unlocked. Preflight sends all saved model-provider keys over HTTPS to the hosted backend or over loopback to the local backend, independently of model selection; a key-test request sends only the provider key being tested; every run request sends all saved model-provider keys plus any saved Tavily key, even when search is not used; the Assembly application uses them transiently and does not write them to its database or disk. Application logs are metadata-focused and key values are scrubbed. Hosting providers may keep their own operational logs. | M |
 | FR-33 | Keys are redacted from all logs, error messages and stored execution records. | M |
 | FR-34 | Per-provider quota tracker (requests per minute and per day) that the planner reads. | M |
 | FR-35 | Privacy notice per provider where free tiers may use inputs for model improvement (for example Gemini free tier). | M |
 | FR-36 | Key health panel: valid, rate-limited, exhausted for today. | C (acceptance: per-key status is visible in Settings — see note below). |
 
-FR-32 storage note: saved web keys are readable browser values (not encrypted at rest) in IndexedDB with a localStorage fallback. They survive refreshes until removed in Settings or browser/site data is cleared. If browser storage fails during removal, a key may remain saved; clearing browser/site data removes the browser copy. Same-origin JavaScript, including injected code in an XSS incident, can read them. Preflight requests send all saved model-provider keys over HTTPS to the hosted backend, independently of model selection; a key-test request sends only the provider key being tested; every run request also sends all saved model-provider keys and any saved Tavily key, even when search is not used; web request handlers use them transiently and do not write them to the Assembly application database or disk. Application logs are metadata-focused and key values are scrubbed; hosting providers may retain separate operational logs. In desktop mode, the current Settings flow uses the embedded WebView browser vault and sends keys to the local backend over loopback. A Windows Credential Manager adapter exists, but the Settings flow does not currently use it as its primary key store.
+FR-32 storage note: saved web and desktop Settings keys are encrypted at rest by `frontend/src/lib/key-vault.ts` (AES-256-GCM, passphrase-derived key via PBKDF2-HMAC-SHA-256 with 600,000 iterations) and stored in IndexedDB with a localStorage fallback. They survive refreshes until removed in Settings, the vault is reset, or browser/site data is cleared. If browser storage fails during removal, a key may remain saved; clearing browser/site data removes the browser copy. The passphrase and derived key are never persisted, and the key exists in memory only while the vault is unlocked. Encryption at rest does not protect against same-origin JavaScript, including injected code in an XSS incident, while the vault is unlocked. Preflight requests send all saved model-provider keys over HTTPS to the hosted backend, independently of model selection; a key-test request sends only the provider key being tested; every run request also sends all saved model-provider keys and any saved Tavily key, even when search is not used; web request handlers use them transiently and do not write them to the Assembly application database or disk. Application logs are metadata-focused and key values are scrubbed; hosting providers may retain separate operational logs. In desktop mode, the current Settings flow uses the embedded WebView vault and sends keys to the local backend over loopback. A Windows Credential Manager adapter exists, but the Settings flow does not currently use it as its primary key store.
 
 Note on FR-36: each provider card in Settings shows a per-key status (`unknown` / `valid` / `invalid` / `rate_limited` / `testing`, `frontend/src/components/keys-manager.tsx`) plus a family-readiness chip. There is no consolidated valid / rate-limited / exhausted-for-today panel with cooldown display.
 
@@ -317,9 +317,13 @@ Other safeguards, unchanged: keys from at least three providers loaded and teste
 
 ## 17. Changelog
 
+### v1.4 — November 28, 2026
+
+- Documentation sweep: correct the key-storage description to the implemented passphrase-derived AES-256-GCM browser vault (#82) in FR-32 and the storage note; narrow the §4 model-selection non-goal to picker-only selection with an Auto default; relabel the §1 v1.0 comparison column as a baseline; add superseded/historical banners to the v1.0 PRD, `docs/audit.md`, and `docs/project.md`. No product behaviour changed in this revision.
+
 ### v1.3 — November 8, 2026
 
-- Issue #48: align Settings, consent and public privacy copy with the verified web request path (browser → hosted backend over HTTPS → provider); disclose readable browser storage, the same-origin/XSS exposure, application-scoped non-persistence/logging behavior and separate hosting-provider logs. Clarify that desktop Settings currently uses WebView browser storage and loopback requests; the Windows Credential Manager adapter is not yet the primary Settings save path. Bump the consent notice to version 4 and disclose that failed browser-storage deletion can leave a key saved. Browser encryption work remains tracked in #82.
+- Issue #48: align Settings, consent and public privacy copy with the verified web request path (browser → hosted backend over HTTPS → provider); disclose readable browser storage, the same-origin/XSS exposure, application-scoped non-persistence/logging behavior and separate hosting-provider logs. Clarify that desktop Settings currently uses WebView browser storage and loopback requests; the Windows Credential Manager adapter is not yet the primary Settings save path. Bump the consent notice to version 4 and disclose that failed browser-storage deletion can leave a key saved. Browser encryption work remains tracked in #82. *(Superseded in v1.4: the passphrase-derived AES-256-GCM vault is implemented in `frontend/src/lib/key-vault.ts`.)*
 
 ### v1.2 — October 18, 2026
 

@@ -69,8 +69,8 @@ In `web` mode, Assembly enforces BYOK: requests use keys supplied by the user, n
    - The browser sends submitted keys in request bodies for preflight, key testing and runs.
    - The hosted web frontend sends these requests over HTTPS (local development may use localhost).
 2. **Browser storage and ephemeral backend handling (`RequestKeyStore`)**:
-   - Before transit, saved web keys are stored as readable values in IndexedDB with a localStorage fallback; they are not encrypted at rest or protected by an OS credential vault.
-   - Same-origin JavaScript, including injected code in an XSS incident, can read saved browser keys. Encryption-at-rest implementation is tracked separately in issue #82.
+   - Before transit, saved web keys are encrypted by `frontend/src/lib/key-vault.ts` (AES-256-GCM, passphrase-derived key via PBKDF2-HMAC-SHA-256, 600,000 iterations) and stored as ciphertext in IndexedDB with a localStorage fallback. The passphrase and derived key are never stored.
+   - Encryption at rest is not OS credential-vault protection. Same-origin JavaScript, including injected code in an XSS incident, can read decrypted keys while the vault is unlocked; a lost passphrase cannot be recovered.
    - In `web` mode, the backend uses `RequestKeyStore` (an ephemeral key store). 
    - Submitted keys are wrapped for request processing and used in memory for the preflight, key-test request lifecycle or active execution.
    - Keys are **never** written to `.env`, `assembly.db`, or any filesystem path.

@@ -70,7 +70,10 @@ For local UI work, run the backend from the repository root in one terminal and 
 
 ## Run checks
 
-Run the checks relevant to your change before opening a pull request. The GitHub Actions workflow is the final shared baseline; it currently runs frontend dependency/security audit, ESLint, TypeScript checking, Playwright, Python dependency audit output, Alembic migrations, and pytest.
+Run the checks relevant to your change before opening a pull request. The GitHub Actions workflow is the final shared baseline. It has two jobs:
+
+- **`build-and-test`** (frontend): Gitleaks secret scan, `npm ci --legacy-peer-deps`, `npm run audit:high`, `npm run audit:test`, `npm run security:csp:test`, ESLint, `npx tsc --noEmit`, production build, targeted Vitest suites (confidence display, privacy dialog, theme toggle, sidebar history), `npm test`, and Playwright.
+- **`backend-test`**: installs `requirements.txt` + `requirements-dev.txt`, runs the Python dependency audit **gate** (`python scripts/audit_python.py`), checks the committed execution event schema (`python scripts/export_event_schema.py --check`), then `alembic upgrade head` and `pytest`.
 
 ### Backend (from the repository root)
 

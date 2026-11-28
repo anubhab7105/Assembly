@@ -1,36 +1,99 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Assembly frontend
 
-## Getting Started
+Next.js + React + TypeScript + Tailwind frontend for Assembly. It renders the
+hosted introduction pages and the local investigation workspace, and talks to
+the FastAPI backend in the repository root.
 
-First, run the development server:
+For the project overview, supported setup path, and test workflow, start with
+the [root README](../README.md). This file covers only frontend-specific work.
+
+## Prerequisites
+
+- Node.js 20 or newer and npm
+- A running backend at `http://localhost:8000` (see the root README)
+
+## Setup
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cd frontend
+npm ci --legacy-peer-deps
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+`--legacy-peer-deps` is required by the current dependency tree; `npm ci` alone
+can fail on peer resolution.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Create `frontend/.env.local` if you need to point at a non-default backend:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+NEXT_PUBLIC_API_URL=http://localhost:8000
+```
 
-## Learn More
+Use the base URL without a trailing slash. The default already targets local
+FastAPI.
 
-To learn more about Next.js, take a look at the following resources:
+## Local workspace
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Non-public routes redirect to the setup guide unless the local workspace flag is
+set (see `src/components/layout-wrapper.tsx`):
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```bash
+# macOS / Linux
+NEXT_PUBLIC_ASSEMBLY_LOCAL=true npm run dev
 
-## Deploy on Vercel
+# Windows PowerShell
+$env:NEXT_PUBLIC_ASSEMBLY_LOCAL = "true"
+npm run dev
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Open <http://localhost:3000/chat>. Without the flag, `/chat` and the other
+workspace routes are not reachable.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+`next dev` writes and re-adds the generated block in `AGENTS.md`. Leave that
+block in your commits so the tree stays clean.
+
+## Routes
+
+| Route | Purpose |
+|---|---|
+| `/` | Hosted introduction |
+| `/get-started` | Local setup guide opened by "Start an investigation" |
+| `/chat` | Investigation workspace (requires the local flag) |
+| `/settings` | Provider keys, key vault, privacy and preferences |
+| `/history` | Saved browser history |
+| `/models` | Model catalog and selection |
+| `/executions` | Execution records |
+| `/privacy`, `/terms`, `/cookies` | Policy pages |
+| `/science` | Design notes |
+| `/styleguide` | Internal UI reference |
+
+## Key vault
+
+Saved provider keys are encrypted at rest in the browser by
+`src/lib/key-vault.ts`: AES-256-GCM with a passphrase-derived key
+(PBKDF2-HMAC-SHA-256, 600,000 iterations), stored in IndexedDB with a
+localStorage fallback. The passphrase and derived key are never stored. See
+[`docs/privacy.md`](../docs/privacy.md) and the consent copy in
+`src/lib/privacy-notice.ts`.
+
+## Checks
+
+```bash
+npm run lint
+npx tsc --noEmit          # there is no npm typecheck script
+npm test                  # Vitest (storage config)
+npx playwright test       # end-to-end
+npm run build             # static export
+npm run audit:high        # production dependency audit gate
+npm run audit:test        # tests for the audit script
+npm run security:csp:test # CSP policy test
+```
+
+There is no separate `npm run typecheck`; use `npx tsc --noEmit`.
+
+## Related documentation
+
+- [Contributor guide](../CONTRIBUTING.md)
+- [Architecture](../docs/architecture.md)
+- [CSP notes](../docs/csp.md)
+- [Hosted web rehearsal runbook](../docs/hosted-rehearsal.md)
+- [Privacy model](../docs/privacy.md)

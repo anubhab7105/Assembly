@@ -1,3 +1,11 @@
+> **Historical snapshot — 2026-10-08.**
+>
+> This audit describes the pre-D8 architecture and is not current behaviour. It
+> refers to files and concepts that have since been deleted (`src/api/auth.py`,
+> `src/core/security.py`, JWT auth) and to a `models.yaml` that did not exist at the
+> time. For current behaviour see [`docs/PRD.md`](PRD.md) (v1.4) and
+> [`docs/architecture.md`](architecture.md). Kept for traceability.
+
 # Backend Audit — `src/` vs `docs/PRD.md` and `docs/WORKFLOW.md`
 
 *Date: 2026-10-08 · Method: full read of `src/` (providers, agents, orchestration, api, database, research, core) plus grep verification (`wait_for|Semaphore|timeout`, `asyncio.gather`, `family`, `keyring|429|backoff|models.yaml`). No code changed.*

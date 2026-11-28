@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-11-28 — Documentation sweep: current vs historical, and the #82 encryption correction
+
+- Context: The Markdown set mixed current behaviour with pre-D8 design notes, the Tauri scaffold was described as if it shipped, and the PRD/TECH_STACK/WORKFLOW/privacy copy still described browser keys as "readable / not encrypted at rest" after the passphrase vault landed (#82). `README.md` was also left in an unresolved merge state with duplicated copies.
+- Decision: Resolve `README.md` to one canonical copy. Treat `docs/PRD.md` as the only current PRD (now v1.4) and add superseded/historical banners to the v1.0 PRD, `docs/audit.md`, and `docs/project.md`. Rewrite `docs/doc-drift.md` as Open (this PR) / Open (owned by #16/#18) / Resolved / Historical. Correct key-storage wording everywhere it is user-visible, including the consent copy (`PRIVACY_NOTICE_VERSION` 6 → 7) and the public privacy page. Label the Tauri app experimental and not independently supported. Replace the two starter READMEs. Leave auth/threat-model rewrites to #16, benchmark execution to #18, and Windows release verification to #19.
+- Consequences: Changing the notice version does not re-prompt users: no runtime gate reads the stored acknowledgment version, and the blocking `PrivacyDialog` was removed from `/chat` (see the 2026-11-17 entry in `docs/progress.md`). Docs and UI now agree that keys are encrypted at rest by a passphrase-derived AES-256-GCM vault, with the same-origin/unlocked-vault caveat. No product behaviour changed except the consent text and version. The Tauri app is no longer described as a supported standalone product.
+
 ## 2026-11-27 — Enforce usable two-family minimum and align model readiness (Issue #35)
 
 - Context: The family gate accepted a single usable family through a confirmation-based degraded mode, and the picker could expose selectable or pinnable models that were disabled, had unverified/stale quota metadata, or lacked a saved key. Counting arbitrary model families could also overstate the availability of the required solver and critic roles.

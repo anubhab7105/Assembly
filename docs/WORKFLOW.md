@@ -4,7 +4,7 @@
 
 
 
-*v1.1 · October 10, 2026 · Companion to the PRD v1.1 and TECH_STACK.md*
+*v1.2 · November 28, 2026 · Companion to [`docs/PRD.md`](PRD.md) (v1.4) and [`docs/TECH_STACK.md`](TECH_STACK.md). Written against the v1.1 workflow; key storage and model selection were corrected in the 2026-11-28 documentation sweep.*
 
 This document has two parts: **Part A** is how one execution runs inside Assembly. **Part B** is how you build and ship it for the hackathon.
 
@@ -202,29 +202,29 @@ Final answer wording:
 | `execution.completed` | answer, sources, confidence label, summary stats |
 | `execution.failed_partial` | reason, best-effort answer |
 
-Insight Mode is Optional and not built: there is no extra stream or toggle — the timeline above is always visible. (PRD v1.1 §11.4.)
+Insight Mode is Optional and not built: there is no extra stream or toggle — the timeline above is always visible. (PRD §11.4.)
 
 ## 9. Key (BYOK) flow
 
 **Desktop**
 ```text
-Settings: current UI saves readable keys in the embedded WebView's IndexedDB/localStorage vault
+Settings: the UI encrypts saved keys in the embedded WebView vault (AES-256-GCM, passphrase-derived key) backed by IndexedDB/localStorage
 Preflight, test and run requests send keys from the WebView to the local backend over loopback
 Local backend uses the submitted keys to authenticate with the selected provider
 ```
 
-The current Settings save path does not use the Windows Credential Manager adapter as its primary key store. WebView values are not encrypted at rest; same-origin JavaScript, including injected code in an XSS incident, can read them.
+The current Settings save path does not use the Windows Credential Manager adapter as its primary key store. WebView values are encrypted at rest by the browser vault, but same-origin JavaScript, including injected code in an XSS incident, can read decrypted keys while the vault is unlocked, and a lost passphrase cannot be recovered.
 
 **Hosted website** (`POST /api/run`, SSE, stateless)
 ```text
-Browser vault stores readable keys in IndexedDB with a localStorage fallback
+Browser vault stores passphrase-encrypted keys (AES-256-GCM) in IndexedDB with a localStorage fallback
 Preflight requests send all saved model-provider keys to the hosted backend over HTTPS, independently of model selection; key-test requests send only the provider key being tested; every run request sends all saved model-provider keys and any saved Tavily key, even when search is not used
 Backend uses the keys transiently for that request/run; the Assembly application does not persist them to its database or disk
 Search-provider logs record query lengths, not the raw query text; application logs avoid raw request bodies and key values are masked
 A disconnect cancels the run; there is no re-attach and no web history on the server
 ```
 
-Browser-stored keys are not encrypted at rest or protected by the operating system. Same-origin JavaScript, including injected code in an XSS incident, can read them. Hosting providers may process network traffic and keep their own operational logs under their policies.
+Browser-stored keys are encrypted at rest by the browser vault but not protected by the operating system keychain. Same-origin JavaScript, including injected code in an XSS incident, can read decrypted keys while the vault is unlocked. Hosting providers may process network traffic and keep their own operational logs under their policies.
 
 ## 10. Worked example (5-minute tier, medium question)
 

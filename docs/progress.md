@@ -1,3 +1,13 @@
+## 2026-11-28 — Documentation sweep: stale setup guidance and historical drift
+
+- Resolved the unmerged `README.md` into one canonical copy (no conflict markers, no duplicated second copy) and added the missing `npm test` / `npm run build` / `npm run audit:high` checks.
+- Corrected the #82 drift: docs, consent copy, and the public privacy page now describe the passphrase-derived AES-256-GCM browser vault instead of "readable / not encrypted at rest". Bumped `PRIVACY_NOTICE_VERSION` 6 → 7 and updated its test.
+- Added superseded/historical banners to the v1.0 PRD, `docs/audit.md`, `docs/project.md`, `docs/live-test-report.md`, and `docs/early-finish-analysis.md`.
+- Rewrote `docs/doc-drift.md` with open (this PR / #16 / #18), resolved, and historical sections; fixed the synthetic benchmark path.
+- Replaced the create-next-app `frontend/README.md` and the Tauri template `desktop/README.md`; labelled the desktop app experimental and not independently supported.
+- Added a status map to `docs/README.md`, corrected the Windows build command, the CI description in `CONTRIBUTING.md`, the theme row in `docs/prd-gap-report.md`, and the `bench/README.md` file list. Converted 30 `file:///Users/...` links in this log to repo-relative links or plain text.
+- No application behaviour changed except the privacy consent text and version.
+
 ## 2026-11-27 — Issue #35: enforce two-family readiness across UI and API
 
 - Re-verified the defect against `main` at `74173be0b4c64d3526dc88908690f36bd8a2306e` before editing. Confirmed one-family runs could proceed after confirmation and the model picker did not fully gate selection/pins on live readiness.
@@ -905,7 +915,7 @@
 
 ## 2026-11-14 — Created standalone "/science" architecture page
 
-- Created standalone high-fidelity editorial science page at `/science` ([page.tsx](file:///Users/piyushbarua/Desktop/Assembly/frontend/src/app/science/page.tsx) and [science.css](file:///Users/piyushbarua/Desktop/Assembly/frontend/src/app/science/science.css)) inspired by Zappizo's technical breakdown UI while matching Assembly's Obsidian & Marigold brand theme.
+- Created standalone high-fidelity editorial science page at `/science` ([page.tsx](../frontend/src/app/science/page.tsx) and [science.css](../frontend/src/app/science/science.css)) inspired by Zappizo's technical breakdown UI while matching Assembly's Obsidian & Marigold brand theme.
 - Included 4 core sections:
   1. Header with key empirical metrics (≥3 model families, 100% isolated hypotheses, 0 shared blindspots, p < 0.01).
   2. Chamfered hypothesis card detailing the Epistemic Diversity Theorem.
@@ -915,29 +925,29 @@
 - Integrated `/science` into `LandingHeader` navigation and updated `LayoutWrapper` to render `/science` in fullwidth marketing view without app shell sidebar.
 - Converted all 34 internal shader HTML source files across `frontend/src/shaders/**/sources/*.html` into native TypeScript modules (`.ts`), eliminating all raw HTML files.
 - Zero `.html` files remain in `frontend/`.
-- Verified visual fidelity via Chrome screenshots: [science_standalone_fullwidth.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/science_standalone_fullwidth.png), [science_scrolled_pipeline.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/science_scrolled_pipeline.png), [science_scrolled_table_cta.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/science_scrolled_table_cta.png).
+- Verified visual fidelity via Chrome screenshots: `science_standalone_fullwidth.png`, `science_scrolled_pipeline.png`, `science_scrolled_table_cta.png`.
 - Validation: ESLint clean (0 errors, 0 warnings), Vitest storage tests pass (15/15), Next.js production build (`npm run build`) passes cleanly for all 15 routes.
 
 ## 2026-11-14 — Science page layout refinement: Pitch Black Hero Stage & Marigold Yellow Research Cards
 
-- Restructured `/science` ([page.tsx](file:///Users/piyushbarua/Desktop/Assembly/frontend/src/app/science/page.tsx) and [science.css](file:///Users/piyushbarua/Desktop/Assembly/frontend/src/app/science/science.css)):
+- Restructured `/science` ([page.tsx](../frontend/src/app/science/page.tsx) and [science.css](../frontend/src/app/science/science.css)):
   1. Set the top hero stage (header, title *"The Science of Multi-Agent Consensus."*, and lead description) to pitch black (`#000000`) with high-contrast white typography and Marigold Yellow accent, matching the user's specific screenshot.
   2. Maintained the published academic research cards grid on the Marigold Yellow (`#eaa221`) background with pitch-black elevated cards featuring real paper abstract headers.
   3. Preserved the smooth downward curve divider transitioning from Marigold Yellow into the pitch-black CTA section and footer.
-- Captured visual verification screenshots: [science_black_hero_shot.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/science_black_hero_shot.png) and [science_black_hero_full.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/science_black_hero_full.png).
+- Captured visual verification screenshots: `science_black_hero_shot.png` and `science_black_hero_full.png`.
 - Validation: Vitest passed (15/15), ESLint 0 errors, Next.js build passes cleanly.
 
 ## 2026-11-14 — Science page header logo visibility and alignment fix
 
-- Fixed the dotted "A" mark visibility in `BrandDottedAMark` ([brand-orb-mark.tsx](file:///Users/piyushbarua/Desktop/Assembly/frontend/src/components/brand-orb-mark.tsx)):
+- Fixed the dotted "A" mark visibility in `BrandDottedAMark` ([brand-orb-mark.tsx](../frontend/src/components/brand-orb-mark.tsx)):
   1. Guaranteed luminous white dots rendering on `/science` (preventing dark obsidian dots on pitch-black background).
   2. Increased dot min radius and brightness so the halftone dotted "A" mark is crisp, luminous, and clearly visible.
   3. Added synchronous initial render before `requestAnimationFrame` for instant display without flicker.
-- Fixed header horizontal alignment in [science.css](file:///Users/piyushbarua/Desktop/Assembly/frontend/src/app/science/science.css):
+- Fixed header horizontal alignment in [science.css](../frontend/src/app/science/science.css):
   1. Updated `.assembly-science-page .assembly-landing-header` with `padding-inline: max(56px, calc((100% - 1240px) / 2 + 24px))`, shifting the logo ~34px to the right so it is not jammed against the left window border and aligns with the landing page.
-- Visual verification: [science_with_time_crop.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/science_with_time_crop.png), [science_1440_fixed.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/science_1440_fixed.png).
-- Re-aligned `/science` header padding to strictly match the landing page layout (`padding-inline: max(22px, calc((100% - var(--landing-max)) / 2 + 12px))` with `--landing-max: 1440px`), eliminating the 77px position jump between pages. Both headers now share the exact same `x=35px` start position and `y=32..47px` alignment. Verified via side-by-side composite: [logo_side_by_side_verified.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/logo_side_by_side_verified.png).
-- Replaced the static headline *"The Science of Multi-Agent Consensus."* with an animated word rotator: *"What published [research / papers / articles] show."* ([page.tsx](file:///Users/piyushbarua/Desktop/Assembly/frontend/src/app/science/page.tsx) and [science.css](file:///Users/piyushbarua/Desktop/Assembly/frontend/src/app/science/science.css)). The suffix *"show."* remains permanently fixed and static, while the highlighted word (*"research"*, *"papers"*, *"articles"*) animates continuously in Marigold yellow every 2.8s. Verified via stacked frame proof: [fix_show_stacked_proof.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/fix_show_stacked_proof.png).
+- Visual verification: `science_with_time_crop.png`, `science_1440_fixed.png`.
+- Re-aligned `/science` header padding to strictly match the landing page layout (`padding-inline: max(22px, calc((100% - var(--landing-max)) / 2 + 12px))` with `--landing-max: 1440px`), eliminating the 77px position jump between pages. Both headers now share the exact same `x=35px` start position and `y=32..47px` alignment. Verified via side-by-side composite: `logo_side_by_side_verified.png`.
+- Replaced the static headline *"The Science of Multi-Agent Consensus."* with an animated word rotator: *"What published [research / papers / articles] show."* ([page.tsx](../frontend/src/app/science/page.tsx) and [science.css](../frontend/src/app/science/science.css)). The suffix *"show."* remains permanently fixed and static, while the highlighted word (*"research"*, *"papers"*, *"articles"*) animates continuously in Marigold yellow every 2.8s. Verified via stacked frame proof: `fix_show_stacked_proof.png`.
 - Validation: Vitest passed (15/15), ESLint 0 errors, Next.js build passes cleanly.
 
 ## 2026-11-14 — Landing Page Hero Experience & Non-Flickering Sticky Orb Implementation
@@ -952,26 +962,26 @@
   - The orb stays cleanly fixed on the right side in parallel with the left headings and text as the user scrolls through Section 1 ("WHAT IS ASSEMBLY"), Section 2 ("HOW IT WORKS"), and Section 3 ("OUR APPROACH" / "Cognitive Diversity").
   - The orb stops sticking at the exact empty space on the right of Section 3 (the end of `.assembly-nova-experience-root`), and does not follow past it into subsequent sections (`#your-control`).
 - **Visual Verification**:
-  - Visual proof captured via headless Chrome screenshots: [sticky_orb_endpoint_comparison.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/sticky_orb_endpoint_comparison.png), [section3_sticky_orb_endpoint_proof.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/section3_sticky_orb_endpoint_proof.png), and [below_section3_proof.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/below_section3_proof.png).
+  - Visual proof captured via headless Chrome screenshots: `sticky_orb_endpoint_comparison.png`, `section3_sticky_orb_endpoint_proof.png`, and `below_section3_proof.png`.
 - **Sticky Trap Bugfix (Missing Orb in Section 2)**:
   - Identified root cause of missing orb when scrolling to Section 2: `.assembly-hero-yellow-stage` had `overflow: hidden` in `chat-design.css`, which broke the CSS sticky context and caused `.sticky-orbit-box` to scroll offscreen (`top: -752px`) instead of sticking.
   - Replaced `overflow: hidden` with `overflow: clip` on `.assembly-hero-yellow-stage`.
   - Verified with live browser automated tests that `.sticky-orbit-box` now sticks rock-solid at `top: 160px` alongside Section 1, Section 2, and Section 3, and stops at Section 3 before `#your-control`.
-  - Visual proof: [orb_sticky_fix_comparison.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/orb_sticky_fix_comparison.png) and [verified_sticky_orb_sections.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/verified_sticky_orb_sections.png).
+  - Visual proof: `orb_sticky_fix_comparison.png` and `verified_sticky_orb_sections.png`.
 - **Section 3 Orb Lockstep Exit Implementation**:
   - Eliminated the behavior where the left text scrolled up while the orb lingered alone down at the bottom of the card.
   - Configured `.sticky-orbit-wrapper` with `bottom: clamp(180px, calc(50vh - 100px), 240px)` so the orb stops higher up in Section 3, perfectly parallel to the left quote and paragraphs.
   - The orb terminates its travel before dipping down toward the yellow notch, ensuring equal parallel alignment with Section 3's text.
   - When scrolling down, the left text and right orb move up in lockstep together into the next section.
-  - Visual proof: [exact_image2_match_proof.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/exact_image2_match_proof.png) and [compare_user_image2_vs_fixed.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/compare_user_image2_vs_fixed.png).
+  - Visual proof: `exact_image2_match_proof.png` and `compare_user_image2_vs_fixed.png`.
 - **Hero Intro Section Copy Expansion**:
-  - Added a third paragraph to Section 1 intro copy in [`assembly-hero-experience.tsx`](file:///Users/piyushbarua/Desktop/Assembly/frontend/src/components/assembly-hero-experience.tsx) directly following *"thoroughly verified and transparently cited"*.
+  - Added a third paragraph to Section 1 intro copy in [`assembly-hero-experience.tsx`](../frontend/src/components/assembly-hero-experience.tsx) directly following *"thoroughly verified and transparently cited"*.
   - Highlights client-side privacy, zero-trust key security, the automated adversarial circuit breaker preventing premature consensus, and audit-ready uncertainty scoring.
-  - Visual verification: [verify_3paragraphs_section1.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/verify_3paragraphs_section1.png).
+  - Visual verification: `verify_3paragraphs_section1.png`.
 - **Header Actions Clean-Up**:
-  - Removed the theme toggle (sun icon button) and the *"Set up keys"* secondary link from [`landing-header.tsx`](file:///Users/piyushbarua/Desktop/Assembly/frontend/src/components/landing-header.tsx).
+  - Removed the theme toggle (sun icon button) and the *"Set up keys"* secondary link from [`landing-header.tsx`](../frontend/src/components/landing-header.tsx).
   - Header actions now exclusively display the primary CTA button *"Start an investigation"*.
-  - Visual proof: [header_clean_proof.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/header_clean_proof.png).
+  - Visual proof: `header_clean_proof.png`.
 - **Validation**:
   - Vitest passed (15/15)
   - ESLint 0 errors, 0 warnings
@@ -1076,7 +1086,7 @@
   - Preserved typography, line height, responsive scaling (`clamp(52px, 5.4vw, 74px)`), and container layout.
   - Updated E2E heading assertion in `frontend/tests/e2e.spec.ts` to match `/Let intelligence/`.
 - **Verification**:
-  - Visual verification: [hero_tagline_closeup.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/hero_tagline_closeup.png) & [hero_tagline_full.png](file:///Users/piyushbarua/.gemini/antigravity/brain/d036e3e4-a343-4053-81b1-37ae212eec82/hero_tagline_full.png).
+  - Visual verification: `hero_tagline_closeup.png` & `hero_tagline_full.png`.
   - All tests passing: Playwright landing test (1/1), unit tests (15/15), ESLint (0 errors), Next.js build (clean).
 
 
@@ -1126,3 +1136,7 @@
 - Upgraded `next` and the matching `eslint-config-next` to 16.4.6. Refreshed the lockfile entries for Next.js, `@next/env`, all optional platform SWC packages, and the matching Next.js ESLint plugin/config.
 - Set `experimental.agentUpgrade` to `security` in `frontend/next.config.ts`, preserving the existing static-export and Turbopack configuration.
 - Validation: package/lockfile pins and Next.js package metadata were checked for consistency. Local `npm ci`, lint, tests, and production build could not be run because this execution environment could not resolve GitHub for a local checkout; GitHub Actions CI is required before merge.
+# 2026-11-28 — Documentation review follow-up
+
+- Corrected still-current documentation drift: clarified the router's solver/critic role gate, scoped the browser vault to the hosted web frontend until Tauri integration, corrected the historical PRD references to v1.4, documented legacy plaintext migration risk, and distinguished hosted HTTPS from desktop loopback preflight transport.
+- Verified the chat page registers `beforeunload` while a run is loading; the required post-return cancellation notice is absent, so `docs/fix-backlog.md` records the item as partially implemented.

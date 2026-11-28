@@ -32,7 +32,7 @@ describe("PrivacyDialog", () => {
     expect(screen.getByTestId("provider-note-groq").textContent).toContain("Check this provider")
   })
 
-  it("web mode explains HTTPS transit, readable browser storage and hosting logs", () => {
+  it("web mode explains HTTPS transit, encrypted browser storage and hosting logs", () => {
     render(<PrivacyDialog mode="web" providers={[]} onAcknowledge={() => {}} />)
     expect(document.body.textContent).toContain("hosted Assembly backend over HTTPS")
     expect(document.body.textContent).toContain("all saved model-provider keys")
@@ -43,7 +43,9 @@ describe("PrivacyDialog", () => {
     expect(document.body.textContent).toContain("Tavily receives it only when available and selected by that path")
     expect(document.body.textContent).toContain("the other listed services do not require a Tavily key")
     expect(document.body.textContent).toContain("search fallback path")
-    expect(document.body.textContent).toContain("not encrypted at rest")
+    expect(document.body.textContent).toContain("Encryption at rest applies only to keys stored in the passphrase-protected vault")
+    expect(document.body.textContent).toContain("Keys saved by earlier versions remain readable in browser storage until the vault is created")
+    expect(document.body.textContent).toContain("a readable plaintext copy can remain even after the encrypted key is saved")
     expect(document.body.textContent).toContain("if browser storage fails during removal, a key may remain saved")
     expect(document.body.textContent).toContain("same-origin JavaScript")
     expect(document.body.textContent).toContain("Hosting providers may process network traffic")
@@ -61,7 +63,7 @@ describe("PrivacyDialog", () => {
     expect(document.body.textContent).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar or DuckDuckGo")
     expect(document.body.textContent).toContain("Tavily receives it only when available and selected by that path")
     expect(document.body.textContent).toContain("the other listed services do not require a Tavily key")
-    expect(document.body.textContent).toContain("not encrypted at rest")
+    expect(document.body.textContent).toContain("encrypted at rest with a passphrase you choose")
     expect(document.body.textContent).toContain("If browser storage fails during removal, a key may remain saved")
     expect(document.body.textContent).toContain("XSS incident")
     expect(document.body.textContent).toContain("Windows Credential Manager adapter")

@@ -26,7 +26,7 @@ export default function PrivacyPage() {
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
             <h3 className="text-sm font-semibold text-foreground">Keys stay in your browser</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Saved web API keys stay in your browser (IndexedDB with a localStorage fallback). They are readable values, not encrypted at rest or protected by an OS keychain.
+              Saved web API keys stay in your browser (IndexedDB with a localStorage fallback). They are encrypted at rest with a passphrase you choose (AES-256-GCM); the passphrase is never stored, and a lost passphrase cannot be recovered. Encryption at rest is not OS keychain protection.
             </p>
           </div>
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
@@ -55,7 +55,7 @@ export default function PrivacyPage() {
               Saved in your browser
             </h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Provider API keys, run history (questions, answers, sources, scores), settings, usage counters, and your privacy notice acknowledgment. Keys are stored as readable values in IndexedDB with a localStorage fallback (or WebView browser profile in desktop mode); they are not encrypted at rest or stored in an OS-protected credential vault, and same-origin JavaScript can read them while available to the app. Remove keys in Settings or clear browser site data to delete the browser copy. If browser storage fails during removal, a key may remain saved.
+              Provider API keys, run history (questions, answers, sources, scores), settings, usage counters, and your privacy notice acknowledgment. Keys are encrypted at rest with a passphrase you choose and stored in IndexedDB with a localStorage fallback (or the WebView browser profile in desktop mode). The passphrase and derived key are never stored, and a lost passphrase cannot be recovered. Encryption at rest is not an OS-protected credential vault, and same-origin JavaScript can read decrypted keys while the vault is unlocked. Remove keys in Settings or clear browser site data to delete the browser copy. If browser storage fails during removal, a key may remain saved.
             </p>
           </div>
 
