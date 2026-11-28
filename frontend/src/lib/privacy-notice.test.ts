@@ -42,7 +42,9 @@ describe("privacy-notice", () => {
     expect(webNotice).toContain("Tavily receives it only when available and selected by that path");
     expect(webNotice).toContain("the other listed services do not require a Tavily key");
     expect(webNotice).toContain("search fallback path");
-    expect(webNotice).toContain("encrypted at rest with a passphrase you choose");
+    expect(webNotice).toContain("Encryption at rest applies only to keys stored in the passphrase-protected vault");
+    expect(webNotice).toContain("Keys saved by earlier versions remain readable in browser storage until the vault is created");
+    expect(webNotice).toContain("a readable plaintext copy can remain even after the encrypted key is saved");
     expect(webNotice).toContain("same-origin JavaScript");
     expect(webNotice).toContain("XSS vulnerability");
     expect(webNotice).toContain("Hosting providers may process network traffic");

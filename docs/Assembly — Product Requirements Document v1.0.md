@@ -1,7 +1,7 @@
 > **SUPERSEDED — v1.0, 2026-10-08.**
 >
 > This is a frozen historical PRD kept for traceability. The current document is
-> [`docs/PRD.md`](PRD.md) (v1.3, 2026-11-08). v1.1 and decision D8 removed accounts,
+> [`docs/PRD.md`](PRD.md) (v1.4, 2026-11-08). v1.1 and decision D8 removed accounts,
 > login, Postgres-for-web, and server-side web history; later revisions also changed
 > key handling and the desktop release tracks. Do not implement from this file.
 

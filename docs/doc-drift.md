@@ -40,7 +40,7 @@ corrected here to avoid overlapping with #16.
   consent copy in `frontend/src/lib/privacy-notice.ts`, and the public privacy
   page. This item previously read "not encrypted at rest / tracked in #82".
 - **`docs/Assembly — Product Requirements Document v1.0.md`** — added a
-  superseded banner pointing at `docs/PRD.md` v1.3. (The old note here said
+  superseded banner pointing at `docs/PRD.md` v1.4 (2026-11-28). (The old note here said
   "Superseded by PRD v1.1", which is also out of date.)
 - **`docs/audit.md`** — added a historical-snapshot banner (2026-10-08, pre-D8).
 - **`docs/project.md`** — added a historical Phase-1 banner.

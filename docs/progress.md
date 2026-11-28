@@ -1136,3 +1136,7 @@
 - Upgraded `next` and the matching `eslint-config-next` to 16.4.6. Refreshed the lockfile entries for Next.js, `@next/env`, all optional platform SWC packages, and the matching Next.js ESLint plugin/config.
 - Set `experimental.agentUpgrade` to `security` in `frontend/next.config.ts`, preserving the existing static-export and Turbopack configuration.
 - Validation: package/lockfile pins and Next.js package metadata were checked for consistency. Local `npm ci`, lint, tests, and production build could not be run because this execution environment could not resolve GitHub for a local checkout; GitHub Actions CI is required before merge.
+# 2026-11-28 — Documentation review follow-up
+
+- Corrected still-current documentation drift: clarified the router's solver/critic role gate, scoped the browser vault to the hosted web frontend until Tauri integration, corrected the historical PRD references to v1.4, documented legacy plaintext migration risk, and distinguished hosted HTTPS from desktop loopback preflight transport.
+- Verified the chat page registers `beforeunload` while a run is loading; the required post-return cancellation notice is absent, so `docs/fix-backlog.md` records the item as partially implemented.

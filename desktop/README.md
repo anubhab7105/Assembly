@@ -41,7 +41,8 @@ tracked by [#19](https://github.com/anubhab7105/Assembly/issues/19).
 [`docs/windows-release.md`](../docs/windows-release.md) is a procedure draft, not
 a claim that the release works.
 
-Key storage on desktop currently uses the embedded WebView vault and loopback
-requests to the local backend. The Windows Credential Manager (`keyring`)
-adapter exists but is not the primary Settings save path; see
-[`docs/privacy.md`](../docs/privacy.md).
+The passphrase-encrypted browser vault is implemented by the web frontend.
+Desktop use of that vault and loopback requests to the local backend is
+conditional on integrating that frontend into the experimental Tauri shell. The
+Windows Credential Manager (`keyring`) adapter exists but is not yet the primary
+Settings save path; see [`docs/privacy.md`](../docs/privacy.md).

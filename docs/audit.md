@@ -3,7 +3,7 @@
 > This audit describes the pre-D8 architecture and is not current behaviour. It
 > refers to files and concepts that have since been deleted (`src/api/auth.py`,
 > `src/core/security.py`, JWT auth) and to a `models.yaml` that did not exist at the
-> time. For current behaviour see [`docs/PRD.md`](PRD.md) (v1.3) and
+> time. For current behaviour see [`docs/PRD.md`](PRD.md) (v1.4) and
 > [`docs/architecture.md`](architecture.md). Kept for traceability.
 
 # Backend Audit — `src/` vs `docs/PRD.md` and `docs/WORKFLOW.md`

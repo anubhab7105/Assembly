@@ -13,7 +13,7 @@
 > | 9 Auth-only key test | Implemented | `src/api/keys.py` |
 > | 10 Trim/mask on save | Implemented | `frontend/src/components/keys-manager.tsx` |
 > | 11 Family chip / nvidia | Not re-verified | Model picker shows families; no separate family-chip component |
-> | 12 beforeunload warning | Not implemented | No `beforeunload` handler found in `frontend/src/` |
+> | 12 beforeunload warning | Partially implemented | `frontend/src/app/chat/page.tsx` registers a `beforeunload` handler while `loading` is true and calls `preventDefault()`. The separate post-return message, "The run was cancelled when the page closed.", is not implemented. |
 > | 13 Real e2e replay test | Implemented | `frontend/tests/e2e.spec.ts`, `.github/workflows/ci.yml` |
 > | 14 npm/pip audit gates | Implemented | `frontend/package.json`, `scripts/audit_python.py`, CI |
 >
