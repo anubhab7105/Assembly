@@ -26,6 +26,7 @@ from src.orchestration.budget_controller import BudgetController
 from src.orchestration.capacity import (
     AGENT_CALL_SECONDS,
     PLANNER_CALL_SECONDS,
+    SEARCH_SECONDS_EACH,
     KeyBudget,
     heuristic_suggestion,
     plan_capacity,
@@ -255,16 +256,6 @@ class Orchestrator:
 
         total_tokens = 0
         warnings: list[str] = []
-        # Report metadata only: never include attachment text in events or logs.
-        if attachment_context:
-            await emit_event(
-                ProgressEventType.AGENT_STATUS,
-                {
-                    "role": "system",
-                    "activity": "Using attached file context (untrusted data).",
-                    "state": ExecState.CAPACITY_CHECK.value,
-                },
-            )
         call_log: list[dict] = []
         recorder = EventRecorder(execution_id)
         open_disagreement_keys: dict = {}
@@ -323,7 +314,7 @@ class Orchestrator:
                     event_type, payload, state=state_machine.state.value
                 )
             except Exception as e:  # noqa: BLE001 — observability must not break runs
-                logger.error(f"Exec    │ Dropping invalid progress event: {e}")
+                logger.error("Exec    │ Dropping invalid progress event (type=%s)", type(e).__name__)
                 return None
             await self._send_event(on_progress, event)
             return event
@@ -420,6 +411,16 @@ class Orchestrator:
                     "state": ExecState.CAPACITY_CHECK.value,
                 },
             )
+            # Report metadata only: never include attachment text in events or logs.
+            if attachment_context:
+                await emit_event(
+                    ProgressEventType.AGENT_STATUS,
+                    {
+                        "role": "system",
+                        "activity": "Using attached file context (untrusted data).",
+                        "state": ExecState.CAPACITY_CHECK.value,
+                    },
+                )
             warning_texts, quota_payload = self._advisory_capacity_check(
                 router, question
             )
@@ -584,14 +585,18 @@ class Orchestrator:
                             ),
                         },
                     )
-            except Exception:  # noqa: BLE001 — warning must not break the run
+            except Exception:  # noqa: BLE001, S110 — warning must not break the run
                 pass
 
             # ════════════════════════════════════════════════════════════
             # PHASE 3: WEB RESEARCH (if needed)
             # ════════════════════════════════════════════════════════════
             search_results = []
-            if plan.needs_research and budget.can_search():
+            if (
+                plan.needs_research
+                and budget.can_search()
+                and not deadline.should_synthesize_now()
+            ):
                 await emit_event(
                     ProgressEventType.AGENT_STATUS,
                     {
@@ -601,9 +606,31 @@ class Orchestrator:
                     },
                 )
 
-                raw_search_results = await search_router.search(
-                    question, problem_type=getattr(plan, "problem_type", "general")
+                # SearchRouter may try several providers sequentially. Bound
+                # the complete provider pass by both its estimated cost and
+                # the room left after protecting the synthesis reserve.
+                search_estimate = SEARCH_SECONDS_EACH * max(
+                    1, len(search_router.providers)
                 )
+                search_timeout_s = min(
+                    search_estimate,
+                    max(0.0, deadline.remaining() - deadline.synth_reserve),
+                )
+                raw_search_results = []
+                if search_timeout_s > 0:
+                    try:
+                        async with asyncio.timeout(search_timeout_s):
+                            raw_search_results = await search_router.search(
+                                question,
+                                problem_type=getattr(plan, "problem_type", "general"),
+                            )
+                    except TimeoutError:
+                        warning = (
+                            "Web research timed out within the execution budget; "
+                            "continuing without external search results."
+                        )
+                        warnings.append(warning)
+                        logger.warning("Research │ Search phase timed out; continuing")
                 budget.record_search(len(raw_search_results))
                 used_sources = search_router.last_providers_used
 
@@ -794,17 +821,26 @@ class Orchestrator:
                     adversarial_done = True
                     # The strike is a targeted round: EVALUATING → DEBATING.
                     state_machine.transition(ExecState.DEBATING)
-                    challenged = await self._run_adversarial_round(
-                        consensus_engine,
-                        agents,
-                        question,
-                        outputs,
-                        round_number,
-                        budget,
-                        emit_event,
-                        agent_manager,
-                        attachment_context=attachment_context,
-                    )
+                    try:
+                        challenged = await self._run_adversarial_round(
+                            consensus_engine,
+                            agents,
+                            question,
+                            outputs,
+                            round_number,
+                            budget,
+                            emit_event,
+                            agent_manager,
+                            timeout_s=deadline.timeout_for_call(),
+                            attachment_context=attachment_context,
+                        )
+                    except TimeoutError:
+                        logger.warning(
+                            "Exec    │ Adversarial challenge timed out; "
+                            "proceeding to synthesis"
+                        )
+                        state_machine.transition(ExecState.EVALUATING)
+                        break
                     await emit_breaker_trips()
                     if challenged is not None:
                         outputs, consensus_result, challenge = challenged
@@ -1197,7 +1233,7 @@ class Orchestrator:
         except Exception as e:  # noqa: BLE001 — execution must fail closed, never crash the worker
             # Server side keeps the full (masked) error; clients get a
             # generic message — exception text may carry provider details.
-            logger.error(f"═══ EXECUTION FAILED: {execution_id} — {e} ═══")
+            logger.error("═══ EXECUTION FAILED: %s (error_type=%s) ═══", execution_id, type(e).__name__)
             await emit_event(
                 ProgressEventType.EXECUTION_FAILED_PARTIAL,
                 {
@@ -1273,7 +1309,7 @@ class Orchestrator:
                 }
             return list(verdict.warnings), quota_payload
         except Exception as e:  # noqa: BLE001 — advisory only, never break the run
-            logger.warning(f"Capacity │ Advisory check skipped: {e}")
+            logger.warning("Capacity │ Advisory check skipped (type=%s)", type(e).__name__)
             return [], None
 
     async def _run_adversarial_round(
@@ -1286,6 +1322,7 @@ class Orchestrator:
         budget,
         emit_event,
         agent_manager=None,
+        timeout_s: float | None = None,
         attachment_context: str = "",
     ):
         """One WORKFLOW 5b strike: a different-family critic attacks the consensus.
@@ -1322,16 +1359,31 @@ class Orchestrator:
             },
         )
         try:
-            new_outputs, report = await consensus_engine.adversarial_round(
-                critic,
-                question,
-                outputs,
-                round_number,
-                time_for_round=budget.has_time_for_debate(),
-                quota_ok=not budget.is_token_limited(),
-            )
+            if timeout_s is None:
+                new_outputs, report = await consensus_engine.adversarial_round(
+                    critic,
+                    question,
+                    outputs,
+                    round_number,
+                    time_for_round=budget.has_time_for_debate(),
+                    quota_ok=not budget.is_token_limited(),
+                )
+            else:
+                async with asyncio.timeout(timeout_s):
+                    new_outputs, report = await consensus_engine.adversarial_round(
+                        critic,
+                        question,
+                        outputs,
+                        round_number,
+                        time_for_round=budget.has_time_for_debate(),
+                        quota_ok=not budget.is_token_limited(),
+                    )
+        except TimeoutError:
+            # Let the caller route directly to synthesis; falling back to a
+            # normal debate round here could consume the reserved final window.
+            raise
         except Exception as e:  # noqa: BLE001 — a failed strike must not kill the run
-            logger.error(f"Orchestrator │ Adversarial round failed: {e}")
+            logger.error("Orchestrator │ Adversarial round failed (type=%s)", type(e).__name__)
             if agent_manager is not None:
                 from src.orchestration.agent_manager import RETRYABLE_ERRORS
                 from src.orchestration.circuit_breaker import cross_run_health
@@ -1359,4 +1411,4 @@ class Orchestrator:
             try:
                 await callback(event)
             except Exception as e:  # noqa: BLE001 — a broken callback must not kill the run
-                logger.error(f"Orchestrator │ Progress callback error: {e}")
+                logger.error("Orchestrator │ Progress callback failed (type=%s)", type(e).__name__)

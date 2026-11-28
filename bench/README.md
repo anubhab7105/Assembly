@@ -7,6 +7,7 @@ free-tier model on the same question.
 ## Files
 
 - `questions.jsonl` — 40 draft questions, one JSON object per line.
+- `pilot_questions.jsonl` — 5-question pilot subset used for early live runs.
 - `README.md` — this file.
 - `bench_common.py` — shared question loading, JSONL result writing, resume
   support, quota-aware model calls, and key-safe redaction helpers.
@@ -15,15 +16,23 @@ free-tier model on the same question.
   uses majority vote; when all answers differ, voter 1 is asked once to pick.
 - `run_assembly.py` — runs the full Assembly orchestrator at a configurable
   tier (`3`, `5`, `10`, or `15` minutes; default `5`).
+- `verify_questions.py` — verifies draft answers and removes the
+  `NEEDS HUMAN VERIFICATION` marker per line.
+- `plan_schedule.py` — plans a run schedule across providers and tiers.
 - `grade.py` — writes graded CSV output and a manual rubric spot-check CSV.
+- `analyze.py` — writes the report; `--demo` produces clearly labelled synthetic
+  output, and it refuses the final `REPORT.md` unless the data is live and
+  verified.
 
 ## Running
 
 ```powershell
+python bench/verify_questions.py
 python bench/run_single.py --run-id single-demo --limit 5
 python bench/run_vote.py --run-id vote-demo --limit 5
 python bench/run_assembly.py --run-id assembly-demo --tier 5 --limit 5
 python bench/grade.py single-demo vote-demo assembly-demo --output-run-id demo
+python bench/analyze.py --output-run-id demo
 ```
 
 Each runner writes `bench/results/<run_id>.jsonl` and resumes by skipping
@@ -33,6 +42,31 @@ question IDs already present in that file. Result records include `answer`,
 Keys come from the local key store selected by app mode (`dev` can load
 `.env.dev`; `desktop` uses the OS keyring). The scripts print provider/model
 names only, never key values.
+
+## Recording privacy and retention
+
+Benchmark recordings may contain sensitive user data, including prompts,
+questions, model responses, and attachment context.
+
+- Keep real benchmark recordings local. Do not commit them, attach them to
+  public issues or pull requests, or share them publicly.
+- The repository root `recordings/` directory is ignored by Git.
+- Committed benchmark fixtures and demo data must contain only synthetic,
+  non-sensitive information. Never use real user conversations as fixtures.
+- Limit access to real recordings to people who need them for benchmark
+  evaluation.
+- Delete recordings when they are no longer needed, subject to applicable
+  retention requirements.
+
+Before committing benchmark changes, verify that no real recordings are
+staged or tracked. Also inspect any custom recording path supplied through
+`scripts/record_run.py --out` and review tracked benchmark result files:
+
+```powershell
+git ls-files recordings/
+git ls-files 'bench/results/*.jsonl'
+git status --short
+```
 
 ## Pinning model families (`--pin-team`, `--pin-families`)
 

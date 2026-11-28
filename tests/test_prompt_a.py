@@ -30,21 +30,27 @@ def web_mode(monkeypatch, tmp_path):
     path = make_models_yaml(
         tmp_path,
         {
-            "groq": [{
-                "id": "openai/gpt-oss-20b",
-                "family": "gpt-oss",
-                "roles": ["solver", "critic", "planner"],
-            }],
-            "openrouter": [{
-                "id": "google/gemma-4-26b-a4b-it:free",
-                "family": "gemma",
-                "roles": ["solver", "critic", "planner"],
-            }],
-            "cerebras": [{
-                "id": "gpt-oss-120b",
-                "family": "qwen",
-                "roles": ["solver", "critic", "planner"],
-            }],
+            "groq": [
+                {
+                    "id": "openai/gpt-oss-20b",
+                    "family": "gpt-oss",
+                    "roles": ["solver", "critic", "planner"],
+                }
+            ],
+            "openrouter": [
+                {
+                    "id": "google/gemma-4-26b-a4b-it:free",
+                    "family": "gemma",
+                    "roles": ["solver", "critic", "planner"],
+                }
+            ],
+            "cerebras": [
+                {
+                    "id": "gpt-oss-120b",
+                    "family": "qwen",
+                    "roles": ["solver", "critic", "planner"],
+                }
+            ],
         },
     )
     with patch("src.providers.config.default_catalog_path", return_value=path):
@@ -168,7 +174,8 @@ def test_search_keys_absent_from_422(web_mode, caplog) -> None:
 def test_search_keys_flow_to_tavily_without_logging(
     web_mode, monkeypatch, caplog
 ) -> None:
-    import src.api.run as run_mod
+    """Verify request-scoped search keys reach Tavily without appearing in logs."""
+    import src.api.request_context as request_context_mod
     from src.main import app
     from src.providers.mock_provider import MockProvider
     from src.research import providers as search_providers_mod
@@ -187,11 +194,12 @@ def test_search_keys_flow_to_tavily_without_logging(
         raise AssertionError("must not reach the network in this test")
 
     def _fake(provider_keys, allowed, pins):
+        """Provide offline mock agents while exercising real search-key wiring."""
         return MockRouter(
             [MockProvider(provider_name="mock-a"), MockProvider(provider_name="mock-b")]
         )
 
-    monkeypatch.setattr(run_mod, "_filtered_router", _fake)
+    monkeypatch.setattr(request_context_mod, "_filtered_router", _fake)
     monkeypatch.setattr(search_providers_mod.TavilySearchProvider, "__init__", _spy)
     monkeypatch.setattr(search_providers_mod.TavilySearchProvider, "search", _no_http)
     client = TestClient(app)
@@ -297,10 +305,33 @@ def test_blocked_returns_400_with_code(web_mode, caplog) -> None:
     body = res.json()
     assert body["code"] == "blocked_no_usable_keys"
     assert "model families" in body["detail"]
-    assert body["minimum_families"] == 3
+    assert body["minimum_families"] == 2
     # No provider call was attempted and nothing sensitive echoed.
     assert "generating" not in caplog.text
     assert CANARY_Q not in res.text
+
+
+def test_run_blocks_single_family_before_provider_calls(web_mode, caplog) -> None:
+    from src.main import app
+
+    client = TestClient(app)
+    with caplog.at_level(logging.INFO, logger="assembly"):
+        res = client.post(
+            "/api/run",
+            json={
+                "question": CANARY_Q,
+                "time_budget_minutes": 3,
+                "provider_keys": {"groq": CANARY_PROV},
+                "model_selection": {"selected": [], "pins": {}},
+                "usage_snapshot": [],
+            },
+        )
+    assert res.status_code == 400, res.text
+    body = res.json()
+    assert body["code"] == "blocked_no_usable_keys"
+    assert body["minimum_families"] == 2
+    assert "at least 2 distinct" in body["detail"]
+    assert "generating" not in caplog.text
 
 
 # ── 6. Salt per mode ─────────────────────────────────────────────────────

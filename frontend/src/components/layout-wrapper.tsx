@@ -9,9 +9,12 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
-  Zap, Settings, Menu, X, WifiOff, Plus, History, Trash2, Search, MessageSquare, Download, Upload,
+  Settings, Menu, X, WifiOff, Plus, History, Trash2, Search, MessageSquare, Download, Upload, ChevronDown,
 } from "lucide-react"
-import { ThemeToggle } from "@/components/theme-toggle"
+import { ThemeToggle, getThemeSnapshot } from "@/components/theme-toggle"
+import { BrandOrbMark } from "@/components/brand-orb-mark"
+
+const OFFLINE_MESSAGE = "You are currently offline. Some features may not work."
 
 function subscribeOnlineStatus(onStoreChange: () => void) {
   if (typeof window === "undefined") return () => {}
@@ -39,7 +42,7 @@ function useOfflineStatus() {
   )
 }
 
-function SidebarContent({ onClose }: { onClose?: () => void }) {
+export function SidebarContent({ onClose }: { onClose?: () => void }) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const router = useRouter()
@@ -47,36 +50,65 @@ function SidebarContent({ onClose }: { onClose?: () => void }) {
 
   const [executions, setExecutions] = useState<HistoryRecord[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
+  // A newer history read (including Retry) supersedes every older pending read.
+  const historyRequestGeneration = React.useRef(0)
   const [search, setSearch] = useState("")
+  const [showHistory, setShowHistory] = useState(pathname === "/executions")
   const importInputRef = React.useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
 
+  // Read-only: a failed read never clears or rewrites saved history.
+  // Manual retries and event-driven syncs share a generation so stale results
+  // cannot overwrite a newer successful read.
   const loadExecutions = async () => {
+    const requestGeneration = ++historyRequestGeneration.current
     setLoading(true)
     try {
-      setExecutions(await storage.listHistory())
+      const items = await storage.listHistory()
+      if (historyRequestGeneration.current !== requestGeneration) return
+      setExecutions(items)
+      setLoadError(false)
     } catch (e) {
+      if (historyRequestGeneration.current !== requestGeneration) return
+      setLoadError(true)
       if (process.env.NODE_ENV !== "production") console.error(e)
     } finally {
-      setLoading(false)
+      if (historyRequestGeneration.current === requestGeneration) {
+        setLoading(false)
+      }
     }
   }
 
   useEffect(() => {
     let cancelled = false
-    storage
-      .listHistory()
-      .then((items) => {
-        if (!cancelled) setExecutions(items)
-      })
-      .catch((error: unknown) => {
-        if (!cancelled && process.env.NODE_ENV !== "production") console.error(error)
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
+    const sync = () => {
+      const requestGeneration = ++historyRequestGeneration.current
+      storage
+        .listHistory()
+        .then((items) => {
+          if (cancelled || historyRequestGeneration.current !== requestGeneration) return
+          setExecutions(items)
+          setLoadError(false)
+        })
+        .catch((error: unknown) => {
+          if (cancelled || historyRequestGeneration.current !== requestGeneration) return
+          setLoadError(true)
+          if (process.env.NODE_ENV !== "production") console.error(error)
+        })
+        .finally(() => {
+          if (!cancelled && historyRequestGeneration.current === requestGeneration) {
+            setLoading(false)
+          }
+        })
+    }
+    sync()
+    window.addEventListener("assembly:history-change", sync)
     return () => {
       cancelled = true
+      // Invalidate any outstanding read owned by this effect on unmount/change.
+      historyRequestGeneration.current += 1
+      window.removeEventListener("assembly:history-change", sync)
     }
   }, [pathname])
 
@@ -86,8 +118,11 @@ function SidebarContent({ onClose }: { onClose?: () => void }) {
     if (!confirm("Delete this execution?")) return
     await storage.deleteHistory(id)
     setExecutions((prev) => prev.filter((x) => x.id !== id))
+    window.dispatchEvent(new CustomEvent("assembly:history-change"))
     toast({ title: "Deleted", description: "Execution removed from history." })
-    if (pathname === `/executions` && searchParams?.get("id") === id) {
+    const currentPath = typeof window !== "undefined" ? window.location.pathname : pathname
+    const currentSearch = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : searchParams
+    if (currentPath === `/executions` && currentSearch?.get("id") === id) {
       router.push("/chat")
       if (onClose) onClose()
     }
@@ -111,6 +146,7 @@ function SidebarContent({ onClose }: { onClose?: () => void }) {
       const text = await file.text()
       await storage.importJSON(text)
       await loadExecutions()
+      window.dispatchEvent(new CustomEvent("assembly:history-change"))
       toast({ title: "Import complete", description: "History and usage were imported successfully.", variant: "success" })
     } catch (error) {
       const message = error instanceof Error
@@ -137,128 +173,174 @@ function SidebarContent({ onClose }: { onClose?: () => void }) {
   return (
     <div className="assembly-sidebar flex h-full flex-col">
       <div className="assembly-sidebar-header">
-        <Link href="/" className="assembly-sidebar-brand flex items-center gap-2 text-foreground" onClick={onClose}>
-          <div className="assembly-sidebar-mark flex h-9 w-9 items-center justify-center rounded-xl bg-brand text-brand-foreground">
-            <Zap className="size-4" />
-          </div>
-          <span className="font-bold tracking-tight">assembly<span className="text-brand">.</span></span>
+        <Link
+          href="/chat"
+          className="assembly-sidebar-brand assembly-wordmark flex items-center text-white cursor-pointer"
+          onClick={() => {
+            if (onClose) onClose()
+            router.push("/chat")
+            if (typeof document !== "undefined") {
+              const scrollContainers = document.querySelectorAll(".overflow-y-auto")
+              scrollContainers.forEach((el) => {
+                el.scrollTo({ top: 0, behavior: "instant" })
+              })
+              window.scrollTo({ top: 0, behavior: "instant" })
+            }
+          }}
+          aria-label="Assembly home"
+        >
+          <BrandOrbMark className="assembly-wordmark-mark--sidebar" style={{ width: "32px", height: "32px" }} />
+          <span>ssembly</span>
         </Link>
-        <Button variant="default" className="assembly-new-investigation w-full justify-start" onClick={() => { router.push("/chat"); if (onClose) onClose() }}>
+        <Button
+          variant="default"
+          className="assembly-new-investigation w-full justify-start"
+          onClick={() => {
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(new CustomEvent("assembly:new-chat"))
+            }
+            router.push("/chat")
+            if (onClose) onClose()
+          }}
+        >
           <Plus className="size-4 mr-2" />
-          New Investigation
+          New chat
         </Button>
       </div>
 
-      <div className="assembly-sidebar-scroll flex-1 overflow-y-auto px-3 py-2 flex flex-col gap-1">
-        <div className="assembly-sidebar-section-label px-2 pb-2 text-xs font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-2">
-          <History className="size-3" />
-          History (this device)
+      <div className="assembly-sidebar-scroll flex-1 overflow-y-auto px-3 py-2 flex flex-col gap-2">
+        <div className="px-1">
+          <Button
+            variant="default"
+            className="assembly-new-investigation w-full justify-between flex items-center"
+            onClick={() => setShowHistory((prev) => !prev)}
+            aria-expanded={showHistory}
+          >
+            <div className="flex items-center">
+              <History className="size-4 mr-2 opacity-85" />
+              <span>History</span>
+              {executions.length > 0 && (
+                <span className="ml-2 text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-white/80 font-normal">
+                  {executions.length}
+                </span>
+              )}
+            </div>
+            <ChevronDown className={`size-3.5 text-muted-foreground transition-transform duration-200 ${showHistory ? "rotate-180" : ""}`} />
+          </Button>
         </div>
 
-        <div className="px-1 pb-3">
-          <div className="relative">
-            <Search className="size-3.5 absolute left-2.5 top-2.5 text-muted-foreground" aria-hidden />
-            <label htmlFor="history-search" className="sr-only">Search history</label>
-            <input
-              id="history-search"
-              type="text"
-              placeholder="Search investigations"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="assembly-sidebar-search w-full rounded-md border border-border bg-muted/30 pl-8 pr-3 py-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-brand"
-            />
-          </div>
-        </div>
+        {showHistory && (
+          <div className="flex flex-col gap-2 pt-1">
+            {executions.length > 0 && (
+              <div className="px-1">
+                <div className="relative">
+                  <Search className="size-3.5 absolute left-2.5 top-2.5 text-muted-foreground" aria-hidden />
+                  <label htmlFor="history-search" className="sr-only">Search history</label>
+                  <input
+                    id="history-search"
+                    type="text"
+                    placeholder="Search investigations"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    className="assembly-sidebar-search w-full rounded-md border border-border bg-muted/30 pl-8 pr-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-brand"
+                  />
+                </div>
+              </div>
+            )}
 
-        {loading ? (
-          <div className="space-y-2 px-1">
-            <Skeleton className="h-12 w-full rounded-md" />
-            <Skeleton className="h-12 w-full rounded-md" />
-          </div>
-        ) : filtered.length === 0 ? (
-          <div className="mx-1 rounded-xl border border-dashed border-border bg-muted/20 px-4 py-10 text-center">
-            <MessageSquare className="mx-auto size-8 text-muted-foreground" aria-hidden />
-            <p className="mt-3 text-sm font-semibold text-foreground">
-              {search ? "No matching runs" : "No runs yet"}
-            </p>
-            <p className="mx-auto mt-1 max-w-56 text-xs text-muted-foreground">
-              {search
-                ? "Try a different search term."
-                : "Your first cited answer is 3 minutes away."}
-            </p>
-            {!search && (
-              <Button
-                variant="default"
-                size="sm"
-                className="mt-4 min-h-11"
-                onClick={() => { router.push("/chat"); if (onClose) onClose() }}
-              >
-                <Plus className="size-4 mr-2" />
-                Run my first question
-              </Button>
+            {loading ? (
+              <div className="space-y-2 px-1">
+                <Skeleton className="h-10 w-full rounded-full" />
+                <Skeleton className="h-10 w-full rounded-full" />
+              </div>
+            ) : loadError ? (
+              <div role="alert" data-testid="history-load-error" className="px-3 py-2 text-xs text-muted-foreground">
+                <p>Could not load history. Your saved runs have not been changed.</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-2"
+                  onClick={() => void loadExecutions()}
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : filtered.length === 0 ? (
+              <p className="px-3 py-2 text-xs text-muted-foreground">
+                {search ? "No matching runs" : "No saved investigations"}
+              </p>
+            ) : (
+              filtered.map((ex) => {
+                const isActive = pathname === `/executions` && searchParams?.get("id") === ex.id
+                return (
+                  <div key={ex.id} className="relative group px-1">
+                    <Link
+                      href={`/executions?id=${ex.id}`}
+                      prefetch={false}
+                      onClick={onClose}
+                      className={`assembly-new-investigation w-full justify-start flex items-center px-4 pr-10 ${
+                        isActive ? "border-brand/60 bg-brand/10 text-brand" : ""
+                      }`}
+                    >
+                      <MessageSquare className="size-4 mr-2 shrink-0 opacity-80" />
+                      <span className="truncate text-xs font-semibold text-white/95">{ex.question}</span>
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={(e) => handleDelete(e, ex.id)}
+                      aria-label={`Delete run: ${ex.question.slice(0, 60)}`}
+                      className="absolute right-3.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-muted-foreground hover:text-danger hover:bg-white/10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+                      title="Delete execution"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
+                )
+              })
             )}
           </div>
-        ) : (
-          filtered.map((ex) => {
-            const isActive = pathname === `/executions` && searchParams?.get("id") === ex.id
-            return (
-              <div
-                key={ex.id}
-                className={`assembly-history-row group relative rounded-xl text-sm transition-colors ${
-                  isActive ? "bg-brand/10" : "hover:bg-muted"
-                }`}
-              >
-                <Link
-                  href={`/executions?id=${ex.id}`}
-                  prefetch={false}
-                  onClick={onClose}
-                  className={`assembly-history-link flex items-start gap-2 px-2.5 py-2.5 pr-10 ${
-                    isActive ? "text-brand" : "text-foreground"
-                  }`}
-                >
-                  <MessageSquare className={`mt-0.5 size-4 shrink-0 ${isActive ? "text-brand" : "text-muted-foreground"}`} />
-                  <div className="min-w-0 flex-1 overflow-hidden">
-                    <p className="truncate text-xs font-medium">{ex.question}</p>
-                    <div className="mt-1 flex items-center gap-2">
-                      <span className="text-[10px] text-muted-foreground">{new Date(ex.created_at).toLocaleDateString()}</span>
-                      <span className="rounded-sm bg-muted px-1.5 py-0.5 text-[9px] uppercase text-muted-foreground">{ex.status}</span>
-                    </div>
-                  </div>
-                </Link>
-                <button
-                  type="button"
-                  onClick={(e) => handleDelete(e, ex.id)}
-                  aria-label={`Delete run: ${ex.question.slice(0, 60)}`}
-                  className="absolute right-1 top-1 rounded p-2.5 text-muted-foreground hover:text-danger md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100"
-                  title="Delete execution"
-                >
-                  <Trash2 className="size-4" />
-                </button>
-              </div>
-            )
-          })
         )}
       </div>
 
-      <div className="assembly-sidebar-footer p-4 border-t border-border mt-auto flex flex-col gap-2">
-        <div className="assembly-sidebar-utility-row flex gap-2">
-          <Button variant="outline" size="sm" className="flex-1" onClick={handleExport}>
-            <Download className="size-3.5 mr-1" /> Export
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="flex-1"
-            disabled={importing}
-            onClick={() => importInputRef.current?.click()}
-          >
-            <Upload className="size-3.5 mr-1" /> {importing ? "Importing…" : "Import"}
-          </Button>
+      <div className="assembly-sidebar-footer p-3 border-t border-border mt-auto">
+        <div className="assembly-sidebar-preferences flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5">
+            <Link
+              href="/settings"
+              onClick={onClose}
+              aria-label="Settings"
+              title="Settings"
+              data-testid="sidebar-settings-link"
+              className="assembly-sidebar-icon-btn"
+            >
+              <Settings className="size-4" />
+            </Link>
+            <button
+              type="button"
+              aria-label="Export"
+              title="Export history"
+              onClick={handleExport}
+              className="assembly-sidebar-icon-btn"
+            >
+              <Download className="size-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Import history"
+              title={importing ? "Importing…" : "Import history"}
+              disabled={importing}
+              onClick={() => importInputRef.current?.click()}
+              className="assembly-sidebar-icon-btn disabled:opacity-50"
+            >
+              <Upload className="size-4" />
+            </button>
+          </div>
           <input
             ref={importInputRef}
             type="file"
             accept="application/json,.json"
-            aria-label="Import Assembly history JSON"
+            aria-label="Import history JSON file"
             className="hidden"
             onChange={(e) => {
               const input = e.currentTarget
@@ -266,16 +348,6 @@ function SidebarContent({ onClose }: { onClose?: () => void }) {
               if (file) void handleImport(file, input)
             }}
           />
-        </div>
-        <div className="assembly-sidebar-preferences flex items-center gap-2">
-          <Link
-            href="/settings"
-            onClick={onClose}
-            className="flex items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground hover:text-foreground hover:bg-muted/50"
-          >
-            <Settings className="size-4" />
-            Settings
-          </Link>
           <ThemeToggle className="assembly-theme-toggle" />
         </div>
       </div>
@@ -303,8 +375,64 @@ export function LayoutWrapper({ children }: { children: React.ReactNode }) {
     }
   }, [mobileMenuOpen])
 
-  // The landing page renders its own nav; hide the app sidebar there.
-  const isLandingPage = pathname === "/"
+  // Public marketing/editorial/legal pages render full-width without the app sidebar.
+  const isPublicPage =
+    pathname === "/" ||
+    pathname === "/get-started" ||
+    pathname === "/science" ||
+    pathname === "/privacy" ||
+    pathname === "/terms" ||
+    pathname === "/cookies"
+
+  // Enforce dark theme permanently on public/editorial/legal pages.
+  // Day/night theme preference applies exclusively to the chat workspace and app shell.
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (isPublicPage) {
+      document.documentElement.classList.add("dark");
+    } else {
+      const current = getThemeSnapshot();
+      if (current === "light") {
+        document.documentElement.classList.remove("dark");
+      } else {
+        document.documentElement.classList.add("dark");
+      }
+    }
+  }, [pathname, isPublicPage]);
+
+  useEffect(() => {
+    if (pathname === "/") {
+      if (typeof document !== "undefined") {
+        const scrollContainers = document.querySelectorAll(".overflow-y-auto")
+        scrollContainers.forEach((el) => {
+          el.scrollTo({ top: 0, behavior: "instant" })
+        })
+        window.scrollTo({ top: 0, behavior: "instant" })
+      }
+    }
+  }, [pathname])
+
+  if (!isPublicPage && process.env.NEXT_PUBLIC_ASSEMBLY_LOCAL !== "true") {
+    return (
+      <ToastProvider>
+        <main id="main-content" tabIndex={-1} className="flex min-h-screen items-center justify-center bg-[#080808] px-6 py-20 text-[#f4f0e8]">
+          <div className="w-full max-w-2xl">
+            <p className="mb-5 text-xs font-semibold uppercase tracking-[0.24em] text-[#eaa221]">Assembly · Local workspace</p>
+            <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">The investigation workspace runs locally.</h1>
+            <p className="mt-5 max-w-xl text-base leading-7 text-white/65">
+              The hosted site introduces Assembly. To investigate a question, clone the repository and start the local web stack on your own machine.
+            </p>
+            <div className="mt-8 flex flex-wrap items-center gap-4">
+              <Link href="/get-started" className="inline-flex min-h-12 items-center rounded-full bg-[#eaa221] px-6 py-3 text-sm font-semibold text-black transition hover:bg-[#f2b94e]">
+                View local setup instructions <span aria-hidden="true" className="ml-2">→</span>
+              </Link>
+              <Link href="/" className="text-sm text-white/65 underline-offset-4 hover:text-white hover:underline">Back to the overview</Link>
+            </div>
+          </div>
+        </main>
+      </ToastProvider>
+    )
+  }
 
   return (
     <ToastProvider>
@@ -315,7 +443,7 @@ export function LayoutWrapper({ children }: { children: React.ReactNode }) {
         Skip to content
       </a>
       <div className="assembly-app-shell flex h-screen overflow-hidden bg-background">
-        {!isLandingPage && (
+        {!isPublicPage && (
           <aside className="assembly-sidebar-shell hidden md:block w-[264px] shrink-0 h-full relative z-20">
             <Suspense fallback={<div className="p-4">Loading menu...</div>}>
               <SidebarContent />
@@ -323,41 +451,55 @@ export function LayoutWrapper({ children }: { children: React.ReactNode }) {
           </aside>
         )}
 
-        <Dialog open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
-          <DialogContent
-            showCloseButton={false}
-            aria-modal="true"
-            aria-describedby="mobile-menu-description"
-            className="fixed inset-y-0 left-0 right-auto top-0 h-dvh w-4/5 max-w-sm translate-x-0 translate-y-0 rounded-none border-r border-border bg-card p-0 sm:max-w-sm"
-          >
-            <DialogTitle className="sr-only">Navigation menu</DialogTitle>
-            <DialogDescription id="mobile-menu-description" className="sr-only">
-              Navigate between Assembly pages and manage your investigation history.
-            </DialogDescription>
-            <div id="mobile-menu" className="relative h-full min-h-0">
-              <Suspense fallback={<div className="p-4">Loading menu...</div>}>
-                <SidebarContent onClose={() => setMobileMenuOpen(false)} />
-              </Suspense>
-              <button
-                ref={menuCloseRef}
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                aria-label="Close menu"
-                className="absolute right-3 top-3 z-10 flex min-h-11 min-w-11 items-center justify-center rounded-full bg-background/80 hover:bg-muted"
-              >
-                <X className="size-5" />
-              </button>
-            </div>
-          </DialogContent>
-        </Dialog>
+        {mobileMenuOpen && (
+          <Dialog open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
+            <DialogContent
+              showCloseButton={false}
+              aria-modal="true"
+              aria-describedby="mobile-menu-description"
+              className="fixed inset-y-0 left-0 right-auto top-0 h-dvh w-4/5 max-w-sm translate-x-0 translate-y-0 rounded-none border-r border-border bg-card p-0 sm:max-w-sm"
+            >
+              <DialogTitle className="sr-only">Navigation menu</DialogTitle>
+              <DialogDescription id="mobile-menu-description" className="sr-only">
+                Navigate between Assembly pages and manage your investigation history.
+              </DialogDescription>
+              <div id="mobile-menu" className="relative h-full min-h-0">
+                <Suspense fallback={<div className="p-4">Loading menu...</div>}>
+                  <SidebarContent onClose={() => setMobileMenuOpen(false)} />
+                </Suspense>
+                <button
+                  ref={menuCloseRef}
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Close menu"
+                  className="absolute right-3 top-3 z-10 flex min-h-11 min-w-11 items-center justify-center rounded-full bg-background/80 hover:bg-muted"
+                >
+                  <X className="size-5" />
+                </button>
+              </div>
+            </DialogContent>
+          </Dialog>
+        )}
 
         <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
-          {!isLandingPage && (
+          {!isPublicPage && (
             <header className="assembly-mobile-header md:hidden sticky top-0 z-30 flex items-center justify-between border-b border-border bg-card px-4 py-3">
-              <div className="flex items-center gap-2">
-                <Zap className="size-5 text-brand" />
-                <span className="font-bold tracking-tight">assembly<span className="text-brand">.</span></span>
-              </div>
+              <Link
+                href="/chat"
+                className="assembly-wordmark flex items-center text-foreground"
+                aria-label="Assembly home"
+                onClick={() => {
+                  if (typeof document !== "undefined") {
+                    const scrollContainers = document.querySelectorAll(".overflow-y-auto")
+                    scrollContainers.forEach((el) => {
+                      el.scrollTo({ top: 0, behavior: "instant" })
+                    })
+                    window.scrollTo({ top: 0, behavior: "instant" })
+                  }
+                }}
+              >
+                <BrandOrbMark className="assembly-wordmark-mark--mobile" style={{ width: "28px", height: "28px" }} /><span>ssembly</span>
+              </Link>
               <button
                 ref={menuTriggerRef}
                 onClick={() => setMobileMenuOpen(true)}
@@ -371,10 +513,17 @@ export function LayoutWrapper({ children }: { children: React.ReactNode }) {
             </header>
           )}
 
+          <div role="status" aria-live="polite" className="sr-only">
+            {isOffline ? OFFLINE_MESSAGE : ""}
+          </div>
+
           {isOffline && (
-            <div className="bg-danger/90 text-white px-4 py-1.5 text-center text-sm font-medium flex items-center justify-center gap-2">
+            <div
+              data-testid="offline-banner"
+              className="bg-danger/90 text-white px-4 py-1.5 text-center text-sm font-medium flex items-center justify-center gap-2"
+            >
               <WifiOff className="size-4" />
-              You are currently offline. Some features may not work.
+              {OFFLINE_MESSAGE}
             </div>
           )}
 

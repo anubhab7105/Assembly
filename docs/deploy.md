@@ -29,6 +29,8 @@ The included `render.yaml` defines the web service. Configure these environment 
 
 Users supply provider API keys through the browser for a run. Do not add users' provider keys to hosted environment variables. A server-side Tavily key is optional and is ignored by default in web mode unless `ALLOW_SERVER_SEARCH_KEY` is deliberately enabled.
 
+Hosted mode deliberately disables the local execution-history WebSocket (`/api/executions/ws/{execution_id}`). The hosted frontend must use the stateless `POST /api/run` SSE stream for progress. Do not change the hosted service to `APP_MODE=desktop` or `APP_MODE=dev` to enable the socket. Desktop mode requires the configured token in the first WebSocket message. The local dev browser may connect without that token only when `APP_MODE=dev` and `APP_ENV=development`, and only from an exact, non-wildcard origin in the configured frontend allow-list. Use dev mode only for single-user local development with the backend bound to loopback; it is not suitable for remote or shared deployments.
+
 Deploy the service, then verify its `/health` endpoint before connecting the frontend.
 
 ## 3. Frontend deployment (Vercel)
@@ -37,9 +39,15 @@ Deploy the service, then verify its `/health` endpoint before connecting the fro
 2. Set **Root Directory** to `frontend`.
 3. Set the Framework Preset to Next.js.
 4. Configure:
-   - `NEXT_PUBLIC_API_URL`: the backend origin, with no trailing slash (for example, `https://your-backend.onrender.com`).
+   - `NEXT_PUBLIC_API_URL`: the backend origin, with no trailing slash (for example, `https://your-backend.onrender.com`). See the [frontend CSP instructions](csp.md) before deploying. If this origin differs from `https://assembly-backend.onrender.com`, update both the HTTPS and WSS entries in `connect-src` in `frontend/vercel.json` and the matching expected origins in `frontend/scripts/csp-policy.test.mjs` before deployment.
    - `NEXT_PUBLIC_APP_MODE`: `web`.
-5. Deploy and test a full run with browser-supplied provider keys.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c8eff8699770c5562a8e850bd5f723f2fead8fe4ffaf727337e06e07f7622b96 -->
+
+5. Deploy the frontend and test a full run using browser-supplied provider keys.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## 4. Data handling
 

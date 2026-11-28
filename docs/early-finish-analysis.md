@@ -1,3 +1,5 @@
+> **Point-in-time analysis.** This was written against the tree as it was at the
+> time of the run and is not a statement about current behaviour.
 # Early-finish analysis — 64% consensus with 280 s unused (tier 5, no research)
 
 Branch: `main` (clean at start; this file uncommitted). No code changed, no live provider calls, `.env` never opened.

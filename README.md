@@ -4,6 +4,10 @@ Assembly is an experimental multi-agent AI workspace. Give it a question and a t
 
 Assembly is a research project, not a promise of correctness. Multiple models can share the same blind spots, citations may be incomplete, and a confident-looking consensus can still be wrong.
 
+## Technical writing
+
+- [Assembly: An Experimental Multi-Agent AI Workspace for Independent Solving, Structured Disagreement, and Synthesis](https://assembly-ai.hashnode.dev/assembly-an-experimental-multi-agent-ai-workspace-for-independent-solving-structured-disagreement-and-synthesis) — an engineering overview of the project's architecture, orchestration workflow, model routing, consensus, debate, and development status.
+
 ## What Assembly does
 
 A typical run goes through these stages:
@@ -47,8 +51,14 @@ flowchart LR
 - **Backend:** FastAPI and Python under `src/`; the API exposes catalog, preflight, key-testing, and streamed run endpoints.
 - **Orchestration:** planner, agent manager, model router, consensus, debate, research, and synthesis modules.
 - **Configuration:** `models.yaml` is the source of truth for configured provider/model IDs, roles, families, and quota metadata.
-- **Storage:** web mode is stateless with respect to persistent user data. Saved browser keys persist in IndexedDB (with a localStorage fallback) across refreshes until removed in Settings or site/browser data is cleared. Keys submitted for provider-test/run requests are sent over HTTPS and are not persisted or logged by the backend. Protect access to your browser profile and device: browser storage is not an OS-protected credential vault. Local SQLite is used for development/desktop history.
-- **Desktop:** Tauri-related code exists in the repository, but the quickest contributor path to verify is the web frontend plus FastAPI backend described below.
+- **Storage and key handling:** saved web and desktop Settings keys are encrypted at rest in the browser vault (`frontend/src/lib/key-vault.ts`): AES-256-GCM with a key derived from a user-chosen passphrase (PBKDF2-HMAC-SHA-256, 600,000 iterations), stored in IndexedDB with a localStorage fallback. The passphrase and derived key are never stored; the key lives in memory only, and users explicitly create, unlock, and lock the vault. Encryption at rest does not protect against same-origin JavaScript while the vault is unlocked (including injected code in an XSS incident), and a lost passphrase cannot be recovered. Preflight requests send all saved model-provider keys to the Assembly backend (remote deployments require HTTPS; local development requests to `http://localhost:8000` do not use HTTPS), independently of model selection; a key-test request sends only the provider key being tested; every run request sends all saved model-provider keys and any saved Tavily key, even when search is not used. When research runs, Assembly may send your full question as a search query to Tavily, Wikipedia, arXiv, Semantic Scholar or DuckDuckGo, depending on the search fallback path. Tavily receives it only when available and selected by that path; the other listed services do not require a Tavily key. The application uses submitted keys transiently and does not write them to its database or disk. Application logs record metadata and query lengths, not raw request bodies, search-query text or key values; hosting platforms may keep their own operational logs. Desktop mode uses a local backend and loopback requests; the Windows Credential Manager adapter exists but is not the primary Settings store. Local SQLite is used for desktop execution history.
+- **Desktop:** the Tauri app under `desktop/` is **experimental and not independently supported**. Its frontend is still a scaffold, the Next.js build is not wired in, and packaging, keyring, and sidecar/IPC work is incomplete. Use the web frontend plus FastAPI backend described below.
+
+> **Desktop status:** experimental and not independently supported. Do not treat the Tauri build as a working standalone product until the Windows release gate in [#19](https://github.com/anubhab7105/Assembly/issues/19) is met. See [the Windows release guide](docs/windows-release.md).
+
+## Hosted site and local workspace
+
+The hosted website is the public introduction to Assembly. The interactive investigation workspace is intended to run on the user's own machine. Selecting **Start an investigation** on the hosted site opens the local setup guide rather than starting a hosted run. The local launcher starts the FastAPI backend and frontend together, then opens the chat workspace at `http://127.0.0.1:3000/chat`.
 
 ## Quick start
 
@@ -62,7 +72,7 @@ Run the backend and frontend in separate terminals.
 
 ### 1. Clone and prepare Python
 
-Once the repository is public, clone it with:
+Clone the repository:
 
 ```bash
 git clone https://github.com/anubhab7105/Assembly.git
@@ -114,12 +124,18 @@ Open a second terminal in the cloned repository directory, then run:
 ```bash
 cd frontend
 npm ci --legacy-peer-deps
+
+# macOS / Linux
+NEXT_PUBLIC_ASSEMBLY_LOCAL=true npm run dev
+
+# Windows PowerShell
+$env:NEXT_PUBLIC_ASSEMBLY_LOCAL = "true"
 npm run dev
 ```
 
 If your backend is not at the default `http://localhost:8000`, set `NEXT_PUBLIC_API_URL` in `frontend/.env.local` to the backend base URL (without a trailing slash). The default already targets local FastAPI.
 
-Open [http://localhost:3000](http://localhost:3000).
+Open [http://localhost:3000/chat](http://localhost:3000/chat). The local workspace is enabled by `NEXT_PUBLIC_ASSEMBLY_LOCAL=true`.
 
 ### 3. Configure model access
 
@@ -137,7 +153,10 @@ pytest
 # From frontend/
 npm run lint
 npx tsc --noEmit
+npm test
 npx playwright test
+npm run build
+npm run audit:high
 ```
 
 ## Current limitations
@@ -146,7 +165,7 @@ npx playwright test
 - **External dependencies:** model and search APIs can rate-limit, return errors, change models, or be unavailable. Free-tier terms and quotas are controlled by each provider.
 - **Model diversity:** distinct families can reduce some shared failure modes, but they do not guarantee independent reasoning or factual accuracy.
 - **Credential hygiene:** never commit API keys, paste them into issues, or include them in logs and screenshots. Browser-persisted keys should be treated as sensitive local data.
-- **Desktop maturity:** desktop packaging and sidecar behavior may not be as straightforward to reproduce as the documented web development path.
+- **Desktop maturity:** the Tauri desktop app is experimental and not independently supported; packaging, sidecar, and keyring work is incomplete. Use the web path for supported local development.
 - **Performance and test coverage:** large or long-running tasks can be slow; not every provider/model combination is exercised against live APIs in CI.
 
 ## Ways to contribute
@@ -160,7 +179,7 @@ You don't have to build a new agent to make Assembly better. High-impact contrib
 - **Security and privacy:** strengthen key handling, redaction, safe defaults, dependency review, and threat-model documentation.
 - **Docs and developer experience:** make setup clearer, reduce first-run friction, and add small reproducible examples.
 
-The following starter tasks are individually scoped and have acceptance criteria in their issue descriptions. Check that an issue is still open before beginning, and comment before starting substantial work so contributors do not duplicate effort.
+The following starter tasks are individually scoped and have acceptance criteria in their issue descriptions. Before implementing any of them, comment on the issue asking a maintainer to assign it to you, then wait until GitHub shows the issue assigned to your account. Do not begin implementation or open a pull request before that assignment is confirmed. A request for assignment does not reserve the issue, and **help wanted** or **good first issue** labels are not permission to start. See [CONTRIBUTING.md](CONTRIBUTING.md#issue-assignment-and-claiming) for the full process.
 
 - **CI and API contracts:** [#70 — Fail CI when the generated execution event schema is stale](https://github.com/anubhab7105/Assembly/issues/70) — add an offline check that keeps the committed event schema aligned with the backend.
 - **Developer experience:** [#71 — Test dev launcher cleanup when startup fails](https://github.com/anubhab7105/Assembly/issues/71) — add deterministic tests for child-process cleanup in the local web launcher.
@@ -193,7 +212,8 @@ The launcher reports both service URLs, waits for readiness, uses loopback defau
 - [Architecture detail](docs/architecture.md) — components, run pipeline, state, and storage boundaries.
 - [Execution workflow](docs/WORKFLOW.md) — the intended run lifecycle.
 - [Tech stack notes](docs/TECH_STACK.md) — implementation choices and historical design context.
+- [Windows release guide](docs/windows-release.md) — experimental desktop build procedure (tracked by [#19](https://github.com/anubhab7105/Assembly/issues/19)).
 
 ## License
 
-Assembly is distributed under the Apache License 2.0. See [LICENSE](LICENSE) .
+Assembly is distributed under the Apache License 2.0. See [LICENSE](LICENSE).

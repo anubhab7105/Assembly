@@ -9,6 +9,24 @@ Thanks for considering a contribution. Assembly is experimental, and contributio
 3. For a new feature, major refactor, provider integration, or architectural change, open an issue first and describe the problem and intended approach.
 4. Never include real API keys, personal data, production logs, or other secrets in a commit, test fixture, issue, screenshot, or pull request. For a suspected vulnerability, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
+## Issue Assignment and Claiming
+
+**You must receive a maintainer assignment before starting work on an existing issue.**
+
+For every existing issue you want to implement, follow this process:
+
+1. Comment on the issue asking a maintainer to assign it to you. Briefly describe what you intend to do and mention any relevant experience or questions.
+2. Wait for a maintainer to approve the work and assign the issue to your GitHub account.
+3. **Start implementation only after GitHub shows the issue assigned to you.** Do not begin coding, writing tests or documentation for the task, create a draft pull request, or submit a pull request before the assignment is confirmed.
+4. If the issue is already assigned to someone else, or a pull request is already addressing it, do not start parallel work. Ask the maintainer before doing anything that could overlap.
+5. If you cannot continue, tell the maintainer so the assignment can be released for another contributor.
+
+A comment requesting assignment is not itself approval, and an issue labeled **help wanted** or **good first issue** is not permission to begin. Do not treat an unanswered request, a reaction, or an informal acknowledgement as an assignment.
+
+If an issue does not yet exist, open one and wait for a maintainer to approve the scope and assign it before starting implementation. This is especially important for new features, major refactors, provider integrations, and architectural changes.
+
+Pull requests for issue work started without the required maintainer assignment may be closed without review to prevent duplicated effort and preserve a fair process. Maintainers will review contributions against the same policy; submitting a completed change does not retroactively grant an assignment.
+
 ## Questions and discussions
 
 Use GitHub Discussions (once enabled for this repository) for setup questions, architecture discussions, design ideas, and general contributor conversation. Use GitHub Issues for reproducible bugs and actionable work with a clear scope and acceptance criteria. Search existing issues before opening a new one, and keep security vulnerability reports private by following [SECURITY.md](SECURITY.md).
@@ -52,7 +70,10 @@ For local UI work, run the backend from the repository root in one terminal and 
 
 ## Run checks
 
-Run the checks relevant to your change before opening a pull request. The GitHub Actions workflow is the final shared baseline; it currently runs frontend dependency/security audit, ESLint, TypeScript checking, Playwright, Python dependency audit output, Alembic migrations, and pytest.
+Run the checks relevant to your change before opening a pull request. The GitHub Actions workflow is the final shared baseline. It has two jobs:
+
+- **`build-and-test`** (frontend): Gitleaks secret scan, `npm ci --legacy-peer-deps`, `npm run audit:high`, `npm run audit:test`, `npm run security:csp:test`, ESLint, `npx tsc --noEmit`, production build, targeted Vitest suites (confidence display, privacy dialog, theme toggle, sidebar history), `npm test`, and Playwright.
+- **`backend-test`**: installs `requirements.txt` + `requirements-dev.txt`, runs the Python dependency audit **gate** (`python scripts/audit_python.py`), checks the committed execution event schema (`python scripts/export_event_schema.py --check`), then `alembic upgrade head` and `pytest`.
 
 ### Backend (from the repository root)
 
@@ -125,3 +146,24 @@ Open a pull request against `main`, fill in the pull-request template, and keep 
 ## Maintainer workflow
 
 The repository owner should protect `main` in GitHub Settings and require pull requests plus the CI status checks `build-and-test` and `backend-test` before merging. Disable force pushes and direct pushes where practical. Once the repository is public, enable private vulnerability reporting under **Settings → Security and quality → Advanced Security** and confirm notifications for security reports. These are repository settings and must be verified in GitHub itself; adding documentation alone does not turn them on.
+
+### Execution event schema
+
+After changing `src/api/events.py`, regenerate the frontend contract with:
+
+```sh
+python scripts/export_event_schema.py
+```
+
+Check the committed artifact without modifying it:
+
+```sh
+python scripts/export_event_schema.py --check
+```
+
+Backend CI runs this offline check. A stale or missing artifact fails with a
+regeneration command; stale content also produces a diff. `--out PATH` selects
+another artifact for either generation or checking. Generation always writes
+UTF-8 with LF newlines, including on Windows. The check also accepts CRLF
+from Git checkouts without modifying the artifact; other formatting and schema
+drift still fail.

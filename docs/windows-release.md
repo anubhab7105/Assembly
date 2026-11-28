@@ -1,5 +1,7 @@
 # Assembly — Windows Release Guide
 
+> **Status: experimental — not independently supported.** The Tauri desktop app is still a scaffold: the Next.js UI is not wired in, `productName` is still `tauri-app`, and sidecar/keyring/IPC work is incomplete. This guide is a procedure draft, not a claim that a release works. Release verification is tracked by [#19](https://github.com/anubhab7105/Assembly/issues/19).
+
 This document outlines the prerequisites, build instructions, and expected behaviors for the Assembly Windows Desktop application. It also includes a test checklist for verifying builds on a clean Windows VM.
 
 ## Prerequisites
@@ -14,22 +16,25 @@ This document outlines the prerequisites, build instructions, and expected behav
 To build the MSI installer, open a terminal in the `desktop/` directory and run:
 
 ```bash
-npm install
-npm run build
+npm ci
+npm run tauri build
 ```
 
-This command will:
-1. Compile the Python backend into a single executable (`assembly_backend.exe`) using PyInstaller.
-2. Copy the executable into `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe`.
-3. Copy the frontend assets to a location that Vite can serve.
-4. Run `tauri build` to compile the Rust binary, bundle the sidecar, and produce an MSI installer inside `desktop/src-tauri/target/release/bundle/msi/`.
+`npm run build` only runs `tsc && vite build` for the desktop scaffold and does **not** produce an installer. The Tauri build is the step that bundles the sidecar and writes the MSI.
+
+The build will:
+1. Run the `prebuild` step: compile the Python backend into a single executable using PyInstaller and copy the frontend output.
+2. Copy the executable into `desktop/src-tauri/binaries/`.
+3. Compile the Rust binary, bundle the sidecar, and produce an MSI installer inside `desktop/src-tauri/target/release/bundle/msi/`.
+
+These steps have not been verified end-to-end on a clean Windows VM in this documentation change; see #19.
 
 ## Application Data and Logs
 
 - **Data Directory**: The application data, including the `assembly.db` SQLite database (which stores conversation history and execution records), is located at:
   `%LOCALAPPDATA%\Assembly\Assembly\assembly.db`
   *(e.g., `C:\Users\<username>\AppData\Local\Assembly\Assembly\assembly.db`)*
-- **API Keys**: API keys are **never** stored in the database or on the filesystem. They are stored securely in the Windows Credential Manager via the `keyring` library.
+- **API Keys**: The backend contains a Windows Credential Manager adapter (`src/core/keystore.py`), but the current Settings save/test flow stores keys in the embedded WebView browser vault (IndexedDB with a localStorage fallback) and sends them to the local backend over loopback. Those values are encrypted at rest by `frontend/src/lib/key-vault.ts` (AES-256-GCM, passphrase-derived key); the passphrase is never stored, and a lost passphrase cannot be recovered. Do not claim Settings keys are in Windows Credential Manager until the UI save path is integrated with the adapter and verified on a clean Windows VM.
 - **Logs**:
   - The Python sidecar logs its output to standard output (`stdout`). 
   - If the backend fails to start, the splash screen will capture the logs and provide a "Show Logs" link for debugging.
@@ -40,7 +45,7 @@ This command will:
 When uninstalling the application via "Add or Remove Programs":
 - **Application Files**: The installed binaries and frontend assets in `C:\Program Files\tauri-app` will be removed.
 - **History & Data**: The `assembly.db` file in `%LOCALAPPDATA%\Assembly\Assembly\` is **retained** by default. Reinstalling the app will restore your history.
-- **API Keys**: Stored API keys remain in the Windows Credential Manager. You can manually remove them by opening the "Credential Manager" application in Windows and deleting the entries under "Windows Credentials".
+- **API Keys**: Keys saved through the current Settings UI are held as passphrase-encrypted values in the WebView browser profile. Remove them in Settings or clear the WebView site data. Credential Manager entries should only be expected for keys explicitly written through the keyring integration.
 
 ## SmartScreen and Code Signing
 
@@ -63,9 +68,10 @@ Use this checklist to verify a release build on a clean Windows VM:
 
 - [ ] **Install**: Copy the generated `.msi` file to the VM. Run the installer. Acknowledge the SmartScreen prompt (More info -> Run anyway). Confirm the installation finishes successfully.
 - [ ] **Launch**: Open the application from the Start Menu. Verify the splash screen appears, connects to the backend, and loads the main frontend UI.
-- [ ] **Add Keys**: Enter valid API keys in the settings UI. Verify they save successfully (check Windows Credential Manager to ensure they were written securely).
+- [ ] **Add Keys**: Enter disposable test keys in Settings. Verify the current flow stores them in the WebView browser vault and sends key-test/run payloads only to the local backend over loopback. Do not expect Credential Manager entries until the Settings/keyring integration is completed.
 - [ ] **Run Execution**: Start a conversation that triggers a multi-agent execution (ensure it takes ~3 minutes to complete). Verify that the agents can communicate, debate, and resolve the final consensus.
 - [ ] **Restart**: Close the application window completely. Reopen it from the Start Menu to ensure the backend starts up correctly a second time.
 - [ ] **History Persists**: After restarting, verify that the previous conversation and its 3-minute execution result are fully loaded from the local database.
+- [ ] **Remove test keys**: Before uninstalling, open Settings and remove the disposable API keys created for this test.
 - [ ] **Uninstall**: Close the application. Go to "Add or Remove Programs" and uninstall the application. Verify the installation folder is removed.
-- [ ] *(Optional cleanup)*: Open Windows Credential Manager and verify that you can manually delete the stored API keys. Delete `%LOCALAPPDATA%\Assembly` to wipe the history.
+- [ ] *(Optional post-uninstall cleanup)*: Clear WebView site data separately if the WebView profile remains after uninstall. Inspect Windows Credential Manager separately only when testing code paths that explicitly use the keyring adapter. Delete `%LOCALAPPDATA%\Assembly` to wipe local history.

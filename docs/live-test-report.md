@@ -1,3 +1,6 @@
+> **Point-in-time report (2026-10-10).** This records one session against the tree
+> as it was then. It is not a statement about current behaviour; verify against
+> the code and `docs/progress.md` before relying on it.
 # Live-test report — fixed tree (Prompt A + Group 1), real UI run (2026-10-10)
 
 REPORT-ONLY session: no code/config/branch changes; nothing committed,

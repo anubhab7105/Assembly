@@ -7,12 +7,13 @@ import { test, expect, type Page } from "@playwright/test";
 const CANARY_GROQ = "gsk-CANARY-PERSIST-GROQ-01";
 const CANARY_GEMINI = "AIza-CANARY-PERSIST-GEMINI-02";
 const CANARY_OPENROUTER = "sk-or-CANARY-PERSIST-OR-03";
+const VAULT_PASSPHRASE = "assembly-e2e-vault-passphrase-2026";
 
 const CATALOG = {
   providers: [
-    { id: "groq", enabled: true, limits_ready: true, limits_issue: null, key_url: "", models: [{ id: "openai/gpt-oss-20b", family: "gpt-oss", roles: ["solver"], scope: "model" }] },
-    { id: "gemini", enabled: true, limits_ready: false, limits_issue: "Limits not verified: rpm, rpd, tpm", key_url: "", models: [{ id: "gemini-3.8-flash", family: "gemini", roles: ["solver"], scope: "model" }] },
-    { id: "openrouter", enabled: true, limits_ready: true, limits_issue: null, key_url: "", models: [{ id: "google/gemma-4-26b-a4b-it:free", family: "gemma", roles: ["solver"], scope: "account" }] },
+    { id: "groq", enabled: true, limits_ready: true, limits_issue: null, key_url: "", models: [{ id: "openai/gpt-oss-20b", family: "gpt-oss", roles: ["solver", "critic"], scope: "model" }] },
+    { id: "gemini", enabled: true, limits_ready: false, limits_issue: "Limits not verified: rpm, rpd, tpm", key_url: "", models: [{ id: "gemini-3.8-flash", family: "gemini", roles: ["solver", "critic"], scope: "model" }] },
+    { id: "openrouter", enabled: true, limits_ready: true, limits_issue: null, key_url: "", models: [{ id: "google/gemma-4-26b-a4b-it:free", family: "gemma", roles: ["solver", "critic"], scope: "account" }] },
   ],
   families: ["gpt-oss", "gemma"],
 };
@@ -30,11 +31,28 @@ async function mockNetwork(page: Page) {
   })
 }
 
+async function unlockVault(page: Page) {
+  if (await page.getByTestId("lock-vault").isVisible().catch(() => false)) return
+  const setup = page.getByTestId("vault-setup-prompt")
+  const unlock = page.getByTestId("unlock-prompt")
+  await expect(setup.or(unlock)).toBeVisible({ timeout: 10000 })
+  if (await setup.isVisible().catch(() => false)) {
+    await setup.getByTestId("vault-setup-passphrase").fill(VAULT_PASSPHRASE)
+    await setup.getByTestId("vault-setup-submit").click()
+    await expect(setup).toBeHidden({ timeout: 10000 })
+    return
+  }
+  await unlock.getByTestId("unlock-passphrase").fill(VAULT_PASSPHRASE)
+  await unlock.getByTestId("unlock-submit").click()
+  await expect(unlock).toBeHidden({ timeout: 10000 })
+}
+
 async function saveKey(page: Page, provider: string, key: string) {
+  await unlockVault(page)
   const card = page.getByTestId(`provider-card-${provider}`)
   await card.locator('input[type="password"]').fill(key)
   await card.getByRole("button", { name: /Save & Test/i }).click()
-  await expect(card.getByTestId(`test-result-${provider}`)).toContainText("valid", { timeout: 10000 })
+  await expect(card.getByTestId(`test-result-${provider}`)).toContainText(/valid/i, { timeout: 10000 })
 }
 
 test.describe("Keys survive refresh (P0)", () => {
@@ -48,6 +66,7 @@ test.describe("Keys survive refresh (P0)", () => {
     await expect(page.getByTestId("readiness-chip")).toContainText("families ready")
 
     await page.reload()
+    await unlockVault(page)
     await expect(page.getByTestId("provider-card-groq")).toBeVisible({ timeout: 10000 })
     // Restored keys count toward readiness without re-testing this session.
     await expect(page.getByTestId("readiness-chip")).toContainText("gpt-oss", { timeout: 10000 })
@@ -65,32 +84,79 @@ test.describe("Keys survive refresh (P0)", () => {
     await expect(page.getByTestId("readiness-chip")).toContainText("2 families ready", { timeout: 10000 })
 
     await page.reload()
+    await unlockVault(page)
     await expect(page.getByTestId("readiness-chip")).toContainText("2 families ready", { timeout: 10000 })
   })
 
-  test("3. reload with pre-existing saved values does not overwrite them", async ({ page }) => {
-    await page.addInitScript((seed: string) => {
-      window.localStorage.setItem("assembly:keys_v1", seed)
-    }, JSON.stringify({ groq: CANARY_GROQ }))
+  test("3. reload with pre-existing IndexedDB values does not overwrite them", async ({ page }) => {
+    // Load the app once so idb-keyval creates its canonical database/store.
     await page.goto("/settings")
-    await expect(page.getByTestId("readiness-chip")).toContainText("gpt-oss", { timeout: 10000 })
-    // A second reload with no interaction must keep the seeded value.
+    await page.evaluate(async (seed: Record<string, string>) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("keyval-store")
+        request.onupgradeneeded = () => {
+          if (!request.result.objectStoreNames.contains("keyval")) {
+            request.result.createObjectStore("keyval")
+          }
+        }
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction("keyval", "readwrite")
+        transaction.objectStore("keyval").put(seed, "assembly_keys_v1")
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () => reject(transaction.error)
+        transaction.onabort = () => reject(transaction.error)
+      })
+      db.close()
+    }, { groq: CANARY_GROQ })
+
     await page.reload()
+    await unlockVault(page)
+    await expect(page.getByTestId("readiness-chip")).toContainText("gpt-oss", { timeout: 10000 })
+    // The verified ciphertext replaces the legacy plaintext record.
+    const encryptedRecord = await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("keyval-store")
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const record = await new Promise<unknown>((resolve, reject) => {
+        const request = db.transaction("keyval", "readonly").objectStore("keyval").get("assembly_keys_encrypted_v3")
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      db.close()
+      return record
+    })
+    expect(encryptedRecord).toMatchObject({ v: 3, kdf: "PBKDF2-SHA-256" })
+    const legacyRecord = await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("keyval-store")
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const record = await new Promise<unknown>((resolve, reject) => {
+        const request = db.transaction("keyval", "readonly").objectStore("keyval").get("assembly_keys_v1")
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      db.close()
+      return record
+    })
+    expect(legacyRecord).toBeUndefined()
+    await page.reload()
+    await unlockVault(page)
     await expect(page.getByTestId("readiness-chip")).toContainText("gpt-oss", { timeout: 10000 })
   })
 
   test("4. navigate away and back without losing configuration", async ({ page }) => {
     await page.goto("/settings")
     await saveKey(page, "groq", CANARY_GROQ)
-    await page.locator('a[href="/"]').first().click()
-    await expect(page).toHaveURL(/\/$/)
-    await page.locator('a[href="/chat"]').first().click()
-    await expect(page).toHaveURL(/\/chat/)
-    // First visit shows the blocking privacy dialog: wait for it, then
-    // acknowledge before using sidebar navigation.
-    await expect(page.getByTestId("privacy-dialog")).toBeVisible({ timeout: 10000 })
-    await page.getByLabel(/my question is sent to the model providers/i).check()
-    await page.getByTestId("privacy-acknowledge").click()
+    await page.getByRole("link", { name: /Back to investigation/i }).click()
+    await expect(page).toHaveURL(/\/chat$/)
 
     // The informational cookie notice is fixed to the viewport bottom and can
     // overlap the sidebar's bottom Settings link in browser automation.
@@ -98,10 +164,12 @@ test.describe("Keys survive refresh (P0)", () => {
     // Wait for the client-side cookie notice to hydrate before deciding
     // whether it needs dismissing; the initial server snapshot is hidden.
     await expect(cookieNotice).toBeVisible()
-    await cookieNotice.getByRole("button", { name: /Got it/i }).click()
+    await cookieNotice.getByRole("button", { name: /Accept/i }).click()
     await expect(cookieNotice).toBeHidden()
 
-    await page.getByRole("link", { name: /Settings/i }).click()
+    const settingsLink = page.getByTestId("sidebar-settings-link").or(page.getByRole("link", { name: /^Settings$/i })).first()
+    await expect(settingsLink).toBeVisible({ timeout: 10000 })
+    await settingsLink.click()
     await expect(page).toHaveURL(/\/settings/)
     await expect(page.getByTestId("readiness-chip")).toContainText("gpt-oss", { timeout: 10000 })
   })
@@ -113,9 +181,10 @@ test.describe("Keys survive refresh (P0)", () => {
     const groqCard = page.getByTestId("provider-card-groq")
     await groqCard.locator('input[type="password"]').fill("gsk-CANARY-PERSIST-GROQ-02")
     await groqCard.getByRole("button", { name: /Save & Test/i }).click()
-    await expect(groqCard.getByTestId("test-result-groq")).toContainText("valid", { timeout: 10000 })
+    await expect(groqCard.getByTestId("test-result-groq")).toContainText(/valid/i, { timeout: 10000 })
 
     await page.reload()
+    await unlockVault(page)
     await expect(page.getByTestId("readiness-chip")).toContainText("1 families ready", { timeout: 10000 })
     await expect(page.getByTestId("limits-unavailable-gemini")).toContainText("rpm, rpd, tpm", { timeout: 10000 })
   })
@@ -125,10 +194,15 @@ test.describe("Keys survive refresh (P0)", () => {
     await saveKey(page, "groq", CANARY_GROQ)
     await saveKey(page, "gemini", CANARY_GEMINI)
     await page.getByTestId("remove-groq").click()
+    const confirmBtn = page.getByTestId("confirm-delete-btn")
+    if (await confirmBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+      await confirmBtn.click()
+    }
     await expect(page.getByTestId("limits-unavailable-gemini")).toContainText("rpm, rpd, tpm", { timeout: 10000 })
     await expect(page.getByTestId("readiness-chip")).not.toContainText("gpt-oss")
 
     await page.reload()
+    await unlockVault(page)
     await expect(page.getByTestId("limits-unavailable-gemini")).toContainText("rpm, rpd, tpm", { timeout: 10000 })
     await expect(page.getByTestId("readiness-chip")).not.toContainText("gpt-oss")
   })
@@ -154,20 +228,16 @@ test.describe("Keys survive refresh (P0)", () => {
     await saveKey(page, "openrouter", CANARY_OPENROUTER)
 
     await page.reload()
-    await page.locator('a[href="/"]').first().click()
-    await page.locator('a[href="/chat"]').first().click()
+    await unlockVault(page)
+    await page.getByRole("link", { name: /Back to investigation/i }).click()
     await expect(page.getByTestId("diversity-chip")).toContainText("gpt-oss", { timeout: 10000 })
-
-    await expect(page.getByTestId("privacy-dialog")).toBeVisible({ timeout: 10000 })
-    await page.getByLabel(/my question is sent to the model providers/i).check()
-    await page.getByTestId("privacy-acknowledge").click()
 
     // Model selection is advanced configuration, so inspect it in its dialog.
     await page.getByRole("button", { name: /Open model and role settings/i }).click()
     await expect(page.getByTestId("picker-gate-chip")).toContainText("2 families ready", { timeout: 10000 })
     await page.getByRole("button", { name: /Done/i }).click()
     await page.locator("#research-question").fill("Does the picker agree with the run?")
-    await page.getByRole("button", { name: /^Run$/i }).click()
+    await page.getByRole("button", { name: /Start run/i }).click()
     await expect(page).toHaveURL(/\/executions\?id=local-.+/, { timeout: 15000 })
 
     expect(preflightBody).not.toBeNull()
@@ -201,7 +271,7 @@ test.describe("Keys survive refresh (P0)", () => {
     const card = page.getByTestId("provider-card-groq")
     await card.locator('input[type="password"]').fill(CANARY_GROQ)
     await card.getByRole("button", { name: /Save & Test/i }).click()
-    await expect(card.getByTestId("save-error-groq")).toContainText(/Couldn't save|storage/i, { timeout: 10000 })
+    await expect(page.getByTestId("vault-error")).toContainText(/storage|update saved keys/i, { timeout: 10000 })
     // Nothing claimed saved: no readiness, no masked placeholder.
     await expect(page.getByTestId("readiness-chip")).toContainText("0 families ready")
   })
@@ -219,14 +289,45 @@ test.describe("Keys survive refresh (P0)", () => {
     await page.goto("/settings")
     await saveKey(page, "groq", CANARY_GROQ)
     await page.reload()
+    await unlockVault(page)
     await expect(page.getByTestId("readiness-chip")).toContainText("gpt-oss", { timeout: 10000 })
 
     for (const url of seenUrls) expect(url).not.toContain(CANARY_GROQ)
     expect(page.url()).not.toContain(CANARY_GROQ)
     for (const log of consoleLogs) expect(log).not.toContain(CANARY_GROQ)
-    // IndexedDB is the canonical store; the localStorage mirror stays empty
-    // while IndexedDB is healthy, so plaintext must not leak there.
+    // Both storage backends must remain ciphertext-only.
     const ls = await page.evaluate(() => JSON.stringify(window.localStorage))
     expect(ls).not.toContain(CANARY_GROQ)
+    const persisted = await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("keyval-store")
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const record = await new Promise<unknown>((resolve, reject) => {
+        const request = db.transaction("keyval", "readonly").objectStore("keyval").get("assembly_keys_encrypted_v3")
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      db.close()
+      return JSON.stringify(record)
+    })
+    expect(persisted).not.toContain(CANARY_GROQ)
+    expect(persisted).toContain("PBKDF2-SHA-256")
+    const allIndexedDbValues = await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("keyval-store")
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const values = await new Promise<unknown[]>((resolve, reject) => {
+        const request = db.transaction("keyval", "readonly").objectStore("keyval").getAll()
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      db.close()
+      return values.map(value => JSON.stringify(value))
+    })
+    expect(allIndexedDbValues.every(value => !value.includes(CANARY_GROQ))).toBe(true)
   })
 })

@@ -6,6 +6,9 @@
 assembly.db
 .local/
 
+# Local benchmark recordings (may contain sensitive user data)
+recordings/
+
 # ── Python ──────────────────────────────────
 __pycache__/
 *.pyc
@@ -46,3 +49,4 @@ desktop/public/
 # Playwright Test Artifacts
 playwright-report/
 test-results/
+scratch/

@@ -1,6 +1,24 @@
 import { test, expect } from "@playwright/test"
 
 const CANARY_KEY = "sk-CANARY-123456789-TEST-KEY"
+const VAULT_PASSPHRASE = "assembly-e2e-vault-passphrase-2026"
+
+async function unlockVault(page: import("@playwright/test").Page) {
+  const setup = page.getByTestId("vault-setup-prompt")
+  const unlock = page.getByTestId("unlock-prompt")
+  if (await page.getByTestId("lock-vault").isVisible().catch(() => false)) return
+  await expect(setup.or(unlock)).toBeVisible({ timeout: 10000 })
+  if (await setup.isVisible().catch(() => false)) {
+    await setup.getByTestId("vault-setup-passphrase").fill(VAULT_PASSPHRASE)
+    await setup.getByTestId("vault-setup-submit").click()
+    await expect(setup).toBeHidden({ timeout: 10000 })
+    return
+  }
+  await unlock.getByTestId("unlock-passphrase").fill(VAULT_PASSPHRASE)
+  await unlock.getByTestId("unlock-submit").click()
+  await expect(unlock).toBeHidden({ timeout: 10000 })
+}
+
 
 test.describe("Assembly End-to-End flow (stateless)", () => {
   let consoleLogs: string[] = []
@@ -15,9 +33,9 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
       await route.fulfill({
         json: {
           providers: [
-            { id: "gemini", enabled: true, limits_ready: true, limits_issue: null, key_url: "", models: [{ id: "gemini-3.8-flash", family: "gemini", roles: ["solver"], scope: "model" }] },
-            { id: "groq", enabled: true, limits_ready: true, limits_issue: null, key_url: "", models: [{ id: "openai/gpt-oss-20b", family: "gpt-oss", roles: ["solver"], scope: "model" }] },
-            { id: "openrouter", enabled: true, limits_ready: true, limits_issue: null, key_url: "", models: [{ id: "google/gemma-4-26b-a4b-it:free", family: "gemma", roles: ["solver"], scope: "account" }] },
+            { id: "gemini", enabled: true, limits_ready: true, limits_issue: null, key_url: "", models: [{ id: "gemini-3.8-flash", family: "gemini", roles: ["solver", "critic"], scope: "model" }] },
+            { id: "groq", enabled: true, limits_ready: true, limits_issue: null, key_url: "", models: [{ id: "openai/gpt-oss-20b", family: "gpt-oss", roles: ["solver", "critic"], scope: "model" }] },
+            { id: "openrouter", enabled: true, limits_ready: true, limits_issue: null, key_url: "", models: [{ id: "google/gemma-4-26b-a4b-it:free", family: "gemma", roles: ["solver", "critic"], scope: "account" }] },
           ],
           families: ["gemini", "gpt-oss", "gemma"],
         },
@@ -61,8 +79,9 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
 
     await page.goto("/")
     await expect(page.locator("html")).toHaveClass(/dark/)
-    await expect(page.locator("head #assembly-theme-bootstrap")).toHaveCount(1)
-    await expect(page.getByRole("button", { name: "Switch to light mode" }).first()).toBeVisible()
+    await expect(page.locator("head #assembly-theme-bootstrap")).toHaveAttribute("src", "/theme-bootstrap.js")
+    // The landing page is dark-only, so it exposes no theme control at all.
+    await expect(page.getByRole("button", { name: /Switch to (light|dark) mode/ })).toHaveCount(0)
 
     const themeToggles = await page.evaluate(() =>
       (window as unknown as { __assemblyThemeToggles: boolean[] }).__assemblyThemeToggles,
@@ -78,29 +97,45 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expect(page.locator("head #assembly-theme-bootstrap")).toHaveCount(1)
   })
 
-  test("landing page explains the research workflow and remembers the chosen theme", async ({ page }) => {
+  test("landing page explains the research workflow and stays dark in a light system theme", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" })
     await page.goto("/")
-    await expect(page.getByRole("heading", { name: /one question/i })).toBeVisible()
-    await expect(page.getByRole("link", { name: "Set up keys" })).toHaveAttribute("href", "/settings")
+    await expect(page.getByRole("heading", { name: /Let intelligence|What happens|convene many minds/i })).toBeVisible()
+    await expect(page.getByRole("link", { name: /Start an investigation|Launch the Assembly app/i }).first()).toHaveAttribute("href", "/get-started")
 
-    const themeToggle = page.getByRole("button", { name: "Switch to dark mode" })
-    await themeToggle.click()
-    await expect(page.locator("html")).toHaveClass(/dark/)
+    // Dark-only: the landing has no theme control and keeps its dark palette
+    // even when the operating system asks for light.
+    await expect(page.getByRole("button", { name: /Switch to (light|dark) mode/ })).toHaveCount(0)
+    await expect(page.locator(".cin-landing")).toHaveCSS("color-scheme", "dark")
 
-    await page.getByRole("link", { name: "Start an investigation" }).first().click()
-    await expect(page).toHaveURL(/\/chat$/)
-    await expect(page.locator("html")).toHaveClass(/dark/)
+    // The floating site header reveals when the user scrolls down
+    const scroller = page.locator(".assembly-app-shell .overflow-y-auto").or(page.locator(".overflow-y-auto")).first()
+    await scroller.evaluate((el) => el.scrollTo({ top: 200 }))
+    const cta = page.getByRole("link", { name: "Start an investigation" }).first()
+    await expect(cta).toBeVisible({ timeout: 5000 })
+    await cta.click()
+    await expect(page).toHaveURL(/\/get-started$/)
+    await expect(page.getByRole("heading", { name: /Run Assembly locally/i })).toBeVisible()
+  })
+
+  test("the public setup guide explains how to run the workspace locally", async ({ page }) => {
+    await page.goto("/get-started")
+    await expect(page.getByRole("heading", { name: /Run Assembly locally/i })).toBeVisible()
+    await expect(page.getByText("git clone https://github.com/anubhab7105/Assembly.git")).toBeVisible()
+    await expect(page.getByText("python scripts/dev_web.py")).toBeVisible()
+    await expect(page.getByRole("link", { name: /Open the Assembly repository/i })).toHaveAttribute("href", "https://github.com/anubhab7105/Assembly")
   })
 
   test("New Investigation opens the composer, not the landing page", async ({ page }) => {
     await page.goto("/executions")
-    await page.getByRole("button", { name: /New Investigation/i }).click()
+    await page.getByRole("button", { name: /New chat/i }).click()
     await expect(page).toHaveURL(/\/chat$/)
     await expect(page.locator("#research-question")).toBeVisible()
   })
 
   test("1. Setup flow with test keys and verify zero leakage", async ({ page }) => {
     await page.goto("/settings")
+    await unlockVault(page)
 
     const geminiCard = page.getByTestId("provider-card-gemini")
     await geminiCard.locator('input[type="password"]').fill(CANARY_KEY)
@@ -117,28 +152,19 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
   test("2. Model picker drives a stateless run", async ({ page }) => {
     // Keys first: the picker counts keyed providers only (N-05).
     await page.goto("/settings")
+    await unlockVault(page)
     for (const provider of ["groq", "openrouter"]) {
       const card = page.getByTestId(`provider-card-${provider}`)
       await card.locator('input[type="password"]').fill(CANARY_KEY)
       await card.getByRole("button", { name: /Test Saved Key|Save & Test/i }).click()
-      await expect(card.getByTestId(`test-result-${provider}`)).toContainText("valid", {
+      await expect(card.getByTestId(`test-result-${provider}`)).toContainText(/valid/i, {
         timeout: 10000,
       })
     }
 
-    // Client-side navigation keeps the persistent vault (verified in
-    // keys-persist.spec.ts). The settings sidebar has no chat link, so go
-    // via landing like a user would.
-    await page.locator('a[href="/"]').first().click()
-    await expect(page).toHaveURL(/\/$/)
-    await page.locator('a[href="/chat"]').first().click()
+    // Stay in the same document so the in-memory unlocked vault remains active.
+    await page.getByRole("link", { name: /Back to investigation/i }).click()
     await expect(page).toHaveURL(/\/chat/)
-
-    // Privacy gate blocks interacting until acknowledged (fresh contexts
-    // always prompt; wait for the async storage read instead of racing it).
-    await expect(page.getByTestId("privacy-dialog")).toBeVisible({ timeout: 10000 })
-    await page.getByLabel(/my question is sent to the model providers/i).check()
-    await page.getByTestId("privacy-acknowledge").click()
 
     // Advanced model controls are intentionally tucked into a dialog.
     await page.getByRole("button", { name: /Open model and role settings/i }).click()
@@ -156,7 +182,7 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await page.getByRole("button", { name: /Done/i }).click()
 
     await page.locator("#research-question").fill("Will quantum computing win?")
-    await page.getByRole("button", { name: /^Run$/i }).click()
+    await page.getByRole("button", { name: /Start run/i }).click()
     await expect(page).toHaveURL(/\/executions\?id=local-.+/)
     await expect(page.getByRole("heading", { name: /Research Team/i })).toBeVisible()
     // N-04: chip carries the capped server label, not a default.
@@ -165,19 +191,76 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expect(page.getByTestId("run-summary-strip")).toContainText("2 agents")
   })
 
+  test("rechecks availability after a cached quota cooldown block", async ({ page }) => {
+    let preflightAttempts = 0
+    await page.route("**/api/preflight", async route => {
+      preflightAttempts += 1
+      if (preflightAttempts === 1) {
+        await route.fulfill({
+          json: {
+            feasible: false,
+            explanation: "Provider quota cooldowns leave fewer than two usable model families.",
+            diversity: {
+              level: "BLOCKED",
+              families_ready: ["gpt-oss"],
+              families_count: 1,
+              providers_count: 1,
+              roles_ready: ["critic", "solver"],
+              reasons: ["Provider quota cooldowns leave fewer than two usable model families."],
+            },
+          },
+        })
+        return
+      }
+      await route.fulfill({ json: { feasible: true, explanation: "Capacity recovered." } })
+    })
+
+    await page.goto("/settings")
+    await unlockVault(page)
+    for (const provider of ["groq", "openrouter"]) {
+      const card = page.getByTestId(`provider-card-${provider}`)
+      await card.locator('input[type="password"]').fill(CANARY_KEY)
+      await card.getByRole("button", { name: /Test Saved Key|Save & Test/i }).click()
+      await expect(card.getByTestId(`test-result-${provider}`)).toContainText(/valid/i, {
+        timeout: 10000,
+      })
+    }
+
+    // Keep the same document so the unlocked vault remains available.
+    await page.getByRole("link", { name: /Back to investigation/i }).click()
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/chat")
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready")
+
+    await page.locator("#research-question").fill("Can the capacity check recover after a quota cooldown?")
+    await page.getByRole("button", { name: /Start run/i }).click()
+    await expect(page.getByText(/Not feasible: Provider quota cooldowns/i)).toBeVisible()
+    await expect(page.getByTestId("retry-preflight")).toBeVisible()
+
+    await page.getByTestId("retry-preflight").click()
+    await expect(page.getByTestId("retry-preflight")).toHaveCount(0)
+    await expect(page.getByRole("button", { name: /Start run/i })).toBeEnabled()
+    await page.getByRole("button", { name: /Start run/i }).click()
+
+    await expect.poll(() => new URL(page.url()).searchParams.get("id")).toMatch(/^local-/)
+    expect(preflightAttempts).toBe(2)
+  })
+
   test("3. History export/import round-trips without server storage", async ({ page }) => {
     await page.goto("/chat")
-    await expect(page.getByText(/History \(this device\)/i)).toBeVisible()
-    await expect(page.getByRole("button", { name: /Export/i })).toBeVisible()
-    await expect(page.getByText(/Import/i)).toBeVisible()
+
+    // The workspace sidebar exports the local run history as JSON. A cold dev
+    // compile can lag the first paint, so allow for that.
+    await expect(page.getByRole("button", { name: "Export" })).toBeVisible({ timeout: 15000 })
+
+    // Import lives with the full history list, not in the composer.
+    await page.goto("/history")
+    await expect(page.getByLabel("Import Assembly history JSON")).toHaveCount(1)
+    await expect(page.getByRole("button", { name: /^Import/ }).first()).toBeVisible()
   })
 
 
   test("supported attachments show a removable chip before a run", async ({ page }) => {
     await page.goto("/chat")
-    await expect(page.getByTestId("privacy-dialog")).toBeVisible({ timeout: 10000 })
-    await page.getByLabel(/my question is sent to the model providers/i).check()
-    await page.getByTestId("privacy-acknowledge").click()
 
     await page.locator('input[aria-label="Choose investigation attachments"]').setInputFiles({
       name: "analysis-notes.txt",
@@ -186,7 +269,7 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     })
 
     await expect(page.locator('[aria-label="Selected attachments"]')).toContainText("analysis-notes.txt")
-    await expect(page.locator('[aria-label="Selected attachments"]')).toContainText("TXT")
+    await expect(page.locator('[aria-label="Selected attachments"]')).toContainText("1 KB")
     const remove = page.getByRole("button", { name: "Remove analysis-notes.txt" })
     await expect(remove).toBeVisible()
     await remove.click()
@@ -195,9 +278,6 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
 
   test("unsupported attachment types produce a clear validation error", async ({ page }) => {
     await page.goto("/chat")
-    await expect(page.getByTestId("privacy-dialog")).toBeVisible({ timeout: 10000 })
-    await page.getByLabel(/my question is sent to the model providers/i).check()
-    await page.getByTestId("privacy-acknowledge").click()
 
     await page.locator('input[aria-label="Choose investigation attachments"]').setInputFiles({
       name: "scan.pdf",
@@ -213,17 +293,36 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     for (const route of ["/", "/chat", "/settings", "/executions"]) {
       await page.goto(route)
 
-      if (route === "/chat") {
-        const privacyDialog = page.getByTestId("privacy-dialog")
-        await expect(privacyDialog).toBeVisible({ timeout: 10000 })
-        await page.getByLabel(/my question is sent to the model providers/i).check()
-        await page.getByTestId("privacy-acknowledge").click()
-        await expect(privacyDialog).toBeHidden()
-      }
-
       await expect(page.getByRole("main")).toHaveCount(1)
       await expect(page.locator("#main-content")).toHaveJSProperty("tagName", "MAIN")
     }
+  })
+
+  test("announces offline status politely and removes it after reconnecting", async ({
+    page,
+    context,
+  }) => {
+    const offlineMessage = "You are currently offline. Some features may not work."
+    const offlineStatus = page.getByRole("status")
+    const offlineBanner = page.getByTestId("offline-banner")
+
+    await page.goto("/")
+    await expect(offlineStatus).toBeEmpty()
+    await expect(offlineBanner).toHaveCount(0)
+
+    await context.setOffline(true)
+    try {
+      await expect(offlineStatus).toHaveText(offlineMessage)
+      await expect(offlineStatus).toHaveAttribute("aria-live", "polite")
+      await expect(offlineBanner).toHaveText(offlineMessage)
+      await expect(offlineBanner).toBeVisible()
+      await expect(page.getByRole("alert").filter({ hasText: offlineMessage })).toHaveCount(0)
+    } finally {
+      await context.setOffline(false)
+    }
+
+    await expect(offlineStatus).toBeEmpty()
+    await expect(offlineBanner).toHaveCount(0)
   })
 
   test("mobile navigation traps focus, closes on Escape, and restores its trigger", async ({ page }) => {
@@ -258,20 +357,10 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expect(trigger).not.toHaveAttribute("aria-controls")
   })
 
-  test("privacy notice has accessible naming and remains until acknowledged", async ({ page }) => {
+  test("chat loads directly without blocking privacy modal dialogs", async ({ page }) => {
     await page.goto("/chat")
     const dialog = page.getByRole("dialog", { name: "Privacy notice" })
-    await expect(dialog).toBeVisible()
-    await expect(dialog).toHaveAttribute("aria-modal", "true")
-    await expect(dialog).toHaveAttribute("aria-describedby", "privacy-dialog-description")
-    await expect.poll(() =>
-      dialog.evaluate((element) => element.contains(document.activeElement)),
-    ).toBe(true)
-
-    await page.keyboard.press("Escape")
-    await expect(dialog).toBeVisible()
-    await page.getByLabel(/my question is sent to the model providers/i).check()
-    await page.getByTestId("privacy-acknowledge").click()
     await expect(dialog).toBeHidden()
+    await expect(page.locator("#research-question")).toBeAttached()
   })
 })

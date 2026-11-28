@@ -1,5 +1,7 @@
 """FR-30: key setup instructions via catalog (offline)."""
 
+from datetime import date
+
 from fastapi.testclient import TestClient
 
 from src.api.catalog import (
@@ -17,7 +19,8 @@ def test_catalog_includes_key_steps_and_fallback() -> None:
     data = resp.json()
     assert "providers" in data
     assert "recommended_order" in data
-    assert data["minimum_families"] == 3
+    assert data["minimum_families"] == 2
+    assert data["recommended_families"] == 3
     assert data["sensitive_signup_fallback"] == SENSITIVE_SIGNUP_FALLBACK
     by_id = {p["id"]: p for p in data["providers"]}
     # At least one enabled provider carries generic safe steps.
@@ -59,6 +62,7 @@ def test_schema_accepts_absent_key_fields(tmp_path) -> None:
 
 
 def test_recommended_order_prefers_capacity() -> None:
+    """Rank synthetic providers using fresh quota evidence and capacity limits."""
     cfg = ModelsConfig.model_validate(
         {
             "providers": {
@@ -67,7 +71,7 @@ def test_recommended_order_prefers_capacity() -> None:
                     "url": "http://127.0.0.1:9/v1",
                     "enabled": True,
                     "quota_source": "https://test.invalid/limits",
-                    "quota_last_verified": "2026-10-24",
+                    "quota_last_verified": date.today().isoformat(),
                     "models": [
                         {
                             "id": "s-1",
@@ -88,7 +92,7 @@ def test_recommended_order_prefers_capacity() -> None:
                     "url": "http://127.0.0.1:9/v1",
                     "enabled": True,
                     "quota_source": "https://test.invalid/limits",
-                    "quota_last_verified": "2026-10-24",
+                    "quota_last_verified": date.today().isoformat(),
                     "models": [
                         {
                             "id": "b-1",

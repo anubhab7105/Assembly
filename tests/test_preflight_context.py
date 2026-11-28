@@ -28,8 +28,8 @@ def _ctx(**over):
     args.update(over)
     # Keep tests independent of production models.yaml freshness. Offline
     # tests use a temporary, explicit synthetic catalog for provider keys.
-    from pathlib import Path
     import tempfile
+    from pathlib import Path
     from unittest.mock import patch
 
     from tests.conftest import make_models_yaml
@@ -84,7 +84,7 @@ def test_builder_empty_keys_is_blocked() -> None:
 def test_builder_fake_keys_offline() -> None:
     from src.api.request_context import _diversity_is_blocked
 
-    ctx = _ctx(provider_keys={"groq": CANARY_PROV})
+    ctx = _ctx(provider_keys={"groq": CANARY_PROV, "openrouter": "sk-CANARY-OPENROUTER"})
     assert _diversity_is_blocked(ctx.router, ctx.allowed) is False
     assert isinstance(ctx.quota_snapshot, list)
 
@@ -93,13 +93,30 @@ def test_builder_selection_and_search_flag() -> None:
     ctx = _ctx(
         provider_keys={"groq": CANARY_PROV},
         search_keys={"tavily": CANARY_SEARCH},
-        selected=["openai/gpt-oss-20b", "no-such-model"],
+        selected=["openai/gpt-oss-20b"],
         pins={"solver": "openai/gpt-oss-20b"},
     )
     assert ctx.allowed == {"openai/gpt-oss-20b"}
     assert ctx.pins == {"solver": "openai/gpt-oss-20b"}
     assert ctx.has_search_key is True
 
+
+
+def test_unknown_selected_model_is_rejected() -> None:
+    from src.providers.router import PinViolationError
+
+    with pytest.raises(PinViolationError, match="not in the enabled model catalog"):
+        _ctx(
+            provider_keys={"groq": CANARY_PROV},
+            selected=["not-a-real-model"],
+        )
+
+
+def test_single_family_request_context_is_blocked() -> None:
+    from src.api.request_context import _diversity_is_blocked
+
+    ctx = _ctx(provider_keys={"groq": CANARY_PROV})
+    assert _diversity_is_blocked(ctx.router, ctx.allowed) is True
 
 def test_builder_empty_search_value_means_keyless() -> None:
     ctx = _ctx(search_keys={"tavily": ""})
@@ -117,7 +134,10 @@ def test_cross_provider_pin_uses_matching_provider_adapter() -> None:
     assert decision.model == "gpt-oss-120b"
     assert decision.provider_name == "cerebras"
     assert decision.provider is ctx.router._w._providers["cerebras"]
-    assert ctx.router.fallback_for(decision, RuntimeError("simulated provider failure")) is None
+    assert (
+        ctx.router.fallback_for(decision, RuntimeError("simulated provider failure"))
+        is None
+    )
 
 
 def test_pin_without_provider_key_fails_clearly() -> None:
@@ -133,7 +153,9 @@ def test_pin_without_provider_key_fails_clearly() -> None:
 def test_pin_excluded_by_model_selection_is_rejected() -> None:
     from src.providers.router import PinViolationError
 
-    with pytest.raises(PinViolationError, match="excluded by the current model selection"):
+    with pytest.raises(
+        PinViolationError, match="excluded by the current model selection"
+    ):
         _ctx(
             provider_keys={"groq": CANARY_PROV, "cerebras": "csk-TEST-KEY-123"},
             selected=["openai/gpt-oss-20b"],
@@ -170,7 +192,35 @@ def test_unpinned_routing_keeps_router_choice() -> None:
     assert decision.model == "openai/gpt-oss-20b"
 
 
-def test_preflight_uses_request_keys(monkeypatch) -> None:
+def test_unpinned_fallback_delegates_to_wrapped_router() -> None:
+    """A pin on one role must not break retries for every other role."""
+    ctx = _ctx(
+        provider_keys={"groq": CANARY_PROV, "cerebras": "csk-TEST-KEY-123"},
+        pins={"critic": "gpt-oss-120b"},
+    )
+
+    decision = ctx.router.route("solver")
+    fallback = ctx.router.fallback_for(
+        decision, RuntimeError("simulated provider failure")
+    )
+
+    assert fallback is not None
+    assert (fallback.provider_name, fallback.model) != (
+        decision.provider_name,
+        decision.model,
+    )
+    assert "RuntimeError" in fallback.reason
+
+
+def test_preflight_uses_request_keys(monkeypatch, caplog, tmp_path) -> None:
+    """Verify preflight receives request keys without echoing or persisting them."""
+    from src.core.config import settings
+
+    monkeypatch.setattr(settings, "app_mode", "web")
+    monkeypatch.setattr(settings, "app_env", "development")
+    monkeypatch.setattr(settings, "debug", False)
+    monkeypatch.chdir(tmp_path)
+
     from types import SimpleNamespace
 
     import src.api.preflight as preflight_mod
@@ -180,6 +230,7 @@ def test_preflight_uses_request_keys(monkeypatch) -> None:
     seen: dict = {}
 
     def _fake(*args, **kwargs):
+        """Capture request keys and return a deterministic preflight context."""
         seen["provider_keys"] = args[0] if args else kwargs.get("provider_keys")
         seen["search_keys"] = args[1] if len(args) > 1 else kwargs.get("search_keys")
         return RequestContext(
@@ -197,6 +248,20 @@ def test_preflight_uses_request_keys(monkeypatch) -> None:
                     }
                 ],
                 available_families=lambda: ["gemini", "qwen", "gpt-oss"],
+                diversity_gate=lambda *_: SimpleNamespace(
+                    level="OK",
+                    families_count=3,
+                    families_ready=["gemini", "qwen", "gpt-oss"],
+                    providers_count=2,
+                    reasons=["3 distinct solver/critic families ready."],
+                    to_dict=lambda: {
+                        "level": "OK",
+                        "families_count": 3,
+                        "families_ready": ["gemini", "qwen", "gpt-oss"],
+                        "providers_count": 2,
+                        "reasons": ["3 distinct solver/critic families ready."],
+                    },
+                ),
             ),
             allowed=set(),
             pins={},
@@ -206,23 +271,54 @@ def test_preflight_uses_request_keys(monkeypatch) -> None:
 
     monkeypatch.setattr(preflight_mod, "build_request_context", _fake)
     client = TestClient(app)
-    res = client.post(
-        "/api/preflight",
-        json={
-            "question": CANARY_Q,
-            "time_budget_minutes": 5,
-            "provider_keys": {"groq": CANARY_PROV},
-            "search_keys": {"tavily": CANARY_SEARCH},
-            "model_selection": {"selected": [], "pins": {}},
-            "usage_snapshot": [],
-        },
-    )
+    with caplog.at_level(logging.INFO, logger="assembly"):
+        res = client.post(
+            "/api/preflight",
+            json={
+                "question": CANARY_Q,
+                "time_budget_minutes": 5,
+                "provider_keys": {"groq": CANARY_PROV},
+                "search_keys": {"tavily": CANARY_SEARCH},
+                "model_selection": {"selected": [], "pins": {}},
+                "usage_snapshot": [],
+            },
+        )
     assert res.status_code == 200, res.text
     assert res.json()["feasible"] is True
     assert seen.get("provider_keys") == {"groq": CANARY_PROV}
     assert seen.get("search_keys") == {"tavily": CANARY_SEARCH}
     assert CANARY_PROV not in res.text
     assert CANARY_SEARCH not in res.text
+    assert CANARY_PROV not in caplog.text
+    assert CANARY_SEARCH not in caplog.text
+    assert CANARY_Q not in caplog.text
+    assert list(tmp_path.rglob("*.db")) == []
+
+
+def test_preflight_real_context_builder_is_stateless(
+    isolated_web_database, caplog
+) -> None:
+    """Exercise real router/quota initialization without creating a database."""
+    from src.main import app
+
+    client = TestClient(app)
+    with caplog.at_level(logging.INFO, logger="assembly"):
+        response = client.post(
+            "/api/preflight",
+            json={
+                "question": "Can the real context builder remain stateless?",
+                "time_budget_minutes": 5,
+                "provider_keys": {},
+                "search_keys": {},
+                "model_selection": {"selected": [], "pins": {}},
+                "usage_snapshot": [],
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["feasible"] is False
+    assert response.json()["diversity"]["level"] == "BLOCKED"
+    assert not isolated_web_database.exists()
 
 
 def test_preflight_canary_never_in_422(caplog) -> None:

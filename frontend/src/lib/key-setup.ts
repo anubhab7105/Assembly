@@ -7,7 +7,8 @@
 export const SENSITIVE_SIGNUP_FALLBACK =
   "Check this during signup; if it asks for payment, skip this provider (Assembly is free-tier only)";
 
-export const MIN_FAMILIES_TO_START = 3;
+export const MIN_FAMILIES_TO_START = 2;
+export const RECOMMENDED_FAMILIES = 3;
 
 export function sensitiveSignupText(value: string | null | undefined): string {
   if (typeof value === "string" && value.trim().length > 0) return value;
@@ -23,7 +24,9 @@ export function keyPrefixHint(providerId: string): string {
     groq: "Keys usually start with gsk_. Paste the full value.",
     gemini: "Keys usually start with AIza. Paste the full value.",
     openrouter: "Keys usually start with sk-or-. Paste the full value.",
+    cerebras: "Keys usually start with csk-. Paste the full value.",
     huggingface: "Keys usually start with hf_. Paste the full value.",
+    nvidia: "Keys usually start with nvapi-. Paste the full value.",
   };
   return hints[providerId] ?? "Paste the full key value as shown by the provider.";
 }
@@ -54,10 +57,22 @@ export function minimumToStartBanner(
 ): string {
   const order = recommendedOrder.length > 0 ? recommendedOrder.join(" → ") : "catalog order";
   if (readyFamilies >= MIN_FAMILIES_TO_START) {
-    return `Minimum to start: met (${readyFamilies} families). Recommended order: ${order}.`;
+    return `Minimum to start: met (${readyFamilies} families). Three families are recommended. Recommended order: ${order}.`;
   }
-  if (readyFamilies === 2) {
-    return `Minimum to start: add keys for at least 3 model families (2 works with a warning). Recommended order: ${order}.`;
-  }
-  return `Minimum to start: add keys for at least 3 model families (2 works with a warning). Recommended order: ${order}.`;
+  return `Minimum to start: add keys for at least 2 distinct solver/critic model families. Three families are recommended. Recommended order: ${order}.`;
+}
+
+/**
+ * Detect provider ID from key prefix.
+ */
+export function detectProviderByPrefix(key: string): string | null {
+  const clean = key.trim();
+  if (clean.startsWith("AIza")) return "gemini";
+  if (clean.startsWith("gsk_") || clean.startsWith("gsk-")) return "groq";
+  if (clean.startsWith("csk-") || clean.startsWith("csk_")) return "cerebras";
+  if (clean.startsWith("sk-or-") || clean.startsWith("sk-or_")) return "openrouter";
+  if (clean.startsWith("hf_")) return "huggingface";
+  if (clean.startsWith("nvapi-")) return "nvidia";
+  if (clean.startsWith("tvly-") || clean.startsWith("tvly_")) return "tavily";
+  return null;
 }

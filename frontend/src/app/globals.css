@@ -66,88 +66,135 @@
 
 /* ─── Light mode tokens ─────────────────────────────────────────────────────── */
 :root {
-  --background: #f7f7f5;
+  color-scheme: light;
+  --background: #fdfcf9;
   --card: #ffffff;
   --popover: #ffffff;
-  --muted: #efefec;
-  --input: #eae9e5;
-  --foreground: #242321;
-  --card-foreground: #242321;
-  --popover-foreground: #242321;
-  --secondary-foreground: #242321;
-  --muted-foreground: #706e68;
-  --border: #e3e1dc;
-  --ring: #885315;
-  --radius: 0.8rem;
-  --primary: #885315;
-  --primary-foreground: #ffffff;
-  --secondary: #efefec;
-  --accent: #fbf1e2;
-  --accent-foreground: #885315;
-  --destructive: #b83030;
-  --brand: #885315;
-  --brand-subtle: #fbf1e2;
-  --brand-hover: #8f5718;
-  --brand-foreground: #ffffff;
-  --success: #277451;
-  --success-subtle: #e8f4ed;
-  --warning: #9a641c;
-  --warning-subtle: #fbf3e4;
-  --danger: #b83030;
-  --danger-subtle: #fdeaea;
-  --info: #3b6d9b;
-  --info-subtle: #eaf1f7;
-  --sidebar: #f0efec;
-  --sidebar-foreground: #242321;
-  --sidebar-primary: #885315;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #e8e6e1;
-  --sidebar-accent-foreground: #885315;
-  --sidebar-border: #e3e1dc;
-  --sidebar-ring: #885315;
+  --muted: #f4efe6;
+  --input: #e8e2d5;
+  --foreground: #121310;
+  --card-foreground: #121310;
+  --popover-foreground: #121310;
+  --secondary-foreground: #121310;
+  --muted-foreground: #6c675b;
+  --border: #e2dbce;
+  --ring: #eaa221;
+  --radius: 0.75rem;
+  --primary: #eaa221;
+  --primary-foreground: #121310;
+  --secondary: #f4efe6;
+  --accent: #fbf3e4;
+  --accent-foreground: #a4530b;
+  --destructive: #b23a2f;
+  --brand: #eaa221;
+  --brand-subtle: #fbf3e4;
+  --brand-hover: #d98810;
+  --brand-foreground: #121310;
+  --success: #2c7a54;
+  --success-subtle: #e5f1e9;
+  --warning: #a5680e;
+  --warning-subtle: #f8edd9;
+  --danger: #b23a2f;
+  --danger-subtle: #f8e6e2;
+  --info: #396b8c;
+  --info-subtle: #e3edf4;
+  --sidebar: #f8f6f0;
+  --sidebar-foreground: #121310;
+  --sidebar-primary: #eaa221;
+  --sidebar-primary-foreground: #121310;
+  --sidebar-accent: #f0ebe0;
+  --sidebar-accent-foreground: #a4530b;
+  --sidebar-border: #e2dbce;
+  --sidebar-ring: #eaa221;
+
+  /* Assembly surface tokens */
+  --panel: color-mix(in oklab, var(--card) 92%, var(--background));
+  --panel-strong: var(--card);
+  --hairline: color-mix(in oklab, var(--border) 78%, transparent);
+  --hairline-strong: var(--border);
+  --ink-soft: color-mix(in oklab, var(--muted-foreground) 82%, var(--foreground));
+  --grid-line: color-mix(in oklab, var(--border) 42%, transparent);
+  --glow-soft: color-mix(in oklab, var(--brand) 16%, transparent);
+  --glow-strong: color-mix(in oklab, var(--brand) 32%, transparent);
+  --shadow-panel: 0 24px 70px -48px color-mix(in oklab, var(--foreground) 55%, transparent);
+  --focus-ring: color-mix(in oklab, var(--brand) 60%, transparent);
+
+  /* Cinematic glass surfaces */
+  --glass: color-mix(in srgb, #ffffff 74%, transparent);
+  --glass-strong: color-mix(in srgb, #ffffff 90%, transparent);
+  --glass-border: color-mix(in srgb, var(--brand) 16%, transparent);
+  --glass-shadow: 0 24px 70px -34px rgba(0, 0, 0, 0.08);
+  --window-bg: color-mix(in srgb, #ffffff 86%, transparent);
+  --window-title: #121310;
+  --nav-bg: color-mix(in srgb, #ffffff 82%, transparent);
+  --hero-glow: color-mix(in srgb, #eaa221 16%, transparent);
+  --field-opacity: 0.9;
 }
 
 /* ─── Dark mode tokens ──────────────────────────────────────────────────────── */
 .dark {
-  --background: #101112;
-  --card: #17191b;
-  --popover: #1b1d20;
-  --muted: #222528;
-  --input: #25282b;
-  --foreground: #f3f2ef;
-  --card-foreground: #f3f2ef;
-  --popover-foreground: #f3f2ef;
-  --secondary-foreground: #f3f2ef;
-  --muted-foreground: #9a9b98;
-  --border: #303438;
-  --ring: #e5ad65;
-  --radius: 0.8rem;
-  --primary: #e5ad65;
-  --primary-foreground: #20170d;
-  --secondary: #25282b;
-  --accent: #302619;
-  --accent-foreground: #efbd7d;
-  --destructive: #e05252;
-  --brand: #e5ad65;
-  --brand-subtle: #302619;
-  --brand-hover: #efbd7d;
-  --brand-foreground: #20170d;
-  --success: #69b28a;
-  --success-subtle: #16291f;
-  --warning: #e8b66e;
-  --warning-subtle: #302619;
-  --danger: #e46a6a;
-  --danger-subtle: #321d1d;
-  --info: #8ab1d4;
-  --info-subtle: #1b2a37;
-  --sidebar: #151719;
-  --sidebar-foreground: #f3f2ef;
-  --sidebar-primary: #e5ad65;
-  --sidebar-primary-foreground: #20170d;
-  --sidebar-accent: #25282b;
-  --sidebar-accent-foreground: #efbd7d;
-  --sidebar-border: #303438;
-  --sidebar-ring: #e5ad65;
+  color-scheme: dark;
+  --background: #000000;
+  --card: #0b0c0e;
+  --popover: #0e0f12;
+  --muted: #151619;
+  --input: #1c1d21;
+  --foreground: #f3f0e7;
+  --card-foreground: #f3f0e7;
+  --popover-foreground: #f3f0e7;
+  --secondary-foreground: #f3f0e7;
+  --muted-foreground: #8d877a;
+  --border: #232428;
+  --ring: #eaa221;
+  --radius: 0.75rem;
+  --primary: #eaa221;
+  --primary-foreground: #000000;
+  --secondary: #151619;
+  --accent: #221809;
+  --accent-foreground: #ffb75f;
+  --destructive: #e06a5d;
+  --brand: #eaa221;
+  --brand-subtle: #221809;
+  --brand-hover: #ffb75f;
+  --brand-foreground: #000000;
+  --success: #63b98a;
+  --success-subtle: #0e2118;
+  --warning: #e6a64c;
+  --warning-subtle: #22190a;
+  --danger: #e06a5d;
+  --danger-subtle: #24100d;
+  --info: #8bb4cf;
+  --info-subtle: #0d1c25;
+  --sidebar: #08090a;
+  --sidebar-foreground: #f3f0e7;
+  --sidebar-primary: #eaa221;
+  --sidebar-primary-foreground: #000000;
+  --sidebar-accent: #17181c;
+  --sidebar-accent-foreground: #ffb75f;
+  --sidebar-border: #232428;
+  --sidebar-ring: #eaa221;
+
+  --panel: color-mix(in oklab, var(--card) 88%, var(--background));
+  --panel-strong: #0e0f12;
+  --hairline: color-mix(in oklab, var(--border) 90%, transparent);
+  --hairline-strong: #333438;
+  --ink-soft: color-mix(in oklab, var(--muted-foreground) 86%, var(--foreground));
+  --grid-line: color-mix(in oklab, var(--border) 55%, transparent);
+  --glow-soft: color-mix(in oklab, var(--brand) 22%, transparent);
+  --glow-strong: color-mix(in oklab, var(--brand) 42%, transparent);
+  --shadow-panel: 0 30px 90px -60px #000;
+  --focus-ring: color-mix(in oklab, var(--brand) 65%, transparent);
+
+  /* Cinematic glass surfaces */
+  --glass: color-mix(in srgb, #0b0c0e 66%, transparent);
+  --glass-strong: color-mix(in srgb, #0b0c0e 86%, transparent);
+  --glass-border: color-mix(in srgb, #eaa221 16%, transparent);
+  --glass-shadow: 0 28px 80px -30px #000;
+  --window-bg: color-mix(in srgb, #0b0c0e 88%, transparent);
+  --window-title: #f3f0e7;
+  --nav-bg: color-mix(in srgb, #08090a 84%, transparent);
+  --hero-glow: color-mix(in srgb, #eaa221 24%, transparent);
+  --field-opacity: 1;
 }
 
 /* ─── Base layer ────────────────────────────────────────────────────────────── */
@@ -166,12 +213,35 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: clip;
+    background: var(--background);
   }
 
   body {
     @apply bg-background text-foreground min-h-full;
     font-family: var(--font-sans);
+    font-feature-settings: "ss01", "cv05", "cv11";
     overflow-x: clip;
+    background-color: var(--background);
+  }
+
+  .dark body {
+    background-color: var(--background);
+  }
+
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.035em;
+  }
+
+  h1,
+  h2 {
+    text-wrap: balance;
+  }
+
+  ::selection {
+    background: var(--brand);
+    color: var(--brand-foreground);
   }
 
   code,
@@ -184,7 +254,32 @@
   /* Visible keyboard focus everywhere (WCAG 2.4.7). */
   :focus-visible {
     outline: 2px solid var(--ring);
-    outline-offset: 2px;
+    outline-offset: 3px;
+  }
+
+  /* Square, quiet scrollbars that belong to the editorial surface. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--foreground) 22%, transparent) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    background-clip: content-box;
+    background-color: color-mix(in oklab, var(--foreground) 22%, transparent);
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in oklab, var(--foreground) 34%, transparent);
   }
 
   /* 8-point scale as CSS vars for components */
@@ -246,26 +341,26 @@
     }
   }
 
-  /* Toast slide-in from right */
+  /* Toast slide-in from bottom */
   @keyframes toast-in {
     from {
       opacity: 0;
-      transform: translateX(100%);
+      transform: translateY(20px);
     }
     to {
       opacity: 1;
-      transform: translateX(0);
+      transform: translateY(0);
     }
   }
 
   @keyframes toast-out {
     from {
       opacity: 1;
-      transform: translateX(0);
+      transform: translateY(0);
     }
     to {
       opacity: 0;
-      transform: translateX(100%);
+      transform: translateY(20px);
     }
   }
 
@@ -413,4 +508,34 @@
   .animate-pulse-glow {
     animation: pulse-glow 3s ease-in-out infinite;
   }
+}
+
+
+/*
+ * Respect users who request reduced motion. Keep progress and state information
+ * visible, but remove decorative loops and nonessential transitions/scrolling.
+ */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+
+  /* Keep the progress track and textual stage/status, without a moving bar. */
+  .animate-progress-indeterminate {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+/* Ensure Next.js dev overlay / portal never blocks pointer clicks in automated tests or dev */
+nextjs-portal {
+  pointer-events: none !important;
 }
