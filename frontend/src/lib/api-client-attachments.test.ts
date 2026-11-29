@@ -32,6 +32,7 @@ afterEach(() => vi.restoreAllMocks())
 const baseArgs = {
   question: "Review these files",
   minutes: 3,
+  confirmedTier: 3,
   providerKeys: { groq: "test-only-key" },
   selection: { selected: [], pins: {} },
   usage: [],
