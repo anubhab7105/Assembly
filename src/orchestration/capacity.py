@@ -442,33 +442,55 @@ def plan_capacity(
     avg_call_seconds: float = AGENT_CALL_SECONDS,
     usage_snapshot: Any = None,
 ) -> TeamPlan:
-    """Pure capacity verdict: the largest plan the quota/time budget affords.
+    """Pure capacity verdict evaluated against each candidate's own horizon.
 
-    Each tier has a standard plan (the planner's wish clipped to that
-    tier's ceilings). The requested tier wins when its standard cost fits
-    the (safety-margined) affordable calls; otherwise the largest smaller
-    tier whose standard fits is returned with a human-readable explanation.
-    When even the 3-minute standard is too dear, it is trimmed to the
-    minimum team — and only if even that cannot fit is the verdict
-    infeasible.
+    RPM/TPM allowances, time budgets, and synthesis reserves are recalculated
+    for each candidate tier. Daily quota limits remain horizon-independent.
+    Requested-tier figures are retained only to explain why the original
+    request did not fit.
     """
     if requested_tier not in VALID_TIERS:
         raise ValueError(
             f"Unknown time tier {requested_tier!r}; expected one of {list(VALID_TIERS)}."
         )
+
     key_list = list(keys)
-    affordable = affordable_calls(key_list, requested_tier, usage_snapshot)
-    reserve = synth_reserve_seconds(requested_tier)
-    budget_seconds = requested_tier * 60
+    requested_affordable = affordable_calls(key_list, requested_tier, usage_snapshot)
+    requested_budget_seconds = requested_tier * 60
     warnings: list[str] = []
-    if affordable is None:
+    if requested_affordable is None:
         warnings.append(
             "Quota limits are unknown for all keys; planning against the time "
             "budget only (fill models.yaml limits from provider dashboards)."
         )
 
     full = _desired_for_tier(suggestion, requested_tier)
+    full_cost = cost_of_plan(*full)
+    full_seconds = estimated_seconds(*full, avg_call_seconds)
+    full_worst = estimated_tokens_worst(
+        full[0], TIER_MAX_ROUNDS[requested_tier], full[2]
+    )
+    full_cap = token_cap_for_tier(requested_tier)
+    requested_reasons: list[str] = []
+    if requested_affordable is not None and full_cost > requested_affordable:
+        requested_reasons.append(
+            f"about {full_cost} calls but only {requested_affordable} are affordable"
+        )
+    if full_cap is not None and full_worst > full_cap:
+        requested_reasons.append(
+            f"about {full_worst} worst-case tokens (p90) over the {full_cap} token cap"
+        )
+    if full_seconds > requested_budget_seconds:
+        requested_reasons.append(
+            f"about {full_seconds:.0f}s of estimated work over the "
+            f"{requested_budget_seconds}s time budget"
+        )
+    requested_detail = "; ".join(requested_reasons) or "its quota, token, or time limits"
+
     for tier in sorted((t for t in VALID_TIERS if t <= requested_tier), reverse=True):
+        tier_affordable = affordable_calls(key_list, tier, usage_snapshot)
+        tier_budget_seconds = tier * 60
+        tier_reserve = synth_reserve_seconds(tier)
         agents, rounds, searches = _desired_for_tier(suggestion, tier)
         cost = cost_of_plan(agents, rounds, searches)
         seconds = estimated_seconds(agents, rounds, searches, avg_call_seconds)
@@ -477,32 +499,14 @@ def plan_capacity(
         cap = token_cap_for_tier(tier)
         tokens_fit = cap is None or tokens_worst <= cap
         if (
-            (affordable is None or cost <= affordable)
-            and seconds <= budget_seconds
+            (tier_affordable is None or cost <= tier_affordable)
+            and seconds <= tier_budget_seconds
             and tokens_fit
         ):
             downgraded = tier != requested_tier
             if downgraded:
-                full_cost = cost_of_plan(*full)
-                full_worst = estimated_tokens_worst(
-                    full[0], TIER_MAX_ROUNDS[requested_tier], full[2]
-                )
-                full_cap = token_cap_for_tier(requested_tier)
-                reasons: list[str] = []
-                if affordable is not None and full_cost > affordable:
-                    reasons.append(
-                        f"about {full_cost} calls but only {affordable} are affordable"
-                    )
-                if full_cap is not None and full_worst > full_cap:
-                    reasons.append(
-                        f"about {full_worst} worst-case tokens (p90) over the "
-                        f"{full_cap} token cap"
-                    )
-                detail = "; ".join(reasons) or (
-                    f"about {full_cost} calls do not fit {affordable} affordable"
-                )
                 warnings.append(
-                    f"Requested {requested_tier}-minute tier needs {detail}; "
+                    f"Requested {requested_tier}-minute tier needs {requested_detail}; "
                     f"using the {tier}-minute plan instead."
                 )
             explanation = _explain(
@@ -513,9 +517,9 @@ def plan_capacity(
                 searches,
                 cost,
                 seconds,
-                affordable,
+                tier_affordable,
                 downgraded,
-                reserve,
+                tier_reserve,
             )
             return TeamPlan(
                 agents=agents,
@@ -528,27 +532,36 @@ def plan_capacity(
                 requested_tier=requested_tier,
                 feasible=True,
                 downgraded=downgraded,
-                affordable_calls=affordable,
-                synth_reserve_seconds=reserve,
+                affordable_calls=tier_affordable,
+                synth_reserve_seconds=tier_reserve,
                 explanation=explanation,
                 estimated_tokens_median=tokens_median,
                 estimated_tokens_worst=tokens_worst,
             )
 
-    # No tier standard fits: trim the 3-minute standard to the minimum team.
+    # The final fallback is still a 3-minute plan, so test its own quota
+    # and deadline rather than reusing the longer requested-tier horizon.
+    minimum_tier = min(VALID_TIERS)
+    minimum_affordable = affordable_calls(key_list, minimum_tier, usage_snapshot)
+    minimum_budget_seconds = minimum_tier * 60
+    minimum_reserve = synth_reserve_seconds(minimum_tier)
     agents, rounds, searches = _shrink_to_fit(
-        *_desired_for_tier(suggestion, 3), affordable
+        *_desired_for_tier(suggestion, minimum_tier), minimum_affordable
     )
     cost = cost_of_plan(agents, rounds, searches)
     seconds = estimated_seconds(agents, rounds, searches, avg_call_seconds)
-    if (affordable is None or cost <= affordable) and seconds <= budget_seconds:
+    if (
+        (minimum_affordable is None or cost <= minimum_affordable)
+        and seconds <= minimum_budget_seconds
+    ):
         warnings.append(
-            f"Requested {requested_tier}-minute tier needs about "
-            f"{cost_of_plan(*full)} calls but only {affordable} are affordable; "
-            "using a trimmed 3-minute team instead."
+            f"Requested {requested_tier}-minute tier needs {requested_detail}; "
+            f"using a trimmed {minimum_tier}-minute team instead."
         )
-        trimmed_worst = estimated_tokens_worst(agents, TIER_MAX_ROUNDS[3], searches)
-        trimmed_cap = token_cap_for_tier(3)
+        trimmed_worst = estimated_tokens_worst(
+            agents, TIER_MAX_ROUNDS[minimum_tier], searches
+        )
+        trimmed_cap = token_cap_for_tier(minimum_tier)
         if trimmed_cap is not None and trimmed_worst > trimmed_cap:
             warnings.append(
                 f"Even the trimmed team estimates about {trimmed_worst} "
@@ -556,19 +569,19 @@ def plan_capacity(
                 "it may hit the execution token budget if consensus never "
                 "lands early."
             )
-        if suggestion.needs_research and searches == 0 and affordable is not None:
+        if suggestion.needs_research and searches == 0 and minimum_affordable is not None:
             warnings.append("Web research dropped: no search budget fits.")
         explanation = _explain(
             requested_tier,
-            3,
+            minimum_tier,
             agents,
             rounds,
             searches,
             cost,
             seconds,
-            affordable,
+            minimum_affordable,
             True,
-            reserve,
+            minimum_reserve,
         )
         return TeamPlan(
             agents=agents,
@@ -577,32 +590,32 @@ def plan_capacity(
             estimated_calls=cost,
             estimated_seconds=seconds,
             warnings=tuple(warnings),
-            feasible_tier=3,
+            feasible_tier=minimum_tier,
             requested_tier=requested_tier,
             feasible=True,
             downgraded=True,
-            affordable_calls=affordable,
-            synth_reserve_seconds=reserve,
+            affordable_calls=minimum_affordable,
+            synth_reserve_seconds=minimum_reserve,
             explanation=explanation,
             estimated_tokens_median=estimated_tokens_median(agents, rounds, searches),
-            estimated_tokens_worst=estimated_tokens_worst(
-                agents, TIER_MAX_ROUNDS[3], searches
-            ),
+            estimated_tokens_worst=trimmed_worst,
         )
 
-    # Nothing fits, not even the minimal team.
+    # Nothing fits, not even the minimal team at the minimum tier.
     agents, rounds, searches = MIN_AGENTS, MIN_ROUNDS, 0
     cost = cost_of_plan(agents, rounds, searches)
     seconds = estimated_seconds(agents, rounds, searches, avg_call_seconds)
     reasons: list[str] = []
-    if affordable is not None and cost > affordable:
+    if minimum_affordable is not None and cost > minimum_affordable:
         reasons.append(
-            f"even the smallest team needs about {cost} calls "
-            f"but only {affordable} are affordable (daily quota exhausted "
-            "or rate limits too tight)"
+            f"even the smallest team needs about {cost} calls but only "
+            f"{minimum_affordable} are affordable at the {minimum_tier}-minute horizon "
+            "(daily quota exhausted or rate limits too tight)"
         )
-    if seconds > budget_seconds:
-        reasons.append("even the smallest team does not fit the time budget")
+    if seconds > minimum_budget_seconds:
+        reasons.append(
+            f"even the smallest team does not fit the {minimum_tier}-minute time budget"
+        )
     detail = " and ".join(reasons) or "no feasible plan"
     explanation = (
         f"Requested {requested_tier}-minute tier is not feasible: {detail}. "
@@ -620,11 +633,10 @@ def plan_capacity(
         requested_tier=requested_tier,
         feasible=False,
         downgraded=False,
-        affordable_calls=affordable,
-        synth_reserve_seconds=reserve,
+        affordable_calls=minimum_affordable,
+        synth_reserve_seconds=minimum_reserve,
         explanation=explanation,
     )
-
 
 def _explain(
     requested: int,
@@ -639,17 +651,21 @@ def _explain(
     reserve: float,
 ) -> str:
     """One human-readable sentence or two about the verdict."""
-    quota = f"{affordable}" if affordable is not None else "unknown (time-budget only)"
+    quota = (
+        f"{affordable} calls at the {feasible_tier}-minute horizon"
+        if affordable is not None
+        else f"unknown quota at the {feasible_tier}-minute horizon"
+    )
     if downgraded:
         return (
-            f"Requested {requested}-minute tier is not feasible with "
-            f"{quota} affordable calls; falling back to the {feasible_tier}-minute "
-            f"plan ({agents} agents, {rounds} debate rounds, {searches} searches, "
-            f"about {cost} calls in ~{seconds:.0f}s, "
+            f"Requested {requested}-minute tier is not feasible under its "
+            f"requested-plan limits; using the {feasible_tier}-minute plan "
+            f"({agents} agents, {rounds} debate rounds, {searches} searches, "
+            f"about {cost} calls with {quota}, ~{seconds:.0f}s, "
             f"{reserve:.0f}s kept for synthesis)."
         )
     return (
         f"{requested}-minute tier fits: {agents} agents, {rounds} debate rounds, "
-        f"{searches} searches (about {cost} calls of {quota} affordable, "
+        f"{searches} searches (about {cost} calls, {quota}, "
         f"~{seconds:.0f}s with {reserve:.0f}s kept for synthesis)."
     )

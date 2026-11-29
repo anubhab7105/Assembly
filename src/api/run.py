@@ -470,36 +470,58 @@ async def start_run(req: RunRequest, request: Request):
         )
 
     # The request snapshot is already reconciled into limiter counters; don't
-    # subtract client-reported usage a second time. This check remains advisory.
+    # subtract client-reported usage a second time. Recompute capacity on this
+    # exact request and fail closed: a browser's preflight verdict is never trusted.
+    limiter = get_limiter()
+    keys = [
+        KeyBudget(
+            provider=e.get("provider", "unknown"),
+            rpm_limit=e.get("rpm_limit"),
+            rpd_remaining=e.get("rpd_remaining"),
+            tpm_limit=e.get("tpm_limit"),
+            tpd_remaining=e.get("tpd_remaining"),
+        )
+        for e in (ctx.quota_snapshot or [])
+    ]
     try:
-        limiter = get_limiter()
-        keys = [
-            KeyBudget(
-                provider=e.get("provider", "unknown"),
-                rpm_limit=e.get("rpm_limit"),
-                rpd_remaining=e.get("rpd_remaining"),
-                tpm_limit=e.get("tpm_limit"),
-                tpd_remaining=e.get("tpd_remaining"),
-            )
-            for e in (ctx.quota_snapshot or [])
-        ]
-        if keys:
-            plan = plan_capacity(
-                keys,
-                req.time_budget_minutes,
-                heuristic_suggestion(question),
-            )
-            if not plan.feasible:
-                if ctx.quota_snapshot_token is not None:
-                    limiter.reset_usage_snapshot(ctx.quota_snapshot_token)
-                    ctx.quota_snapshot_token = None
-                await ctx.aclose()
-                return JSONResponse(
-                    status_code=429,
-                    content={"detail": "Tier not feasible with current quota."},
-                )
-    except Exception as exc:  # noqa: BLE001 — capacity advisory, fail open
-        logger.debug("Run     │ capacity check skipped (type=%s)", type(exc).__name__)
+        plan = plan_capacity(
+            keys,
+            req.time_budget_minutes,
+            heuristic_suggestion(question),
+        )
+    except Exception as exc:  # noqa: BLE001 — capacity validation must fail closed
+        logger.warning("Run     │ capacity check rejected (type=%s)", type(exc).__name__)
+        plan = None
+    if plan is None or not plan.feasible:
+        if ctx.quota_snapshot_token is not None:
+            limiter.reset_usage_snapshot(ctx.quota_snapshot_token)
+            ctx.quota_snapshot_token = None
+        await ctx.aclose()
+        return JSONResponse(
+            status_code=429,
+            content={"code": "capacity_infeasible", "detail": "No execution plan fits the current provider capacity."},
+        )
+
+    confirmed_tier = req.confirmed_tier if req.confirmed_tier is not None else req.time_budget_minutes
+    if plan.feasible_tier != confirmed_tier:
+        if ctx.quota_snapshot_token is not None:
+            limiter.reset_usage_snapshot(ctx.quota_snapshot_token)
+            ctx.quota_snapshot_token = None
+        await ctx.aclose()
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": "capacity_confirmation_required",
+                "requested_tier": req.time_budget_minutes,
+                "feasible_tier": plan.feasible_tier,
+                "detail": (
+                    "Provider capacity changed or the selected tier was not confirmed. "
+                    "Run preflight again and confirm the currently feasible tier."
+                ),
+            },
+        )
+
+    effective_tier = plan.feasible_tier
 
     async with _runs_lock:
         active = sum(1 for e in _runs.values() if not e.done)
@@ -537,6 +559,7 @@ async def start_run(req: RunRequest, request: Request):
         {
             "event_type": "run.started",
             "run_id": run_id,
+            "time_budget_minutes": effective_tier,
             "diversity": run_diversity,
             "attachment_truncated": attachment_data.truncated,
             "attachment_included_count": len(attachment_data.filenames),
@@ -544,7 +567,7 @@ async def start_run(req: RunRequest, request: Request):
     )
 
     logger.info(
-        f"Run     │ start tier={req.time_budget_minutes} "
+        f"Run     │ start tier={effective_tier} "
         f"models={len(allowed) or 'auto'}"
     )
     if ctx.quota_snapshot_token is not None:
@@ -555,7 +578,7 @@ async def start_run(req: RunRequest, request: Request):
         _execute_run(
             run_id,
             question,
-            req.time_budget_minutes,
+            effective_tier,
             verified_keys,
             allowed,
             pins,

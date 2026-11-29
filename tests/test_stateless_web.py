@@ -37,10 +37,18 @@ def _mock_filtered_router(monkeypatch):
     from tests.conftest import MockRouter
 
     def _fake_filtered_router(provider_keys, allowed, pins):
-        """Return offline providers without bypassing quota/context setup."""
-        return MockRouter(
+        """Return offline providers with a deterministic synthetic quota snapshot."""
+        router = MockRouter(
             [MockProvider(provider_name="mock-a"), MockProvider(provider_name="mock-b")]
         )
+        router.quota_snapshot = lambda: [{
+            "provider": "mock-a",
+            "rpm_limit": 60,
+            "rpd_remaining": 1000,
+            "tpm_limit": 10000,
+            "tpd_remaining": 100000,
+        }]
+        return router
 
     monkeypatch.setattr(context_mod, "_filtered_router", _fake_filtered_router)
 

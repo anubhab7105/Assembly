@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { globalVault } from "@/lib/key-vault"
 import { ApiClient, type Catalog, type UsageEntry } from "@/lib/api-client"
+import { requiresCapacityConfirmation } from "@/lib/capacity-confirmation"
 import { storage } from "@/lib/storage"
 import { env } from "@/lib/env"
 import { ServerStatusBanner } from "@/components/server-status-banner"
@@ -95,6 +96,7 @@ export default function Home() {
   const [question, setQuestion] = useState("")
   const [attachments, setAttachments] = useState<DraftAttachment[]>([])
   const [minutes, setMinutes] = useState(5)
+  const [pendingTierConfirmation, setPendingTierConfirmation] = useState<{ tier: number; requested: number; explanation: string } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [loading, setLoading] = useState(false)
   const [status, setStatus] = useState<ChatStatus | null>(null)
@@ -118,6 +120,7 @@ export default function Home() {
       setAttachments([])
       setStatus(null)
       setPreflightGate(null)
+      setPendingTierConfirmation(null)
     }
     window.addEventListener("assembly:new-chat", handleNewChat)
     return () => window.removeEventListener("assembly:new-chat", handleNewChat)
@@ -316,8 +319,9 @@ export default function Home() {
     if (fileInputRef.current) fileInputRef.current.value = ""
   }
 
-  const handleLaunch = async () => {
+  const handleLaunch = async (confirmedTier?: number) => {
     if ((!question.trim() && attachments.length === 0) || loading) return
+    if (pendingTierConfirmation && confirmedTier === undefined) return
     if (shownGate.level === "BLOCKED") {
       setStatus(makeChatStatus(shownGate.reasons[0] ?? "At least two usable model families are required.", "info"))
       return
@@ -342,6 +346,7 @@ export default function Home() {
       sources_verified?: number
     } | null = null
     let streamStarted = false
+    let actualTier = minutes
     const runId = `local-${Date.now()}`
     const questionForRun = question.trim() || "Analyze the attached files and summarize their key contents, important claims, and uncertainties."
     try {
@@ -350,9 +355,10 @@ export default function Home() {
       const { tavily, ...providerKeys } = keys
       const searchKeys = (webSourcesActive && tavily) ? { tavily } : undefined
       const usage: UsageEntry[] = await storage.getUsage()
+      const requestedTier = minutes
       const preflight = await ApiClient.preflight(
         questionForRun,
-        minutes,
+        requestedTier,
         usage,
         providerKeys,
         { selected: selection.selected, pins: selection.pins },
@@ -365,11 +371,33 @@ export default function Home() {
         setLoading(false)
         return
       }
+      const feasibleTier = preflight.feasible_tier ?? requestedTier
+      if (requiresCapacityConfirmation(requestedTier, feasibleTier, confirmedTier)) {
+        const acceptedProposalIsStale = confirmedTier !== undefined && confirmedTier !== feasibleTier
+        setPendingTierConfirmation({
+          tier: feasibleTier,
+          requested: requestedTier,
+          explanation: preflight.explanation ?? "Your available provider capacity supports a different plan.",
+        })
+        setStatus(makeChatStatus(
+          acceptedProposalIsStale
+            ? "Capacity changed while you reviewed the plan. Review the updated proposal before starting."
+            : "A smaller plan is available. Review it before starting.",
+          "info",
+        ))
+        setLoading(false)
+        return
+      }
+      const effectiveTier = feasibleTier
+      actualTier = effectiveTier
+      setMinutes(effectiveTier)
+      setPendingTierConfirmation(null)
       setStatus(makeChatStatus("Running team… (streaming)", "progress"))
       const result = await ApiClient.startRunStream(
         {
           question: questionForRun,
-          minutes,
+          minutes: requestedTier,
+          confirmedTier: effectiveTier,
           providerKeys,
           searchKeys,
           attachments: attachments.map(({ filename, media_type, content }) => ({ filename, media_type, content })),
@@ -426,7 +454,7 @@ export default function Home() {
           answer: finalAnswer,
           status: failedStatus,
           created_at: new Date().toISOString(),
-          minutes,
+          minutes: effectiveTier,
           consensus,
           confidence,
           agentCount,
@@ -460,7 +488,7 @@ export default function Home() {
         answer: finalAnswer,
         status: result.status,
         created_at: new Date().toISOString(),
-        minutes,
+        minutes: effectiveTier,
         consensus,
         confidence,
         agentCount,
@@ -494,7 +522,7 @@ export default function Home() {
             answer: finalAnswer,
             status: aborted ? "cancelled" : "failed",
             created_at: new Date().toISOString(),
-            minutes,
+            minutes: actualTier,
             consensus,
             confidence,
             agentCount,
@@ -512,6 +540,7 @@ export default function Home() {
           // Storage failure must not hide the original error.
         }
       }
+      setPendingTierConfirmation(null)
       setStatus(makeChatStatus(message, "error"))
       setLoading(false)
     }
@@ -747,7 +776,7 @@ export default function Home() {
 
               <button
                 type="button"
-                onClick={handleLaunch}
+                onClick={() => handleLaunch()}
                 disabled={loading || (!question.trim() && attachments.length === 0) || shownGate.level === "BLOCKED"}
                 className="assembly-composer-run-pill shrink-0"
                 aria-label={loading ? "Running" : "Start run"}
@@ -823,6 +852,39 @@ export default function Home() {
         </div>
       </div>
       </main>
+
+      <Dialog open={Boolean(pendingTierConfirmation)} onOpenChange={(open) => { if (!open) setPendingTierConfirmation(null) }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{pendingTierConfirmation?.tier === pendingTierConfirmation?.requested ? "Confirm the updated investigation plan?" : "Use a smaller investigation plan?"}</DialogTitle>
+            <DialogDescription>
+              {pendingTierConfirmation?.explanation}
+            </DialogDescription>
+          </DialogHeader>
+          {pendingTierConfirmation && (
+            <div className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
+              Your requested budget is <strong>{pendingTierConfirmation.requested} minutes</strong>.
+              Available capacity supports <strong>{pendingTierConfirmation.tier} minutes</strong>.
+              No investigation has started yet.
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPendingTierConfirmation(null)}>Cancel</Button>
+            <Button
+              disabled={!pendingTierConfirmation || loading}
+              onClick={() => {
+                const tier = pendingTierConfirmation?.tier
+                setPendingTierConfirmation(null)
+                if (tier) {
+                  void handleLaunch(tier)
+                }
+              }}
+            >
+              Accept {pendingTierConfirmation?.tier ?? ""}-minute plan
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={showModelSettings} onOpenChange={setShowModelSettings}>
         <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">

@@ -268,7 +268,7 @@ async def test_roles_capped_by_tier_ceiling() -> None:
 
 
 async def test_quota_snapshot_trims_to_affordable_team() -> None:
-    thin = [{"provider": "solo", "rpm_limit": 2, "rpd_remaining": 11}]
+    thin = [{"provider": "solo", "rpm_limit": 3, "rpd_remaining": 11}]
     planner, _, _ = _planner(VALID_PLAN, budget=15, quota_snapshot=lambda: thin)
     plan = await planner.plan("Compare React and Vue ecosystems.", 15)
 

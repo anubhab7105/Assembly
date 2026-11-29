@@ -1,3 +1,16 @@
+## 2026-11-29 — PR #141 review follow-ups
+
+- Revalidate accepted capacity proposals against the latest preflight result; stale proposals reopen the confirmation dialog without changing the original requested tier.
+- Evaluate every capacity candidate with its own RPM/TPM horizon, deadline, and synthesis reserve. Daily quotas remain unchanged by the selected minute window.
+- Added frontend decision tests and backend regression tests for stale confirmations, per-tier quota scaling, horizon-independent daily limits, and effective-tier deadline checks.
+- Validation: GitHub Actions on the updated PR head is the test gate; no local test run is claimed.
+
+## 2026-11-29 — Issue #34: apply and enforce capacity-planner downgrades
+
+- Added explicit tier confirmation to stateless run requests. `POST /api/run` recalculates capacity from the latest request-owned quota snapshot, rejects infeasible/stale/mismatched confirmations before creating a run task, and launches only the validated feasible tier.
+- Updated the chat launch flow to show the smaller tier and planner explanation with Accept/Cancel controls. The accepted tier is sent in the run payload and saved as the actual history budget; cancellation never starts the run.
+- Validation: pending targeted backend/frontend tests and CI on the PR head. No live provider calls or real credentials are needed for the added regression coverage.
+
 ## 2026-11-28 — Documentation sweep: stale setup guidance and historical drift
 
 - Resolved the unmerged `README.md` into one canonical copy (no conflict markers, no duplicated second copy) and added the missing `npm test` / `npm run build` / `npm run audit:high` checks.
