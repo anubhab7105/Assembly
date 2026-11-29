@@ -768,7 +768,7 @@ export default function Home() {
 
               <button
                 type="button"
-                onClick={handleLaunch}
+                onClick={() => handleLaunch()}
                 disabled={loading || (!question.trim() && attachments.length === 0) || shownGate.level === "BLOCKED"}
                 className="assembly-composer-run-pill shrink-0"
                 aria-label={loading ? "Running" : "Start run"}
