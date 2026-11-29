@@ -107,6 +107,7 @@ def test_confirmed_downgrade_runs_at_the_revalidated_tier(run_api, monkeypatch):
 def test_downgrade_without_confirmation_is_rejected_before_execution(run_api, monkeypatch):
     client, run_mod = run_api
     monkeypatch.setattr(run_mod, "plan_capacity", lambda *args, **kwargs: _plan(tier=3))
+    runs_before = set(run_mod._runs)
 
     async def forbidden_execute(*args, **kwargs):
         pytest.fail("No run task may be created for an unconfirmed downgrade.")
@@ -116,12 +117,13 @@ def test_downgrade_without_confirmation_is_rejected_before_execution(run_api, mo
 
     assert response.status_code == 409
     assert response.json()["code"] == "capacity_confirmation_required"
-    assert not run_mod._runs
+    assert set(run_mod._runs) == runs_before
 
 
 def test_manipulated_confirmation_is_rejected(run_api, monkeypatch):
     client, run_mod = run_api
     monkeypatch.setattr(run_mod, "plan_capacity", lambda *args, **kwargs: _plan(tier=3))
+    runs_before = set(run_mod._runs)
 
     async def forbidden_execute(*args, **kwargs):
         pytest.fail("Mismatched confirmation must not start execution.")
@@ -131,12 +133,13 @@ def test_manipulated_confirmation_is_rejected(run_api, monkeypatch):
 
     assert response.status_code == 409
     assert response.json()["code"] == "capacity_confirmation_required"
-    assert not run_mod._runs
+    assert set(run_mod._runs) == runs_before
 
 
 def test_infeasible_capacity_is_rejected_before_execution(run_api, monkeypatch):
     client, run_mod = run_api
     monkeypatch.setattr(run_mod, "plan_capacity", lambda *args, **kwargs: _plan(feasible=False, tier=0))
+    runs_before = set(run_mod._runs)
 
     async def forbidden_execute(*args, **kwargs):
         pytest.fail("An infeasible plan must not start provider work.")
@@ -146,7 +149,7 @@ def test_infeasible_capacity_is_rejected_before_execution(run_api, monkeypatch):
 
     assert response.status_code == 429
     assert response.json()["code"] == "capacity_infeasible"
-    assert not run_mod._runs
+    assert set(run_mod._runs) == runs_before
 
 
 def test_existing_full_tier_request_remains_implicitly_confirmed(run_api, monkeypatch):
@@ -174,6 +177,7 @@ def test_capacity_errors_fail_closed(run_api, monkeypatch):
         raise RuntimeError("synthetic capacity calculation failure")
 
     monkeypatch.setattr(run_mod, "plan_capacity", broken_capacity)
+    runs_before = set(run_mod._runs)
 
     async def forbidden_execute(*args, **kwargs):
         pytest.fail("Capacity errors must not result in provider work.")
@@ -183,5 +187,5 @@ def test_capacity_errors_fail_closed(run_api, monkeypatch):
 
     assert response.status_code == 429
     assert response.json()["code"] == "capacity_infeasible"
-    assert not run_mod._runs
+    assert set(run_mod._runs) == runs_before
 }

@@ -345,6 +345,7 @@ export default function Home() {
       sources_verified?: number
     } | null = null
     let streamStarted = false
+    let actualTier = minutes
     const runId = `local-${Date.now()}`
     const questionForRun = question.trim() || "Analyze the attached files and summarize their key contents, important claims, and uncertainties."
     try {
@@ -381,6 +382,7 @@ export default function Home() {
         return
       }
       const effectiveTier = confirmedTier ?? feasibleTier
+      actualTier = effectiveTier
       setPendingTierConfirmation(null)
       setStatus(makeChatStatus("Running team… (streaming)", "progress"))
       const result = await ApiClient.startRunStream(
@@ -512,7 +514,7 @@ export default function Home() {
             answer: finalAnswer,
             status: aborted ? "cancelled" : "failed",
             created_at: new Date().toISOString(),
-            minutes,
+            minutes: actualTier,
             consensus,
             confidence,
             agentCount,
