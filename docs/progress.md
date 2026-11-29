@@ -1,3 +1,10 @@
+## 2026-11-29 — PR #141 review follow-ups
+
+- Revalidate accepted capacity proposals against the latest preflight result; stale proposals reopen the confirmation dialog without changing the original requested tier.
+- Evaluate every capacity candidate with its own RPM/TPM horizon, deadline, and synthesis reserve. Daily quotas remain unchanged by the selected minute window.
+- Added frontend decision tests and backend regression tests for stale confirmations, per-tier quota scaling, horizon-independent daily limits, and effective-tier deadline checks.
+- Validation: GitHub Actions on the updated PR head is the test gate; no local test run is claimed.
+
 ## 2026-11-29 — Issue #34: apply and enforce capacity-planner downgrades
 
 - Added explicit tier confirmation to stateless run requests. `POST /api/run` recalculates capacity from the latest request-owned quota snapshot, rejects infeasible/stale/mismatched confirmations before creating a run task, and launches only the validated feasible tier.
