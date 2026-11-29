@@ -56,7 +56,7 @@ def run_api(monkeypatch):
     async def verify_keys(keys, selected):
         return dict(keys or {}), list(selected or []), []
 
-    async def build_context(*args, **kwargs):
+    def build_context(*args, **kwargs):
         return ctx
 
     async def no_rate_limit(*args, **kwargs):
