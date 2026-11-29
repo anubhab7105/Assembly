@@ -117,7 +117,7 @@ def test_groq_tpm_downsizes_five_minute_plan() -> None:
     ]
     divisor = tpm_tokens_per_call()
     plan = plan_capacity(keys, 5, heuristic_suggestion(REACT_QUESTION))
-    assert plan.affordable_calls == int(min(150, 1000, 8000 * 5 // divisor) * 0.7)
+    assert plan.affordable_calls == int(min(150, 1000, 8000 * 3 // divisor) * 0.7)
     assert plan.downgraded and plan.feasible
     assert plan.feasible_tier == 3
     assert plan.explanation
@@ -223,12 +223,12 @@ def test_many_keys_fit_largest_tier() -> None:
 
 
 def test_few_keys_downgrade_to_smaller_tier_with_explanation() -> None:
-    # One thin key: min(2 rpm x 15 min, 11 rpd) = 11 -> 7 affordable calls.
-    # No tier standard fits (3-minute standard needs 10), so the 3-minute
-    # team is trimmed to the minimum (2,1,0) = 6 calls.
-    thin = [KeyBudget(provider="solo", rpm_limit=2, rpd_remaining=11)]
+    # Requested capacity is daily-limited to 11 -> 7 calls, but a 3-minute
+    # horizon has only 9 RPM calls -> 6 after the safety margin. The minimum
+    # 3-minute team (2,1,0) = 6 calls fits after trimming.
+    thin = [KeyBudget(provider="solo", rpm_limit=3, rpd_remaining=11)]
     plan = plan_capacity(thin, 15, GENEROUS)
-    assert plan.affordable_calls == 7
+    assert plan.affordable_calls == 6
     assert plan.feasible and plan.downgraded
     assert plan.feasible_tier == 3
     assert plan.estimated_calls <= 7
@@ -238,15 +238,63 @@ def test_few_keys_downgrade_to_smaller_tier_with_explanation() -> None:
 
 
 def test_partial_quota_falls_back_to_smaller_tier_standard() -> None:
-    # min(2 rpm x 15 min, 20 rpd) = 20 -> 14 affordable calls: the 15/10/5
-    # standards (48/35/18) miss, but the 3-minute standard (3,1,2) = 10 fits.
-    thin = [KeyBudget(provider="solo", rpm_limit=2, rpd_remaining=20)]
+    # The requested horizon is daily-limited to 20 -> 14 calls. At 3 minutes,
+    # RPM allows 15 calls -> 10 after the safety margin, enough for the
+    # 3-minute standard (3,1,2) = 10.
+    thin = [KeyBudget(provider="solo", rpm_limit=5, rpd_remaining=20)]
     plan = plan_capacity(thin, 15, GENEROUS)
-    assert plan.affordable_calls == 14
+    assert plan.affordable_calls == 10
     assert plan.feasible and plan.downgraded
     assert plan.feasible_tier == 3
     assert (plan.agents, plan.rounds, plan.search_budget) == (3, 1, 2)
     assert any("15-minute tier needs" in w for w in plan.warnings)
+
+def test_daily_quota_does_not_scale_with_candidate_minutes() -> None:
+    key = KeyBudget(
+        provider="daily-limited",
+        rpm_limit=100,
+        rpd_remaining=13,
+        tpm_limit=100 * tpm_tokens_per_call(),
+        tpd_remaining=1_000_000,
+    )
+    assert affordable_calls([key], 3) == 9
+    assert affordable_calls([key], 15) == 9
+
+
+def test_downgraded_candidate_uses_its_own_rpm_and_tpm_horizon() -> None:
+    divisor = tpm_tokens_per_call()
+    key = KeyBudget(
+        provider="minute-limited",
+        rpm_limit=4,
+        rpd_remaining=10_000,
+        tpm_limit=4 * divisor,
+        tpd_remaining=10_000_000,
+    )
+    plan = plan_capacity([key], 5, GENEROUS)
+
+    # The 5-minute window affords 14 calls, but the effective 3-minute
+    # window affords only 8. The 10-call 3-minute standard must be trimmed.
+    assert plan.feasible and plan.downgraded
+    assert plan.feasible_tier == 3
+    assert plan.affordable_calls == 8
+    assert plan.estimated_calls == 6
+    assert (plan.agents, plan.rounds, plan.search_budget) == (2, 1, 0)
+    assert plan.synth_reserve_seconds == pytest.approx(synth_reserve_seconds(3))
+    assert plan.estimated_seconds <= 3 * 60
+
+
+def test_candidate_time_estimate_must_fit_effective_tier_deadline() -> None:
+    # The 5-minute standard exceeds 300s; the 3-minute minimum team is
+    # 200s and must not be marked feasible against the stale 300s window.
+    plan = plan_capacity(
+        [KeyBudget(provider="unlimited")],
+        5,
+        GENEROUS,
+        avg_call_seconds=80,
+    )
+    assert not plan.feasible
+    assert plan.estimated_seconds > 3 * 60
+    assert plan.synth_reserve_seconds == pytest.approx(synth_reserve_seconds(3))
 
 
 # ── Exhausted quota ───────────────────────────────────────────────────
@@ -435,7 +483,7 @@ def test_preflight_reports_fallback_on_thin_quota(monkeypatch) -> None:
         [
             {
                 "provider": "solo",
-                "rpm_limit": 2,
+                "rpm_limit": 3,
                 "rpd_remaining": 11,
                 "cooldown_seconds": 0.0,
             }
