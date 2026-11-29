@@ -195,9 +195,17 @@ def test_search_keys_flow_to_tavily_without_logging(
 
     def _fake(provider_keys, allowed, pins):
         """Provide offline mock agents while exercising real search-key wiring."""
-        return MockRouter(
+        router = MockRouter(
             [MockProvider(provider_name="mock-a"), MockProvider(provider_name="mock-b")]
         )
+        router.quota_snapshot = lambda: [{
+            "provider": "mock-a",
+            "rpm_limit": 60,
+            "rpd_remaining": 1000,
+            "tpm_limit": 10000,
+            "tpd_remaining": 100000,
+        }]
+        return router
 
     monkeypatch.setattr(request_context_mod, "_filtered_router", _fake)
     monkeypatch.setattr(search_providers_mod.TavilySearchProvider, "__init__", _spy)
