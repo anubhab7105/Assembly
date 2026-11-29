@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { globalVault } from "@/lib/key-vault"
 import { ApiClient, type Catalog, type UsageEntry } from "@/lib/api-client"
+import { requiresCapacityConfirmation } from "@/lib/capacity-confirmation"
 import { storage } from "@/lib/storage"
 import { env } from "@/lib/env"
 import { ServerStatusBanner } from "@/components/server-status-banner"
@@ -371,18 +372,25 @@ export default function Home() {
         return
       }
       const feasibleTier = preflight.feasible_tier ?? requestedTier
-      if (feasibleTier !== requestedTier && confirmedTier !== feasibleTier) {
+      if (requiresCapacityConfirmation(requestedTier, feasibleTier, confirmedTier)) {
+        const acceptedProposalIsStale = confirmedTier !== undefined && confirmedTier !== feasibleTier
         setPendingTierConfirmation({
           tier: feasibleTier,
           requested: requestedTier,
-          explanation: preflight.explanation ?? "Your available provider capacity supports a smaller plan.",
+          explanation: preflight.explanation ?? "Your available provider capacity supports a different plan.",
         })
-        setStatus(makeChatStatus("A smaller plan is available. Review it before starting.", "info"))
+        setStatus(makeChatStatus(
+          acceptedProposalIsStale
+            ? "Capacity changed while you reviewed the plan. Review the updated proposal before starting."
+            : "A smaller plan is available. Review it before starting.",
+          "info",
+        ))
         setLoading(false)
         return
       }
-      const effectiveTier = confirmedTier ?? feasibleTier
+      const effectiveTier = feasibleTier
       actualTier = effectiveTier
+      setMinutes(effectiveTier)
       setPendingTierConfirmation(null)
       setStatus(makeChatStatus("Running team… (streaming)", "progress"))
       const result = await ApiClient.startRunStream(
@@ -848,7 +856,7 @@ export default function Home() {
       <Dialog open={Boolean(pendingTierConfirmation)} onOpenChange={(open) => { if (!open) setPendingTierConfirmation(null) }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Use a smaller investigation plan?</DialogTitle>
+            <DialogTitle>{pendingTierConfirmation?.tier === pendingTierConfirmation?.requested ? "Confirm the updated investigation plan?" : "Use a smaller investigation plan?"}</DialogTitle>
             <DialogDescription>
               {pendingTierConfirmation?.explanation}
             </DialogDescription>
@@ -868,7 +876,6 @@ export default function Home() {
                 const tier = pendingTierConfirmation?.tier
                 setPendingTierConfirmation(null)
                 if (tier) {
-                  setMinutes(tier)
                   void handleLaunch(tier)
                 }
               }}
