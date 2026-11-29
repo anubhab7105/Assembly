@@ -118,6 +118,7 @@ describe("ApiClient.startRunStream terminal handling", () => {
   const baseArgs = {
     question: "Why do hummingbirds hum?",
     minutes: 3,
+    confirmedTier: 3,
     providerKeys: { groq: "k" },
     selection: { selected: [], pins: {} },
     usage: [],
@@ -130,6 +131,7 @@ describe("ApiClient.startRunStream terminal handling", () => {
     ]);
     const seen: unknown[] = [];
     const res = await ApiClient.startRunStream(baseArgs, (e) => seen.push(e));
+    expect((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1]?.body).toContain('"confirmed_tier":3');
     expect(res.status).toBe("completed");
     expect(seen).toHaveLength(2);
   });
