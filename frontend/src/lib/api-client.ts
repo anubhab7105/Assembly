@@ -57,6 +57,9 @@ export interface PreflightResult {
   feasible: boolean
   explanation?: string
   feasible_tier?: number
+  requested_tier?: number
+  downgraded?: boolean
+  explanation?: string
   diversity?: import("./diversity-gate").DiversityGate
 }
 
@@ -126,6 +129,7 @@ export class ApiClient {
     args: {
       question: string
       minutes: number
+      confirmedTier: number
       providerKeys: Record<string, string>
       searchKeys?: Record<string, string>
       attachments?: Array<{ filename: string; media_type: string; content: string }>
@@ -148,6 +152,7 @@ export class ApiClient {
       body: JSON.stringify({
         question: args.question,
         time_budget_minutes: args.minutes,
+        confirmed_tier: args.confirmedTier,
         provider_keys: args.providerKeys,
         // Omitted when no search key exists: the server then uses its own
         // key where allowed, else keyless sources.

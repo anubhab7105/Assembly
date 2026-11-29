@@ -48,6 +48,9 @@ class RunRequest(BaseModel):
         default_factory=list, max_length=MAX_ATTACHMENT_COUNT
     )
     time_budget_minutes: int = Field(..., ge=3, le=15)
+    # Explicit user confirmation of the tier returned by the latest preflight.
+    # The server independently recomputes this value against the current quota.
+    confirmed_tier: int = Field(..., ge=3, le=15)
     # Web-mode BYOK keys (provider → key). In-memory for this run only:
     # never written to disk or database, never logged, never returned.
     provider_keys: dict[str, str] = Field(default_factory=dict, max_length=20)
