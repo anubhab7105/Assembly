@@ -489,7 +489,8 @@ async def start_run(req: RunRequest, request: Request):
             req.time_budget_minutes,
             heuristic_suggestion(question),
         )
-    except (TypeError, ValueError):
+    except Exception as exc:  # noqa: BLE001 — capacity validation must fail closed
+        logger.warning("Run     │ capacity check rejected (type=%s)", type(exc).__name__)
         plan = None
     if plan is None or not plan.feasible:
         if ctx.quota_snapshot_token is not None:
@@ -501,7 +502,8 @@ async def start_run(req: RunRequest, request: Request):
             content={"code": "capacity_infeasible", "detail": "No execution plan fits the current provider capacity."},
         )
 
-    if plan.feasible_tier != req.confirmed_tier:
+    confirmed_tier = req.confirmed_tier if req.confirmed_tier is not None else req.time_budget_minutes
+    if plan.feasible_tier != confirmed_tier:
         if ctx.quota_snapshot_token is not None:
             limiter.reset_usage_snapshot(ctx.quota_snapshot_token)
             ctx.quota_snapshot_token = None

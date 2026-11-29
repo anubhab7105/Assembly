@@ -59,7 +59,6 @@ export interface PreflightResult {
   feasible_tier?: number
   requested_tier?: number
   downgraded?: boolean
-  explanation?: string
   diversity?: import("./diversity-gate").DiversityGate
 }
 

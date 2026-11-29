@@ -386,7 +386,7 @@ export default function Home() {
       const result = await ApiClient.startRunStream(
         {
           question: questionForRun,
-          minutes: effectiveTier,
+          minutes: requestedTier,
           confirmedTier: effectiveTier,
           providerKeys,
           searchKeys,
