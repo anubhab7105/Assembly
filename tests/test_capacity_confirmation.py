@@ -188,4 +188,3 @@ def test_capacity_errors_fail_closed(run_api, monkeypatch):
     assert response.status_code == 429
     assert response.json()["code"] == "capacity_infeasible"
     assert set(run_mod._runs) == runs_before
-}
