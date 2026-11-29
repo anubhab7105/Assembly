@@ -651,17 +651,21 @@ def _explain(
     reserve: float,
 ) -> str:
     """One human-readable sentence or two about the verdict."""
-    quota = f"{affordable}" if affordable is not None else "unknown (time-budget only)"
+    quota = (
+        f"{affordable} calls at the {feasible_tier}-minute horizon"
+        if affordable is not None
+        else f"unknown quota at the {feasible_tier}-minute horizon"
+    )
     if downgraded:
         return (
-            f"Requested {requested}-minute tier is not feasible with "
-            f"{quota} affordable calls; falling back to the {feasible_tier}-minute "
-            f"plan ({agents} agents, {rounds} debate rounds, {searches} searches, "
-            f"about {cost} calls in ~{seconds:.0f}s, "
+            f"Requested {requested}-minute tier is not feasible under its "
+            f"requested-plan limits; using the {feasible_tier}-minute plan "
+            f"({agents} agents, {rounds} debate rounds, {searches} searches, "
+            f"about {cost} calls with {quota}, ~{seconds:.0f}s, "
             f"{reserve:.0f}s kept for synthesis)."
         )
     return (
         f"{requested}-minute tier fits: {agents} agents, {rounds} debate rounds, "
-        f"{searches} searches (about {cost} calls of {quota} affordable, "
+        f"{searches} searches (about {cost} calls, {quota}, "
         f"~{seconds:.0f}s with {reserve:.0f}s kept for synthesis)."
     )
