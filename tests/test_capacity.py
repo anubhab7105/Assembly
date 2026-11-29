@@ -277,8 +277,8 @@ def test_downgraded_candidate_uses_its_own_rpm_and_tpm_horizon() -> None:
     assert plan.feasible and plan.downgraded
     assert plan.feasible_tier == 3
     assert plan.affordable_calls == 8
-    assert plan.estimated_calls == 6
-    assert (plan.agents, plan.rounds, plan.search_budget) == (2, 1, 0)
+    assert plan.estimated_calls == 8
+    assert (plan.agents, plan.rounds, plan.search_budget) == (3, 1, 0)
     assert plan.synth_reserve_seconds == pytest.approx(synth_reserve_seconds(3))
     assert plan.estimated_seconds <= 3 * 60
 
