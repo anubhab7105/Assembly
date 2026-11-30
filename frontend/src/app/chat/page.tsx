@@ -451,7 +451,9 @@ export default function Home() {
               sources_verified?: number
             }
           } | undefined
-          streamStarted = true
+          // The backend emits run.started only after accepting and registering
+          // the request; validation/capacity rejections never reach this point.
+          if (event.event_type === "run.started") streamStarted = true
           liveRun.append(runId, event)
           const eventRecord = event.data && typeof event.data === "object"
             ? event.data as Record<string, unknown>
