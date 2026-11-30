@@ -224,6 +224,7 @@ export function useExecution(executionId: string | null) {
           // (e.g. single-family High→Moderate), so the chip always matches
           // the "Confidence:" line the composer writes into the answer.
           next.finalAnswer = compData.answer ?? compData.final_answer ?? null
+          next.consensusScore = compData.consensus_score ?? prev.consensusScore
           // Incremental search events are provisional. The completion payload
           // carries the composer-filtered list of sources actually cited.
           if (Array.isArray(compData.sources)) {
