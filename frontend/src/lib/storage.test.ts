@@ -104,17 +104,40 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(await new BrowserStorage().getHistory("run-1")).toEqual(baseRecord)
   })
 
-  it("round-trips cited sources and excludes unsafe source URLs from history", async () => {
+  it("normalizes citation metadata independently and excludes unsafe source URLs", async () => {
     const storage = new BrowserStorage()
-    const sources = [{
-      id: "source-1",
-      url: "https://example.com/article",
-      title: "Primary source",
-      snippet: "Relevant excerpt",
-      verified: true,
-    }]
+    const longId = "i".repeat(160)
+    const longTitle = "t".repeat(1200)
+    const longSnippet = "s".repeat(2400)
+    const sources = [
+      {
+        id: "source-1",
+        url: "https://example.com/article",
+        title: "Primary source",
+        snippet: "Relevant excerpt",
+        verified: true,
+      },
+      {
+        id: longId,
+        url: "https://example.com/long-metadata",
+        title: longTitle,
+        snippet: longSnippet,
+        verified: false,
+      },
+      { id: "unsafe", url: "javascript:alert(1)", title: "Unsafe link" },
+    ]
     await storage.saveHistory({ ...baseRecord, sources })
-    expect(await storage.getHistory("run-1")).toMatchObject({ sources })
+
+    const saved = await storage.getHistory("run-1")
+    expect(saved?.sources).toHaveLength(2)
+    expect(saved?.sources?.[0]).toMatchObject(sources[0])
+    expect(saved?.sources?.[1]).toMatchObject({
+      id: longId.slice(0, 120),
+      url: "https://example.com/long-metadata",
+      title: longTitle.slice(0, 1000),
+      snippet: longSnippet.slice(0, 2000),
+      verified: false,
+    })
 
     await storage.importJSON(JSON.stringify({
       version: 1,
