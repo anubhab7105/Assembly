@@ -402,7 +402,7 @@ export function useExecution(executionId: string | null) {
               id: "reload-unavailable",
               timestamp: new Date().toISOString(),
               message: "This web run was interrupted by a page reload. Stateless streams cannot resume.",
-              type: "warning",
+              type: "warning" as const,
             }] : p.feed,
             finalAnswer: h.answer || null,
             question: h.question,
@@ -435,7 +435,7 @@ export function useExecution(executionId: string | null) {
               id: "reload-unavailable",
               timestamp: new Date().toISOString(),
               message: "This web run was interrupted by a page reload or navigation away. Stateless runs cannot resume.",
-              type: "warning",
+              type: "warning" as const,
             }],
           }))
         }
