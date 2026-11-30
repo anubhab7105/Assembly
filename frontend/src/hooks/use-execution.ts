@@ -369,7 +369,7 @@ export function useExecution(executionId: string | null) {
                   id: "live-run-error",
                   timestamp: new Date().toISOString(),
                   message: current.error,
-                  type: "error",
+                  type: "error" as const,
                 }, ...next.feed].slice(0, 50)
               }
             } else if (next.status === "idle") {
