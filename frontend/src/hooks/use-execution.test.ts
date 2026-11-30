@@ -317,6 +317,7 @@ describe("useExecution hook", () => {
     // "Confidence:" line the composer writes into the answer.
     expect(result.current.finalAnswer).toBe("The team concludes 42.")
     expect(result.current.confidence).toBe("Moderate")
+    expect(result.current.consensusScore).toBe(0.64)
     expect(result.current.summary).toMatchObject({
       agentCount: 3,
       providers: ["groq", "openrouter"],
@@ -333,6 +334,32 @@ describe("useExecution hook", () => {
         sources_verified: 2,
       },
     })
+  })
+
+  it("preserves a previously received consensus score when completion omits it", () => {
+    const { result } = renderHook(() => useExecution("exec_consensus_fallback"))
+    const socket = mockSocket()
+
+    act(() => {
+      socket.mockMessage({
+        event_type: "consensus.updated",
+        execution_id: "exec_consensus_fallback",
+        seq: 1,
+        state: "running",
+        timestamp: new Date().toISOString(),
+        data: { score: 0.91, threshold: 0.8, agreed: true },
+      })
+      socket.mockMessage({
+        event_type: "execution.completed",
+        execution_id: "exec_consensus_fallback",
+        seq: 2,
+        state: "completed",
+        timestamp: new Date().toISOString(),
+        data: { answer: "The team completed without a final score field." },
+      })
+    })
+
+    expect(result.current.consensusScore).toBe(0.91)
   })
 
   it("shows only final cited sources after completion, not every retrieved hit", () => {
