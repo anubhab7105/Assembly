@@ -83,13 +83,15 @@ def check_prerequisites() -> None:
             check=True,
         )
         version_text = node_result.stdout.strip().lstrip("v")
-        major = int(version_text.split(".", maxsplit=1)[0])
+        major_text, minor_text = version_text.split(".")[:2]
+        node_version = (int(major_text), int(minor_text))
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         raise BootstrapError(f"Could not determine Node.js version: {exc}") from exc
 
-    if major < 20:
+    if node_version < (20, 9):
         raise BootstrapError(
-            f"Node.js 20 or newer is required. Found: {node_result.stdout.strip()}"
+            "Node.js 20.9.0 or newer is required. "
+            f"Found: {node_result.stdout.strip()}"
         )
 
     log(f"Python {platform.python_version()} detected.")

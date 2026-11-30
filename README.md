@@ -67,7 +67,7 @@ The hosted website is the public introduction to Assembly. The interactive inves
 Install the following before starting Assembly:
 
 - Python 3.11 or newer
-- Node.js 20 or newer (npm is included)
+- Node.js 20.9.0 or newer (npm is included)
 - Git
 
 ### 1. Clone the repository
