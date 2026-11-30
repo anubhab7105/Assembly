@@ -1,3 +1,4 @@
+import type { SourceData } from "./events"
 import {
   MAX_ATTACHMENT_FILE_BYTES,
   MAX_ATTACHMENT_TOTAL_BYTES,
@@ -61,6 +62,8 @@ export interface HistoryRecord {
   }
   /** Disagreements captured during the live run; omitted for legacy histories. */
   disagreements?: Array<{ id: string; agent_id: string; issue: string; resolved?: boolean }>
+  /** Final cited sources, retained for reopening a completed investigation. */
+  sources?: SourceData[]
   /** Display-only metadata; file content is deliberately never persisted. */
   attachments?: Array<{ filename: string; media_type: string; size_bytes: number }>
 }
@@ -378,6 +381,27 @@ function normalizeHistory(
       agent_id: item.agent_id as string,
       issue: item.issue as string,
       ...(typeof item.resolved === "boolean" ? { resolved: item.resolved } : {}),
+    }))
+  }
+  if (
+    Array.isArray(value.sources) &&
+    value.sources.every((item) =>
+      isRecord(item) &&
+      isNonEmptyString(item.url) &&
+      item.url.length <= 2048 &&
+      /^https?:\/\//i.test(item.url) &&
+      (item.id === undefined || (typeof item.id === "string" && item.id.length <= 120)) &&
+      (item.title === undefined || (typeof item.title === "string" && item.title.length <= 1000)) &&
+      (item.snippet === undefined || (typeof item.snippet === "string" && item.snippet.length <= 2000)) &&
+      (item.verified === undefined || typeof item.verified === "boolean")
+    )
+  ) {
+    record.sources = value.sources.map((item) => ({
+      ...(typeof item.id === "string" ? { id: item.id } : {}),
+      url: item.url as string,
+      ...(typeof item.title === "string" ? { title: item.title } : {}),
+      ...(typeof item.snippet === "string" ? { snippet: item.snippet } : {}),
+      ...(typeof item.verified === "boolean" ? { verified: item.verified } : {}),
     }))
   }
   if (Array.isArray(value.attachments)) {

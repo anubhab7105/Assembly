@@ -1,5 +1,6 @@
 export type ProgressEventType =
   | "execution.started"
+  | "run.started"
   | "plan.ready"
   | "team.ready"
   | "agent.status"

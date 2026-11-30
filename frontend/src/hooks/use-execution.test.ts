@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { renderHook, act, waitFor } from "@testing-library/react"
 import { useExecution } from "./use-execution"
+import { liveRun } from "@/lib/live-run"
 import type { ProgressEvent } from "@/lib/events"
 
 // Mock WebSocket
@@ -44,6 +45,7 @@ vi.mock("@/lib/env", () => ({
 vi.mock("@/lib/storage", () => ({
   storage: {
     getHistory: vi.fn().mockResolvedValue(null),
+    saveHistory: vi.fn().mockResolvedValue(undefined),
     listHistory: vi.fn().mockResolvedValue([]),
   },
 }))
@@ -126,6 +128,132 @@ describe("useExecution hook", () => {
 
     // Status should NOT revert to starting
     expect(result.current.status).toBe("running")
+  })
+
+  it("subscribes to the active web SSE run without opening a second transport", () => {
+    const signal = liveRun.begin("local-live-1", "Live question", 5, [])
+    liveRun.append("local-live-1", { event_type: "run.started", run_id: "server-run" })
+    const { result, unmount } = renderHook(() => useExecution("local-live-1"))
+
+    expect(result.current.question).toBe("Live question")
+    expect(result.current.status).toBe("running")
+    expect(result.current.feed.some((entry) => entry.message.includes("Investigation started"))).toBe(true)
+    expect((globalThis as GlobalWithMockSocket).mockWs).toBeUndefined()
+
+    act(() => {
+      liveRun.append("local-live-1", {
+        event_type: "team.ready",
+        data: { agents: [{ id: "agent-1", role: "Researcher", model_family: "gemini" }] },
+      })
+    })
+    expect(result.current.team).toHaveLength(1)
+
+    act(() => {
+      liveRun.cancel("local-live-1")
+    })
+    expect(signal.aborted).toBe(true)
+    expect(result.current.status).toBe("cancelled")
+    unmount()
+    liveRun.clear("local-live-1")
+  })
+
+  it("renders streamed web events into the final execution state", () => {
+    const id = "local-live-complete"
+    liveRun.begin(id, "Question about evidence", 5, [])
+    liveRun.append(id, { event_type: "run.started" })
+    liveRun.append(id, { event_type: "plan.ready" })
+    liveRun.append(id, {
+      event_type: "team.ready",
+      data: { agents: [{ id: "a1", role: "Researcher", model_family: "gemini" }] },
+    })
+    liveRun.append(id, {
+      event_type: "source.found",
+      data: { url: "https://example.com/source", title: "Primary source" },
+    })
+    liveRun.append(id, {
+      event_type: "source.verified",
+      data: { url: "https://example.com/source" },
+    })
+    liveRun.append(id, {
+      event_type: "disagreement.opened",
+      data: { id: "d1", agent_id: "a1", issue: "Conflicting evidence" },
+    })
+    liveRun.append(id, {
+      event_type: "disagreement.resolved",
+      data: { id: "d1", agent_id: "a1", issue: "Conflicting evidence" },
+    })
+    liveRun.append(id, { event_type: "synthesis.started" })
+    liveRun.append(id, {
+      event_type: "execution.completed",
+      data: {
+        answer: "The evidence supports option A.",
+        confidence_label: "Moderate",
+        consensus_score: 0.82,
+        agent_count: 1,
+        debate_rounds: 1,
+        tokens_used: 900,
+        elapsed_seconds: 42,
+        sources: [{ url: "https://example.com/source", title: "Primary source" }],
+        verification: { agents: 1, families: 1, rounds: 1, disagreements_resolved: 1, sources_verified: 1 },
+      },
+    })
+    liveRun.append(id, { event_type: "run.finished", status: "completed" })
+
+    const { result, unmount } = renderHook(() => useExecution(id))
+    expect(result.current.status).toBe("completed")
+    expect(result.current.finalAnswer).toBe("The evidence supports option A.")
+    expect(result.current.team).toHaveLength(1)
+    expect(result.current.sources).toMatchObject([
+      { url: "https://example.com/source", verified: true },
+    ])
+    expect(result.current.disagreements).toMatchObject([{ id: "d1", resolved: true }])
+    expect(result.current.summary).toMatchObject({
+      agentCount: 1,
+      debateRounds: 1,
+      tokens: 900,
+      elapsedSeconds: 42,
+    })
+    unmount()
+    liveRun.clear(id)
+  })
+
+  it("surfaces a terminal SSE failure in the live execution feed", () => {
+    const id = "local-live-failed"
+    liveRun.begin(id, "Question that fails", 5, [])
+    liveRun.append(id, { event_type: "run.started" })
+    liveRun.append(id, {
+      event_type: "run.finished",
+      status: "failed",
+      stage: "synthesis",
+      message: "Provider unavailable. Check your key and quota.",
+    })
+
+    const { result, unmount } = renderHook(() => useExecution(id))
+    expect(result.current.status).toBe("failed")
+    expect(result.current.feed[0]?.message).toContain("Provider unavailable")
+    unmount()
+    liveRun.clear(id)
+  })
+
+  it("converts a persisted active web marker into an interrupted historical run after reload", async () => {
+    vi.useRealTimers()
+    const { storage } = await import("@/lib/storage")
+    vi.mocked(storage.getHistory).mockResolvedValue({
+      id: "local-reload",
+      question: "Interrupted question",
+      answer: "",
+      status: "running",
+      created_at: new Date().toISOString(),
+      minutes: 5,
+    })
+
+    const { result } = renderHook(() => useExecution("local-reload"))
+    await waitFor(() => expect(result.current.status).toBe("interrupted"))
+    expect(result.current.feed[0]?.message).toContain("cannot resume")
+    expect(storage.saveHistory).toHaveBeenCalledWith(expect.objectContaining({
+      id: "local-reload",
+      status: "interrupted",
+    }))
   })
 
   it("loads local stateless runs from device storage without a socket", async () => {
@@ -293,6 +421,12 @@ describe("useExecution hook", () => {
       debateRounds: 1,
       tokens: 7000,
       elapsedSeconds: 35.7,
+      sources: [{
+        id: "source-1",
+        url: "https://example.com/article",
+        title: "Stored citation",
+        verified: true,
+      }],
     })
 
     const { result } = renderHook(() => useExecution("local-2"))
@@ -301,6 +435,11 @@ describe("useExecution hook", () => {
       expect(result.current.confidence).toBe("Moderate")
     })
     expect(result.current.summary).toMatchObject({ agentCount: 3, tokens: 7000 })
+    expect(result.current.sources).toMatchObject([{
+      url: "https://example.com/article",
+      title: "Stored citation",
+      verified: true,
+    }])
   })
 
   it("preserves completed verification metrics when reopening local history", async () => {

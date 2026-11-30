@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useSearchParams, useRouter } from "next/navigation"
 import { useExecution, type AgentInfo, type ExecutionState } from "@/hooks/use-execution"
 import { ApiClient } from "@/lib/api-client"
+import { liveRun } from "@/lib/live-run"
 import { FinalAnswer } from "@/components/final-answer"
 import { TrafficDots } from "@/components/cinematic/window-card"
 import {
@@ -109,14 +110,28 @@ function ExecutionContent() {
 
   const state = useExecution(id)
 
+  React.useEffect(() => {
+    if (!id || !id.startsWith("local-") || !liveRun.isActive(id)) return
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!liveRun.isActive(id)) return
+      event.preventDefault()
+    }
+    window.addEventListener("beforeunload", warnBeforeUnload)
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload)
+  }, [id, state.status])
+
   const handleCancel = async () => {
     if (id && confirm("Stop this run? The team will stop and you can start a new investigation.")) {
-      if (!id.startsWith("local-")) {
-        try {
-          await ApiClient.cancelExecution(id)
-        } catch {
-          // Local or already-settled runs have nothing to cancel server-side.
-        }
+      if (id.startsWith("local-")) {
+        // The stateless /api/run endpoint cancels its backend task when this
+        // AbortController closes the SSE connection.
+        liveRun.cancel(id)
+        return
+      }
+      try {
+        await ApiClient.cancelExecution(id)
+      } catch {
+        // The execution may already have settled.
       }
       router.push("/chat")
     }
@@ -150,9 +165,9 @@ function ExecutionContent() {
     )
   }
 
-  const terminal = ["completed", "cancelled", "failed", "failed_partial"].includes(state.status)
+  const terminal = ["completed", "cancelled", "failed", "failed_partial", "interrupted", "unknown"].includes(state.status)
   const active = !terminal
-  const failedBanner = ["failed", "failed_partial", "unknown"].includes(state.status)
+  const failedBanner = ["failed", "failed_partial", "interrupted", "unknown"].includes(state.status)
 
   const stageIndex = state.finalAnswer
     ? 3
@@ -226,8 +241,7 @@ function ExecutionContent() {
         <div className="cin-run-banner" data-tone="warning">
           <span className="inline-flex items-center gap-2">
             <WifiOff className="size-3.5" aria-hidden />
-            This run ended before completing. It was cancelled when the page closed or the connection
-            dropped.
+            This run was cancelled. The browser stopped its live stream and the server cancelled the run on disconnect.
           </span>
         </div>
       )}
@@ -237,7 +251,9 @@ function ExecutionContent() {
             <XCircle className="size-3.5" aria-hidden />
             {state.status === "failed_partial"
               ? "This run ended with partial failures. Review the event log for details."
-              : "This run failed before producing an answer. Check your provider keys and quota, then start a new run."}
+              : state.status === "interrupted" || state.status === "unknown"
+                ? "This web run was interrupted. Live streams cannot resume after a reload; start a new investigation."
+                : "This run failed before producing an answer. Check your provider keys and quota, then start a new run."}
           </span>
         </div>
       )}

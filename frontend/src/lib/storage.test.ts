@@ -104,6 +104,30 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(await new BrowserStorage().getHistory("run-1")).toEqual(baseRecord)
   })
 
+  it("round-trips cited sources and excludes unsafe source URLs from history", async () => {
+    const storage = new BrowserStorage()
+    const sources = [{
+      id: "source-1",
+      url: "https://example.com/article",
+      title: "Primary source",
+      snippet: "Relevant excerpt",
+      verified: true,
+    }]
+    await storage.saveHistory({ ...baseRecord, sources })
+    expect(await storage.getHistory("run-1")).toMatchObject({ sources })
+
+    await storage.importJSON(JSON.stringify({
+      version: 1,
+      history: [{
+        ...baseRecord,
+        id: "unsafe-source-run",
+        sources: [{ url: "javascript:alert(1)", title: "Unsafe link" }],
+      }],
+      usage: [],
+    }))
+    expect(await storage.getHistory("unsafe-source-run")).not.toHaveProperty("sources")
+  })
+
   it("rejects a history read when IndexedDB fails and no localStorage fallback exists", async () => {
     const storage = new BrowserStorage()
     vi.stubGlobal("indexedDB", {

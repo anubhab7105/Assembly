@@ -4,9 +4,11 @@ import React, { useState, useEffect, useRef } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { globalVault } from "@/lib/key-vault"
-import { ApiClient, type Catalog, type UsageEntry } from "@/lib/api-client"
+import { ApiClient, type Catalog, type UsageEntry, type RunStreamEvent } from "@/lib/api-client"
+import type { SourceData } from "@/lib/events"
 import { requiresCapacityConfirmation } from "@/lib/capacity-confirmation"
 import { storage } from "@/lib/storage"
+import { liveRun } from "@/lib/live-run"
 import { env } from "@/lib/env"
 import { ServerStatusBanner } from "@/components/server-status-banner"
 import { evaluateGate, gateChipText, type DiversityGate } from "@/lib/diversity-gate"
@@ -345,7 +347,10 @@ export default function Home() {
       disagreements_resolved?: number
       sources_verified?: number
     } | null = null
+    let disagreements: Array<{ id: string; agent_id: string; issue: string; resolved?: boolean }> = []
+    let sources: SourceData[] = []
     let streamStarted = false
+    let liveRunStarted = false
     let actualTier = minutes
     const runId = `local-${Date.now()}`
     const questionForRun = question.trim() || "Analyze the attached files and summarize their key contents, important claims, and uncertainties."
@@ -393,7 +398,26 @@ export default function Home() {
       setMinutes(effectiveTier)
       setPendingTierConfirmation(null)
       setStatus(makeChatStatus("Running team… (streaming)", "progress"))
-      const result = await ApiClient.startRunStream(
+      const historyAttachments = attachments.map(({ filename, media_type, size }) => ({
+        filename,
+        media_type: media_type && media_type.length <= 100 ? media_type : "text/plain",
+        size_bytes: size,
+      }))
+      // Write a recoverable placeholder before opening the stream. On reload,
+      // useExecution converts this non-terminal marker into an interrupted run.
+      await storage.saveHistory({
+        id: runId,
+        question: questionForRun,
+        answer: "",
+        status: "running",
+        created_at: new Date().toISOString(),
+        minutes: effectiveTier,
+        attachments: historyAttachments,
+        sources: [],
+      })
+      const signal = liveRun.begin(runId, questionForRun, effectiveTier, historyAttachments)
+      liveRunStarted = true
+      const runPromise = ApiClient.startRunStream(
         {
           question: questionForRun,
           minutes: requestedTier,
@@ -403,10 +427,10 @@ export default function Home() {
           attachments: attachments.map(({ filename, media_type, content }) => ({ filename, media_type, content })),
           selection: { selected: selection.selected, pins: selection.pins },
           usage,
+          signal,
         },
-        (event: {
-          event_type?: string
-          data?: {
+        (event: RunStreamEvent) => {
+          const eventData = event.data as {
             answer?: string
             consensus_score?: number
             confidence_label?: "High" | "Moderate" | "Low"
@@ -415,6 +439,7 @@ export default function Home() {
             debate_rounds?: number
             tokens_used?: number
             elapsed_seconds?: number
+            sources?: SourceData[]
             verification?: {
               agents?: number
               families?: number
@@ -423,31 +448,90 @@ export default function Home() {
               disagreements_resolved?: number
               sources_verified?: number
             }
-          }
-          usage?: UsageEntry[]
-        }) => {
+          } | undefined
           streamStarted = true
+          liveRun.append(runId, event)
+          const eventRecord = event.data && typeof event.data === "object"
+            ? event.data as Record<string, unknown>
+            : null
+          if (event.event_type === "source.found" && eventRecord &&
+              typeof eventRecord.url === "string") {
+            sources = [...sources, {
+              ...(typeof eventRecord.id === "string" ? { id: eventRecord.id } : {}),
+              url: eventRecord.url,
+              ...(typeof eventRecord.title === "string" ? { title: eventRecord.title } : {}),
+              ...(typeof eventRecord.snippet === "string" ? { snippet: eventRecord.snippet } : {}),
+            }].slice(-100)
+          }
+          if (event.event_type === "source.verified" && eventRecord &&
+              typeof eventRecord.url === "string") {
+            sources = sources.map((source) =>
+              source.url === eventRecord.url ||
+              (typeof eventRecord.id === "string" && source.id === eventRecord.id)
+                ? { ...source, verified: true }
+                : source,
+            )
+          }
+          if (event.event_type === "disagreement.opened" && eventRecord &&
+              typeof eventRecord.id === "string" &&
+              typeof eventRecord.agent_id === "string" &&
+              typeof eventRecord.issue === "string") {
+            disagreements = [...disagreements, {
+              id: eventRecord.id,
+              agent_id: eventRecord.agent_id,
+              issue: eventRecord.issue,
+            }]
+          }
+          if (event.event_type === "disagreement.resolved" && eventRecord &&
+              typeof eventRecord.id === "string") {
+            disagreements = disagreements.map((item) =>
+              item.id === eventRecord.id ? { ...item, resolved: true } : item,
+            )
+          }
           if (event.event_type === "execution.completed") {
-            finalAnswer = event.data?.answer ?? ""
-            consensus = event.data?.consensus_score ?? null
-            confidence = event.data?.confidence_label ?? null
-            agentCount = event.data?.agent_count ?? null
-            providers = event.data?.providers_used ?? []
-            verification = event.data?.verification ?? null
-            debateRounds = event.data?.debate_rounds ?? event.data?.verification?.rounds ?? null
-            tokens = event.data?.tokens_used ?? null
-            elapsedSeconds = event.data?.elapsed_seconds ?? null
+            finalAnswer = eventData?.answer ?? ""
+            consensus = eventData?.consensus_score ?? null
+            confidence = eventData?.confidence_label ?? null
+            agentCount = eventData?.agent_count ?? null
+            providers = eventData?.providers_used ?? []
+            verification = eventData?.verification ?? null
+            debateRounds = eventData?.debate_rounds ?? eventData?.verification?.rounds ?? null
+            tokens = eventData?.tokens_used ?? null
+            elapsedSeconds = eventData?.elapsed_seconds ?? null
+            if (Array.isArray(eventData?.sources)) {
+              const previousSourcesByUrl = new Map(sources.map((source) => [source.url, source]))
+              sources = eventData.sources.map((source, index) => {
+                const previous = previousSourcesByUrl.get(source.url)
+                return {
+                  ...source,
+                  id: source.id || previous?.id || `source-${index + 1}`,
+                  ...(source.verified === undefined && previous?.verified !== undefined
+                    ? { verified: previous.verified }
+                    : {}),
+                }
+              })
+            }
           }
           if (event.event_type === "run.finished" && Array.isArray(event.usage)) {
-            void storage.setUsage(event.usage)
+            void storage.setUsage(event.usage as UsageEntry[])
           }
         },
       )
+      // The request now owns the live SSE stream. Navigate without waiting for
+      // completion; the execution view subscribes to this same browser-owned run.
+      router.push(`/executions?id=${runId}`)
+      const result = await runPromise
       // Explicit terminal handling: only a completed run with a non-empty
       // final answer is presentable. Failed/incomplete runs keep their
       // failure history but never navigate to the active-run screen.
       if (!isPresentableRun({ status: result.status, finalAnswer })) {
         const failedStatus = result.status === "completed" ? "failed" : result.status
+        const outcomeMessage = failureMessage({
+          status: failedStatus,
+          stage: result.stage,
+          errorCode: result.errorCode,
+        })
+        if (failedStatus === "failed") liveRun.failOutcome(runId, outcomeMessage)
         await storage.saveHistory({
           id: runId,
           question: questionForRun,
@@ -462,23 +546,16 @@ export default function Home() {
           debateRounds,
           tokens,
           elapsedSeconds,
-          disagreements: [],
+          disagreements,
+          sources,
           attachments: attachments.map(({ filename, media_type, size }) => ({
             filename,
             media_type: media_type && media_type.length <= 100 ? media_type : "text/plain",
             size_bytes: size,
           })),
         })
-        setStatus(
-          makeChatStatus(
-            failureMessage({
-              status: failedStatus,
-              stage: result.stage,
-              errorCode: result.errorCode,
-            }),
-            "error",
-          ),
-        )
+        liveRun.clear(runId)
+        setStatus(makeChatStatus(outcomeMessage, "error"))
         setLoading(false)
         return
       }
@@ -497,14 +574,15 @@ export default function Home() {
         tokens,
         elapsedSeconds,
         verification: verification ?? undefined,
-        disagreements: [],
+        disagreements,
+        sources,
         attachments: attachments.map(({ filename, media_type, size }) => ({
           filename,
           media_type: media_type && media_type.length <= 100 ? media_type : "text/plain",
           size_bytes: size,
         })),
       })
-      router.push(`/executions?id=${runId}`)
+      liveRun.clear(runId)
     } catch (err) {
       // Mid-stream failures (abort vs. broken stream) keep distinct states:
       // a user abort is cancelled; a stream that dies without run.finished
@@ -514,7 +592,8 @@ export default function Home() {
       const aborted =
         (err instanceof DOMException && err.name === "AbortError") ||
         /abort/i.test(message)
-      if (streamStarted) {
+      liveRun.fail(runId, message)
+      if (streamStarted || liveRunStarted) {
         try {
           await storage.saveHistory({
             id: runId,
@@ -530,6 +609,8 @@ export default function Home() {
             debateRounds,
             tokens,
             elapsedSeconds,
+            disagreements,
+            sources,
             attachments: attachments.map(({ filename, media_type, size }) => ({
               filename,
               media_type: media_type && media_type.length <= 100 ? media_type : "text/plain",
@@ -540,6 +621,7 @@ export default function Home() {
           // Storage failure must not hide the original error.
         }
       }
+      liveRun.clear(runId)
       setPendingTierConfirmation(null)
       setStatus(makeChatStatus(message, "error"))
       setLoading(false)
