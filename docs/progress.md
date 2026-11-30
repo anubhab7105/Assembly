@@ -150,6 +150,7 @@
 - Root cause: offline test fixtures hardcoded `quota_last_verified` to `2026-10-24`, which exceeded `QUOTA_METADATA_MAX_AGE_DAYS` (14 days) once the system date reached `2026-11-12`, causing 42 tests across 8 test files to fail on `QUOTA METADATA STALE`.
 - Change: updated `make_models_yaml` in `tests/conftest.py`, `test_router_excludes_provider_with_stale_quota_metadata` in `tests/test_routing.py`, `test_recommended_order_prefers_capacity` in `tests/test_key_setup.py`, and `test_router_skips_provider_with_unfilled_limits` in `tests/test_provider_layer.py` to use `date.today()`. Production `models.yaml` and `src/providers/config.py` fail-closed validation were left untouched.
 - Verification: `pytest --tb=short -q` passed (`655 passed, 1 skipped, 1 warning`); `ruff check` passed on all 4 edited test files (`ruff format --check` passed on `tests/conftest.py`, `tests/test_routing.py`, `tests/test_key_setup.py`; `tests/test_provider_layer.py` had only pre-existing unrelated formatting differences). Live-key tests (`test_repo_router_uses_catalog_ids`) skipped because no live keys were exercised.
+
 ## 2026-11-14 — Merge-readiness audit: three real bugs fixed
 
 - `src/orchestration/orchestrator.py`: the attachment status event was awaited before the nested `emit_event` helper was defined, so every run with attachment context failed with `UnboundLocalError` before the capacity check. Moved the emission to after the `CAPACITY_CHECK` transition; added `test_attachment_context_is_announced_without_crashing` to `tests/test_orchestrator_e2e.py`.
@@ -584,13 +585,16 @@
 - Tests: `make_models_yaml()` builder in `tests/conftest.py` replaces all hand-written YAML; new `test_quota_migration.py` (chain + upgrade/downgrade + key-leak scan) and `test_debate_budget.py` (budget math, floor, legacy fallback, per-recipient round). Full suite **369 passed, 1 skipped**; `ruff check` + `format --check` clean on all touched lines (remaining hits in main.py/quota.py/conftest.py/keys.py/models.py are pre-existing debt on untouched lines).
 - Post-migration live re-verify (2026-10-09, tiny probes): groq 3/3 HTTP 200, headers confirm `limit-requests=1000`/`limit-tokens=8000` (rpm=30 still needs the dashboard confirm noted in yaml); openrouter nemotron 200, gemma 429 upstream-transient (same as the earlier report), both still listed. Gemini re-probe (60 s timeout) left to the user before filling rpm/rpd/tpm.
 - Follow-up round (same branch, unmerged): optional `tpd` limit (int/`unlimited`/absent = not enforced, never fails validation) tracked in daily token windows with pre-send rejection; capacity `KeyBudget` gains `tpm_limit`/`tpd_remaining` with `AVG_TOKENS_PER_CALL=2000` conversion (snapshot/mappings/planner wiring included; OpenRouter pair verified to count as ONE shared rpd pool); unknown limiter pairs still fail open but log one warning per pair. Preflight paste with live keys (groq + one shared openrouter bucket; gemini loud-skipped): tpm binds every groq bucket at all tiers (12/20/40/60 calls for 3/5/10/15 min), rpd=50 binds openrouter; all four tiers feasible (60/77/118/161 affordable).
+
 ## 2026-10-09 — feat/tier-scaling (1) per-stage token measurement
+
 - Ran one real 5-min execution (question: "Is React better than Vue for a large cybersecurity platform?"). Per-call log (stage/role/provider/model/in/out/reasoning/total): planner gemini 325/73/0/398; solve solver 440/443/0/883 + critic (openrouter nemotron) 586/782/467/1368, researcher (groq gpt-oss-20b) failed all calls ("Tool choice is none, but model called a tool", 0 tokens); debate r2 solver 791/412/1203, r3 solver 791/379/1170 + critic 1047/1031/718/2078; synthesis 1043/1202/0/2245. Reasoning tokens reported by OpenRouter only (294-1196/critic call); Gemini 0. Second run hit Gemini 429 (free-tier 20 req/day) at synthesis, exposing a synthesizer fallback crash (`self.router` vs `self._router`) � fixed.
 - Changed: `ProviderResponse.reasoning_tokens` + OpenAI/Gemini extractors; `AgentOutput` input/output/reasoning + `BaseAgent.run` propagation; debate compression preserves split; planner provenance on `PlanResult`; orchestrator `call_log` on `ExecutionResult` (per-call `Tokens` log lines); replay record round-trips reasoning; `MockProvider` reasoning param; new `scripts/measure_tokens.py`.
 - Config: `src/core/config.py` per-stage avg/p90 totals with source run id `debug-5m-001` + date 2026-10-09 (planner 398/398, solve 1126/1368, debate 1484/2078, adversarial=debate, synthesis 2245/2245; failed 0-token calls excluded; adversarial n=0 so reuses debate).
 - Tests: new `tests/test_token_measurement.py` (8 tests: propagation, extractors, compression, replay, call-log stages, config provenance, key-leak) + `tests/test_replay.py` allowed-keys update for `reasoning_tokens`. Suite: 359 passed, 1 skipped.
 
 ## 2026-10-09 � feat/tier-scaling (2-4) ceilings, preflight, --pin-team
+
 - Why 10/15 stayed 4 agents/2 rounds: heuristic/LLM wish is 4 roles + 2 rounds for medium; `_desired_for_tier` clips wish to ceiling (`min(wish, MAX)`), so wish wins when below ceiling. Ceilings only bind oversized wishes.
 - Changed: `TIER_MAX_ROUNDS` {3:1,5:3,10:5,15:8} + `BudgetController` max_debate_rounds {1,3,5,8} (ceilings; consensus FINALIZE still stops early, extra time funds DEBATE/ADVERSARIAL only when not converged). Updated `tests/test_capacity.py` (5-min full-team now (4,3,4)) + `tests/test_planner.py` (VALID_PLAN rounds 3 passes 5-min ceiling).
 - Preflight: `PreflightResponse` gains `ceiling_agents/ceiling_rounds/expected_calls_median/expected_calls_worst` (median=planned rounds, worst=ceiling rounds via `cost_of_plan`). New table (workflow question, ample quota): 3m 3/1/2 ? 10/10; 5m 4/2/4 ? 18/22 (ceil 4/3); 10m 4/2/8 ? 22/34 (ceil 5/5); 15m 4/2/10 ? 24/48 (ceil 6/8).
@@ -598,6 +602,7 @@
 - Result: full suite 359 passed, 1 skipped (live excluded). Branch `feat/tier-scaling` NOT merged � diff + preflight table shown for review.
 
 ## 2026-10-09 - Pre-merge fixes (no merge)
+
 - Groq root cause (live probe): gpt-oss-20b emits native browser.search on research prompts; no tools defined -> Groq 400 tool_use_failed. Fixed via ToolCallError + family fallback + per-run CircuitBreaker (2 failures) with reroute, agent.status trip events, verification flags, reduced-research caveat. Tests: tests/test_circuit_breaker.py (17 tests incl. researcher-fails run).
 - Sources: debug-5m-001 and measure-5m-20261009 both ran with needs_research=False, so zero sources retrieved, zero cited (measure run additionally failed at synthesis on Gemini 429).
 - Gemini: thoughtsTokenCount/camelCase/dict parsing; est_tokens = max_tokens + 700 reserve; quota lease + 429 reporting added.
@@ -607,6 +612,7 @@
 - Result: full suite 382 passed, 1 skipped (live excluded); ruff check clean on touched files (remaining hits pre-existing in untouched code); chaos exit 0. Branch NOT merged.
 
 ## 2026-10-09 - Planner OR, sources wording, cross-run memory (no merge)
+
 - Planner._apply_research_or: LLM OR heuristic for needs_research (+researcher when room, reason noted). Tests: comparative / evidence-seeking / time-sensitive rescued, LLM-true untouched, plain question quiet (5 new tests).
 - Composer: "No external sources were used." section + verification.external_sources_used whenever nothing cited.
 - Breaker: CrossRunHealth (30-min TTL singleton) wired into fallback skip (warning log) + reroute (should_avoid); 4 new tests incl. TTL-expiry and skip-log; per-file autouse reset keeps suite hermetic.
@@ -614,6 +620,7 @@
 - Result: full suite 392 passed, 1 skipped; ruff clean on touched files; chaos still green from prior run (mock-only, unaffected). Branch NOT merged - merge/rebase plan below awaits OK.
 
 ## 2026-10-09 - Merge + rebase + live-run blocked (no merge of tier branch)
+
 - Merged feat/per-model-limits into main (dry-run clean, committed 783e1f0): full suite on main 378 passed, 1 skipped.
 - Committed tier work (b6349d5) and rebased onto main: 4 true conflicts (openai_compat acquire args, gemini lease structure, docs appends) resolved; capacity/orchestrator/planner/debate/executions/test_capacity auto-merged and audited. Rebase tooling stalled on continue with clean tree, finished via staged manual commit 360f936 (reflog-safe path, content verified).
 - Rebase follow-ups: AVG_TOKENS_PER_CALL replaced by measured tpm_tokens_per_call() (max stage avg) with back-compat alias; per-model token tests rewritten to the divisor; single Gemini lease (model_name + reserve); DebateManager config wired; acquire-count tests pass model_name.
@@ -686,6 +693,7 @@
 - Guards: `analyze.py` header + preview-only refusal + watermark; demo results moved to `bench/results/demo/` + README; docs scrubbed (demo-script, slides-outline → `[insert verified number]`).
 - Schedule: `bench/plan_schedule.py` offline estimator.
 - Tests: `tests/test_bench_verify.py` (9) + updated `tests/test_bench_grade.py` (verified fixtures + new args, justified by new schema). Backend total 487 collected (478 + 9). No live calls made; no benchmark run.
+
 ## 2026-10-10 — Key-safety isolated web run (names-only audit)
 
 - Pre-flight: .env/.env.dev ignored + untracked + no history; allowlist = 5 provider keys + TAVILY (Settings/.env.example); leftovers none. Script `.local/preflight_names.py` (names/status/class only).
@@ -1027,6 +1035,7 @@
   - Type-checking: `tsc --noEmit` passed with 0 errors.
   - Linting: ESLint passed with 0 errors.
   - Backend test suites: 58 tests passed in `tests/test_attachments.py` and `tests/test_stateless_web.py`.
+
 ## 2026-11-06 - Landing hand field (no-dependency camera interaction)
 
 - Replaced the camera brightness-centroid path with a local hand approximation in `frontend/src/lib/hand-tracker.ts`: 128x96 analysis, 4x4 cell skin/motion mask, connected components, spatial/temporal prior, one-euro smoothing and presence hysteresis. No new package, CDN asset or model download.
@@ -1069,6 +1078,7 @@
 - Tightened the header below 430px so the brand, theme toggle and Launch app fit at 390 and 360.
 - Updated the landing Playwright test to the rebuilt copy and the new header controls.
 - Verification: `npx tsc --noEmit`, ESLint, `npm test` (15) and `npm run build` pass. The three landing/theme Playwright tests pass against the dev server. Screenshots at 1440, 1024, 768, 390 and 360 in both themes look correct.
+
 ## 2026-11-13 - Offline execution event schema drift guard (Issue #70)
 
 - Added `python scripts/export_event_schema.py --check` and wired it into backend CI. Checking never rewrites the destination; ordinary generation and JSON formatting are preserved.
@@ -1077,6 +1087,7 @@
 - AI-assisted implementation, tests and documentation.
 
 ## 2026-11-15 - CodeRabbit review: Tavily disclosure visibility & sidebar state sync
+
 - **Visible Tavily Transmission Disclosure**:
   - Replaced `className="sr-only"` on the Tavily Search Key sub-input security disclosure with `className="text-[10px] text-muted-foreground pt-1 flex items-start gap-1"`, matching provider notices so sighted users clearly see transmission behavior before saving keys.
 - **Storage & History Change Broadcast**:
@@ -1092,6 +1103,7 @@
   - Playwright E2E: `tests/keys-persist.spec.ts` passed 9/9 in 13.4s without any timeouts or flakes.
 
 ## 2026-11-15 - Hero Tagline Update: "Let intelligence challenge itself."
+
 - **Updated Main Landing Hero Headline**:
   - Replaced the previous tagline (`What happens / when / AI questions / AI?`) with:
     - Boxed element: `Let intelligence`
@@ -1101,9 +1113,6 @@
 - **Verification**:
   - Visual verification: `hero_tagline_closeup.png` & `hero_tagline_full.png`.
   - All tests passing: Playwright landing test (1/1), unit tests (15/15), ESLint (0 errors), Next.js build (clean).
-
-
-
 
 ## 2026-11-23 — Issue #82: Encrypt provider credentials persisted in browser storage
 
@@ -1149,7 +1158,16 @@
 - Upgraded `next` and the matching `eslint-config-next` to 16.4.6. Refreshed the lockfile entries for Next.js, `@next/env`, all optional platform SWC packages, and the matching Next.js ESLint plugin/config.
 - Set `experimental.agentUpgrade` to `security` in `frontend/next.config.ts`, preserving the existing static-export and Turbopack configuration.
 - Validation: package/lockfile pins and Next.js package metadata were checked for consistency. Local `npm ci`, lint, tests, and production build could not be run because this execution environment could not resolve GitHub for a local checkout; GitHub Actions CI is required before merge.
+
 # 2026-11-28 — Documentation review follow-up
 
 - Corrected still-current documentation drift: clarified the router's solver/critic role gate, scoped the browser vault to the hosted web frontend until Tauri integration, corrected the historical PRD references to v1.4, documented legacy plaintext migration risk, and distinguished hosted HTTPS from desktop loopback preflight transport.
 - Verified the chat page registers `beforeunload` while a run is loading; the required post-return cancellation notice is absent, so `docs/fix-backlog.md` records the item as partially implemented.
+
+## 2026-11-30 — Issue #142
+
+- Added `scripts/bootstrap_local.py` for prerequisite validation, virtual environment setup, dependency installation, and database migrations.
+- Added Windows and macOS/Linux local launchers.
+- Updated local setup documentation in the root README.
+- Added bootstrap tests covering prerequisite validation, dependency refresh, and migration failure handling.
+- Validation: 20 tests passed across `test_bootstrap_local.py` and `test_dev_web.py`; compileall and `git diff --check` passed.

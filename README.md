@@ -64,93 +64,85 @@ The hosted website is the public introduction to Assembly. The interactive inves
 
 ### Prerequisites
 
+Install the following before starting Assembly:
+
 - Python 3.11 or newer
-- Node.js 20 or newer and npm
+- Node.js 20 or newer (npm is included)
 - Git
 
-Run the backend and frontend in separate terminals.
-
-### 1. Clone and prepare Python
-
-Clone the repository:
+### 1. Clone the repository
 
 ```bash
 git clone https://github.com/anubhab7105/Assembly.git
 cd Assembly
-python -m venv .venv
 ```
 
-Activate the virtual environment:
+### 2. Start the local workspace
+
+The local launcher prepares the development environment automatically. On first launch, it:
+
+- Creates a project-local `.venv`.
+- Installs Python dependencies from `requirements.txt`.
+- Installs frontend dependencies using `npm ci --legacy-peer-deps`.
+- Applies database migrations.
+- Starts the FastAPI backend and Next.js frontend together.
+
+**Windows (PowerShell or Command Prompt):**
+
+Double-click `start_assembly.bat`, or run:
+
+```powershell
+.\start_assembly.bat
+```
+
+**macOS / Linux:**
 
 ```bash
-# macOS / Linux
-source .venv/bin/activate
-
-# Windows PowerShell
-.venv\Scripts\Activate.ps1
+./start_assembly.sh
 ```
 
-Install application and development dependencies:
+The launcher checks dependency manifests and refreshes installations when they change. Setup failures stop the launch and display an error.
 
-```bash
-python -m pip install --upgrade pip
-python -m pip install -r requirements-dev.txt
-cp .env.example .env
-```
+This launcher runs the local web workspace; it is not a standalone Tauri desktop installer. The Tauri application remains experimental and is not independently supported.
 
-On Windows PowerShell, use `Copy-Item .env.example .env` instead of `cp`.
+Once both services are ready, Assembly opens the local chat workspace:
 
-Generate a fresh local quota salt:
+- **Chat:** http://127.0.0.1:3000/chat
+- **API documentation:** http://127.0.0.1:8000/docs
 
-```bash
-python -c "import secrets; print(secrets.token_hex(32))"
-```
-
-Copy the output into `QUOTA_SALT` in your local `.env` file. Do not commit `.env`. The example file intentionally does not contain a real secret.
-
-Apply local database migrations and start FastAPI:
-
-```bash
-alembic upgrade head
-uvicorn src.main:app --reload
-```
-
-The backend should be available at `http://localhost:8000`. In development, the API docs are at `http://localhost:8000/docs`.
-
-### 2. Start the frontend
-
-Open a second terminal in the cloned repository directory, then run:
-
-```bash
-cd frontend
-npm ci --legacy-peer-deps
-
-# macOS / Linux
-NEXT_PUBLIC_ASSEMBLY_LOCAL=true npm run dev
-
-# Windows PowerShell
-$env:NEXT_PUBLIC_ASSEMBLY_LOCAL = "true"
-npm run dev
-```
-
-If your backend is not at the default `http://localhost:8000`, set `NEXT_PUBLIC_API_URL` in `frontend/.env.local` to the backend base URL (without a trailing slash). The default already targets local FastAPI.
-
-Open [http://localhost:3000/chat](http://localhost:3000/chat). The local workspace is enabled by `NEXT_PUBLIC_ASSEMBLY_LOCAL=true`.
+Keep the launcher terminal open while using Assembly. Press `Ctrl+C` in that terminal to stop the local services.
 
 ### 3. Configure model access
 
-Assembly follows a **Bring Your Own Keys (BYOK)** model. Add working provider keys in the application's Settings UI and follow its readiness checks. For local development, you can also configure server-side keys in `.env`; never use production credentials in test runs or screenshots. Provider names, model IDs, free quotas, and rate limits change frequently, so check the live provider dashboard and `models.yaml` before relying on a configuration.
+Assembly follows a **Bring Your Own Keys (BYOK)** model. Open the application's Settings and add your model-provider API keys. Follow the readiness checks shown there.
+
+A `.env` file and a manually generated `QUOTA_SALT` are not required for the normal local workspace setup.
+
+Never commit API keys or use production credentials in test runs and screenshots. Provider names, model IDs, free quotas, and rate limits change frequently, so check the provider dashboard and `models.yaml` before relying on a configuration.
 
 ### Run tests
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full test and pull-request workflow. At a minimum:
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full test and pull-request workflow.
+
+Install development dependencies before running the Python test suite.
+
+**Windows:**
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest
+```
+
+**macOS / Linux:**
 
 ```bash
-# From the repository root
-alembic upgrade head
-pytest
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pytest
+```
 
-# From frontend/
+**Frontend checks** (run from `frontend/`):
+
+```bash
 npm run lint
 npx tsc --noEmit
 npm test
@@ -194,14 +186,28 @@ Start with one small, reproducible improvement. If you have a different idea, op
 
 ## Local web demo fallback
 
-After installing Python dependencies at the root and npm dependencies under `frontend/`, start both local services with one command from the repository root:
+For normal local development, use the one-command launcher from the repository root:
 
-```bash
-python scripts/dev_web.py
-# or: make run-web
+- Windows: `start_assembly.bat`
+- macOS / Linux: `./start_assembly.sh`
+
+The launcher prepares dependencies and applies database migrations before delegating service startup and process management to `scripts/dev_web.py`.
+
+For advanced development, you can also run the process manager directly after completing the bootstrap:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\bootstrap_local.py
+.\.venv\Scripts\python.exe scripts\dev_web.py
 ```
 
-The launcher reports both service URLs, waits for readiness, uses loopback defaults, checks port conflicts, and stops both processes on Ctrl+C. For hosted demo readiness, timing measurements, safe failure scenarios, and the replay fallback, follow [the Hosted Web Rehearsal runbook](docs/hosted-rehearsal.md). A successful CI run does not replace the required real-host rehearsal.
+```bash
+.venv/bin/python scripts/bootstrap_local.py
+.venv/bin/python scripts/dev_web.py
+```
+
+The process manager reports both service URLs, waits for readiness, uses loopback defaults, checks port conflicts, and stops both processes on Ctrl+C.
+
+For hosted demo readiness, timing measurements, safe failure scenarios, and the replay fallback, follow [the Hosted Web Rehearsal runbook](docs/hosted-rehearsal.md). A successful CI run does not replace the required real-host rehearsal.
 
 ## Project documentation
 

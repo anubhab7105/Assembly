@@ -578,3 +578,11 @@ Append-only log of significant technical and product decisions.
 - Context: A confirmation could become stale between the dialog and the second preflight. The capacity planner also evaluated a downgraded candidate with the longer requested tier's per-minute quota allowance and deadline.
 - Decision: A client confirmation is accepted only when it exactly matches the latest preflight's feasible tier. Keep the original requested tier unchanged until that revalidation succeeds; otherwise show the current proposal again. Evaluate each candidate with its own RPM/TPM allowance, wall-clock budget, and synthesis reserve, while daily quotas remain horizon-independent.
 - Consequences: Capacity recovery or depletion during confirmation requires a fresh user decision. Returned capacity estimates and feasibility now correspond to the tier that the orchestrator actually runs.
+
+## 2026-11-30 — Local workspace bootstrap
+
+- Added a first-run bootstrap that validates Python and Node.js prerequisites, creates a repository-local virtual environment, and installs Python and frontend dependencies.
+- Dependency fingerprints are stored inside the ignored `.venv` directory and refreshed when dependency manifests or lockfiles change.
+- The bootstrap runs Alembic migrations in local development mode and stops on failure.
+- The Windows and macOS/Linux launchers delegate process lifecycle management to `scripts/dev_web.py`.
+- No `.env` file or manually generated `QUOTA_SALT` is required for the normal local web workspace.
