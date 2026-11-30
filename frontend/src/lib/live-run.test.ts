@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { liveRun } from "./live-run"
+import { liveRun, MAX_LIVE_RUN_EVENTS } from "./live-run"
 
 describe("liveRun browser lifecycle", () => {
   afterEach(() => {
@@ -36,6 +36,36 @@ describe("liveRun browser lifecycle", () => {
     expect(signal.aborted).toBe(true)
     expect(liveRun.get("local-test")?.status).toBe("cancelled")
     expect(liveRun.cancel("local-test")).toBe(false)
+  })
+
+  it("retains canonical completion data after ordinary progress reaches its cap", () => {
+    liveRun.begin("local-test", "Question", 5, [])
+    for (let index = 0; index < MAX_LIVE_RUN_EVENTS; index += 1) {
+      liveRun.append("local-test", { event_type: "progress.tick", index })
+    }
+
+    const completion = {
+      event_type: "execution.completed",
+      data: {
+        answer: "Canonical final answer",
+        consensus_score: 0.87,
+        sources: [{ url: "https://example.com/citation", title: "Cited source" }],
+        agent_count: 3,
+        debate_rounds: 2,
+      },
+    }
+    liveRun.append("local-test", completion)
+
+    const snapshot = liveRun.get("local-test")
+    expect(snapshot?.events).toHaveLength(MAX_LIVE_RUN_EVENTS + 1)
+    expect(snapshot?.events.at(-1)).toEqual(completion)
+    expect(snapshot?.events.at(-1)?.data).toMatchObject({
+      answer: "Canonical final answer",
+      consensus_score: 0.87,
+      sources: [{ url: "https://example.com/citation", title: "Cited source" }],
+      agent_count: 3,
+      debate_rounds: 2,
+    })
   })
 
   it("does not recreate a stream after reload when no in-memory run exists", () => {
