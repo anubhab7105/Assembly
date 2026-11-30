@@ -272,8 +272,8 @@ def test_cancel_on_disconnect(web_mode, monkeypatch) -> None:
         entry.task = asyncio.create_task(_work())
         await asyncio.sleep(0.05)
         assert not entry.task.done()
-        # Simulate SSE disconnect handler.
-        entry.task.cancel()
+        # Simulate the cleanup path used by the SSE generator.
+        run_mod._cancel_unfinished_run(entry)
         try:
             await entry.task
         except asyncio.CancelledError:
@@ -284,6 +284,28 @@ def test_cancel_on_disconnect(web_mode, monkeypatch) -> None:
         return first["status"]
 
     assert asyncio.run(_scenario()) == "cancelled"
+
+
+def test_completed_run_is_not_cancelled_during_sse_cleanup(web_mode) -> None:
+    """The generator cleanup must not cancel a task that has already completed."""
+    import src.api.run as run_mod
+
+    async def _scenario() -> None:
+        entry = run_mod._RunEntry(run_id="run-complete", created_at=run_mod._now())
+
+        async def _work() -> str:
+            return "completed"
+
+        entry.task = asyncio.create_task(_work())
+        assert await entry.task == "completed"
+        entry.done = True
+
+        run_mod._cancel_unfinished_run(entry)
+
+        assert entry.task.done()
+        assert not entry.task.cancelled()
+
+    asyncio.run(_scenario())
 
 
 def test_invalid_failures_do_not_consume_run_budget(web_mode) -> None:

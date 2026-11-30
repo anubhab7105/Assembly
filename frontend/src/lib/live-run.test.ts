@@ -1,0 +1,75 @@
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { liveRun, MAX_LIVE_RUN_EVENTS } from "./live-run"
+
+describe("liveRun browser lifecycle", () => {
+  afterEach(() => {
+    liveRun.clear("local-test")
+  })
+
+  it("keeps one stream signal and exposes intermediate events to subscribers", () => {
+    const signal = liveRun.begin("local-test", "Question", 5, [])
+    const listener = vi.fn()
+    liveRun.subscribe("local-test", listener)
+    liveRun.append("local-test", { event_type: "run.started", run_id: "server-id" })
+    liveRun.append("local-test", { event_type: "team.ready", data: { agents: [] } })
+    expect(liveRun.signal("local-test")).toBe(signal)
+    expect(liveRun.get("local-test")?.events.map((event) => event.event_type)).toEqual([
+      "run.started", "team.ready",
+    ])
+    expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  it("ignores duplicate events and freezes the stream at the terminal event", () => {
+    liveRun.begin("local-test", "Question", 5, [])
+    const event = { event_type: "team.ready", data: { agents: [] } }
+    liveRun.append("local-test", event)
+    liveRun.append("local-test", event)
+    liveRun.append("local-test", { event_type: "run.finished", status: "completed" })
+    liveRun.append("local-test", { event_type: "team.ready", data: { agents: [] } })
+    expect(liveRun.get("local-test")?.events).toHaveLength(2)
+    expect(liveRun.get("local-test")?.status).toBe("completed")
+  })
+
+  it("aborts exactly the owned request and exposes a cancelled terminal state", () => {
+    const signal = liveRun.begin("local-test", "Question", 5, [])
+    expect(liveRun.cancel("local-test")).toBe(true)
+    expect(signal.aborted).toBe(true)
+    expect(liveRun.get("local-test")?.status).toBe("cancelled")
+    expect(liveRun.cancel("local-test")).toBe(false)
+  })
+
+  it("retains canonical completion data after ordinary progress reaches its cap", () => {
+    liveRun.begin("local-test", "Question", 5, [])
+    for (let index = 0; index < MAX_LIVE_RUN_EVENTS; index += 1) {
+      liveRun.append("local-test", { event_type: "progress.tick", index })
+    }
+
+    const completion = {
+      event_type: "execution.completed",
+      data: {
+        answer: "Canonical final answer",
+        consensus_score: 0.87,
+        sources: [{ url: "https://example.com/citation", title: "Cited source" }],
+        agent_count: 3,
+        debate_rounds: 2,
+      },
+    }
+    liveRun.append("local-test", completion)
+
+    const snapshot = liveRun.get("local-test")
+    expect(snapshot?.events).toHaveLength(MAX_LIVE_RUN_EVENTS + 1)
+    expect(snapshot?.events.at(-1)).toEqual(completion)
+    expect(snapshot?.events.at(-1)?.data).toMatchObject({
+      answer: "Canonical final answer",
+      consensus_score: 0.87,
+      sources: [{ url: "https://example.com/citation", title: "Cited source" }],
+      agent_count: 3,
+      debate_rounds: 2,
+    })
+  })
+
+  it("does not recreate a stream after reload when no in-memory run exists", () => {
+    expect(liveRun.get("local-test")).toBeNull()
+    expect(liveRun.isActive("local-test")).toBe(false)
+  })
+})

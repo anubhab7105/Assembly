@@ -113,6 +113,12 @@ class _RunEntry:
     ip: str = ""
 
 
+def _cancel_unfinished_run(entry: _RunEntry) -> None:
+    """Cancel a live task when its SSE consumer disconnects before completion."""
+    if entry.task is not None and not entry.done and not entry.task.done():
+        entry.task.cancel()
+
+
 _runs: dict[str, _RunEntry] = {}
 _runs_lock = asyncio.Lock()
 
@@ -614,11 +620,10 @@ async def start_run(req: RunRequest, request: Request):
                         pass
                     break
         except asyncio.CancelledError:
-            # Client disconnected: cancel the run (stateless cancel).
-            if entry.task is not None and not entry.task.done():
-                entry.task.cancel()
+            # Client disconnect cleanup is handled in finally for every exit path.
             raise
         finally:
+            _cancel_unfinished_run(entry)
             async with _runs_lock:
                 _runs.pop(run_id, None)
             logger.info("Run     │ finished")

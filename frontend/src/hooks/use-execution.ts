@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, type SetStateAction } from "react"
 import { env } from "@/lib/env"
 import { storage } from "@/lib/storage"
+import { liveRun } from "@/lib/live-run"
 import type {
   ProgressEvent,
   TeamReadyData,
@@ -104,6 +105,7 @@ export function useExecution(executionId: string | null) {
 
   const wsRef = useRef<WebSocket | null>(null)
   const lastSeqRef = useRef<number>(0)
+  const lastExecutionIdRef = useRef<string | null>(executionId)
   const reconnectAttemptsRef = useRef<number>(0)
 
   const processEvent = useCallback((event: ProgressEvent) => {
@@ -119,6 +121,21 @@ export function useExecution(executionId: string | null) {
       }
 
       switch (event.event_type) {
+        case "run.started":
+          next.status = "running"
+          pushFeed("Investigation started. Planning the work.", "success")
+          break
+        case "plan.ready":
+          next.status = "planning"
+          pushFeed("Investigation plan ready. Assembling the team.", "info")
+          break
+        case "synthesis.started":
+          next.status = "synthesizing"
+          pushFeed("Synthesis started. Combining the team's findings.", "info")
+          break
+        case "round.finished":
+          pushFeed("Debate round finished.", "info")
+          break
         case "execution.started":
           if (!event.state) next.status = "created"
           break
@@ -207,6 +224,7 @@ export function useExecution(executionId: string | null) {
           // (e.g. single-family High→Moderate), so the chip always matches
           // the "Confidence:" line the composer writes into the answer.
           next.finalAnswer = compData.answer ?? compData.final_answer ?? null
+          next.consensusScore = compData.consensus_score ?? prev.consensusScore
           // Incremental search events are provisional. The completion payload
           // carries the composer-filtered list of sources actually cited.
           if (Array.isArray(compData.sources)) {
@@ -312,23 +330,88 @@ export function useExecution(executionId: string | null) {
   }, [executionId, processEvent, setState])
 
   useEffect(() => {
-    lastSeqRef.current = 0
+    if (lastExecutionIdRef.current !== executionId) {
+      lastExecutionIdRef.current = executionId
+      lastSeqRef.current = 0
+    }
     reconnectAttemptsRef.current = 0
 
     if (!executionId) return
-    // Local (stateless web) runs render from device history.
+    // Stateless web runs are owned by the browser while active. The execution
+    // route subscribes to that exact stream; it never starts a second request.
     if (executionId.startsWith("local-")) {
+      const live = liveRun.get(executionId)
+      if (live) {
+        let cursor = 0
+        const consume = () => {
+          const current = liveRun.get(executionId)
+          if (!current) return
+          const unseen = current.events.slice(cursor)
+          unseen.forEach((event) => {
+            cursor += 1
+            if (event.event_type === "run.finished") return
+            const timestamp = typeof event.timestamp === "string" ? event.timestamp : new Date().toISOString()
+            const progress = {
+              ...event,
+              execution_id: executionId,
+              seq: cursor,
+              timestamp,
+              state: typeof event.state === "string" ? event.state : null,
+              data: event.data && typeof event.data === "object" ? event.data : {},
+            } as unknown as ProgressEvent
+            processEvent(progress)
+          })
+          setState((previous) => {
+            const next = { ...previous, question: current.question, attachments: current.attachments }
+            if (current.terminal) {
+              next.status = current.status
+              if (current.error && !next.feed.some((item) => item.id === "live-run-error")) {
+                next.feed = [{
+                  id: "live-run-error",
+                  timestamp: new Date().toISOString(),
+                  message: current.error,
+                  type: "error" as const,
+                }, ...next.feed].slice(0, 50)
+              }
+            } else if (next.status === "idle") {
+              next.status = current.status === "starting" ? "created" : "running"
+            }
+            return next
+          })
+        }
+        consume()
+        const unsubscribe = liveRun.subscribe(executionId, consume)
+        return unsubscribe
+      }
+
+      // A stateless SSE stream cannot be resumed after reload. Show a saved
+      // result when present; otherwise expose an explicit interrupted state.
+      let active = true
       storage.getHistory(executionId).then((h) => {
+        if (!active) return
         if (h) {
+          const wasActive = ["starting", "created", "running", "planning", "synthesizing", "debating", "researching"].includes(h.status)
+          if (wasActive) {
+            // The stateless web transport cannot resume after a reload. Turn
+            // the last durable marker into an explicit terminal history state.
+            void storage.saveHistory({ ...h, status: "interrupted" }).catch(() => {})
+          }
           setState((p) => ({
             ...p,
-            status: h.status,
+            status: wasActive ? "interrupted" : h.status,
+            feed: wasActive ? [{
+              id: "reload-unavailable",
+              timestamp: new Date().toISOString(),
+              message: "This web run was interrupted by a page reload. Stateless streams cannot resume.",
+              type: "warning" as const,
+            }] : p.feed,
             finalAnswer: h.answer || null,
             question: h.question,
             attachments: h.attachments ?? [],
             consensusScore: h.consensus ?? null,
             confidence: h.confidence ?? null,
             disagreements: h.disagreements ?? [],
+            sources: h.sources ?? [],
             summary: {
               agentCount: h.verification?.agents ?? h.agentCount ?? null,
               providers: h.providers ?? null,
@@ -345,16 +428,29 @@ export function useExecution(executionId: string | null) {
               verification: h.verification ?? null,
             },
           }))
+        } else {
+          setState((p) => ({
+            ...p,
+            status: "unknown",
+            feed: [{
+              id: "reload-unavailable",
+              timestamp: new Date().toISOString(),
+              message: "This web run was interrupted by a page reload or navigation away. Stateless runs cannot resume.",
+              type: "warning" as const,
+            }],
+          }))
         }
+      }).catch(() => {
+        if (active) setState((p) => ({ ...p, status: "unknown" }))
       })
-      return
+      return () => { active = false }
     }
     connectWs()
 
     return () => {
       wsRef.current?.close()
     }
-  }, [executionId, connectWs, setState])
+  }, [executionId, connectWs, processEvent, setState])
 
   return state
 }

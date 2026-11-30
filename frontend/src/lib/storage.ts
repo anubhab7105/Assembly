@@ -1,3 +1,4 @@
+import type { SourceData } from "./events"
 import {
   MAX_ATTACHMENT_FILE_BYTES,
   MAX_ATTACHMENT_TOTAL_BYTES,
@@ -61,6 +62,8 @@ export interface HistoryRecord {
   }
   /** Disagreements captured during the live run; omitted for legacy histories. */
   disagreements?: Array<{ id: string; agent_id: string; issue: string; resolved?: boolean }>
+  /** Final cited sources, retained for reopening a completed investigation. */
+  sources?: SourceData[]
   /** Display-only metadata; file content is deliberately never persisted. */
   attachments?: Array<{ filename: string; media_type: string; size_bytes: number }>
 }
@@ -379,6 +382,27 @@ function normalizeHistory(
       issue: item.issue as string,
       ...(typeof item.resolved === "boolean" ? { resolved: item.resolved } : {}),
     }))
+  }
+  if (Array.isArray(value.sources)) {
+    const normalizedSources = value.sources.flatMap((item): SourceData[] => {
+      if (!isRecord(item) || !isNonEmptyString(item.url) || item.url.length > 2048) return []
+
+      let parsedUrl: URL
+      try {
+        parsedUrl = new URL(item.url)
+      } catch {
+        return []
+      }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return []
+
+      const source: SourceData = { url: item.url }
+      if (typeof item.id === "string" && item.id.length > 0) source.id = item.id.slice(0, 120)
+      if (typeof item.title === "string") source.title = item.title.slice(0, 1000)
+      if (typeof item.snippet === "string") source.snippet = item.snippet.slice(0, 2000)
+      if (typeof item.verified === "boolean") source.verified = item.verified
+      return [source]
+    })
+    if (normalizedSources.length > 0) record.sources = normalizedSources
   }
   if (Array.isArray(value.attachments)) {
     let totalAttachmentBytes = 0
