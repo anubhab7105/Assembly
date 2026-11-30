@@ -103,3 +103,36 @@ def test_migration_failure_is_not_silently_ignored(monkeypatch):
 
     with pytest.raises(bootstrap.BootstrapError, match="migration failed"):
         bootstrap.run_migrations(Path("python"))
+
+def test_run_npm_excludes_provider_credentials(monkeypatch):
+    credentials = (
+        "GEMINI_API_KEY",
+        "GROQ_API_KEY",
+        "CEREBRAS_API_KEY",
+        "OPENROUTER_API_KEY",
+        "HUGGINGFACE_API_KEY",
+        "TAVILY_API_KEY",
+    )
+
+    for key in credentials:
+        monkeypatch.setenv(key, "test-secret")
+
+    monkeypatch.setenv("CUSTOM_INSTALL_SETTING", "preserved")
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda name: f"/fake/{name}")
+
+    captured = {}
+    monkeypatch.setattr(
+        bootstrap,
+        "run",
+        lambda command, **kwargs: captured.update(kwargs),
+    )
+
+    bootstrap.run_npm(["ci", "--legacy-peer-deps"])
+
+    env = captured["env"]
+
+    for key in credentials:
+        assert key not in env
+
+    assert env["CUSTOM_INSTALL_SETTING"] == "preserved"
+    assert env["PATH"] == bootstrap.os.environ["PATH"]

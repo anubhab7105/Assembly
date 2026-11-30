@@ -201,7 +201,19 @@ def run_npm(arguments: Sequence[str]) -> None:
             raise BootstrapError("npm could not be located.")
         command = [npm, *arguments]
 
-    run(command, cwd=FRONTEND)
+    env = os.environ.copy()
+
+    for key_name in (
+        "GEMINI_API_KEY",
+        "GROQ_API_KEY",
+        "CEREBRAS_API_KEY",
+        "OPENROUTER_API_KEY",
+        "HUGGINGFACE_API_KEY",
+        "TAVILY_API_KEY",
+    ):
+        env.pop(key_name, None)
+
+    run(command, cwd=FRONTEND, env=env)
 
 
 def install_frontend_dependencies() -> None:
