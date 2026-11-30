@@ -581,8 +581,6 @@ Append-only log of significant technical and product decisions.
 
 ## 2026-11-30 — Local workspace bootstrap
 
-- Added a first-run bootstrap that validates Python and Node.js prerequisites, creates a repository-local virtual environment, and installs Python and frontend dependencies.
-- Dependency fingerprints are stored inside the ignored `.venv` directory and refreshed when dependency manifests or lockfiles change.
-- The bootstrap runs Alembic migrations in local development mode and stops on failure.
-- The Windows and macOS/Linux launchers delegate process lifecycle management to `scripts/dev_web.py`.
-- No `.env` file or manually generated `QUOTA_SALT` is required for the normal local web workspace.
+- Context: The interactive Assembly workspace uses a Next.js frontend and FastAPI backend, so a fresh local checkout needs both Python and Node.js dependencies installed and the database schema brought up to date before the services can run. Requiring contributors to coordinate those setup steps manually creates avoidable first-run friction and makes the local workflow less consistent across operating systems.
+- Decision: Add a first-run bootstrap that validates Python and Node.js prerequisites, creates a repository-local virtual environment, and installs Python dependencies from `requirements.txt` plus frontend dependencies with `npm ci --legacy-peer-deps`. Store dependency fingerprints inside the ignored `.venv` directory and refresh installations when the relevant dependency manifests or lockfiles change. Run Alembic migrations with local development settings and stop setup if a required step fails. Provide Windows and macOS/Linux launchers that delegate service startup and process lifecycle management to `scripts/dev_web.py`. Do not require a `.env` file or manually generated `QUOTA_SALT` for the normal local web workspace.
+- Consequences: A fresh checkout can prepare and start the local web workspace through one platform-specific launcher, while unchanged dependencies avoid unnecessary reinstallations. Migration or dependency setup failures prevent service startup and are reported to the user. The launcher manages the web frontend and backend; it is not a standalone Tauri desktop installer.
