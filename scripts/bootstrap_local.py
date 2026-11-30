@@ -210,6 +210,8 @@ def run_npm(arguments: Sequence[str]) -> None:
         "OPENROUTER_API_KEY",
         "HUGGINGFACE_API_KEY",
         "TAVILY_API_KEY",
+        "MISTRAL_API_KEY",
+        "NVIDIA_API_KEY",
     ):
         env.pop(key_name, None)
 

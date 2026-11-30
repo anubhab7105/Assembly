@@ -112,6 +112,8 @@ def test_run_npm_excludes_provider_credentials(monkeypatch):
         "OPENROUTER_API_KEY",
         "HUGGINGFACE_API_KEY",
         "TAVILY_API_KEY",
+        "MISTRAL_API_KEY",
+        "NVIDIA_API_KEY",
     )
 
     for key in credentials:
