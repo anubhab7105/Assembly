@@ -350,7 +350,6 @@ export default function Home() {
     let disagreements: Array<{ id: string; agent_id: string; issue: string; resolved?: boolean }> = []
     let sources: SourceData[] = []
     let streamStarted = false
-    let liveRunStarted = false
     let actualTier = minutes
     const runId = `local-${Date.now()}`
     const questionForRun = question.trim() || "Analyze the attached files and summarize their key contents, important claims, and uncertainties."
@@ -403,20 +402,23 @@ export default function Home() {
         media_type: media_type && media_type.length <= 100 ? media_type : "text/plain",
         size_bytes: size,
       }))
-      // Write a recoverable placeholder before opening the stream. On reload,
-      // useExecution converts this non-terminal marker into an interrupted run.
-      await storage.saveHistory({
-        id: runId,
-        question: questionForRun,
-        answer: "",
-        status: "running",
-        created_at: new Date().toISOString(),
-        minutes: effectiveTier,
-        attachments: historyAttachments,
-        sources: [],
-      })
+      // History is best-effort: blocked or full browser storage must not
+      // prevent the in-memory investigation and its SSE stream from starting.
+      try {
+        await storage.saveHistory({
+          id: runId,
+          question: questionForRun,
+          answer: "",
+          status: "running",
+          created_at: new Date().toISOString(),
+          minutes: effectiveTier,
+          attachments: historyAttachments,
+          sources: [],
+        })
+      } catch {
+        // The live run can still proceed without a reload-recovery marker.
+      }
       const signal = liveRun.begin(runId, questionForRun, effectiveTier, historyAttachments)
-      liveRunStarted = true
       const runPromise = ApiClient.startRunStream(
         {
           question: questionForRun,
@@ -593,7 +595,7 @@ export default function Home() {
         (err instanceof DOMException && err.name === "AbortError") ||
         /abort/i.test(message)
       liveRun.fail(runId, message)
-      if (streamStarted || liveRunStarted) {
+      if (streamStarted) {
         try {
           await storage.saveHistory({
             id: runId,
