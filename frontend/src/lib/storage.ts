@@ -383,26 +383,26 @@ function normalizeHistory(
       ...(typeof item.resolved === "boolean" ? { resolved: item.resolved } : {}),
     }))
   }
-  if (
-    Array.isArray(value.sources) &&
-    value.sources.every((item) =>
-      isRecord(item) &&
-      isNonEmptyString(item.url) &&
-      item.url.length <= 2048 &&
-      /^https?:\/\//i.test(item.url) &&
-      (item.id === undefined || (typeof item.id === "string" && item.id.length <= 120)) &&
-      (item.title === undefined || (typeof item.title === "string" && item.title.length <= 1000)) &&
-      (item.snippet === undefined || (typeof item.snippet === "string" && item.snippet.length <= 2000)) &&
-      (item.verified === undefined || typeof item.verified === "boolean")
-    )
-  ) {
-    record.sources = value.sources.map((item) => ({
-      ...(typeof item.id === "string" ? { id: item.id } : {}),
-      url: item.url as string,
-      ...(typeof item.title === "string" ? { title: item.title } : {}),
-      ...(typeof item.snippet === "string" ? { snippet: item.snippet } : {}),
-      ...(typeof item.verified === "boolean" ? { verified: item.verified } : {}),
-    }))
+  if (Array.isArray(value.sources)) {
+    const normalizedSources = value.sources.flatMap((item): SourceData[] => {
+      if (!isRecord(item) || !isNonEmptyString(item.url) || item.url.length > 2048) return []
+
+      let parsedUrl: URL
+      try {
+        parsedUrl = new URL(item.url)
+      } catch {
+        return []
+      }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return []
+
+      const source: SourceData = { url: item.url }
+      if (typeof item.id === "string" && item.id.length > 0) source.id = item.id.slice(0, 120)
+      if (typeof item.title === "string") source.title = item.title.slice(0, 1000)
+      if (typeof item.snippet === "string") source.snippet = item.snippet.slice(0, 2000)
+      if (typeof item.verified === "boolean") source.verified = item.verified
+      return [source]
+    })
+    if (normalizedSources.length > 0) record.sources = normalizedSources
   }
   if (Array.isArray(value.attachments)) {
     let totalAttachmentBytes = 0
