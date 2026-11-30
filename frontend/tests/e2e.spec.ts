@@ -122,7 +122,8 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await page.goto("/get-started")
     await expect(page.getByRole("heading", { name: /Run Assembly locally/i })).toBeVisible()
     await expect(page.getByText("git clone https://github.com/anubhab7105/Assembly.git")).toBeVisible()
-    await expect(page.getByText("python scripts/dev_web.py")).toBeVisible()
+    await expect(page.getByText("./start_assembly.sh")).toBeVisible()
+    await expect(page.getByText(".\\start_assembly.bat")).toBeVisible()
     await expect(page.getByRole("link", { name: /Open the Assembly repository/i })).toHaveAttribute("href", "https://github.com/anubhab7105/Assembly")
   })
 
