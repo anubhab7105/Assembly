@@ -18,7 +18,7 @@ interface LiveRunRecord extends LiveRunSnapshot {
 }
 
 const records = new Map<string, LiveRunRecord>()
-const MAX_EVENTS = 5000
+export const MAX_LIVE_RUN_EVENTS = 5000
 
 function notify(record: LiveRunRecord) {
   record.listeners.forEach((listener) => listener())
@@ -58,7 +58,7 @@ export const liveRun = {
     // once; a stable serialized fingerprint protects against repeated delivery.
     const fingerprint = JSON.stringify(event)
     if (record.seenEvents.has(fingerprint)) return
-    if (record.events.length < MAX_EVENTS) {
+    if (record.events.length < MAX_LIVE_RUN_EVENTS || event.event_type === "execution.completed") {
       record.seenEvents.add(fingerprint)
       record.events.push(event)
     }
