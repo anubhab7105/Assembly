@@ -537,12 +537,12 @@ function ExecutionContent() {
                   </>
                 ) : (
                   <div className="flex flex-1 flex-col items-center justify-center gap-3 py-12 text-muted-foreground">
-                    {failedBanner ? (
+                    {terminal ? (
                       <>
                         <XCircle className="size-10" aria-hidden />
                         <span className="text-xs uppercase tracking-[0.16em]">No consensus</span>
                         <p className="m-0 max-w-[220px] text-center text-xs leading-relaxed">
-                          The run ended before the team could be compared.
+                          The run ended before a consensus score was available.
                         </p>
                       </>
                     ) : (
