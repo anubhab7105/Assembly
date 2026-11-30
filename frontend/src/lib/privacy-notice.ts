@@ -1,9 +1,7 @@
 /**
- * Privacy notice — single source of truth for the consent dialog text.
- *
- * Both the blocking first-run dialog (privacy-dialog.tsx) and the Settings
- * Privacy section (privacy-section.tsx) import these strings; docs/privacy.md
- * carries the same wording. Do not duplicate the text elsewhere.
+ * Privacy notice — single source of truth for the consent text used by the
+ * Settings Privacy section (privacy-section.tsx). docs/privacy.md carries the
+ * same wording. Do not duplicate the text elsewhere.
  */
 
 export const PRIVACY_NOTICE_VERSION = 7;
