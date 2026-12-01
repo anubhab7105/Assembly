@@ -5,7 +5,7 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { globalVault } from "@/lib/key-vault"
 import { ApiClient, type Catalog, type UsageEntry, type RunStreamEvent } from "@/lib/api-client"
-import { normalizeConfidenceLabel, normalizeDisagreement, type SourceData } from "@/lib/events"
+import { normalizeConfidenceLabel, normalizeDisagreement, resolveDisagreements, type SourceData } from "@/lib/events"
 import { requiresCapacityConfirmation } from "@/lib/capacity-confirmation"
 import { storage } from "@/lib/storage"
 import { liveRun } from "@/lib/live-run"
@@ -481,14 +481,7 @@ export default function Home() {
             if (item) disagreements = [...disagreements, item]
           }
           if (event.event_type === "disagreement.resolved" && eventRecord) {
-            const resolved = normalizeDisagreement(eventRecord)
-            if (resolved) {
-              disagreements = disagreements.map((item) =>
-                item.id === resolved.id || item.issue === resolved.issue
-                  ? { ...item, resolved: true }
-                  : item,
-              )
-            }
+            disagreements = resolveDisagreements(disagreements, eventRecord)
           }
           if (event.event_type === "execution.completed") {
             finalAnswer = eventData?.answer ?? ""

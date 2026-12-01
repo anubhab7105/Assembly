@@ -7,6 +7,7 @@ import {
   normalizeConfidenceLabel,
   normalizeDisagreement,
   normalizeTeamMembers,
+  resolveDisagreements,
   type ProgressEvent,
   type DisagreementData,
   type SourceData,
@@ -193,14 +194,7 @@ export function useExecution(executionId: string | null) {
           break
         }
         case "disagreement.resolved": {
-          const resolvedData = normalizeDisagreement(event.data)
-          if (resolvedData) {
-            next.disagreements = prev.disagreements.map((d) =>
-              d.id === resolvedData.id || d.issue === resolvedData.issue
-                ? { ...d, resolved: true }
-                : d,
-            )
-          }
+          next.disagreements = resolveDisagreements(prev.disagreements, event.data)
           pushFeed("A disagreement was resolved.", "success")
           break
         }

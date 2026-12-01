@@ -667,9 +667,9 @@ describe("useExecution hook", () => {
     liveRun.append(id, {
       event_type: "disagreement.resolved",
       data: {
-        description: "Models disagree on latency figures",
+        description: "Resolved: Models disagree on latency figures",
         agents: ["solver-1", "critic-1"],
-        round: 1,
+        round: 2,
       },
     })
     liveRun.append(id, {
@@ -701,13 +701,39 @@ describe("useExecution hook", () => {
     ])
     expect(result.current.disagreements).toEqual([
       {
-        id: "round-1:Models disagree on latency figures",
+        id: "disagreement:solver-1, critic-1:Models disagree on latency figures",
         agent_id: "solver-1, critic-1",
         issue: "Models disagree on latency figures",
         resolved: true,
       },
     ])
     expect(result.current.confidence).toBe("High")
+
+    unmount()
+    liveRun.clear(id)
+  })
+
+  it("matches disagreement.resolved strictly by explicit id when a stable id is present", () => {
+    const id = "local-disagreement-id-scope"
+    liveRun.begin(id, "ID matching question", 5, [])
+    liveRun.append(id, {
+      event_type: "disagreement.opened",
+      data: { id: "d1", agent_id: "a1", issue: "Shared issue text" },
+    })
+    liveRun.append(id, {
+      event_type: "disagreement.opened",
+      data: { id: "d2", agent_id: "a2", issue: "Shared issue text" },
+    })
+    liveRun.append(id, {
+      event_type: "disagreement.resolved",
+      data: { id: "d2", agent_id: "a2", issue: "Shared issue text" },
+    })
+
+    const { result, unmount } = renderHook(() => useExecution(id))
+    expect(result.current.disagreements).toEqual([
+      { id: "d1", agent_id: "a1", issue: "Shared issue text" },
+      { id: "d2", agent_id: "a2", issue: "Shared issue text", resolved: true },
+    ])
 
     unmount()
     liveRun.clear(id)

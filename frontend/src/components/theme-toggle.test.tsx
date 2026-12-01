@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { ThemeToggle } from "./theme-toggle"
 
 describe("ThemeToggle", () => {
@@ -69,5 +69,67 @@ describe("ThemeToggle", () => {
       expect(document.documentElement.classList.contains("dark")).toBe(true)
     })
     expect(screen.getByRole("button", { name: "Switch to light mode" })).toBeTruthy()
+  })
+
+  it("synchronizes theme across tabs on assembly:theme storage events and ignores unrelated keys", async () => {
+    window.localStorage.setItem("assembly:theme", "light")
+    render(<ThemeToggle />)
+
+    await waitFor(() => {
+      expect(document.documentElement.classList.contains("dark")).toBe(false)
+    })
+    const initialButton = screen.getByRole("button", { name: "Switch to dark mode" })
+    expect(initialButton.querySelector(".lucide-moon")).toBeTruthy()
+
+    window.localStorage.setItem("assembly:theme", "dark")
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "assembly:theme",
+          newValue: "dark",
+          oldValue: "light",
+          storageArea: window.localStorage,
+        }),
+      )
+    })
+
+    await waitFor(() => {
+      expect(document.documentElement.classList.contains("dark")).toBe(true)
+    })
+    const darkButton = screen.getByRole("button", { name: "Switch to light mode" })
+    expect(darkButton.querySelector(".lucide-sun")).toBeTruthy()
+    expect(darkButton.querySelector(".lucide-moon")).toBeNull()
+
+    window.localStorage.setItem("assembly:theme", "light")
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "assembly:theme",
+          newValue: "light",
+          oldValue: "dark",
+          storageArea: window.localStorage,
+        }),
+      )
+    })
+
+    await waitFor(() => {
+      expect(document.documentElement.classList.contains("dark")).toBe(false)
+    })
+    const lightButton = screen.getByRole("button", { name: "Switch to dark mode" })
+    expect(lightButton.querySelector(".lucide-moon")).toBeTruthy()
+    expect(lightButton.querySelector(".lucide-sun")).toBeNull()
+
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "unrelated:key",
+          newValue: "dark",
+          storageArea: window.localStorage,
+        }),
+      )
+    })
+
+    expect(document.documentElement.classList.contains("dark")).toBe(false)
+    expect(screen.getByRole("button", { name: "Switch to dark mode" }).querySelector(".lucide-moon")).toBeTruthy()
   })
 })

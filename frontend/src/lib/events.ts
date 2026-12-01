@@ -189,10 +189,11 @@ export function normalizeAgentState(
 export function normalizeDisagreement(data: unknown): DisagreementData | null {
   if (!data || typeof data !== "object") return null
   const record = data as Record<string, unknown>
-  const issue =
+  const rawIssue =
     (typeof record.issue === "string" && record.issue) ||
     (typeof record.description === "string" && record.description) ||
     ""
+  const issue = rawIssue.replace(/^Resolved:\s*/i, "").trim()
   if (!issue) return null
   const agentList = Array.isArray(record.agents)
     ? record.agents.filter((item): item is string => typeof item === "string" && item.length > 0)
@@ -200,11 +201,36 @@ export function normalizeDisagreement(data: unknown): DisagreementData | null {
   const agent_id =
     (typeof record.agent_id === "string" && record.agent_id) ||
     (agentList.length > 0 ? agentList.join(", ") : "team")
-  const round = typeof record.round === "number" ? record.round : 0
-  const id =
-    (typeof record.id === "string" && record.id) ||
-    `round-${round}:${issue}`
+  const explicitId = typeof record.id === "string" && record.id ? record.id : ""
+  // Derive a round-independent identity from agents + canonical issue so
+  // `disagreement.resolved` in a later round matches its `disagreement.opened` record.
+  const id = explicitId || `disagreement:${agent_id}:${issue}`
   return { id, agent_id, issue }
+}
+
+/**
+ * Mark matching disagreements resolved.
+ * Matches strictly by `id` when the resolved payload provides an explicit ID,
+ * falling back to scoped `(agent_id, issue)` matching only when no explicit ID exists.
+ */
+export function resolveDisagreements(
+  disagreements: DisagreementData[],
+  data: unknown,
+): DisagreementData[] {
+  const resolved = normalizeDisagreement(data)
+  if (!resolved) return disagreements
+  const record = data as Record<string, unknown>
+  const hasExplicitId = typeof record.id === "string" && record.id.length > 0
+  return disagreements.map((d) => {
+    if (hasExplicitId) {
+      return d.id === resolved.id ? { ...d, resolved: true } : d
+    }
+    const matchesDerivedId = d.id === resolved.id
+    const matchesScopedIssue =
+      d.issue === resolved.issue &&
+      (resolved.agent_id === "team" || d.agent_id === resolved.agent_id)
+    return matchesDerivedId || matchesScopedIssue ? { ...d, resolved: true } : d
+  })
 }
 
 /** Normalize backend confidence labels (`high`/`medium`/`low` or title-cased) for UI display. */
