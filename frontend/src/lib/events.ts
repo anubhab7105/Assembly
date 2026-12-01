@@ -27,12 +27,22 @@ export interface BaseEvent {
 }
 
 // Payload Types
+export interface TeamRoleWire {
+  agent_id?: string
+  agent_type?: string
+  model?: string
+  provider_name?: string
+  role_description?: string
+  family?: string
+}
+
 export interface TeamReadyData {
-  agents: Array<{
-    id: string
-    role: string
-    model_family: string
+  agents?: Array<{
+    id?: string
+    role?: string
+    model_family?: string
   }>
+  roles?: TeamRoleWire[]
 }
 
 export interface DisagreementData {
@@ -61,15 +71,18 @@ export interface TimerData {
 }
 
 export interface AgentStatusData {
-  agent_id: string
-  state: "idle" | "working" | "done" | "failed-replaced"
-  activity: string
+  agent_id?: string
+  role?: string
+  state: string
+  activity?: string
 }
 
 export interface QuotaWarningData {
   provider: string
-  message: string
-  degraded: boolean
+  message?: string
+  degraded?: boolean
+  remaining?: number
+  detail?: string
 }
 
 export interface RoundData {
@@ -128,4 +141,78 @@ export interface ProgressEvent extends BaseEvent {
     | QuotaWarningData
     | RoundData
     | Record<string, unknown>
+}
+
+/** Normalize both legacy `{ agents }` and backend `{ roles }` team.ready payloads. */
+export function normalizeTeamMembers(
+  data: unknown,
+): Array<{ id: string; role: string; model_family: string }> {
+  if (!data || typeof data !== "object") return []
+  const record = data as TeamReadyData
+  if (Array.isArray(record.agents)) {
+    return record.agents.map((a, idx) => ({
+      id: typeof a?.id === "string" && a.id ? a.id : `agent-${idx + 1}`,
+      role: typeof a?.role === "string" && a.role ? a.role : "Agent",
+      model_family: typeof a?.model_family === "string" && a.model_family ? a.model_family : "unknown",
+    }))
+  }
+  if (Array.isArray(record.roles)) {
+    return record.roles.map((r, idx) => ({
+      id: typeof r?.agent_id === "string" && r.agent_id ? r.agent_id : `agent-${idx + 1}`,
+      role:
+        (typeof r?.agent_type === "string" && r.agent_type) ||
+        (typeof r?.role_description === "string" && r.role_description) ||
+        "Agent",
+      model_family:
+        (typeof r?.family === "string" && r.family) ||
+        (typeof r?.model === "string" && r.model) ||
+        (typeof r?.provider_name === "string" && r.provider_name) ||
+        "unknown",
+    }))
+  }
+  return []
+}
+
+/** Map backend or UI agent states into the four display states used by TeamGrid. */
+export function normalizeAgentState(
+  state: unknown,
+): "idle" | "working" | "done" | "failed-replaced" {
+  if (state === "idle" || state === "working" || state === "done" || state === "failed-replaced") {
+    return state
+  }
+  if (state === "completed") return "done"
+  if (state === "failed") return "failed-replaced"
+  return "working"
+}
+
+/** Normalize legacy `{ id, agent_id, issue }` and backend `{ description, agents, round }` disagreements. */
+export function normalizeDisagreement(data: unknown): DisagreementData | null {
+  if (!data || typeof data !== "object") return null
+  const record = data as Record<string, unknown>
+  const issue =
+    (typeof record.issue === "string" && record.issue) ||
+    (typeof record.description === "string" && record.description) ||
+    ""
+  if (!issue) return null
+  const agentList = Array.isArray(record.agents)
+    ? record.agents.filter((item): item is string => typeof item === "string" && item.length > 0)
+    : []
+  const agent_id =
+    (typeof record.agent_id === "string" && record.agent_id) ||
+    (agentList.length > 0 ? agentList.join(", ") : "team")
+  const round = typeof record.round === "number" ? record.round : 0
+  const id =
+    (typeof record.id === "string" && record.id) ||
+    `round-${round}:${issue}`
+  return { id, agent_id, issue }
+}
+
+/** Normalize backend confidence labels (`high`/`medium`/`low` or title-cased) for UI display. */
+export function normalizeConfidenceLabel(value: unknown): "High" | "Moderate" | "Low" | null {
+  if (typeof value !== "string") return null
+  const normalized = value.trim().toLowerCase()
+  if (normalized === "high") return "High"
+  if (normalized === "moderate" || normalized === "medium") return "Moderate"
+  if (normalized === "low") return "Low"
+  return null
 }

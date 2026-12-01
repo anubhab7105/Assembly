@@ -5,7 +5,7 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { globalVault } from "@/lib/key-vault"
 import { ApiClient, type Catalog, type UsageEntry, type RunStreamEvent } from "@/lib/api-client"
-import type { SourceData } from "@/lib/events"
+import { normalizeConfidenceLabel, normalizeDisagreement, type SourceData } from "@/lib/events"
 import { requiresCapacityConfirmation } from "@/lib/capacity-confirmation"
 import { storage } from "@/lib/storage"
 import { liveRun } from "@/lib/live-run"
@@ -476,26 +476,24 @@ export default function Home() {
                 : source,
             )
           }
-          if (event.event_type === "disagreement.opened" && eventRecord &&
-              typeof eventRecord.id === "string" &&
-              typeof eventRecord.agent_id === "string" &&
-              typeof eventRecord.issue === "string") {
-            disagreements = [...disagreements, {
-              id: eventRecord.id,
-              agent_id: eventRecord.agent_id,
-              issue: eventRecord.issue,
-            }]
+          if (event.event_type === "disagreement.opened" && eventRecord) {
+            const item = normalizeDisagreement(eventRecord)
+            if (item) disagreements = [...disagreements, item]
           }
-          if (event.event_type === "disagreement.resolved" && eventRecord &&
-              typeof eventRecord.id === "string") {
-            disagreements = disagreements.map((item) =>
-              item.id === eventRecord.id ? { ...item, resolved: true } : item,
-            )
+          if (event.event_type === "disagreement.resolved" && eventRecord) {
+            const resolved = normalizeDisagreement(eventRecord)
+            if (resolved) {
+              disagreements = disagreements.map((item) =>
+                item.id === resolved.id || item.issue === resolved.issue
+                  ? { ...item, resolved: true }
+                  : item,
+              )
+            }
           }
           if (event.event_type === "execution.completed") {
             finalAnswer = eventData?.answer ?? ""
             consensus = eventData?.consensus_score ?? null
-            confidence = eventData?.confidence_label ?? null
+            confidence = normalizeConfidenceLabel(eventData?.confidence_label)
             agentCount = eventData?.agent_count ?? null
             providers = eventData?.providers_used ?? []
             verification = eventData?.verification ?? null

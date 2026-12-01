@@ -2,19 +2,22 @@ import { useState, useEffect, useRef, useCallback, type SetStateAction } from "r
 import { env } from "@/lib/env"
 import { storage } from "@/lib/storage"
 import { liveRun } from "@/lib/live-run"
-import type {
-  ProgressEvent,
-  TeamReadyData,
-  DisagreementData,
-  SourceData,
-  ConsensusData,
-  TimerData,
-  ExecutionCompletedData,
-  ExecutionFailedPartialData,
-  AgentStatusData,
-  QuotaWarningData,
-  RoundData,
-  ActivityFeedEntry,
+import {
+  normalizeAgentState,
+  normalizeConfidenceLabel,
+  normalizeDisagreement,
+  normalizeTeamMembers,
+  type ProgressEvent,
+  type DisagreementData,
+  type SourceData,
+  type ConsensusData,
+  type TimerData,
+  type ExecutionCompletedData,
+  type ExecutionFailedPartialData,
+  type AgentStatusData,
+  type QuotaWarningData,
+  type RoundData,
+  type ActivityFeedEntry,
 } from "@/lib/events"
 
 export interface AgentInfo {
@@ -140,7 +143,7 @@ export function useExecution(executionId: string | null) {
           if (!event.state) next.status = "created"
           break
         case "team.ready":
-          next.team = (event.data as TeamReadyData).agents.map((a) => ({
+          next.team = normalizeTeamMembers(event.data).map((a) => ({
             ...a,
             state: "idle" as const,
             activity: "Awaiting instructions",
@@ -148,14 +151,23 @@ export function useExecution(executionId: string | null) {
           pushFeed(`Team assembled with ${next.team.length} agents.`, "success")
           break
         case "agent.status": {
-          const agentData = event.data as AgentStatusData
-          next.team = prev.team.map((a) =>
-            a.id === agentData.agent_id ? { ...a, state: agentData.state, activity: agentData.activity } : a,
-          )
+          const agentData = (event.data ?? {}) as AgentStatusData
+          const nextState = normalizeAgentState(agentData.state)
+          const nextActivity = typeof agentData.activity === "string" ? agentData.activity : "Working"
+          const targetId = typeof agentData.agent_id === "string" ? agentData.agent_id : ""
+          const targetRole = typeof agentData.role === "string" ? agentData.role.toLowerCase() : ""
+          next.team = prev.team.map((a) => {
+            const matches = targetId
+              ? a.id === targetId
+              : targetRole
+                ? a.role.toLowerCase() === targetRole
+                : false
+            return matches ? { ...a, state: nextState, activity: nextActivity } : a
+          })
           // Item 5: a "no external sources" outcome must also stay visible
           // in the Event Log (the team panel resets after the run).
-          if ((agentData.activity ?? "").includes("no external sources")) {
-            pushFeed(agentData.activity, "warning")
+          if (nextActivity.includes("no external sources")) {
+            pushFeed(nextActivity, "warning")
           }
           break
         }
@@ -165,20 +177,30 @@ export function useExecution(executionId: string | null) {
           break
         case "consensus.updated": {
           const score = (event.data as ConsensusData).score
-          next.consensusScore = score
-          next.consensusHistory = [...prev.consensusHistory, score]
-          pushFeed(`Consensus score updated to ${score.toFixed(2)}.`, "info")
+          if (typeof score === "number" && Number.isFinite(score)) {
+            next.consensusScore = score
+            next.consensusHistory = [...prev.consensusHistory, score]
+            pushFeed(`Consensus score updated to ${score.toFixed(2)}.`, "info")
+          }
           break
         }
-        case "disagreement.opened":
-          next.disagreements = [...prev.disagreements, event.data as DisagreementData]
-          pushFeed(`Disagreement logged: ${(event.data as DisagreementData).issue}`, "warning")
+        case "disagreement.opened": {
+          const item = normalizeDisagreement(event.data)
+          if (item) {
+            next.disagreements = [...prev.disagreements, item]
+            pushFeed(`Disagreement logged: ${item.issue}`, "warning")
+          }
           break
+        }
         case "disagreement.resolved": {
-          const resolvedData = event.data as DisagreementData
-          next.disagreements = prev.disagreements.map((d) =>
-            d.id === resolvedData.id ? { ...d, resolved: true } : d,
-          )
+          const resolvedData = normalizeDisagreement(event.data)
+          if (resolvedData) {
+            next.disagreements = prev.disagreements.map((d) =>
+              d.id === resolvedData.id || d.issue === resolvedData.issue
+                ? { ...d, resolved: true }
+                : d,
+            )
+          }
           pushFeed("A disagreement was resolved.", "success")
           break
         }
@@ -200,13 +222,17 @@ export function useExecution(executionId: string | null) {
           break
         }
         case "quota.warning": {
-          const qw = event.data as QuotaWarningData
-          next.quotaWarning = qw.message
+          const qw = (event.data ?? {}) as QuotaWarningData
+          const message =
+            qw.message ||
+            qw.detail ||
+            (qw.provider ? `${qw.provider} quota remaining: ${qw.remaining ?? "low"}` : "Quota warning")
+          next.quotaWarning = message
           if (qw.degraded) {
             next.degradedMode = true
-            pushFeed(`Running in degraded mode: ${qw.message}`, "warning")
+            pushFeed(`Running in degraded mode: ${message}`, "warning")
           } else {
-            pushFeed(`Quota warning: ${qw.message}`, "warning")
+            pushFeed(`Quota warning: ${message}`, "warning")
           }
           break
         }
@@ -245,7 +271,7 @@ export function useExecution(executionId: string | null) {
               }
             })
           }
-          next.confidence = compData.confidence_label ?? compData.confidence ?? null
+          next.confidence = normalizeConfidenceLabel(compData.confidence_label ?? compData.confidence)
           next.uncertaintyNote = compData.uncertainty_note || null
           next.question = compData.question || null
           next.summary = {
@@ -362,7 +388,11 @@ export function useExecution(executionId: string | null) {
             processEvent(progress)
           })
           setState((previous) => {
-            const next = { ...previous, question: current.question, attachments: current.attachments }
+            const next = {
+              ...previous,
+              question: current.question,
+              attachments: Array.isArray(current.attachments) ? current.attachments : [],
+            }
             if (current.terminal) {
               next.status = current.status
               if (current.error && !next.feed.some((item) => item.id === "live-run-error")) {
@@ -407,11 +437,11 @@ export function useExecution(executionId: string | null) {
             }] : p.feed,
             finalAnswer: h.answer || null,
             question: h.question,
-            attachments: h.attachments ?? [],
+            attachments: Array.isArray(h.attachments) ? h.attachments : [],
             consensusScore: h.consensus ?? null,
-            confidence: h.confidence ?? null,
-            disagreements: h.disagreements ?? [],
-            sources: h.sources ?? [],
+            confidence: normalizeConfidenceLabel(h.confidence),
+            disagreements: Array.isArray(h.disagreements) ? h.disagreements : [],
+            sources: Array.isArray(h.sources) ? h.sources : [],
             summary: {
               agentCount: h.verification?.agents ?? h.agentCount ?? null,
               providers: h.providers ?? null,
