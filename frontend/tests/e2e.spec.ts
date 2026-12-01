@@ -101,7 +101,9 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await page.emulateMedia({ colorScheme: "light" })
     await page.goto("/")
     await expect(page.getByRole("heading", { name: /Let intelligence|What happens|convene many minds/i })).toBeVisible()
-    await expect(page.getByRole("link", { name: /Start an investigation|Launch the Assembly app/i }).first()).toHaveAttribute("href", "/get-started")
+    const setupLink = page.getByRole("link", { name: "Set up the local workspace" })
+    await expect(setupLink).toBeVisible()
+    await expect(setupLink).toHaveAttribute("href", "/get-started")
 
     // Dark-only: the landing has no theme control and keeps its dark palette
     // even when the operating system asks for light.

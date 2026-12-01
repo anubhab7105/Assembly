@@ -22,7 +22,7 @@ Assembly turns one question into a temporary team of AI agents. The agents solve
 
 | Topic | v0.1 | v1.0 baseline |
 | --- | --- | --- |
-| Model access | OpenAI, Gemini, Groq, open-source | **Current configured catalog:** Gemini, Groq, Cerebras, OpenRouter, Mistral, NVIDIA, and Hugging Face. See `models.yaml`; provider access may be free or paid. |
+| Model access | OpenAI, Gemini, Groq, open-source | **Current configured catalog:** Gemini, Groq, Cerebras, OpenRouter, Mistral, NVIDIA, and Hugging Face. See `models.yaml`; only model access available under provider free tiers is in scope for this release. Catalog presence does not mean every provider or model offers free access or is currently routable. |
 | Who supplies capacity | Unspecified (implied: the operator) | **BYOK: each user brings their own free API keys.** |
 | Primary goal | General product launch | **Hackathon / competition demo first**, product later. |
 | Platforms | Website | **Website + Windows app** from one codebase. |
@@ -79,8 +79,8 @@ Everything in the MVP exists to test and demonstrate this one hypothesis.
 
 | # | Decision | Reason |
 | --- | --- | --- |
-| D1 | BYOK. Users supply their own provider keys; providers may offer free or paid plans. | Assembly does not supply shared model capacity or charge users for the application. Provider pricing and quotas can change. |
-| D2 | Use the models configured in the current provider catalog; do not assume all providers or model usage are free. | Users remain responsible for upstream provider terms, charges, and quotas. |
+| D1 | BYOK. Users supply their own provider keys; this release supports free-tier access only and excludes paid plans, paid-only models, and billing. | Assembly supplies no shared model capacity. Free-tier quotas and availability can change; paid provider access is out of scope for this release. |
+| D2 | Use only catalogue models with a free-tier access path; catalog presence does not imply every provider or model is free or currently routable. | Keep the release within its free-tier-only/no-paid-models constraint and verify current free-tier quotas before treating a model as available. |
 | D3 | Diversity is measured by **model family**, not provider. Different providers may serve models from the same family. | Family diversity can surface different perspectives, but does not guarantee independent reasoning or eliminate shared biases. |
 | D4 | The supported workspace is local-first: the launcher starts the browser UI and FastAPI backend on the user's machine. A separately deployed stateless `APP_MODE=web` backend remains an optional configuration; it is not the public website's default experience. | Keeps the default orchestration and active request processing on the user's machine while preserving an opt-in self-hosted API path. |
 | D5 | Saved keys use the passphrase-protected browser vault (AES-256-GCM, PBKDF2-HMAC-SHA-256, 600,000 iterations) in IndexedDB with localStorage fallback. Preflight/run requests send all saved model-provider keys; key tests send only the tested key; the optional Tavily key is sent only when Web Sources is active. Legacy plaintext may remain if migration/cleanup fails; same-origin JavaScript can access decrypted keys while unlocked. | Documents the implemented vault and actual request scopes without implying OS-level protection. |

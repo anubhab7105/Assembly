@@ -1180,3 +1180,10 @@
 - Verified against `src/main.py`, `src/core/config.py`, `src/core/rate_limit.py`, `src/api/run.py`, `src/api/preflight.py`, `src/api/keys.py`, `src/api/executions.py`, `src/database/models.py`, `src/research/`, `frontend/src/lib/key-vault.ts`, `frontend/src/lib/storage.ts`, `desktop/src/main.ts`, `render.yaml`, and `Dockerfile`. `git diff --check` passed; all changed-doc relative links and referenced source paths resolve.
 - Follow-up review corrections: documented that the desktop/dev execution REST routes currently return 500 in web mode because `get_db` rejects before `_require_desktop()`; made the Tavily-key transmission claim conditional on Web Sources being active; stated that dev HTTP is token-free and must remain loopback-bound. Refreshed the transitive `cross-spawn` lockfile to 7.1.2 for the npm audit gate.
 - CodeRabbit follow-up: clarified desktop-token default versus `DESKTOP_TOKEN` override (including the empty-override HTTP bypass), corrected E3 to reference GAP-7, marked desktop vault use as pending Next.js/Tauri integration, and added the legacy plaintext vault caveat.
+
+
+## 2026-12-01 — PR #148 Codex and CI follow-up
+
+- Reconciled PRD provider-access wording with the repository's free-tier-only release constraint. The model catalog is not presented as a promise that every provider/model has free access or is routable.
+- Updated the landing-page Playwright assertion to target the rendered “Set up the local workspace” hero link and changed the key-persistence test to dismiss the informational cookie notice using its current “Dismiss” action.
+- The preceding GitHub Actions run passed lint, type-check, production build, Vitest, and backend tests; Playwright had two stale-assertion failures. A new CI run is required to validate these corrections.

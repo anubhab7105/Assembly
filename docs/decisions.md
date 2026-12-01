@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-01 — Reaffirm free-tier-only release scope
+
+- Context: PRD v1.4 D1 described free or paid provider plans, while the release goals, non-goals, and repository hard constraints limit supported model access to free tiers and exclude paid models and billing.
+- Decision: Keep the free-tier-only constraint. Clarify in the model-access summary and D1/D2 that BYOK does not make paid plans supported, and that presence in `models.yaml` is not a promise that every provider or model has free access or is currently routable.
+- Consequences: This documentation correction adds no paid provider plan, paid-only model, or billing path. Free-tier quota and availability remain provider-specific and must be verified before use.
+
 ## 2026-11-28 — Documentation sweep: current vs historical, and the #82 encryption correction
 
 - Context: The Markdown set mixed current behaviour with pre-D8 design notes, the Tauri scaffold was described as if it shipped, and the PRD/TECH_STACK/WORKFLOW/privacy copy still described browser keys as "readable / not encrypted at rest" after the passphrase vault landed (#82). `README.md` was also left in an unresolved merge state with duplicated copies.
