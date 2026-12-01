@@ -45,10 +45,12 @@ Avoid sending sensitive or confidential information unless you have reviewed the
 
 ## Acknowledgment storage
 
-The Settings dialog stores only `{version, acknowledged_at}` under
-`privacy_notice_ack` through the browser storage abstraction. It does not store
-keys, questions, attachments, or answers in the acknowledgment record. Bumping
-`PRIVACY_NOTICE_VERSION` prompts users to review the updated notice again.
+When present, the privacy acknowledgment record contains only
+`{version, acknowledged_at}` under `privacy_notice_ack` through the browser
+storage abstraction. It does not store keys, questions, attachments, or answers.
+The `version` value identifies the notice revision associated with the record;
+it is stored metadata and does not trigger an automatic prompt to review an
+updated notice.
 
 ## Implementation notes
 

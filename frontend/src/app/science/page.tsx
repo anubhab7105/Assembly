@@ -35,7 +35,7 @@ const PUBLISHED_RESEARCH = [
     category: "Agent conversation",
     title: "AutoGen: Enabling Next-Gen LLM Applications via Multi-Agent Conversation",
     desc: "Presents a framework for applications built from conversable agents, including tool use and multi-agent interaction. The paper describes a programming framework and evaluated examples; it does not establish that agent conversation removes hallucinations.",
-    source: "Qingyun Wu, Gagan Bansal, Jieyu Zhang, Yiran Wu, Beibin Li, Erkang (Eric) Zhu, Li Jiang, Xiaoyun Zhang, Shaokun Zhang, Ahmed Awadallah, Ryen W. White, Doug Burger, and Chi Wang",
+    source: "Qingyun Wu, Gagan Bansal, Jieyu Zhang, Yiran Wu, Beibin Li, Erkang (Eric) Zhu, Li Jiang, Xiaoyun Zhang, Shaokun Zhang, Jiale Liu, Ahmed Awadallah, Ryen W. White, Doug Burger, and Chi Wang",
     venue: "First Conference on Language Modeling (COLM), 2024",
     url: "https://arxiv.org/abs/2308.08155",
   },

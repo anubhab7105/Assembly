@@ -55,25 +55,24 @@ export function PrivacySection({
       </div>
 
       <div className="space-y-2 text-sm text-muted-foreground">
-        {paragraphs.map((p, i) =>
-          p === "Each model provider handles your inputs under its own policy:" ? (
-            <div key={i}>
-              <p>{p}</p>
-              <ul className="mt-1 space-y-1">
-                {providers.map((pr) => (
-                  <li key={pr.id}>
-                    <span className="font-mono font-medium text-foreground">
-                      {pr.id}
-                    </span>
-                    {": "}
-                    {providerNoteFor(pr)}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : (
-            <p key={i}>{p}</p>
-          ),
+        {paragraphs.map((paragraph, index) => (
+          <p key={index}>{paragraph}</p>
+        ))}
+        {providers.length > 0 && (
+          <div>
+            <p className="font-medium text-foreground">Provider-specific privacy notes</p>
+            <ul className="mt-1 space-y-1">
+              {providers.map((provider) => (
+                <li key={provider.id}>
+                  <span className="font-mono font-medium text-foreground">
+                    {provider.id}
+                  </span>
+                  {": "}
+                  {providerNoteFor(provider)}
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </div>
       {ackAt && <p className="text-xs text-muted-foreground">Acknowledged: {ackAt}</p>}

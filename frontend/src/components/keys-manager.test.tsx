@@ -160,8 +160,12 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     expect((await screen.findByTestId("persisted-banner")).textContent).toContain(
       "across refreshes",
     );
-    expect(screen.getAllByText(/sent to the hosted Assembly backend over HTTPS.*preflight, key tests and runs/i)).toHaveLength(6);
-    expect(screen.getByText(/saved Tavily key is sent to the hosted Assembly backend over HTTPS.*every run request, even when search is not used/i)).toBeDefined();
+    expect(screen.getAllByText(
+      /Stored in the passphrase-protected browser vault; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests\./i,
+    )).toHaveLength(6);
+    expect(screen.getByText(
+      /Stored in this browser; sent to the configured Assembly backend only with a run request when Web Sources is active\. Search providers may receive the full investigation question when research runs\./i,
+    )).toBeDefined();
     expect(screen.queryByTestId("memory-only-banner")).toBeNull();
     expect(screen.queryByTestId("unlock-prompt")).toBeNull();
   });

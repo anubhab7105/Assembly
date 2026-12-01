@@ -1,4 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { PrivacySection } from "@/components/privacy-section";
 import {
   GENERIC_PROVIDER_NOTE,
   PRIVACY_NOTICE_VERSION,
@@ -56,6 +59,18 @@ describe("privacy-notice", () => {
     expect(notice).toContain("not OS-protected");
     expect(notice).toContain("not encrypted at rest by Assembly");
     expect(notice).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo");
+  });
+
+  it("renders provider notes independently of the notice paragraphs with a generic fallback", () => {
+    const markup = renderToStaticMarkup(createElement(PrivacySection, {
+      providers: [
+        { id: "gemini", privacy_note: "Catalog-specific Gemini privacy note." },
+        { id: "groq" },
+      ],
+    }));
+
+    expect(markup).toContain("Catalog-specific Gemini privacy note.");
+    expect(markup).toContain(GENERIC_PROVIDER_NOTE);
   });
 
   it("uses provider-specific notes only when the catalog supplies them", () => {

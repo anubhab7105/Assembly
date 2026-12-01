@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 }
 
 const ROWS: [string, string, string][] = [
-  ["Application cookies", "The Assembly frontend does not intentionally set application cookies as part of its normal user flow. The informational notice does not provide cookie consent controls.", "Use your browser&apos;s site-data controls to inspect or clear cookies for the site."],
+  ["Application cookies", "The Assembly frontend does not intentionally set application cookies as part of its normal user flow. The informational notice does not provide cookie consent controls.", "Use your browser's site-data controls to inspect or clear cookies for the site."],
   ["IndexedDB", "Primary browser storage for saved provider credentials in the vault, investigation history, settings, usage information, and the privacy acknowledgment. History and settings are not encrypted by Assembly; vault keys are encrypted with your passphrase.", "Use the in-app controls where available, export data before removal, or clear browser site data. Clearing site data can permanently remove these records."],
   ["localStorage", "Fallback when IndexedDB is unavailable, plus small UI preferences and the informational notice dismissal value. Older accepted/rejected banner values are still recognized so existing visitors are not shown the notice again.", "Clear this site's local storage or all site data in your browser."],
   ["Hosting and network logs", "Hosting, CDN, reverse-proxy, and network providers may process IP addresses, request metadata, and operational traffic under their own policies. Those logs are not browser cookies or Assembly localStorage.", "Controlled by the relevant hosting or network provider; review its policy and retention controls."],
