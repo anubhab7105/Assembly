@@ -1187,3 +1187,10 @@
 - Reconciled PRD provider-access wording with the repository's free-tier-only release constraint. The model catalog is not presented as a promise that every provider/model has free access or is routable.
 - Updated the landing-page Playwright assertion to target the rendered “Set up the local workspace” hero link within the “About Assembly Multi-Agent” region (the same accessible name also appears in the footer), and changed the key-persistence test to dismiss the informational cookie notice using its current “Dismiss” action.
 - Follow-up CI on `4eae9bc`: lint, type-check, production build, Vitest, and backend tests passed; Playwright passed 28/29. The remaining failure was the duplicate hero/footer accessible name and is scoped in this follow-up.
+
+
+## 2026-12-01 — PR #148 privacy and disclosure review follow-up
+
+- Corrected the acknowledgment-version documentation, the cookie policy string apostrophe, and the AutoGen author attribution (including Jiale Liu in the arXiv author order).
+- Decoupled catalog-supplied provider privacy notes from paragraph text in Settings, retaining the generic provider-note fallback; added a server-rendered regression test. Parameterized the cookie-banner legacy-value test over `accepted` and `rejected` and corrected the Tavily/configured-backend disclosure assertions.
+- Validation on `109f0ed`: backend tests passed; the frontend job reached the storage Vitest suite and failed only because the SSR test compared HTML-escaped `&#x27;` with a raw apostrophe. The assertion now normalizes that entity before comparison; a fresh CI run is required.

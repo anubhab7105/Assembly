@@ -69,8 +69,9 @@ describe("privacy-notice", () => {
       ],
     }));
 
-    expect(markup).toContain("Catalog-specific Gemini privacy note.");
-    expect(markup).toContain(GENERIC_PROVIDER_NOTE);
+    const renderedText = markup.replace(/&#x27;/g, "'");
+    expect(renderedText).toContain("Catalog-specific Gemini privacy note.");
+    expect(renderedText).toContain(GENERIC_PROVIDER_NOTE);
   });
 
   it("uses provider-specific notes only when the catalog supplies them", () => {
