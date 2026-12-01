@@ -101,7 +101,8 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await page.emulateMedia({ colorScheme: "light" })
     await page.goto("/")
     await expect(page.getByRole("heading", { name: /Let intelligence|What happens|convene many minds/i })).toBeVisible()
-    const setupLink = page.getByRole("link", { name: "Set up the local workspace" })
+    const setupLink = page.getByRole("region", { name: "About Assembly Multi-Agent" })
+      .getByRole("link", { name: "Set up the local workspace" })
     await expect(setupLink).toBeVisible()
     await expect(setupLink).toHaveAttribute("href", "/get-started")
 

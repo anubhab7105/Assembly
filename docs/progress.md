@@ -1185,5 +1185,5 @@
 ## 2026-12-01 — PR #148 Codex and CI follow-up
 
 - Reconciled PRD provider-access wording with the repository's free-tier-only release constraint. The model catalog is not presented as a promise that every provider/model has free access or is routable.
-- Updated the landing-page Playwright assertion to target the rendered “Set up the local workspace” hero link and changed the key-persistence test to dismiss the informational cookie notice using its current “Dismiss” action.
-- The preceding GitHub Actions run passed lint, type-check, production build, Vitest, and backend tests; Playwright had two stale-assertion failures. A new CI run is required to validate these corrections.
+- Updated the landing-page Playwright assertion to target the rendered “Set up the local workspace” hero link within the “About Assembly Multi-Agent” region (the same accessible name also appears in the footer), and changed the key-persistence test to dismiss the informational cookie notice using its current “Dismiss” action.
+- Follow-up CI on `4eae9bc`: lint, type-check, production build, Vitest, and backend tests passed; Playwright passed 28/29. The remaining failure was the duplicate hero/footer accessible name and is scoped in this follow-up.
