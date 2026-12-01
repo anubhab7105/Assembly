@@ -1171,3 +1171,12 @@
 - Updated local setup documentation in the root README.
 - Added bootstrap tests covering prerequisite validation, dependency refresh, and migration failure handling.
 - Validation: 20 tests passed across `test_bootstrap_local.py` and `test_dev_web.py`; compileall and `git diff --check` passed.
+
+## 2026-12-01 — Issue #16 documentation alignment
+
+- Rewrote `docs/threat-model.md` (revision 2.0) against the current stateless web architecture: route and limit tables, web/desktop data-flow diagrams, trust boundaries, STRIDE entries, and GAP-1 through GAP-12. Current-state JWT/login/OAuth claims and deleted auth modules are removed or explicitly labelled historical.
+- Rewrote the current-state sections of `docs/project.md` (web vs desktop/dev storage, keys, local token, and routes) and retained the Phase-1 log behind a historical, pre-D8 banner.
+- Updated `docs/doc-drift.md` and `docs/README.md` to record the #16 resolution and the new `project.md` scope.
+- Verified against `src/main.py`, `src/core/config.py`, `src/core/rate_limit.py`, `src/api/run.py`, `src/api/preflight.py`, `src/api/keys.py`, `src/api/executions.py`, `src/database/models.py`, `src/research/`, `frontend/src/lib/key-vault.ts`, `frontend/src/lib/storage.ts`, `desktop/src/main.ts`, `render.yaml`, and `Dockerfile`. `git diff --check` passed; all changed-doc relative links and referenced source paths resolve.
+- Follow-up review corrections: documented that the desktop/dev execution REST routes currently return 500 in web mode because `get_db` rejects before `_require_desktop()`; made the Tavily-key transmission claim conditional on Web Sources being active; stated that dev HTTP is token-free and must remain loopback-bound. Refreshed the transitive `cross-spawn` lockfile to 7.1.2 for the npm audit gate.
+- CodeRabbit follow-up: clarified desktop-token default versus `DESKTOP_TOKEN` override (including the empty-override HTTP bypass), corrected E3 to reference GAP-7, marked desktop vault use as pending Next.js/Tauri integration, and added the legacy plaintext vault caveat.
