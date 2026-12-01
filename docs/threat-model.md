@@ -15,7 +15,7 @@ This document describes the architecture that exists in the repository. It does 
 
 - Anonymous browser requests to the hosted FastAPI backend.
 - Browser-held history, settings, usage counters, and the passphrase-encrypted provider-key vault.
-- The local desktop/development backend, its SQLite history, and its per-launch local token.
+- The local desktop/development backend, its SQLite history, and its local token (per-launch by default).
 - The local-only execution WebSocket at `/api/executions/ws/{execution_id}`.
 - Prompt-injection and SSRF exposure in the research path.
 - Abuse controls that exist without user accounts.
@@ -48,7 +48,7 @@ This document describes the architecture that exists in the repository. It does 
 | **Questions, prompts, attachments, agent outputs, and final answers** | Held in backend memory for the active web run only and streamed to the browser over SSE. Desktop/dev persist execution and event history in local SQLite. | **High** |
 | **Browser history and settings** | Client-owned IndexedDB records with a localStorage fallback (`frontend/src/lib/storage.ts`). History is not application-level encrypted; same-origin JavaScript can read it. Clearing browser/site data can erase it. | **High** |
 | **Desktop local history** | Local SQLite database under the user's application-data directory (or a temporary fallback). Contains questions, answers, events, model/provider names, and token counts. No key column and no user table. Not encrypted at rest by Assembly. | **High** |
-| **Desktop local token** | `secrets.token_hex(32)` generated once per backend launch (`src/core/config.py`). Required on non-health local HTTP requests and as the first WebSocket message. It only limits other local programs from calling the sidecar. | **High** |
+| **Desktop local token** | `Settings.desktop_token` defaults to `secrets.token_hex(32)` generated at module load, so it rotates per backend launch unless `DESKTOP_TOKEN` is set in the environment or `.env` (`src/core/config.py`). A fixed override does not rotate, and an empty override lets non-health HTTP requests without a token pass the middleware comparison; the WebSocket still rejects an empty configured token. By default, required on non-health local HTTP requests and as the first WebSocket message. It only limits other local programs from calling the sidecar. | **High** |
 | **Execution events** | Intermediate agent reasoning, positions, debate transcripts, and progress events. Web: in memory/SSE only. Desktop/dev: local SQLite event log. | **Medium** |
 | **Model routing telemetry** | Provider names, model names, family tags, token counts, timings, and run prefixes. No key values. | **Low** |
 
@@ -108,7 +108,7 @@ The hosted web backend is not on this path. Desktop/dev requests go directly fro
 | **TB1 — Internet to hosted FastAPI** | HTTPS at the hosting platform; production CORS allow-list; Origin check for `/api/run` and `/api/executions/ws` when an Origin header is present; per-IP rate limits; body-size limits. **No user authentication and no per-user authorization.** |
 | **TB2 — Browser to client storage** | Same-origin browser APIs. The key vault is encrypted at rest; history/settings/usage are not. Same-origin JavaScript, including injected code in an XSS incident, can read decrypted keys while the vault is unlocked and can read history regardless. |
 | **TB3 — Assembly backend to external APIs** | HTTPS in hosted deployments and normally in desktop/dev. Provider keys travel in headers or request bodies, never in the provider URL. Assembly cannot control provider logging, retention, or training. |
-| **TB4 — Desktop WebView to sidecar** | Loopback `127.0.0.1` with a random port. Desktop mode requires the per-launch token on non-health HTTP requests and in the first WebSocket message. Development HTTP has no token; the dev WebSocket has no token only with `APP_MODE=dev` + `APP_ENV=development`, an exact non-wildcard frontend Origin, and a loopback-bound listener. Dev mode is a single-user local workflow, not a remote-access mode. |
+| **TB4 — Desktop WebView to sidecar** | Loopback `127.0.0.1` with a random port. Desktop mode requires the local token on non-health HTTP requests and in the first WebSocket message; the token is per-launch by default but may be a fixed override (an empty override disables the HTTP check, while the WebSocket rejects an empty token). Development HTTP has no token; the dev WebSocket has no token only with `APP_MODE=dev` + `APP_ENV=development`, an exact non-wildcard frontend Origin, and a loopback-bound listener. Dev mode is a single-user local workflow, not a remote-access mode. |
 | **TB5 — Sidecar to local SQLite** | Local file under the user's application-data directory. OS file ACLs only; Assembly does not encrypt the database. |
 | **TB6 — Dev WebSocket exception** | `/api/executions/ws/{execution_id}` is local-only. Hosted `APP_MODE=web` closes the handshake before execution lookup. A no-token handshake is allowed only in `APP_MODE=dev` with `APP_ENV=development` and an exact configured Origin; the listener must be loopback-bound. This is a single-user development convenience, not remote authentication. |
 
@@ -129,7 +129,7 @@ These are the surfaces verified in `src/main.py`, `src/api/run.py`, `src/api/pre
 | `POST /api/keys`, `GET /api/keys`, `DELETE /api/keys/{provider}`, `DELETE /api/keys` | Desktop only | Return 400 outside desktop mode; local keyring adapter (not the primary Settings path). |
 | `GET`/`POST /api/executions/preflight` | Any mode | Returns HTTP 410; use `POST /api/preflight`. |
 | `GET /health`, `GET /ready` | Any mode | Unauthenticated health/readiness probes. |
-| `POST /shutdown` | Desktop only | Per-launch token required; 404 in other modes. |
+| `POST /shutdown` | Desktop only | Local token required by default; 404 in other modes. A fixed override does not rotate; an empty override also disables the check. |
 
 Origin handling is a browser-origin check, not authentication. A non-browser client can omit `Origin`. In production, the CORS allow-list is required; in desktop mode the default CORS policy is open and the token is the relevant local boundary.
 
@@ -158,7 +158,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 |---|---|---|---|
 | S1 | Forge a user identity or session to reach another user's data | Web | **Not applicable.** There are no accounts, sessions, JWTs, user IDs, or server-side per-user data. The web API is intentionally anonymous. |
 | S2 | Cross-origin browser request to the public run/SSE path | Web | CORS allow-list; middleware rejects a present `Origin` that does not match for `/api/run` and `/api/executions/ws` (`src/main.py`). Origin is not authentication and can be omitted by non-browser clients. |
-| S3 | Another local process calls the desktop sidecar | Desktop | Per-launch token required on non-health HTTP and in the first WebSocket message; listener is loopback-only/random port. Residual exposure: the token is printed to the shell's stdout and passed to the experimental frontend in its URL (`desktop/src/main.ts`). |
+| S3 | Another local process calls the desktop sidecar | Desktop | Local token required on non-health HTTP and in the first WebSocket message; it is per-launch by default but may be a fixed or empty override. Listener is loopback-only/random port. Residual exposure: the token is printed to the shell's stdout and passed to the experimental frontend in its URL (`desktop/src/main.ts`). |
 | S4 | Non-configured origin opens the dev execution WebSocket | Dev | No-token path requires `APP_MODE=dev` **and** `APP_ENV=development`, an exact non-wildcard configured Origin, and a loopback-bound listener (`src/api/executions.py`, `src/main.py`). Web mode closes the socket. |
 | S5 | Brute-force a web login | Web | **Obsolete.** No login endpoint exists. Old GAP-1 is historical (section 9). |
 
@@ -216,10 +216,10 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 |---|---|---|---|
 | E1 | Treat CORS/Origin as authentication and expose a privileged operation | Both | The design has no privileged web role or per-user data to reach. Origin checks are browser controls only; non-browser clients can omit `Origin`. Deployment must keep `APP_MODE=web` and must not proxy a dev server. |
 | E2 | Run a dev backend publicly with no token | Dev | Through `src/main.py`, dev mode binds `127.0.0.1`; the WebSocket no-token path requires `APP_ENV=development`. There is no separate startup refusal for a proxied dev deployment, so keeping dev mode loopback-only is an operational requirement. |
-| E3 | Replay the desktop local token | Desktop | Token is per launch and loopback-only; a local process that captures it can call the sidecar. This is not web authentication and does not grant access to hosted data. See GAP-2. |
+| E3 | Replay the desktop local token | Desktop | Token is per launch by default (unless overridden) and loopback-only; a local process that captures it can call the sidecar. This is not web authentication and does not grant access to hosted data. See GAP-7. |
 | E4 | SSRF through crawler-fetched search-result URLs | Both | Crawler allows only `http`/`https`, standard ports, no URL credentials, no localhost/`.local`/`.internal`; resolves and rejects non-global IPs; prevents cross-origin redirects; caps pages, depth, response bytes, time, and robots handling (`src/research/crawler.py`). Residual DNS-rebinding risk between validation and the HTTP client's own resolution; no egress firewall. |
 | E5 | Tauri shell grants arbitrary OS command execution | Desktop | `desktop/src-tauri/capabilities/default.json` grants `core:default`, `opener:default`, and `shell:allow-open`; the previous `shell:default` gap is fixed. `opener:default` can open links and is accepted for user-gated result links. |
-| E6 | Cancel or read another user's execution | Web | **Not applicable.** Web has no persisted execution endpoints and no user identity. Desktop/dev endpoints are local-only; desktop HTTP uses the per-launch token, while dev HTTP is token-free and must remain loopback-bound. There is no per-user ownership model because the mode is single-user. |
+| E6 | Cancel or read another user's execution | Web | **Not applicable.** Web has no persisted execution endpoints and no user identity. Desktop/dev endpoints are local-only; desktop HTTP uses the local token (per-launch by default), while dev HTTP is token-free and must remain loopback-bound. There is no per-user ownership model because the mode is single-user. |
 
 ---
 
@@ -230,7 +230,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | Web authentication | **None.** No signup, login, JWT, password hash, session, OAuth, `get_current_user`, or user table. |
 | Web authorization | **None.** The hosted API is anonymous and has no per-user resources. |
 | Abuse control | Per-IP request limits, per-IP concurrency, per-process global concurrency, body caps, attachment-validation gate, origin checks, CORS allow-list. |
-| Desktop boundary | Per-launch `secrets.token_hex(32)` token on local HTTP and first-message WebSocket auth; loopback listener. Not web authentication. |
+| Desktop boundary | `secrets.token_hex(32)` token by default on local HTTP and first-message WebSocket auth; per launch unless overridden (fixed or empty). Loopback listener. Not web authentication. |
 | Dev WebSocket | No token only in local dev; exact configured Origin; loopback; web mode closes. |
 | Browser key storage | Passphrase-derived AES-256-GCM vault in IndexedDB/localStorage; decrypted keys in memory only while unlocked; same-origin/XSS caveat. |
 | Browser history | IndexedDB with localStorage fallback; client-owned; not encrypted; can be cleared. |
@@ -311,7 +311,7 @@ The historical audit remains available at [docs/audit.md](audit.md) behind its p
 | AR-2 | No WORM/signed audit log | No accounts and no server-side web history; desktop history is local and mutable. |
 | AR-3 | Prompt injection through novel paraphrases | Tripwire patterns plus delimiter/instruction layers; model behavior is not fully controllable. |
 | AR-4 | Desktop SQLite readable by a local administrator | OS ACLs only; single-user desktop assumption; no at-rest encryption. |
-| AR-5 | Desktop token visible in shell output / frontend URL | Loopback-only, per-launch token; not web authentication; local compromise is outside the desktop boundary. |
+| AR-5 | Desktop token visible in shell output / frontend URL | Loopback-only token, per launch by default but possibly a fixed override; not web authentication; local compromise is outside the desktop boundary. |
 | AR-6 | Narrow CSP on FastAPI responses | FastAPI serves JSON/SSE and sets framing/object/base restrictions; the static frontend host owns HTML CSP. |
 | AR-7 | `opener:default` in the Tauri capability | Needed to open result links in the default browser; user-gated and limited to opening. |
 | AR-8 | No at-rest encryption for desktop SQLite | Conversation text is local; keys are not stored there; OS ACL is the only barrier. |
@@ -327,7 +327,7 @@ Current `requirements.txt` contains no `python-jose`, `passlib`, `bcrypt`, or JW
 This revision was checked against:
 
 - `src/main.py` — app mode, CORS, origin middleware, body limits, security headers, route registration, desktop token middleware, health/ready/shutdown.
-- `src/core/config.py` — `APP_MODE`, per-launch `DESKTOP_TOKEN`, run TTL/caps, per-IP limits, `QUOTA_SALT`, SQLite path, CORS defaults.
+- `src/core/config.py` — `APP_MODE`, `DESKTOP_TOKEN` default/override, run TTL/caps, per-IP limits, `QUOTA_SALT`, SQLite path, CORS defaults.
 - `src/core/rate_limit.py` — per-IP sliding window, invalid-request budget, trusted-proxy handling, `MAX_GLOBAL_EXECUTIONS`, `MAX_RUNS_PER_IP`.
 - `src/api/run.py` — stateless `POST /api/run`, SSE, in-memory registry, per-IP/global concurrency caps, request validation, key cleanup.
 - `src/api/preflight.py` and `src/api/keys.py` — public preflight/key-test limits and key handling.
