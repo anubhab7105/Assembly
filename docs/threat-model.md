@@ -1,235 +1,341 @@
-﻿# Assembly - STRIDE Threat Model
+﻿# Assembly — STRIDE Threat Model
 
-**Date:** 2026-10-09
-**Reviewer:** Security Audit (Antigravity)
-**Scope:** Web mode (FastAPI + Vercel) and Desktop mode (Tauri 2 + PyInstaller sidecar)
-**Revision:** 1.0
+**Date:** 2026-12-01
+**Revision:** 2.0 — replaces the pre-D8 revision 1.0 (2026-10-09)
+**Scope:** Hosted web mode (Next.js frontend + stateless FastAPI backend) and local desktop/development mode (Tauri shell + Python sidecar or local backend)
+**Current product decision:** D8 — no accounts, no login, and no server-side web storage. See [PRD](PRD.md) §6 and §8.4 and [architecture](architecture.md).
+
+This document describes the architecture that exists in the repository. It does not claim that the experimental Tauri shell is a finished release, and it does not claim that Assembly controls provider-side data handling.
 
 ---
 
-## 1. Assets
+## 1. Scope and security assumptions
+
+### In scope
+
+- Anonymous browser requests to the hosted FastAPI backend.
+- Browser-held history, settings, usage counters, and the passphrase-encrypted provider-key vault.
+- The local desktop/development backend, its SQLite history, and its per-launch local token.
+- The local-only execution WebSocket at `/api/executions/ws/{execution_id}`.
+- Prompt-injection and SSRF exposure in the research path.
+- Abuse controls that exist without user accounts.
+
+### Out of scope or only partly controlled by Assembly
+
+- Compromise of a model provider, search provider, hosting platform, CDN, or reverse proxy.
+- Provider-side retention, training, logging, or jurisdiction. Those are governed by each provider's terms, not by Assembly.
+- Compromise of the user's operating system, browser profile, browser extensions, or a same-origin XSS incident while the key vault is unlocked.
+- Correctness, hallucination, or model safety. A consensus score is a heuristic, not a calibrated probability.
+- Supply-chain review of every transitive dependency. See [dependency audits](dependency-audits.md).
+- The current Tauri shell is experimental and not independently supported (`desktop/README.md`). The desktop paths below describe the implemented backend behaviour, not a claim that the installer or full UI is release-ready.
+
+### Core assumptions
+
+1. Hosted deployments set `APP_MODE=web` and `APP_ENV=production`; `render.yaml` and the `Dockerfile` do that. Web mode initializes no database and writes no run data to disk.
+2. Hosted deployments terminate TLS at the hosting platform and set an explicit `CORS_ALLOW_LIST`; production startup refuses to boot without one (`src/main.py`, `src/core/config.py`). The application itself does not terminate TLS.
+3. Desktop and development mode are single-user local workflows. The development backend binds `127.0.0.1` when run through `src/main.py`; it must not be exposed through a proxy or public interface.
+4. Provider and search APIs receive the question, relevant prompt context, and the provider key needed for that request. Their handling of that data is outside Assembly's control.
+5. A desktop local token is a local-process boundary control, **not** web authentication and not a user identity. There is no per-user authorization in either mode.
+
+---
+
+## 2. Assets
 
 | Asset | Description | Sensitivity |
 |---|---|---|
-| **User AI provider keys** | Hosted web and desktop Settings: passphrase-encrypted browser-vault values at rest (AES-256-GCM via PBKDF2-HMAC-SHA-256, 600,000 iterations) in IndexedDB/localStorage; decrypted keys exist in memory only while the vault is unlocked. Web requests send them to the backend over HTTPS per request; desktop sends them to the local backend over loopback. A Windows Credential Manager adapter exists but is not the current Settings primary store. | **Critical** |
-| **JWT secret key** | Signs all user sessions in web mode. Compromise = full user impersonation. | **Critical** |
-| **Desktop token** | secrets.token_hex(32) generated at sidecar startup. Authorizes all local HTTP calls. | **High** |
-| **Conversation history** | Web: browser IndexedDB. Desktop: local SQLite. Web runs are not persisted by the backend. | **High** |
-| **User account credentials** | Email + bcrypt-hashed passwords in the database (web mode). | **High** |
-| **Execution events** | Intermediate agent reasoning, positions, debate transcripts. | **Medium** |
-| **Model routing telemetry** | Provider names, model names, family tags, token counts. No keys. | **Low** |
+| **User AI provider keys** | Saved in the browser vault as AES-256-GCM ciphertext under a passphrase-derived key (PBKDF2-HMAC-SHA-256, 600,000 iterations), stored in IndexedDB with a localStorage fallback. Decrypted keys exist in memory only while the vault is unlocked. Web requests send keys to the hosted backend over HTTPS in JSON bodies; desktop requests send them to the local backend over loopback. Legacy plaintext browser records can remain if migration/removal fails. | **Critical** |
+| **Search provider keys** | Optional Tavily key stored in the same browser vault. A run request sends all saved model-provider keys plus any saved Tavily key, even when search is not used. | **High** |
+| **Questions, prompts, attachments, agent outputs, and final answers** | Held in backend memory for the active web run only and streamed to the browser over SSE. Desktop/dev persist execution and event history in local SQLite. | **High** |
+| **Browser history and settings** | Client-owned IndexedDB records with a localStorage fallback (`frontend/src/lib/storage.ts`). History is not application-level encrypted; same-origin JavaScript can read it. Clearing browser/site data can erase it. | **High** |
+| **Desktop local history** | Local SQLite database under the user's application-data directory (or a temporary fallback). Contains questions, answers, events, model/provider names, and token counts. No key column and no user table. Not encrypted at rest by Assembly. | **High** |
+| **Desktop local token** | `secrets.token_hex(32)` generated once per backend launch (`src/core/config.py`). Required on non-health local HTTP requests and as the first WebSocket message. It only limits other local programs from calling the sidecar. | **High** |
+| **Execution events** | Intermediate agent reasoning, positions, debate transcripts, and progress events. Web: in memory/SSE only. Desktop/dev: local SQLite event log. | **Medium** |
+| **Model routing telemetry** | Provider names, model names, family tags, token counts, timings, and run prefixes. No key values. | **Low** |
+
+There is no JWT secret, no user-session store, no password hash, and no server-side web user account asset. Those belonged to the pre-D8 architecture described in section 9.
 
 ---
 
-## 2. Trust Boundaries
+## 3. Trust boundaries and data flow
 
-`
-WEB MODE
-  [Browser]--HTTPS-->[Vercel Frontend]
-      |                     |
-  (JWT)           (REST/WS + Bearer JWT)
-                            |
-                   [FastAPI on Render] <--TB1
-                        |   |
-              [No database in web mode]
-                        |
-        [Gemini API]  [Groq API]  [Tavily API]  <--TB3
+### 3.1 Hosted web mode
 
-DESKTOP MODE
-  [Tauri WebView]--local HTTP-->[Python sidecar]  <--TB4
-      |                              |
-  (desktop_token)           [SQLite app data]
-                                     |
-                          [Windows Credential Mgr] <--TB5
-                                     |
-                         [AI Provider APIs]  <--TB3
-`
+```text
+[User browser]
+   |  HTTPS: static Next.js assets
+   v
+[Static frontend host / CDN]
+   |
+   |  Browser -> API (HTTPS):
+   |    POST /api/preflight, POST /api/keys/test, POST /api/run (SSE)
+   |      provider/search keys in JSON bodies
+   |    GET  /api/catalog, GET /api/providers/status
+   v
+[FastAPI web process]  <-- TB1
+   |  in-memory run registry + per-IP limits + CORS/Origin checks
+   |
+   +--> [Model provider APIs]   <-- TB3
+   +--> [Search provider APIs]  <-- TB3
+   |
+   x  no database, no disk persistence, no per-user identity
 
-Boundary definitions:
-- TB1 Internet to FastAPI: CORS + JWT (web), desktop_token (desktop); loopback-only, origin-allowlisted dev WebSocket (dev)
-- TB2 Desktop/dev persistence: SQLAlchemy ORM over local SQLite; web mode has no database boundary.
-- TB3 FastAPI to External APIs: HTTPS; keys in headers/body only
-- TB4 Tauri WebView to Sidecar: localhost 127.0.0.1 only; desktop_token
-- TB5 Sidecar to OS Keyring: Windows Credential Manager via keyring
+[User browser] <-- TB2 --> [IndexedDB / localStorage]
+   history, settings, usage, encrypted key vault
+```
 
----
+### 3.2 Desktop and development mode
 
-## 3. STRIDE Threat Analysis
+```text
+[Tauri WebView or local browser]
+   |
+   |  loopback HTTP + WebSocket
+   |  desktop: X-Assembly-Token / first-message auth token
+   |  dev HTTP: no token; dev WS: exact configured Origin; loopback only
+   v
+[Python sidecar / local backend]  <-- TB4
+   |
+   +--> [Local SQLite history]  <-- TB5
+   |
+   +--> [Model and search provider APIs]  <-- TB3
+```
 
-### 3.1 Spoofing
+The hosted web backend is not on this path. Desktop/dev requests go directly from the local backend to the provider.
 
-| ID | Threat | Mode | Current Mitigation |
-|---|---|---|---|
-| S1 | Forged JWT to access another user data | Web | JWT signed with jwt_secret_key; sub enforced on every DB query |
-| S2 | Cross-origin WebSocket from malicious page | Web | Origin checked vs frontend_url; token required |
-| S3 | Sidecar spoofed by another local process | Desktop | desktop_token (32-byte hex) required on every request |
-| S4 | Replay of old session JWT | Web | exp claim enforced; 24h window |
-| S5 | Brute-force login [GAP-1] | Web | NO RATE LIMIT on /api/auth/login or /api/auth/signup |
+### 3.3 Boundary definitions
 
-### 3.2 Tampering
-
-| ID | Threat | Mode | Current Mitigation |
-|---|---|---|---|
-| T1 | Modify another user's conversation | Both | user_id filter on every conversation/execution query |
-| T2 | MITM modifies transit data | Web | HTTPS enforced; HSTS header set |
-| T3 | Malicious models.yaml via file | Desktop | Read-only at startup; not user-editable via API |
-| T4 | Prompt injection via web search results | Both | sanitize.py pipeline; UNTRUSTED_WEB_CONTENT delimiters; system prompt note |
-| T5 | Prompt injection via user question [GAP-7] | Both | NO INJECTION SCAN on user question |
-
-### 3.3 Repudiation
-
-| ID | Threat | Mode | Current Mitigation |
-|---|---|---|---|
-| R1 | User denies submitting a question | Web | Execution row with user_id, question, started_at in DB |
-| R2 | Key use untraceable | Both | Quota fingerprinting (HMAC of key); provider/model logged per agent run |
-| R3 | No tamper-evident audit trail | Both | Standard DB; no WORM/signed log -- Accepted risk (MVP) |
-
-### 3.4 Information Disclosure
-
-| ID | Threat | Mode | Current Mitigation |
-|---|---|---|---|
-| I1 | Provider API key leaked in logs | Both | KeyMaskingFilter on root + third-party loggers; SecretStr; reveal() only at call site |
-| I2 | Provider key in API responses | Both | _FORBIDDEN_KEYS in event sanitization; generic 422 handler |
-| I3 | JWT token in WebSocket query string [GAP-2] | Web | ?token=JWT LOGGED by reverse proxy/CDN access logs |
-| I4 | JWT secret dual-used as quota HMAC salt [GAP-4] | Both | quota.py:57 uses jwt_secret_key as HMAC salt |
-| I5 | Stack traces in 500 errors | Both | Global handler returns generic message |
-| I6 | Desktop token printed to stdout | Desktop | Tauri controls child stdout; low risk |
-| I7 | Live API keys in OneDrive-synced .env [GAP-8] | Dev | Keys not committed to git but stored on OneDrive |
-| I8 | Cross-user conversation access | Both | user_id filters on all queries |
-| I9 | Desktop SQLite readable by local admin | Desktop | OS ACL; accepted risk |
-
-### 3.5 Denial of Service
-
-| ID | Threat | Mode | Current Mitigation |
-|---|---|---|---|
-| D1 | Flood execution endpoint | Web | 5 req/60s; 1 concurrent per user; global cap 50 |
-| D2 | Flood key-test endpoint | Web | 10 req/60s |
-| D3 | Huge request body | Both | 1 MB limit middleware |
-| D4 | Execution never terminates | Both | Time-budget cutoff; BudgetController; Deadline |
-| D5 | Rate limiter lost on restart | Web | In-memory only -- accepted risk (no Redis) |
-| D6 | WebSocket connection exhaustion [GAP-5] | Web | NO per-execution WS connection cap |
-
-### 3.6 Elevation of Privilege
-
-| ID | Threat | Mode | Current Mitigation |
-|---|---|---|---|
-| E1 | dev auth bypass in production [GAP-3] | Web | get_current_user_id skips JWT if APP_MODE=dev, regardless of APP_ENV |
-| E2 | SSRF via search URL injection | Both | All search targets hardcoded -- SAFE |
-| E3 | SSRF via Tavily response URL reflection | Both | URLs stored as strings; backend never fetches them -- SAFE |
-| E4 | Tauri shell:default grants broad shell access [GAP-6] | Desktop | default.json:11 allows arbitrary JS shell commands |
-| E5 | opener:default opens arbitrary URLs | Desktop | Intentional; accepted risk with user-gating |
-| E6 | User cancels another user's execution | Web | user_id ownership check in cancel endpoint |
-
----
-
-## 4. Current Mitigations Summary
-
-| Category | Status |
+| Boundary | Description and controls |
 |---|---|
-| Key storage | SecretStr wrap; reveal() single call site; mode-appropriate backends |
-| Log scrubbing | KeyMaskingFilter on root + httpx + openai + groq + keyring loggers |
-| Prompt injection (web content) | sanitize.py pipeline; UNTRUSTED_WEB_CONTENT delimiters; tripwire scan |
-| SSRF | All HTTP targets hardcoded; no user-controlled URL fetching |
-| Auth (web) | JWT HS256 with audience claim; sub on every DB query |
-| Auth (desktop) | desktop_token (32 hex bytes) on every non-health request; first-message WS auth |
-| Auth (dev WS) | No token only for APP_MODE=dev + APP_ENV=development; exact frontend Origin allow-list and loopback-bound listener; single-user local use only |
-| Authorization | user_id enforced on conversation, execution, event queries |
-| Rate limiting | Per-IP + per-user sliding window; concurrent execution cap |
-| Input validation | Pydantic at all external boundaries; 1 MB body cap; 2000-char question max |
-| Error handling | Generic 500 + 422; exc_info server-side only |
-| TLS | HTTPS in production; HSTS header set |
-| Event sanitization | _FORBIDDEN_KEYS blocklist; _FORBIDDEN_SUFFIXES; 2000-char value cap |
-| Key wipe | key_store.clear() in success, cancel, and error paths |
+| **TB1 — Internet to hosted FastAPI** | HTTPS at the hosting platform; production CORS allow-list; Origin check for `/api/run` and `/api/executions/ws` when an Origin header is present; per-IP rate limits; body-size limits. **No user authentication and no per-user authorization.** |
+| **TB2 — Browser to client storage** | Same-origin browser APIs. The key vault is encrypted at rest; history/settings/usage are not. Same-origin JavaScript, including injected code in an XSS incident, can read decrypted keys while the vault is unlocked and can read history regardless. |
+| **TB3 — Assembly backend to external APIs** | HTTPS in hosted deployments and normally in desktop/dev. Provider keys travel in headers or request bodies, never in the provider URL. Assembly cannot control provider logging, retention, or training. |
+| **TB4 — Desktop WebView to sidecar** | Loopback `127.0.0.1` with a random port. Desktop mode requires the per-launch token on non-health HTTP requests and in the first WebSocket message. Development HTTP has no token; the dev WebSocket has no token only with `APP_MODE=dev` + `APP_ENV=development`, an exact non-wildcard frontend Origin, and a loopback-bound listener. Dev mode is a single-user local workflow, not a remote-access mode. |
+| **TB5 — Sidecar to local SQLite** | Local file under the user's application-data directory. OS file ACLs only; Assembly does not encrypt the database. |
+| **TB6 — Dev WebSocket exception** | `/api/executions/ws/{execution_id}` is local-only. Hosted `APP_MODE=web` closes the handshake before execution lookup. A no-token handshake is allowed only in `APP_MODE=dev` with `APP_ENV=development` and an exact configured Origin; the listener must be loopback-bound. This is a single-user development convenience, not remote authentication. |
+
+### 3.4 Current route and control boundaries
+
+These are the surfaces verified in `src/main.py`, `src/api/run.py`, `src/api/preflight.py`, `src/api/keys.py`, `src/api/catalog.py`, and `src/api/executions.py`.
+
+| Surface | Mode | Current controls |
+|---|---|---|
+| `POST /api/run` | Web (also available in local modes through the same app) | Pydantic request validation; question ≤ 2,000 chars; tier in 3/5/10/15; ≤ 20 provider keys; 5 requests/min/IP; 2 concurrent runs/IP; 20 concurrent runs per process; `/api/run` body limit 105 MiB (attachments); streamed-body enforcement; SSE heartbeat; disconnect cancels the run; in-memory TTL registry. |
+| `POST /api/preflight` | Web + local modes | 10 requests/min/IP; same request validation and key handling as a run; no execution started. |
+| `POST /api/keys/test` | Web + local modes | 10 requests/min/IP; one provider-key probe; no key echo. |
+| `GET /api/catalog` | Web + local modes | Read-only catalog from `models.yaml`; no keys. |
+| `GET /api/providers/status` | Web + local modes | Provider/family/capacity metadata for the current mode's key set; no key values. |
+| `POST /api/executions/` | Desktop/dev only | 5 requests/min/IP; 50 concurrent executions globally per process and 2 per IP via `ExecutionTracker`; local SQLite history; returns 404 in web mode. |
+| `POST /api/executions/{id}/cancel`, `GET /api/executions/{id}`, `GET /api/executions/{id}/events` | Desktop/dev only | Registered with local SQLite; 404 in web mode. No per-user ownership check exists because there are no users. Desktop HTTP uses the local token; dev HTTP is token-free and relies on loopback-only exposure. |
+| `WS /api/executions/ws/{id}` | Desktop/dev only | Web closes with 4004; desktop requires first-message `{"type":"auth","token":"..."}` before lookup; dev requires exact Origin and local-development mode; maximum 20 sockets per execution; unknown IDs close generically. |
+| `POST /api/keys`, `GET /api/keys`, `DELETE /api/keys/{provider}`, `DELETE /api/keys` | Desktop only | Return 400 outside desktop mode; local keyring adapter (not the primary Settings path). |
+| `GET`/`POST /api/executions/preflight` | Any mode | Returns HTTP 410; use `POST /api/preflight`. |
+| `GET /health`, `GET /ready` | Any mode | Unauthenticated health/readiness probes. |
+| `POST /shutdown` | Desktop only | Per-launch token required; 404 in other modes. |
+
+Origin handling is a browser-origin check, not authentication. A non-browser client can omit `Origin`. In production, the CORS allow-list is required; in desktop mode the default CORS policy is open and the token is the relevant local boundary.
 
 ---
 
-## 5. Gaps with File and Line References
+## 4. Threat actors and attack surfaces
 
-### GAP-1 (S5): No rate limit on auth endpoints
-File: src/api/auth.py lines 18, 48
-Risk: Brute-force passwords; signup flooding to burn quota.
-Fix applied: Added rate_limiter("login", 10, 60) and rate_limiter("signup", 5, 60) dependencies.
-
-### GAP-2 (I3): JWT in WebSocket query string
-File: src/api/executions.py lines 356-367
-Risk: Token captured in reverse proxy/CDN access logs.
-Fix applied: Web-mode WS now uses first-message auth (same pattern as desktop mode).
-
-### GAP-3 (E1): dev-mode auth bypass not gated on app_env
-File: src/core/security.py lines 87-88
-Risk: Accidental APP_MODE=dev in production skips all JWT auth.
-Fix applied: Added production guard -- raises RuntimeError if app_mode=dev AND app_env=production.
-
-### GAP-4 (I4): JWT secret dual-used as quota HMAC salt
-File: src/providers/quota.py line 57
-Risk: Dual-use of critical signing secret weakens key separation.
-Fix applied: Added quota_salt config field; startup warning if not set in production.
-
-### GAP-5 (D6): No WebSocket connection limit per execution
-File: src/api/executions.py lines 388-392
-Risk: WS connection exhaustion per execution (file descriptor and memory DoS).
-Fix applied: Cap at MAX_WS_CONNECTIONS_PER_EXEC = 20; 503 returned for excess.
-
-### GAP-6 (E4): shell:default in Tauri capability
-File: desktop/src-tauri/capabilities/default.json line 11
-Risk: JS in webview can run arbitrary OS commands via Tauri shell plugin.
-Fix applied: Replaced shell:default with shell:allow-open (URL opening only).
-
-### GAP-7 (T5): No injection scan on user question
-File: src/api/executions.py lines 116-126
-Risk: Attacker embeds prompt instructions in question.
-Fix applied: scan_for_injection() called at submission; flags logged as warnings.
-
-### GAP-8 (I7): Live API keys in OneDrive-synced .env -- CRITICAL -- MANUAL ACTION REQUIRED
-File: .env lines 38-54
-Exposed: CEREBRAS_API_KEY, OPENROUTER_API_KEY, HUGGINGFACE_API_KEY, TAVILY_API_KEY
-Risk: Keys not committed to git (verified via git log) but .env is in a OneDrive-synced
-      folder. Microsoft OneDrive may have already uploaded these to cloud storage.
-Fix -- cannot be automated:
-  1. Rotate all four keys immediately at their provider dashboards.
-  2. Move the project folder outside OneDrive OR add it to OneDrive selective-sync exclusions.
-  3. For dev keys, consider using Windows Credential Manager (APP_MODE=desktop) instead of .env.
-
-### GAP-9 (I7): Weak default JWT secret
-File: .env line 21, .env.example line 27
-Risk: change-me-to-a-random-secret-key-at-least-32-chars is the literal .env value.
-      If deployed as-is, anyone knowing this string can forge JWTs for any user.
-Fix applied: Startup check refuses web+production mode when JWT_SECRET_KEY matches placeholder.
+| Actor | Relevant surface |
+|---|---|
+| Anonymous remote client | Public web API (`/api/run`, `/api/preflight`, `/api/keys/test`, catalog/status), resource exhaustion, quota burn. |
+| Malicious cross-origin web page | Browser requests to the public API and local desktop WebSocket; relies on CORS/Origin behavior and, for desktop, absence of the local token. |
+| Network attacker | Request/response interception, credential capture, TLS stripping outside the hosting platform. |
+| Malicious web content or search result | Prompt injection, citation poisoning, crawler SSRF, resource exhaustion during research. |
+| Same-origin script injection / XSS | Reads browser history, settings, and decrypted keys while the vault is unlocked; can issue requests as the user's browser. |
+| Local unprivileged process | Calls the desktop sidecar, reads process output or local files, attempts token replay. |
+| Local administrator / forensic access | Reads local SQLite, logs, browser profile, and the desktop token. |
+| Compromised provider or hosting platform | Sees prompts, answers, keys, and metadata within its own service; outside Assembly's control. |
 
 ---
 
-## 6. Local execution WebSocket boundary (ASM-API-002)
+## 5. STRIDE threat analysis
 
-The persisted execution-progress WebSocket at `/api/executions/ws/{execution_id}` is a **local-only** interface for `APP_MODE=desktop` and `APP_MODE=dev`. Hosted `APP_MODE=web` rejects the handshake before any execution lookup or event replay. Desktop mode requires the configured `desktop_token` in the first WebSocket message (`{"type":"auth","token":"..."}`) before the server queries local execution history. Missing, malformed, invalid, or legacy `hello` credentials are rejected without returning execution data. Unknown execution IDs are rejected with a generic not-found close.
+### 5.1 Spoofing
 
-The development browser cannot access the backend-generated desktop token, so the socket has a deliberately narrower dev-only exception: no token is required only when `APP_MODE=dev` and `APP_ENV=development`, and only when the WebSocket Origin exactly matches a configured, non-wildcard frontend origin. The Python entry point binds dev mode to `127.0.0.1`; keep any alternate dev server bound to loopback too. This is a single-user local-development convenience, not authentication for remote or shared use. Legacy `hello` frames are never accepted as credentials and are closed.
+| ID | Threat | Mode | Current mitigation / status |
+|---|---|---|---|
+| S1 | Forge a user identity or session to reach another user's data | Web | **Not applicable.** There are no accounts, sessions, JWTs, user IDs, or server-side per-user data. The web API is intentionally anonymous. |
+| S2 | Cross-origin browser request to the public run/SSE path | Web | CORS allow-list; middleware rejects a present `Origin` that does not match for `/api/run` and `/api/executions/ws` (`src/main.py`). Origin is not authentication and can be omitted by non-browser clients. |
+| S3 | Another local process calls the desktop sidecar | Desktop | Per-launch token required on non-health HTTP and in the first WebSocket message; listener is loopback-only/random port. Residual exposure: the token is printed to the shell's stdout and passed to the experimental frontend in its URL (`desktop/src/main.ts`). |
+| S4 | Non-configured origin opens the dev execution WebSocket | Dev | No-token path requires `APP_MODE=dev` **and** `APP_ENV=development`, an exact non-wildcard configured Origin, and a loopback-bound listener (`src/api/executions.py`, `src/main.py`). Web mode closes the socket. |
+| S5 | Brute-force a web login | Web | **Obsolete.** No login endpoint exists. Old GAP-1 is historical (section 9). |
 
-The hosted deployment must keep `APP_MODE=web` (as configured in `render.yaml` and the backend container). Hosted browser progress uses the stateless `POST /api/run` SSE path; this local SQLite-backed execution socket must not be exposed there. Production deployments must not use dev mode. Origin/CORS is a browser-origin check, not authentication by itself; the loopback-only dev listener and single-user restriction are part of the dev trust boundary, while desktop relies on the local token.
+### 5.2 Tampering
 
-## 7. Accepted Risks
+| ID | Threat | Mode | Current mitigation / status |
+|---|---|---|---|
+| T1 | Modify a web request or SSE response in transit | Web | HTTPS at the hosting platform; HSTS response header; no certificate pinning and no application-level message signing. |
+| T2 | Modify local desktop history or event rows | Desktop | Local SQLite with OS ACLs; no per-user ownership and no tamper-evident log. A local user or administrator can alter files. Accepted risk for a single-user local store. |
+| T3 | Replace or alter `models.yaml` or local configuration | Desktop/dev | Loaded at startup; not editable through the API. A local user with file access can change it; this is not a remote attack surface. |
+| T4 | Prompt injection through search results or fetched pages | Both | `src/research/sanitize.py` strips markup, escapes delimiters, labels content as untrusted, scans tripwires, and appends a standing instruction. The crawler fetches only bounded static pages. Detection is not proof; see GAP-4. |
+| T5 | Prompt injection through attachments | Both | Attachments are bounded, delimiter-escaped, wrapped as untrusted data, and scanned for injection markers before prompt use (`src/research/attachments.py`). User questions are treated as user intent, not as a separate trust boundary; no content filter is applied to the question itself. |
+| T6 | Client-forged capacity, usage, or model-selection state | Web | The server validates selection/pins, recomputes capacity before starting, and reconciles client usage snapshots against its limiter (`src/api/run.py`, `src/api/request_context.py`). A client can still make a run infeasible or choose among allowed models; it cannot create an authorized user identity. |
+
+### 5.3 Repudiation
+
+| ID | Threat | Mode | Current mitigation / status |
+|---|---|---|---|
+| R1 | User denies submitting a question | Web | **Not preventable by design.** D8 removes accounts and server-side history, so the hosted service has no durable attribution record. Browser history is user-controlled and can be edited or cleared. |
+| R2 | Local execution history is altered or deleted | Desktop | Local SQLite only; no WORM or signed audit trail. Accepted risk. |
+| R3 | Provider-key use is untraceable | Both | Quota fingerprinting uses a salted SHA-256 prefix of the key with a dedicated `QUOTA_SALT` (`src/providers/quota.py`); logs record provider/model/family/count metadata, not keys or per-user identity. |
+| R4 | No tamper-evident audit trail | Both | A local SQLite row or in-memory/SSE event is not a signed audit record. Accepted risk for the MVP. |
+
+### 5.4 Information disclosure
+
+| ID | Threat | Mode | Current mitigation / status |
+|---|---|---|---|
+| I1 | Provider key appears in application logs | Both | `KeyMaskingFilter` on the Assembly, root, and selected third-party loggers; `SecretStr`; request handlers log metadata only; canary-key tests. Masking is pattern-based and not a guarantee for arbitrary encodings. |
+| I2 | Provider key appears in API responses or execution events | Both | `_FORBIDDEN_KEYS` event sanitization; generic 422 validation responses; run failure messages are low-cardinality codes; keys are not returned by status endpoints. |
+| I3 | Same-origin script reads decrypted provider keys | Web/desktop WebView | The browser vault encrypts keys at rest with AES-256-GCM and a passphrase-derived key, but same-origin JavaScript, including injected code in an XSS incident, can read keys while the vault is unlocked. A lost passphrase cannot be recovered. Encryption at rest is not OS keychain protection. Legacy plaintext copies can remain if migration or removal fails. |
+| I4 | Browser history, settings, and usage are readable by same-origin script | Web/desktop WebView | History/settings/usage are stored in IndexedDB with a localStorage fallback and are not application-level encrypted. XSS or malicious same-origin code can read them. Clearing site data can remove them. |
+| I5 | Hosting or provider operational logs retain request data | Web | Assembly application logs are metadata-focused and do not intentionally log raw bodies or keys. Hosting/proxy logs and provider logs are outside Assembly's control and may retain IP addresses, timing, URLs, or request metadata under their policies. |
+| I6 | Stack traces or configuration values leak in errors | Both | Global exception handler returns a generic 500; validation returns a generic 422; production disables `/docs`, `/redoc`, and `/openapi.json`. Logs receive exception type and sanitized code, not raw messages. |
+| I7 | Desktop local token exposed | Desktop | The experimental shell reads the token from sidecar stdout and passes it to the frontend in the page URL (`desktop/src/main.ts`). A local process with access to the shell's output or WebView history could recover it. It grants only local-backend access, not web access. |
+| I8 | Local SQLite readable by another local user or administrator | Desktop | Local file permissions only; no encryption at rest. Single-user desktop assumption. |
+| I9 | Provider receives prompts, answers, attachments, and keys | Both | Necessary for provider calls. Provider terms, retention, and training policies apply. Assembly cannot prevent provider-side handling and does not claim to. |
+| I10 | JWT token in a WebSocket query string | Web | **Obsolete.** No JWT or web execution WebSocket exists. The local desktop WebSocket authenticates with a first-message payload; old GAP-2 is historical. |
+
+### 5.5 Denial of service
+
+| ID | Threat | Mode | Current mitigation / status |
+|---|---|---|---|
+| D1 | Flood the run endpoint | Web | 5 requests/min/IP; 2 concurrent runs/IP; 20 concurrent runs per process; 105 MiB request cap for `/api/run`; run TTL and disconnect cancellation. No per-account quota because there are no accounts. |
+| D2 | Flood preflight or key-test endpoints | Web | 10 requests/min/IP each (`src/api/preflight.py`, `src/api/keys.py`). |
+| D3 | Huge request body | Both | 1 MiB generic body cap; 105 MiB `/api/run` cap; `Content-Length` validation plus streamed byte counting (`src/main.py`). Attachment validation separately caps 100 files, 10 MiB each, 50 MiB combined, and 24,000 characters of prompt context (`src/research/attachments.py`). |
+| D4 | Execution never terminates | Both | Hard time budget, `BudgetController`, token/search budgets, deadline checks, and SSE heartbeat. Web disconnect cancels the task. Desktop/dev records a local status and can replay events. |
+| D5 | Limiter/run-registry state lost on restart or not shared across workers | Web/desktop | In-memory per process; no Redis. A restart clears limits and TTL state. With multiple workers (the production `render.yaml` starts two), aggregate limits and the run registry are not shared, so the effective global caps are not cluster-wide. |
+| D6 | Attachment-validation CPU exhaustion | Web | Semaphore limits concurrent validations to 4 with at most 8 waiters; excess requests get 503 + `Retry-After`. Attachment attempts have their own 30/min/IP gate (same threshold as the invalid budget); validation failures also count against the invalid-request budget. |
+| D7 | IP-based limits bypassed by IP rotation, NAT, or spoofed forwarding headers | Web/desktop | Per-IP buckets are best-effort. `TRUSTED_PROXY_COUNT=0` ignores forwarded headers by default, so spoofing them does not change the bucket. A real client with many IPs can still multiply its budget; no account identity exists to bind usage. |
+| D8 | Provider free-tier quota exhaustion by one anonymous caller | Web | Per-IP request and concurrency limits plus capacity preflight. There is no per-user quota; a single IP can still consume its allowed share, and IP rotation can increase it. Accepted consequence of D8. |
+
+### 5.6 Elevation of privilege
+
+| ID | Threat | Mode | Current mitigation / status |
+|---|---|---|---|
+| E1 | Treat CORS/Origin as authentication and expose a privileged operation | Both | The design has no privileged web role or per-user data to reach. Origin checks are browser controls only; non-browser clients can omit `Origin`. Deployment must keep `APP_MODE=web` and must not proxy a dev server. |
+| E2 | Run a dev backend publicly with no token | Dev | Through `src/main.py`, dev mode binds `127.0.0.1`; the WebSocket no-token path requires `APP_ENV=development`. There is no separate startup refusal for a proxied dev deployment, so keeping dev mode loopback-only is an operational requirement. |
+| E3 | Replay the desktop local token | Desktop | Token is per launch and loopback-only; a local process that captures it can call the sidecar. This is not web authentication and does not grant access to hosted data. See GAP-2. |
+| E4 | SSRF through crawler-fetched search-result URLs | Both | Crawler allows only `http`/`https`, standard ports, no URL credentials, no localhost/`.local`/`.internal`; resolves and rejects non-global IPs; prevents cross-origin redirects; caps pages, depth, response bytes, time, and robots handling (`src/research/crawler.py`). Residual DNS-rebinding risk between validation and the HTTP client's own resolution; no egress firewall. |
+| E5 | Tauri shell grants arbitrary OS command execution | Desktop | `desktop/src-tauri/capabilities/default.json` grants `core:default`, `opener:default`, and `shell:allow-open`; the previous `shell:default` gap is fixed. `opener:default` can open links and is accepted for user-gated result links. |
+| E6 | Cancel or read another user's execution | Web | **Not applicable.** Web has no persisted execution endpoints and no user identity. Desktop/dev endpoints are local-only, protected by the desktop token, and have no per-user ownership model because the mode is single-user. |
+
+---
+
+## 6. Current mitigations summary
+
+| Category | Verified current state |
+|---|---|
+| Web authentication | **None.** No signup, login, JWT, password hash, session, OAuth, `get_current_user`, or user table. |
+| Web authorization | **None.** The hosted API is anonymous and has no per-user resources. |
+| Abuse control | Per-IP request limits, per-IP concurrency, per-process global concurrency, body caps, attachment-validation gate, origin checks, CORS allow-list. |
+| Desktop boundary | Per-launch `secrets.token_hex(32)` token on local HTTP and first-message WebSocket auth; loopback listener. Not web authentication. |
+| Dev WebSocket | No token only in local dev; exact configured Origin; loopback; web mode closes. |
+| Browser key storage | Passphrase-derived AES-256-GCM vault in IndexedDB/localStorage; decrypted keys in memory only while unlocked; same-origin/XSS caveat. |
+| Browser history | IndexedDB with localStorage fallback; client-owned; not encrypted; can be cleared. |
+| Desktop storage | Local SQLite only; no user table; no key columns; no at-rest encryption. |
+| Key handling | `SecretStr`, key-masking log filter, event sanitization, generic 422/500 responses, ephemeral per-request key handling in web mode. |
+| Prompt injection | Sanitization, delimiter escaping, untrusted-content labels, standing instruction, regex tripwires; not a proof of safety. |
+| SSRF | Bounded crawler with scheme/port/IP/redirect/size/time restrictions; DNS-rebinding residual risk. |
+| Error handling | Generic 500 and 422 responses; production API docs disabled; metadata-only application logs. |
+| TLS | Terminated by hosting; HSTS header set; no application-level TLS termination or certificate pinning. |
+
+---
+
+## 7. Security assumptions
+
+1. The hosted backend runs `APP_MODE=web`; `render.yaml` and the `Dockerfile` enforce this for the documented deployment. A dev-mode process must not be exposed through a public proxy.
+2. `CORS_ALLOW_LIST` is configured in production and matches the deployed frontend origins.
+3. The hosting platform terminates TLS, protects its own logs, and applies its network controls. Assembly does not control those logs.
+4. Desktop mode is single-user. The local token stops other local programs from casually calling the sidecar; it does not defend against a local administrator or a process that can read the launching shell's output.
+5. The browser/WebView is trusted to enforce same-origin policy. XSS in the frontend is a serious boundary failure: it can read decrypted keys while the vault is unlocked and all browser history.
+6. Provider free tiers may retain or train on submitted data; users are told this and should not submit sensitive material without reviewing provider terms.
+7. The desktop Tauri shell is experimental. The threat model describes backend behaviour that exists in the repository; it is not a release certification of the installer or full UI.
+8. Rate limits are in-process and best-effort. They are not a security boundary against a distributed attacker or a multi-worker deployment with shared limits assumed.
+
+---
+
+## 8. Known security limitations and gaps
+
+| ID | Limitation | Evidence / consequence |
+|---|---|---|
+| GAP-1 | No web user identity and no per-user server authorization | D8 by design. Abuse control is per-IP only; IP rotation, NAT, and shared networks weaken it. There is no server-side attribution or per-user quota. |
+| GAP-2 | In-memory limits and run state are per process | `src/core/rate_limit.py`, `src/api/run.py`; `render.yaml` runs two workers. Limits and `_runs` are not shared across workers or persisted across restarts. |
+| GAP-3 | Browser vault protects only at rest, and only while locked | `frontend/src/lib/key-vault.ts`. Same-origin/XSS code can read decrypted keys while unlocked; legacy plaintext records may remain if migration/removal fails; losing the passphrase loses the keys. |
+| GAP-4 | Prompt-injection detection is a tripwire | `src/research/sanitize.py`. Paraphrased, obfuscated, or non-English instructions can evade patterns; the model can still be manipulated. |
+| GAP-5 | Browser history and settings are not encrypted | `frontend/src/lib/storage.ts`. They are readable by same-origin JavaScript and can be lost when site data is cleared. |
+| GAP-6 | Desktop SQLite is not encrypted at rest | `src/core/config.py`, `src/database/models.py`. OS ACLs are the only barrier; a local administrator can read or modify history. |
+| GAP-7 | Desktop local token is exposed to local observers | The backend prints it to sidecar stdout; `desktop/src/main.ts` reads it and places it in the frontend URL. This is a local-only token, not web auth, but it can be captured by a local process or WebView history. |
+| GAP-8 | SSRF protection has a DNS-rebinding TOCTOU window | `src/research/crawler.py` validates resolved public IPs, but the HTTP client resolves the host again when connecting. No egress firewall or connection-time IP pinning was verified. |
+| GAP-9 | No WORM/signed audit trail | Web has no durable record; desktop SQLite is mutable. Accepted for the MVP. |
+| GAP-10 | Provider-side handling is outside Assembly's control | Provider free tiers may retain or train on inputs; hosting/proxy logs may retain metadata. Assembly cannot guarantee deletion or confidentiality at those layers. |
+| GAP-11 | No certificate pinning or application-level message signing | TLS is platform-provided; there is no separate integrity layer over HTTP/SSE. |
+| GAP-12 | Dev mode has no authentication | It is intended for loopback single-user use. `src/main.py` binds `127.0.0.1` in dev, but there is no startup refusal for a dev+production or proxied-dev misconfiguration. |
+
+Historical GAP-1 through GAP-4 and GAP-9 from revision 1.0 referred to deleted JWT/auth modules. They are not current controls; see section 9.
+
+---
+
+## 9. Historical note: pre-D8 JWT/auth model (superseded)
+
+Revision 1.0 of this document (2026-10-09) described a web architecture that no longer exists. It included:
+
+- a web `JWT_SECRET_KEY` and signed user sessions;
+- email/password accounts with bcrypt hashes and a `User` table;
+- `src/api/auth.py` signup/login/`/me` endpoints;
+- `src/core/security.py` and `get_current_user_id`;
+- `user_id` ownership checks on conversations, executions, events, and cancellation;
+- JWT-in-WebSocket-query-string and login brute-force threats.
+
+Those controls and files were removed by D8. The current code has no `src/api/auth.py`, no `src/core/security.py`, no `get_current_user`, no `User` table, no JWT dependency, and no web user session. The old revision-1.0 notes are retained here and in the historical [backend audit](audit.md) and [project notes](project.md) appendix for traceability, but they must not be read as current mitigations.
+
+| Old item | Current status |
+|---|---|
+| GAP-1 — no rate limit on auth login/signup | Obsolete: no auth endpoints. |
+| GAP-2 — JWT in WebSocket query string | Obsolete for web. Desktop WS uses first-message token; dev uses exact Origin + loopback. |
+| GAP-3 — dev-mode JWT bypass | Obsolete: no JWT or `get_current_user`. Dev remains intentionally unauthenticated and must stay loopback-only. |
+| GAP-4 — JWT secret reused as quota salt | Obsolete: quota uses a dedicated `QUOTA_SALT`. |
+| GAP-9 — weak default JWT secret | Obsolete: no JWT secret exists. |
+| GAP-6 — Tauri `shell:default` | Fixed: current capability is `shell:allow-open` (plus `opener:default` and `core:default`). |
+
+The historical audit remains available at [docs/audit.md](audit.md) behind its pre-D8 banner.
+
+---
+
+## 10. Accepted risks
 
 | ID | Risk | Rationale |
 |---|---|---|
-| AR-1 | Rate-limiter state lost on restart | No Redis in MVP; in-memory only. Render restarts infrequent. |
-| AR-2 | No WORM/signed audit log | Not required for MVP; full DB row per execution suffices. |
-| AR-3 | Prompt injection via novel paraphrases | Tripwire only; model instruction following is defense-in-depth. |
-| AR-4 | SQLite desktop DB readable by local admin | OS ACL assumed; multi-user desktop not in MVP scope. |
-| AR-5 | Desktop token printed to stdout | Tauri controls child stdout; single-user desktop; low risk. |
-| AR-6 | No CSP on FastAPI JSON responses | FastAPI serves JSON only; Vercel sets CSP for HTML. |
-| AR-7 | opener:default Tauri capability | Intentional for opening result links in default browser; user-gated. |
-| AR-8 | No SQLite encryption on desktop | Windows DPAPI protects keys; conversation text less sensitive. |
+| AR-1 | Rate-limiter and run-registry state lost on restart / not shared across workers | In-memory MVP; no Redis; production worker count must not be treated as a cluster-wide limiter. |
+| AR-2 | No WORM/signed audit log | No accounts and no server-side web history; desktop history is local and mutable. |
+| AR-3 | Prompt injection through novel paraphrases | Tripwire patterns plus delimiter/instruction layers; model behavior is not fully controllable. |
+| AR-4 | Desktop SQLite readable by a local administrator | OS ACLs only; single-user desktop assumption; no at-rest encryption. |
+| AR-5 | Desktop token visible in shell output / frontend URL | Loopback-only, per-launch token; not web authentication; local compromise is outside the desktop boundary. |
+| AR-6 | Narrow CSP on FastAPI responses | FastAPI serves JSON/SSE and sets framing/object/base restrictions; the static frontend host owns HTML CSP. |
+| AR-7 | `opener:default` in the Tauri capability | Needed to open result links in the default browser; user-gated and limited to opening. |
+| AR-8 | No at-rest encryption for desktop SQLite | Conversation text is local; keys are not stored there; OS ACL is the only barrier. |
+| AR-9 | Browser history is lost when site data is cleared | D8 makes the browser the owner; Export/Import JSON is the backup path. |
+| AR-10 | Provider free tiers may retain or train on inputs | Stated in the privacy notice; users should not submit sensitive material without reviewing provider terms. |
 
 ---
 
-## 8. Dependency Risk Notes
+## 11. Dependency and verification notes
 
-| Package | Constraint | Risk |
-|---|---|---|
-| python-jose[cryptography] | >=3.3.0 | Community-maintained; slow releases. Consider migrating to PyJWT. |
-| passlib[bcrypt] | >=1.7.4 | passlib is unmaintained (last release 2023). Consider bcrypt directly or argon2-cffi. |
-| google-genai | >=1.0.0,<3.0.0 | Google’s supported Gen AI SDK; keep below the next major version until explicitly reviewed. |
-| aiohttp | >=3.9.0 | Not used in codebase (httpx used instead). Remove to reduce surface area. |
+Current `requirements.txt` contains no `python-jose`, `passlib`, `bcrypt`, or JWT dependency. The old revision-1.0 dependency table was stale. Dependency review is tracked in [dependency audits](dependency-audits.md).
 
----
+This revision was checked against:
 
-Generated: 2026-10-09. Scope: key exposure, prompt injection, SSRF, WebSocket auth, desktop token, dependency risks.
+- `src/main.py` — app mode, CORS, origin middleware, body limits, security headers, route registration, desktop token middleware, health/ready/shutdown.
+- `src/core/config.py` — `APP_MODE`, per-launch `DESKTOP_TOKEN`, run TTL/caps, per-IP limits, `QUOTA_SALT`, SQLite path, CORS defaults.
+- `src/core/rate_limit.py` — per-IP sliding window, invalid-request budget, trusted-proxy handling, `MAX_GLOBAL_EXECUTIONS`, `MAX_RUNS_PER_IP`.
+- `src/api/run.py` — stateless `POST /api/run`, SSE, in-memory registry, per-IP/global concurrency caps, request validation, key cleanup.
+- `src/api/preflight.py` and `src/api/keys.py` — public preflight/key-test limits and key handling.
+- `src/api/executions.py` — desktop/dev SQLite routes, local-only WebSocket, first-message token, dev Origin exception, connection cap, event replay.
+- `src/database/models.py` — no `User` table, no `user_id`, local execution/event/agent-run schema.
+- `src/research/crawler.py`, `src/research/sanitize.py`, `src/research/attachments.py` — SSRF controls, prompt-injection defenses, attachment bounds.
+- `frontend/src/lib/key-vault.ts`, `frontend/src/lib/storage.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/hooks/use-execution.ts` — browser vault, IndexedDB/localStorage history, SSE and desktop WebSocket transport.
+- `desktop/src/main.ts`, `desktop/src-tauri/capabilities/default.json` — experimental shell token handoff and Tauri permissions.
+- `render.yaml`, `Dockerfile` — hosted `APP_MODE=web` + `APP_ENV=production`, no database; `render.yaml` starts two workers while the Dockerfile starts one.
+
+See also [architecture](architecture.md), [security](security.md), [privacy](privacy.md), and [PRD](PRD.md) §8.4 and §10.

@@ -16,10 +16,12 @@ Actions workflow.
 - [Execution workflow](WORKFLOW.md) — how a run progresses through planning, solving, consensus, challenge rounds, and synthesis.
 - [Product requirements](PRD.md) — current PRD (v1.4); the source of product intent.
 - [Security](security.md) — threat mitigations and key-handling rules.
+- [Threat model](threat-model.md) — current STRIDE analysis for stateless web and local desktop modes.
 - [Privacy](privacy.md) — consent copy and what the server sees and stores.
 - [CSP](csp.md) — content-security policy and deployment verification.
 - [Attachments](attachments.md) — supported text attachment behaviour and limits.
 - [Tech stack notes](TECH_STACK.md) — implementation choices; contains historical design recommendations.
+- [Project notes](project.md) — current architecture summary plus the historical Phase-1 log.
 
 ## Runbooks and procedures
 
@@ -40,12 +42,11 @@ behaviour.
 
 - [PRD v1.0 (2026-10-08)](Assembly%20%E2%80%94%20Product%20Requirements%20Document%20v1.0.md) — superseded by [PRD.md](PRD.md) v1.4.
 - [Backend audit (2026-10-08)](audit.md) — pre-D8 audit; describes deleted auth/JWT code.
-- [Project progress log](project.md) — Phase-1 log; lists files and endpoints that no longer exist.
 - [Live-test report (2026-10-10)](live-test-report.md) — point-in-time report.
 - [Early-finish analysis](early-finish-analysis.md) — point-in-time analysis.
 - [Fix backlog](fix-backlog.md) — undated task list; several items are now implemented.
 - [PRD gap report](prd-gap-report.md) — earlier gap analysis; recheck before relying on it.
-- [Documentation drift](doc-drift.md) — open/resolved drift tracker, rechecked 2026-11-28.
+- [Documentation drift](doc-drift.md) — open/resolved drift tracker, rechecked 2026-11-28; #16 resolved 2026-12-01.
 
 ## Demo material
 

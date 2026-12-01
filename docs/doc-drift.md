@@ -1,4 +1,4 @@
-# Documentation drift (rechecked 2026-11-28)
+# Documentation drift (rechecked 2026-11-28; #16 resolved 2026-12-01)
 
 Statements in tracked documentation that contradict the current code or the
 current PRD ([`docs/PRD.md`](PRD.md), v1.4, 2026-11-28). Re-verified against
@@ -9,21 +9,6 @@ are stateless SSE in `src/api/run.py`.
 Each entry stays listed until the source is actually corrected. Items owned by
 another issue are listed separately so they are not silently dropped or
 duplicated.
-
-## Open — owned by #16 (auth / threat model)
-
-The following still describe a login system that no longer exists. They are not
-corrected here to avoid overlapping with #16.
-
-- `docs/threat-model.md:15` — "**JWT secret key** | Signs all user sessions in web mode". There are no user sessions; re-scope to the desktop per-launch token (`X-Assembly-Token`, `src/main.py`) or mark historical.
-- `docs/threat-model.md:18` — "**User account credentials** | Email + bcrypt-hashed passwords in the database". No user table exists.
-- `docs/threat-model.md:30,34` — the data-flow diagram still shows web JWT authentication and a user database. Redraw for stateless SSE plus desktop-only local authentication.
-- `docs/threat-model.md:49` — "TB1 Internet to FastAPI: CORS + JWT (web)". Should be CORS, per-IP rate limits, and origin checks (`src/main.py`, `src/core/rate_limit.py`).
-- `docs/threat-model.md:63,66-67` — S1 "Forged JWT", S4 "Replay of old session JWT", S5 "Brute-force login". There is no login and no session JWT to forge, replay, or brute-force.
-- `docs/threat-model.md:93-94` — I3 "JWT token in WebSocket query string" and I4 "JWT secret dual-used as quota HMAC salt". WS auth is a first-message payload (`src/api/executions.py`); quota uses a dedicated salt.
-- `docs/threat-model.md:116` — E1 "dev auth bypass … `get_current_user_id` skips JWT". The function does not exist in `src/`.
-- `docs/threat-model.md:133,135-136` — "Auth (web) | JWT HS256", "Authorization | user_id enforced", "Rate limiting | Per-IP + per-user". Should be: no web auth, no users, per-IP plus concurrency cap.
-- `docs/threat-model.md:147-165` — GAP-1..GAP-4 notes cite `src/api/auth.py` and `src/core/security.py`, both deleted. Mark the notes historical and keep the still-valid mitigations.
 
 ## Open — owned by #18 (benchmark)
 
@@ -57,6 +42,13 @@ corrected here to avoid overlapping with #16.
   contributor's machine. Converted to plain code text; the log entries remain.
 - **`docs/live-test-report.md`** and **`docs/early-finish-analysis.md`** — added
   point-in-time notes so they are not read as current state.
+- **#16 stateless-web rewrite.** `docs/threat-model.md` and `docs/project.md`
+  were rewritten against the current code on 2026-12-01. Current-state claims of
+  web signup/login, JWT sessions, email/password accounts, `src/api/auth.py`,
+  `src/core/security.py`, and per-user server history were removed or labelled
+  historical; the threat model now covers the stateless `POST /api/run` SSE path,
+  verified routes/limits, Origin checks, and the desktop local token. The old
+  Phase-1 material in `docs/project.md` is retained under a historical banner.
 
 ## Historical — no action
 

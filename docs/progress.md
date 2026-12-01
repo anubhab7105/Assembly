@@ -1171,3 +1171,10 @@
 - Updated local setup documentation in the root README.
 - Added bootstrap tests covering prerequisite validation, dependency refresh, and migration failure handling.
 - Validation: 20 tests passed across `test_bootstrap_local.py` and `test_dev_web.py`; compileall and `git diff --check` passed.
+
+## 2026-12-01 — Issue #16 documentation alignment
+
+- Rewrote `docs/threat-model.md` (revision 2.0) against the current stateless web architecture: route and limit tables, web/desktop data-flow diagrams, trust boundaries, STRIDE entries, and GAP-1 through GAP-12. Current-state JWT/login/OAuth claims and deleted auth modules are removed or explicitly labelled historical.
+- Rewrote the current-state sections of `docs/project.md` (web vs desktop/dev storage, keys, local token, and routes) and retained the Phase-1 log behind a historical, pre-D8 banner.
+- Updated `docs/doc-drift.md` and `docs/README.md` to record the #16 resolution and the new `project.md` scope.
+- Verified against `src/main.py`, `src/core/config.py`, `src/core/rate_limit.py`, `src/api/run.py`, `src/api/preflight.py`, `src/api/keys.py`, `src/api/executions.py`, `src/database/models.py`, `src/research/`, `frontend/src/lib/key-vault.ts`, `frontend/src/lib/storage.ts`, `desktop/src/main.ts`, `render.yaml`, and `Dockerfile`. `git diff --check` passed; all changed-doc relative links and referenced source paths resolve.
