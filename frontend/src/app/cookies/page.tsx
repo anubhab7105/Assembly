@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 }
 
 const ROWS: [string, string, string][] = [
-  ["Application cookies", "The Assembly frontend does not intentionally set application cookies as part of its normal user flow. The informational notice does not provide cookie consent controls.", "Use your browser's site-data controls to inspect or clear cookies for the site."],
+  ["Application cookies", "The Assembly frontend does not intentionally set application cookies as part of its normal user flow. The informational notice does not provide cookie consent controls.", "Use your browser&apos;s site-data controls to inspect or clear cookies for the site."],
   ["IndexedDB", "Primary browser storage for saved provider credentials in the vault, investigation history, settings, usage information, and the privacy acknowledgment. History and settings are not encrypted by Assembly; vault keys are encrypted with your passphrase.", "Use the in-app controls where available, export data before removal, or clear browser site data. Clearing site data can permanently remove these records."],
   ["localStorage", "Fallback when IndexedDB is unavailable, plus small UI preferences and the informational notice dismissal value. Older accepted/rejected banner values are still recognized so existing visitors are not shown the notice again.", "Clear this site's local storage or all site data in your browser."],
   ["Hosting and network logs", "Hosting, CDN, reverse-proxy, and network providers may process IP addresses, request metadata, and operational traffic under their own policies. Those logs are not browser cookies or Assembly localStorage.", "Controlled by the relevant hosting or network provider; review its policy and retention controls."],
@@ -38,7 +38,7 @@ export default function CookiesPage() {
           Browser storage is not a cookie
         </h2>
         <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
-          Cookies are values managed by the browser's cookie mechanism and can be attached to matching network requests. IndexedDB is a browser database for structured records. localStorage is a key/value store scoped to a site origin. Assembly uses IndexedDB with a localStorage fallback for application data; these stores are separate from cookies and remain subject to browser storage and privacy settings.
+          Cookies are values managed by the browser&apos;s cookie mechanism and can be attached to matching network requests. IndexedDB is a browser database for structured records. localStorage is a key/value store scoped to a site origin. Assembly uses IndexedDB with a localStorage fallback for application data; these stores are separate from cookies and remain subject to browser storage and privacy settings.
         </p>
         <div className="overflow-hidden rounded-xl border border-border/40 bg-card/20">
           <div className="overflow-x-auto">
@@ -70,7 +70,7 @@ export default function CookiesPage() {
             Inspect and clear browser data
           </h2>
           <p className="text-sm text-muted-foreground leading-relaxed">
-            Open your browser's Developer Tools and inspect Application or Storage. Cookies, IndexedDB, and localStorage appear in separate sections. Remove records in the app where supported, export history before clearing it, or use the browser's site-data controls to remove browser-held records. Clearing site data can permanently delete history and settings.
+            Open your browser&apos;s Developer Tools and inspect Application or Storage. Cookies, IndexedDB, and localStorage appear in separate sections. Remove records in the app where supported, export history before clearing it, or use the browser&apos;s site-data controls to remove browser-held records. Clearing site data can permanently delete history and settings.
           </p>
         </section>
         <section className="space-y-3 rounded-xl border border-border/40 bg-card/20 p-6">
@@ -78,7 +78,7 @@ export default function CookiesPage() {
             External services
           </h2>
           <p className="text-sm text-muted-foreground leading-relaxed">
-            Provider and hosting logs are outside the browser's local storage and are governed by the relevant provider's policies. Removing browser data does not remove information already received by model providers, search services, or hosting infrastructure.
+            Provider and hosting logs are outside the browser&apos;s local storage and are governed by the relevant provider&apos;s policies. Removing browser data does not remove information already received by model providers, search services, or hosting infrastructure.
           </p>
         </section>
       </div>

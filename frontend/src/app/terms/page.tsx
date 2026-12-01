@@ -68,7 +68,7 @@ export default function TermsPage() {
             Use of the application
           </h2>
           <p className="text-sm text-muted-foreground leading-relaxed">
-            Use only keys and data you are authorized to use. Follow each provider's published terms, acceptable-use policies, and rate limits. Do not abuse the application or its APIs, evade provider limits, or submit data that you do not have permission to share. Keep your local development environment and API credentials secure.
+            Use only keys and data you are authorized to use. Follow each provider&apos;s published terms, acceptable-use policies, and rate limits. Do not abuse the application or its APIs, evade provider limits, or submit data that you do not have permission to share. Keep your local development environment and API credentials secure.
           </p>
         </section>
       </div>

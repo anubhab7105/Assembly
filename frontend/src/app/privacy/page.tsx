@@ -120,7 +120,7 @@ export default function PrivacyPage() {
           The normal local chat run and optional stateless APP_MODE=web run process active investigation data in backend memory. They do not persist request questions, answers, attachment contents, or submitted web keys in an Assembly application database or on application disk. Separate desktop/development execution-history routes can store records in local SQLite when those routes are used; this database is not encrypted at rest by Assembly. The Tauri shell remains experimental and is not a released or independently supported product.
         </p>
         <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
-          Assembly does not require user registration or an Assembly account. Removing local browser data does not delete information already received by model providers, search services, or hosting infrastructure. Assembly cannot control those external services' retention or deletion practices.
+          Assembly does not require user registration or an Assembly account. Removing local browser data does not delete information already received by model providers, search services, or hosting infrastructure. Assembly cannot control those external services&apos; retention or deletion practices.
         </p>
       </section>
 
@@ -131,7 +131,7 @@ export default function PrivacyPage() {
         <ul className="list-disc pl-6 space-y-2 text-sm sm:text-base text-muted-foreground leading-relaxed">
           <li>Remove saved provider keys in Settings. If browser storage fails during removal, a copy may remain; clearing browser site data removes the browser-held copy.</li>
           <li>Delete saved investigations through the History interface. Export history before clearing site data or switching browser profiles.</li>
-          <li>Use your browser's site-data controls to clear IndexedDB, localStorage, and any cookies associated with the site.</li>
+          <li>Use your browser&apos;s site-data controls to clear IndexedDB, localStorage, and any cookies associated with the site.</li>
           <li>Contact external providers directly for information they have already received; Assembly cannot delete their records on your behalf.</li>
         </ul>
       </section>
@@ -141,7 +141,7 @@ export default function PrivacyPage() {
           Before you submit information
         </h2>
         <p className="text-sm text-muted-foreground leading-relaxed">
-          Review the current terms of each configured model, search, and hosting provider before submitting information that is personal, confidential, or sensitive. Do not rely on Assembly's local-first architecture as a promise that inputs never leave your machine: model inference and optional research require external provider requests.
+          Review the current terms of each configured model, search, and hosting provider before submitting information that is personal, confidential, or sensitive. Do not rely on Assembly&apos;s local-first architecture as a promise that inputs never leave your machine: model inference and optional research require external provider requests.
         </p>
       </section>
     </LegalPageLayout>

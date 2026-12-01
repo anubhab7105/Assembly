@@ -215,7 +215,7 @@ export default function SciencePage() {
                 Comparison can surface disagreements, but it does not guarantee truth.
               </p>
               <p className="assembly-science-body">
-                Assembly's Solver agents make independent first attempts, then the team compares positions and evidence. A Critic challenges assumptions and weaknesses; research may gather external sources when appropriate and available. The consensus score is heuristic, based on agreement, confidence, evidence quality, contradictions, and new information. Model-family diversity does not remove shared biases, and there is no entropy-based correctness score.
+                Assembly&apos;s Solver agents make independent first attempts, then the team compares positions and evidence. A Critic challenges assumptions and weaknesses; research may gather external sources when appropriate and available. The consensus score is heuristic, based on agreement, confidence, evidence quality, contradictions, and new information. Model-family diversity does not remove shared biases, and there is no entropy-based correctness score.
               </p>
             </article>
           </div>

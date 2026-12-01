@@ -142,13 +142,13 @@ export function AssemblyHeroExperience() {
                   Choose a 3, 5, 10, or 15-minute time budget. Assembly forms a temporary team from the providers and model families available to your configuration. Solver agents make an independent first pass before reviewing peer contributions; this reduces early anchoring but does not eliminate shared biases or guarantee independent perspectives.
                 </p>
                 <p>
-                  The implemented roles are Solver, Researcher, Critic, and Synthesizer. The Solver works on the problem, the Researcher gathers evidence when a research pass is appropriate, the Critic challenges assumptions and weaknesses, and the Synthesizer combines the team's outputs. Model-family diversity depends on configured models and availability.
+                  The implemented roles are Solver, Researcher, Critic, and Synthesizer. The Solver works on the problem, the Researcher gathers evidence when a research pass is appropriate, the Critic challenges assumptions and weaknesses, and the Synthesizer combines the team&apos;s outputs. Model-family diversity depends on configured models and availability.
                 </p>
                 <p>
                   When research is run, the search router tries available sources and can return no results. The consensus engine evaluates agreement, confidence, evidence quality, contradictions, and new information using a heuristic score. An adversarial challenge round may be used to test early agreement; neither research nor the score guarantees factual correctness.
                 </p>
                 <p>
-                  The Synthesizer combines the team's work into a final response with sources, disagreements, and uncertainty notes where those are available. The result is a reasoned draft to review, not a definitive or audit-certified answer.
+                  The Synthesizer combines the team&apos;s work into a final response with sources, disagreements, and uncertainty notes where those are available. The result is a reasoned draft to review, not a definitive or audit-certified answer.
                 </p>
               </div>
             </div>

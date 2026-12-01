@@ -52,52 +52,6 @@ const TARGET_PROVIDERS: TargetProvider[] = [
 
 const ALL_SELECTABLE_PROVIDERS = TARGET_PROVIDERS
 
-const PROVIDER_METADATA: Record<
-  string,
-  { roles: string[]; highlight: string; link: string }
-> = {
-  gemini: {
-    roles: ["Solver", "Critic", "Planner", "Synthesizer", "Researcher", "Thinking"],
-    highlight: "Reasoning and text-generation model access",
-    link: "https://aistudio.google.com/app/apikey",
-  },
-  groq: {
-    roles: ["Solver", "Critic", "Planner", "Researcher", "Synthesizer"],
-    highlight: "Fast model inference",
-    link: "https://console.groq.com/keys",
-  },
-  cerebras: {
-    roles: ["Solver", "Critic", "Synthesizer"],
-    highlight: "Model inference through Cerebras",
-    link: "https://cloud.cerebras.ai/",
-  },
-  openrouter: {
-    roles: ["Solver", "Critic", "Synthesizer"],
-    highlight: "Access to multiple configured model architectures",
-    link: "https://openrouter.ai/keys",
-  },
-  mistral: {
-    roles: ["Solver", "Critic"],
-    highlight: "General-purpose language models",
-    link: "https://console.mistral.ai/api-keys/",
-  },
-  huggingface: {
-    roles: ["Solver", "Researcher"],
-    highlight: "Access to hosted open-model endpoints",
-    link: "https://huggingface.co/settings/tokens",
-  },
-  nvidia: {
-    roles: ["Solver", "Critic", "Planner"],
-    highlight: "NVIDIA-hosted model inference",
-    link: "https://build.nvidia.com/",
-  },
-  tavily: {
-    roles: ["Web Search", "Source discovery"],
-    highlight: "Web search and source discovery",
-    link: "https://app.tavily.com/",
-  },
-}
-
 const KEY_STATUS_LABEL: Record<KeyStatus, string> = {
   unknown: "Not tested",
   valid: "Valid",
@@ -1028,7 +982,6 @@ export function KeysManager() {
           {TARGET_PROVIDERS.filter((p) => !savedKeys[p.id]).map((provider) => {
             const catProv = catalog?.providers.find((p) => p.id === provider.id)
             const st = statuses[provider.id] || "unknown"
-            const meta = PROVIDER_METADATA[provider.id]
             const hint = keyPrefixHint(provider.id)
             const steps = catProv?.key_steps ?? []
             const why = catProv ? whyProviderLine(catProv) : ""
