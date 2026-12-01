@@ -1,4 +1,4 @@
-# Documentation drift (rechecked 2026-11-28; #16 resolved 2026-12-01)
+# Documentation drift (rechecked 2026-12-01; #16 resolved)
 
 Statements in tracked documentation that contradict the current code or the
 current PRD ([`docs/PRD.md`](PRD.md), v1.4, 2026-11-28). Re-verified against
@@ -64,3 +64,48 @@ duplicated.
 - GitHub issue status for #16, #18, #19, #82, #85, #92, #93 cannot be verified
   from the repository. Ownership labels here follow the issue scope, not a live
   issue lookup.
+
+## Resolved — public copy, privacy, and local-first product (2026-12-01)
+
+- Reconciled the public site, setup guide, homepage FAQ, hero/rotating feature
+  labels, metadata, and footer with the hosted-introduction/local-workspace
+  architecture. Optional `APP_MODE=web` remains documented as an optional
+  self-hosted backend; the Tauri shell is explicitly experimental.
+- Corrected key vault copy to AES-256-GCM with PBKDF2-HMAC-SHA-256 at 600,000
+  iterations, passphrase create/unlock/lock, IndexedDB plus localStorage
+  fallback, legacy-plaintext migration/cleanup caveat, lost-passphrase limit,
+  and same-origin JavaScript access while unlocked. Corrected the distinction
+  between encrypted credentials and unencrypted browser history/settings.
+- Corrected request-path disclosures: preflight/run send all saved model keys,
+  key tests send the tested key, and Tavily is attached only when Web Sources
+  is active. Full investigation questions may be sent to active search
+  providers during conditional research. Application and hosting logs are
+  distinguished.
+- Updated the cookie notice to a single informational Dismiss action. Existing
+  `accepted` and `rejected` values remain recognized so existing browser
+  storage continues to suppress the banner. The policy distinguishes cookies,
+  IndexedDB, localStorage, provider processing, and hosting logs.
+- Aligned provider and family statements with `models.yaml`, the two-family
+  minimum and three-family recommendation, the four implemented agent roles,
+  deferred coding mode, and heuristic (not calibrated) consensus.
+- Reviewed the science references against DOI/arXiv/publisher/proceedings
+  records, corrected venue/preprint dates and summaries, and removed the
+  cloud-edge microservices paper because it does not support this page's
+  multi-agent LLM collaboration topic.
+
+## Remaining items outside this change
+
+- The live Vercel routes could not be independently rendered in the browsing
+  environment; the public page audit was performed against the current
+  repository source. Re-check the deployed pages after a future approved
+  deployment.
+- The legal wording still requires review by qualified counsel, particularly
+  the existing governing-law, jurisdiction, and limitation-of-liability
+  provisions and any India DPDP/GDPR applicability. This PR does not claim
+  statutory compliance.
+- The experimental Tauri shell is not validated as a supported desktop
+  release. Do not advertise it as released until its UI, key storage, packaging,
+  and platform checks are completed.
+- The benchmark targets and estimates tracked by issue #18 remain open; this
+  documentation change does not validate product accuracy or comparative
+  performance.

@@ -12,73 +12,61 @@ import {
 const CANARY = "sk-CANARY-PRIVACY-9f8e7d6c5b4a";
 
 describe("privacy-notice", () => {
-  it("first run is blocked until acknowledged", () => {
+  it("requires acknowledgment for a new or older notice version", () => {
     expect(needsAck(null)).toBe(true);
+    expect(needsAck({ version: PRIVACY_NOTICE_VERSION - 1, acknowledged_at: "2026-01-01T00:00:00.000Z" })).toBe(true);
+    expect(needsAck(buildAck())).toBe(false);
   });
 
-  it("acknowledgment persists across reload (same version)", () => {
-    const ack = buildAck();
-    const reloaded = JSON.parse(JSON.stringify(ack));
-    expect(needsAck(reloaded)).toBe(false);
+  it("discloses the vault construction and its limitations", () => {
+    const notice = WEB_PRIVACY_PARAGRAPHS.join(" ");
+    expect(PRIVACY_NOTICE_VERSION).toBe(8);
+    expect(notice).toContain("AES-256-GCM");
+    expect(notice).toContain("PBKDF2-HMAC-SHA-256 using 600,000 iterations");
+    expect(notice).toContain("Legacy plaintext records can remain if migration or cleanup fails");
+    expect(notice).toContain("same-origin JavaScript");
+    expect(notice).toContain("lost passphrase cannot be recovered");
+    expect(notice).toContain("not OS-protected credential storage");
   });
 
-  it("version bump re-prompts", () => {
-    expect(needsAck({ version: PRIVACY_NOTICE_VERSION - 1, acknowledged_at: new Date().toISOString() })).toBe(true);
+  it("describes real request destinations, key scopes, and conditional research", () => {
+    const notice = WEB_PRIVACY_PARAGRAPHS.join(" ");
+    expect(notice).toContain("Preflight and run requests include all saved model-provider keys");
+    expect(notice).toContain("a key-test request includes only the provider key being tested");
+    expect(notice).toContain("A saved Tavily key is included in a run request only when Web Sources is active");
+    expect(notice).toContain("the full investigation question may be sent as a search query");
+    expect(notice).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo");
+    expect(notice).toContain("Research is conditional");
+    expect(notice).toContain("APP_MODE=web");
+    expect(notice).not.toContain("any saved Tavily key, even when search is not used");
   });
 
-  it("discloses persistent web-key retention and request-scoped backend handling", () => {
-    expect(PRIVACY_NOTICE_VERSION).toBe(7);
-    const webNotice = WEB_PRIVACY_PARAGRAPHS.join(" ");
-    expect(webNotice).toContain("across refreshes");
-    expect(webNotice).toContain("You can remove them in Settings");
-    expect(webNotice).toContain("if browser storage fails during removal, a key may remain saved");
-    expect(webNotice).toContain("not persisted by the Assembly application");
-    expect(webNotice).toContain("all saved model-provider keys");
-    expect(webNotice).toContain("not only keys for selected models");
-    expect(webNotice).toContain("a key-test request includes only the provider key being tested");
-    expect(webNotice).toContain("any saved Tavily key");
-    expect(webNotice).toContain("even when search is not used");
-    expect(webNotice).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar or DuckDuckGo");
-    expect(webNotice).toContain("Tavily receives it only when available and selected by that path");
-    expect(webNotice).toContain("the other listed services do not require a Tavily key");
-    expect(webNotice).toContain("search fallback path");
-    expect(webNotice).toContain("Encryption at rest applies only to keys stored in the passphrase-protected vault");
-    expect(webNotice).toContain("Keys saved by earlier versions remain readable in browser storage until the vault is created");
-    expect(webNotice).toContain("a readable plaintext copy can remain even after the encrypted key is saved");
-    expect(webNotice).toContain("same-origin JavaScript");
-    expect(webNotice).toContain("XSS vulnerability");
-    expect(webNotice).toContain("Hosting providers may process network traffic");
-    expect(webNotice).not.toContain("Windows Credential Manager");
-    const desktopNotice = DESKTOP_PRIVACY_PARAGRAPHS.join(" ");
-    expect(desktopNotice).toContain("WebView browser profile");
-    expect(desktopNotice).toContain("If browser storage fails during removal, a key may remain saved");
-    expect(desktopNotice).toContain("over loopback");
-    expect(desktopNotice).toContain("all saved model-provider keys");
-    expect(desktopNotice).toContain("a key-test request sends only the provider key being tested");
-    expect(desktopNotice).toContain("any saved Tavily key");
-    expect(desktopNotice).toContain("even when search is not used");
-    expect(desktopNotice).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar or DuckDuckGo");
-    expect(desktopNotice).toContain("Tavily receives it only when available and selected by that path");
-    expect(desktopNotice).toContain("the other listed services do not require a Tavily key");
-    expect(desktopNotice).toContain("XSS incident");
-    expect(desktopNotice).toContain("Windows Credential Manager adapter");
-    expect(desktopNotice).toContain("does not use it as the primary key store");
-    expect(webNotice).toContain("HTTPS");
+  it("documents local browser data, attachments, and hosting/provider boundaries", () => {
+    const notice = WEB_PRIVACY_PARAGRAPHS.join(" ");
+    expect(notice).toContain("Browser history and settings are not encrypted by Assembly");
+    expect(notice).toContain("up to five text/source files");
+    expect(notice).toContain("256 KiB limit per file and 384 KiB total");
+    expect(notice).toContain("Hosting providers may process network traffic");
+    expect(notice).toContain("Assembly does not require user registration");
   });
 
-  it("shows the gemini note only when gemini is enabled", () => {
-    const gemini = providerNoteFor({
+  it("keeps the experimental desktop notice modest", () => {
+    const notice = DESKTOP_PRIVACY_PARAGRAPHS.join(" ");
+    expect(notice).toContain("experimental and is not a released or independently supported product");
+    expect(notice).toContain("not OS-protected");
+    expect(notice).toContain("not encrypted at rest by Assembly");
+    expect(notice).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo");
+  });
+
+  it("uses provider-specific notes only when the catalog supplies them", () => {
+    expect(providerNoteFor({
       id: "gemini",
-      privacy_note:
-        "Free-tier requests may be used by Google to improve its products. Avoid sending sensitive or confidential information.",
-    });
-    expect(gemini).toContain("Google");
-    const other = providerNoteFor({ id: "groq" });
-    expect(other).toBe(GENERIC_PROVIDER_NOTE);
+      privacy_note: "Review Google's current data terms for this model.",
+    })).toContain("Google");
+    expect(providerNoteFor({ id: "groq" })).toBe(GENERIC_PROVIDER_NOTE);
   });
 
-  it("canary key typed in the UI never appears in the stored acknowledgment record", () => {
-    // Simulate: user typed CANARY into a key input, then acknowledged.
+  it("never stores typed API key material in the acknowledgment record", () => {
     const typedKey = CANARY;
     void typedKey;
     const stored = JSON.stringify(buildAck());
@@ -86,32 +74,18 @@ describe("privacy-notice", () => {
     expect(stored).toContain(String(PRIVACY_NOTICE_VERSION));
   });
 
-  it("dialog text matches docs/privacy.md paragraphs", async () => {
+  it("matches the Settings text to docs/privacy.md", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const doc = fs.readFileSync(path.resolve(__dirname, "../../../docs/privacy.md"), "utf-8");
-    for (const p of WEB_PRIVACY_PARAGRAPHS) {
-      if (p === "Each model provider handles your inputs under its own policy:") continue;
-      expect(doc).toContain(p);
-    }
-    for (const p of DESKTOP_PRIVACY_PARAGRAPHS) {
-      if (p === "Each model provider handles your inputs under its own policy:") continue;
-      expect(doc).toContain(p);
+    for (const paragraph of [...WEB_PRIVACY_PARAGRAPHS, ...DESKTOP_PRIVACY_PARAGRAPHS]) {
+      expect(doc).toContain(paragraph);
     }
     const publicPolicy = fs.readFileSync(path.resolve(__dirname, "../app/privacy/page.tsx"), "utf-8");
-    expect(publicPolicy).toContain("encrypted at rest with a passphrase");
+    expect(publicPolicy).toContain("AES-256-GCM");
     expect(publicPolicy).toContain("same-origin JavaScript");
-    expect(publicPolicy).toContain("hosted Assembly backend over HTTPS");
-    expect(publicPolicy).toContain("all saved model-provider keys");
-    expect(publicPolicy).toContain("only the provider key being tested");
-    expect(publicPolicy).toContain("any saved Tavily key");
-    expect(publicPolicy).toContain("even when search is not used");
-    expect(publicPolicy).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar or DuckDuckGo");
-    expect(publicPolicy).toContain("Tavily receives it only when available and selected by that path");
-    expect(publicPolicy).toContain("the other listed services do not require a Tavily key");
-    expect(publicPolicy).toContain("search fallback path");
-    expect(publicPolicy).toContain("Hosting providers may process network traffic");
-    expect(publicPolicy).toContain("WebView browser profile");
-    expect(publicPolicy).toContain("If browser storage fails during removal, a key may remain saved");
+    expect(publicPolicy).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo");
+    expect(publicPolicy).toContain("256 KiB per file");
+    expect(publicPolicy).toContain("public hosted website is an introduction");
   });
 });

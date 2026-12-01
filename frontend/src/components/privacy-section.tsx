@@ -50,7 +50,7 @@ export function PrivacySection({
       <div className="rounded-lg border border-white/10 bg-white/[0.03] p-3.5 text-xs text-white/80 leading-relaxed flex items-start gap-2.5">
         <Shield className="size-4 text-brand shrink-0 mt-0.5" />
         <p>
-          Saved keys stay in this browser across refreshes and can be removed here or cleared with site data. Keys are stored unencrypted in local browser storage, not protected by the OS.
+          Saved keys use a passphrase-protected browser vault (AES-256-GCM). Legacy plaintext copies may remain if migration fails; same-origin JavaScript can access decrypted keys while the vault is unlocked. History and settings are not encrypted by Assembly.
         </p>
       </div>
 

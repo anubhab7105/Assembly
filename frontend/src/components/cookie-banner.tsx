@@ -2,11 +2,9 @@
 
 import React, { useSyncExternalStore } from "react"
 import Link from "next/link"
+import { persistCookieBannerDismissal, shouldShowCookieBanner } from "@/lib/cookie-choice"
 
-const CHOICE_KEY = "assembly:cookie-choice"
 const COOKIE_CHOICE_EVENT = "assembly:cookie-choice-change"
-
-type CookieChoice = "accepted" | "rejected"
 let dismissedInMemory = false
 
 function subscribeCookieChoice(onStoreChange: () => void) {
@@ -23,7 +21,7 @@ function getCookieBannerSnapshot() {
   if (typeof window === "undefined") return false
   if (dismissedInMemory) return false
   try {
-    return !window.localStorage.getItem(CHOICE_KEY)
+    return shouldShowCookieBanner(window.localStorage.getItem("assembly:cookie-choice"))
   } catch {
     return true
   }
@@ -35,7 +33,7 @@ function getServerCookieBannerSnapshot() {
   return false
 }
 
-/** Informational banner: Assembly sets no cookies and runs no analytics. */
+/** Informational notice; dismissing it does not enable or disable cookies. */
 export function CookieBanner() {
   const visible = useSyncExternalStore(
     subscribeCookieChoice,
@@ -43,10 +41,10 @@ export function CookieBanner() {
     getServerCookieBannerSnapshot,
   )
 
-  const choose = (choice: CookieChoice) => {
+  const dismiss = () => {
     dismissedInMemory = true
     try {
-      window.localStorage.setItem(CHOICE_KEY, choice)
+      persistCookieBannerDismissal(window.localStorage)
     } catch {
       // The choice remains effective for this page session if storage is blocked.
     }
@@ -63,8 +61,7 @@ export function CookieBanner() {
     >
       <div className="mx-auto flex w-full max-w-6xl flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="max-w-2xl text-xs text-muted-foreground">
-          Assembly sets no cookies and runs no analytics, so accepting and rejecting behave the same. Your
-          choice is saved on this device only. Keys and history stay on your device.{" "}
+          This notice is informational. The Assembly frontend does not intentionally set application cookies; it stores settings and history in browser storage. Hosting and external providers may process requests under their own policies. Your dismissal is saved on this device.{" "}
           <Link href="/cookies" className="font-medium text-foreground underline decoration-brand/50 underline-offset-4 hover:text-brand">
             Cookie policy
           </Link>
@@ -72,17 +69,10 @@ export function CookieBanner() {
         <div className="flex flex-none items-center gap-2">
           <button
             type="button"
-            onClick={() => choose("rejected")}
-            className="inline-flex min-h-11 items-center rounded-lg border border-border bg-transparent px-4 text-sm font-semibold text-foreground"
-          >
-            Reject
-          </button>
-          <button
-            type="button"
-            onClick={() => choose("accepted")}
+            onClick={dismiss}
             className="inline-flex min-h-11 items-center rounded-lg bg-brand px-5 text-sm font-semibold text-brand-foreground"
           >
-            Accept
+            Dismiss
           </button>
         </div>
       </div>

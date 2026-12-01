@@ -584,3 +584,25 @@ Append-only log of significant technical and product decisions.
 - Context: The interactive Assembly workspace uses a Next.js frontend and FastAPI backend, so a fresh local checkout needs both Python and Node.js dependencies installed and the database schema brought up to date before the services can run. Requiring contributors to coordinate those setup steps manually creates avoidable first-run friction and makes the local workflow less consistent across operating systems.
 - Decision: Add a first-run bootstrap that validates Python and Node.js prerequisites, creates a repository-local virtual environment, and installs Python dependencies from `requirements.txt` plus frontend dependencies with `npm ci --legacy-peer-deps`. Store dependency fingerprints inside the ignored `.venv` directory and refresh installations when the relevant dependency manifests or lockfiles change. Run Alembic migrations with local development settings and stop setup if a required step fails. Provide Windows and macOS/Linux launchers that delegate service startup and process lifecycle management to `scripts/dev_web.py`. Do not require a `.env` file or manually generated `QUOTA_SALT` for the normal local web workspace.
 - Consequences: A fresh checkout can prepare and start the local web workspace through one platform-specific launcher, while unchanged dependencies avoid unnecessary reinstallations. Migration or dependency setup failures prevent service startup and are reported to the user. The launcher manages the web frontend and backend; it is not a standalone Tauri desktop installer.
+
+
+## 2026-12-01 — Public local-first product and informational cookie notice
+
+- Context: The public website and several legal, marketing, and documentation
+  sections still described a hosted investigation product, used an obsolete
+  plaintext-key disclosure, and implied that the banner's Accept and Reject
+  actions changed cookie behavior. The current supported user path is the local
+  browser workspace; the hosted stateless API remains a supported optional
+  configuration.
+- Decision: Describe the hosted website as the introduction, the repository
+  launcher as the supported local workspace (Next.js + FastAPI), optional
+  `APP_MODE=web` as a separately deployed stateless backend, and Tauri as
+  experimental/not released. Keep the current passphrase-protected vault and
+  its migration, same-origin, and non-OS-storage caveats explicit. Use one
+  informational Dismiss action for the banner; persist `dismissed` while
+  continuing to recognize legacy `accepted`/`rejected` values. Treat this as
+  dismissal, not consent.
+- Consequences: Current public copy and privacy documentation distinguish
+  browser-held history/settings, encrypted vault keys, backend request
+  processing, model/search provider sharing, and hosting operational logs.
+  No cookie consent mechanism or third-party cookie guarantee is introduced.

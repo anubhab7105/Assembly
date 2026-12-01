@@ -8,19 +8,27 @@ import { LandingFaqAccordion } from "@/components/landing-faq-accordion"
 const faqs = [
   {
     question: "Why use more than one model?",
-    answer: "A single model can miss a counterargument or sound certain about a weak claim. Assembly gives different model families independent passes, then uses cross-examination and evidence review before synthesizing an answer.",
+    answer: "Solver agents make an independent first pass before seeing one another's answers. The team then compares responses, challenges disagreements, gathers evidence when research is appropriate, and synthesizes a result with sources and uncertainty where available. Different model families can still share biases.",
   },
   {
-    question: "Do I need an account or a subscription?",
-    answer: "No account is required. Assembly uses bring-your-own-key (BYOK): you add your own provider keys and use the providers' available tiers and quotas.",
+    question: "Do I need an account or subscription?",
+    answer: "No Assembly account or registration is required. Clone the repository and run the local launcher to start the browser workspace and FastAPI backend together. Assembly itself does not charge; model and search providers control their own pricing, quotas, and billing.",
   },
   {
     question: "Where are my API keys and investigation history stored?",
-    answer: "In web mode, saved keys and local history stay in your browser. All saved model-provider keys are sent to the Assembly backend over HTTPS for capacity preflight, regardless of model selection; a key-test request sends only the provider key being tested; every run also sends all saved model-provider keys and any saved Tavily key, even when search is not used. The backend uses them transiently to contact providers. Browser-stored keys are not encrypted at rest and can be read by same-origin JavaScript. Read the privacy notice for the full details before your first run.",
+    answer: "Saved keys use a passphrase-protected browser vault: AES-256-GCM with a PBKDF2-HMAC-SHA-256 key (600,000 iterations), stored in IndexedDB with a localStorage fallback. Legacy plaintext copies can remain if migration or cleanup fails, and same-origin JavaScript can access decrypted keys while the vault is unlocked. History and settings are browser-held and are not encrypted by Assembly. Preflight and run requests send all saved model-provider keys to the configured backend; key tests send only the tested key. A saved Tavily key is sent only when Web Sources is active. Read the Privacy Policy for provider, attachment, and storage details.",
+  },
+  {
+    question: "Does each investigation need all seven model families?",
+    answer: "No. Seven families are currently represented in the configured model catalog, but an investigation does not require all of them. The diversity gate requires at least two available model families to start and recommends three. The actual families available to a run depend on the models, keys, and current provider capacity.",
+  },
+  {
+    question: "Does Assembly include dedicated coding, cybersecurity, or data-analysis modes?",
+    answer: "No. The implemented team uses general-purpose Solver, Researcher, Critic, and Synthesizer roles. You can ask general investigations about code, cybersecurity, data, business, or academic topics, but dedicated coding workflows, shared code artifacts, and specialized security/performance reviewers are deferred.",
   },
   {
     question: "Can I control how long an investigation runs?",
-    answer: "Yes. Choose a 3, 5, 10, or 15 minute time budget before you start. Assembly uses that budget to coordinate the research workflow.",
+    answer: "Yes. Choose a 3, 5, 10, or 15 minute time budget before you start. Assembly uses that budget to coordinate the investigation; available providers and quotas can affect what fits.",
   },
 ]
 
@@ -29,7 +37,7 @@ const schema = {
   "@type": "WebSite",
   name: "Assembly",
   url: "https://assembly-murex.vercel.app/",
-  description: "Multi-model research that turns one hard question into one sourced, inspectable answer.",
+  description: "A local-first multi-agent workspace that compares solutions, challenges assumptions, and synthesizes responses with sources and uncertainty where available.",
 }
 
 export default function LandingPage() {

@@ -20,11 +20,11 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   metadataBase: new URL("https://assembly-murex.vercel.app"),
   title: {
-    default: "Assembly: one hard question, one cited answer",
+    default: "Assembly: local-first multi-agent AI workspace",
     template: "%s | Assembly",
   },
   description:
-    "Stop trusting one model with hard questions. Assembly runs your question past agents from 3 or more model families and returns one sourced answer in 3 to 15 minutes. Free, BYOK, no account.",
+    "Assembly is a local-first multi-agent AI workspace for independent first passes, structured disagreement, optional research, and synthesis with sources and uncertainty where available. BYOK, no Assembly account required.",
   keywords: ["AI agents", "research", "consensus", "multi-agent", "LLM", "BYOK"],
   alternates: {
     canonical: "/",
@@ -34,9 +34,9 @@ export const metadata: Metadata = {
     follow: true,
   },
   openGraph: {
-    title: "Assembly: one hard question, one cited answer",
+    title: "Assembly: local-first multi-agent AI workspace",
     description:
-      "Agents from 3 or more model families argue first. You keep one sourced answer with confidence stated.",
+      "Run Assembly locally. Compare model responses, challenge assumptions, and review sources and uncertainty where available.",
     url: "/",
     siteName: "Assembly",
     type: "website",
@@ -45,7 +45,7 @@ export const metadata: Metadata = {
     card: "summary",
     title: "Assembly: one hard question, one cited answer",
     description:
-      "Agents from 3 or more model families argue first. You keep one sourced answer.",
+      "A local-first multi-agent workspace for comparing responses and challenging assumptions.",
   },
   icons: {
     icon: [

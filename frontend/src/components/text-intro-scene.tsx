@@ -44,30 +44,12 @@ const AURA_DOTS: readonly [number, number, number][] = [
 const TAU = Math.PI * 2;
 const VORTEX_PHRASE = [
   "MULTI-AGENT COLLABORATION",
-  "INDEPENDENT PROBLEM ANALYSIS",
-  "AI-POWERED RESEARCH",
-  "AUTOMATED FACT-CHECKING",
-  "AGENT-TO-AGENT DEBATE",
-  "CONSENSUS BUILDING",
-  "ANSWER VERIFICATION",
-  "CODE REVIEW AND ANALYSIS",
-  "DATA ANALYSIS",
-  "CYBERSECURITY RESEARCH",
-  "BUSINESS INTELLIGENCE",
-  "ACADEMIC RESEARCH",
-  "REPORT GENERATION",
-  "FINAL ANSWER SYNTHESIS",
-].join(" / ") + " / ";
-const WORD_STR = "ssembly";
-
-const JIT_OFFSETS: [number, number, number][] = [
-  [-0.64, 0.42, 0.12],
-  [0.55, -0.71, 0.38],
-  [-0.32, 0.65, 0.22],
-  [0.78, 0.31, 0.51],
-  [-0.45, -0.52, 0.18],
-  [0.62, 0.82, 0.44],
-  [-0.73, -0.25, 0.31]
+  "INDEPENDENT FIRST PASSES",
+  "STRUCTURED DISAGREEMENT",
+  "EVIDENCE GATHERING",
+  "ADVERSARIAL CHALLENGES",
+  "HEURISTIC CONSENSUS",
+  "FINAL SYNTHESIS",
 ];
 
 function clamp(v: number, min: number, max: number) {

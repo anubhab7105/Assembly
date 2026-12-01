@@ -11,63 +11,53 @@ const ROTATING_WORDS = ["research", "papers", "articles"];
 const PUBLISHED_RESEARCH = [
   {
     image: "/papers/paper-1-weber.png",
-    date: "Nov 07, 2024",
-    category: "Platform Orchestration",
+    date: "First published 7 Nov 2024 · Journal issue 2025",
+    category: "AI platform orchestration",
     title: "Orchestration Logics for Artificial Intelligence Platforms: From Raw Data to Industry-Specific Applications",
-    desc: "A systematic investigation analyzing multi-agent platform orchestration. Demonstrates how coordinating autonomous actors and foundation models systematically surpasses monolithic execution constraints.",
-    source: "By Weber, Hein, Weking et al.",
-    venue: "Information Systems Journal",
+    desc: "A qualitative study of AI-platform orchestration in medical imaging. It examines how platform structures connect data, actors, and industry-specific applications; it is not an evaluation of LLM debate or a claim that multi-agent answers are more accurate.",
+    source: "Michael Weber, Andreas Hein, Jörg Weking, and Helmut Krcmar",
+    venue: "Information Systems Journal, 35(3), 2025",
     url: "https://doi.org/10.1111/isj.12567",
   },
   {
-    image: "/papers/paper-2-peng.png",
-    date: "July 2026",
-    category: "Decentralized Swarms",
-    title: "Hybrid Orchestration of AI Services and Microservices in Cloud-Edge Collaboration",
-    desc: "Presents decentralized multi-agent collaboration algorithms, proving that coupled AI consensus topologies optimize inference accuracy and reduce communication latency under distributed compute constraints.",
-    source: "By Peng, Liu, Han et al.",
-    venue: "IEEE Trans. Mobile Computing",
-    url: "https://doi.org/10.1109/TMC.2026.3654236",
-  },
-  {
     image: "/papers/paper-3-agentverse.png",
-    date: "Aug 21, 2023",
-    category: "Collaborative Evaluation",
+    date: "Preprint 21 Aug 2023 · ICLR 2024",
+    category: "Multi-agent collaboration",
     title: "AgentVerse: Facilitating Multi-Agent Collaboration and Exploring Emergent Behaviors",
-    desc: "Empirically demonstrates that autonomous agent groups deployed with collaborative debate and peer evaluation achieve significantly higher problem-solving fidelity than individual models.",
-    source: "By Chen, Su, Zuo et al.",
-    venue: "arXiv / ICLR",
-    url: "https://doi.org/10.48550/arXiv.2308.10848",
+    desc: "Introduces a framework for configuring multi-agent environments and studies collaborative agent behavior on the tasks evaluated in the paper. Its results describe those experiments, not a general guarantee of improved correctness.",
+    source: "Weize Chen, Yusheng Su, Jingwei Zuo, Cheng Yang, Chenfei Yuan, Chi-Min Chan, Heyang Yu, Yaxi Lu, Yi-Hsin Hung, Chen Qian, Yujia Qin, Xin Cong, Ruobing Xie, Zhiyuan Liu, Maosong Sun, and Jie Zhou",
+    venue: "International Conference on Learning Representations (ICLR), 2024",
+    url: "https://arxiv.org/abs/2308.10848",
   },
   {
     image: "/papers/paper-4-autogen.png",
-    date: "Aug 16, 2023",
-    category: "Multi-Agent Debate",
+    date: "Preprint 16 Aug 2023 · COLM 2024",
+    category: "Agent conversation",
     title: "AutoGen: Enabling Next-Gen LLM Applications via Multi-Agent Conversation",
-    desc: "Formalizes conversational agent architectures, showing that modular, multi-turn cross-examination between specialized agents dramatically mitigates hallucinations and reasoning failures.",
-    source: "By Wu, Bansal, Zhang et al.",
-    venue: "Microsoft Research / arXiv",
-    url: "https://doi.org/10.48550/arXiv.2308.08155",
+    desc: "Presents a framework for applications built from conversable agents, including tool use and multi-agent interaction. The paper describes a programming framework and evaluated examples; it does not establish that agent conversation removes hallucinations.",
+    source: "Qingyun Wu, Gagan Bansal, Jieyu Zhang, Yiran Wu, Beibin Li, Erkang (Eric) Zhu, Li Jiang, Xiaoyun Zhang, Shaokun Zhang, Ahmed Awadallah, Ryen W. White, Doug Burger, and Chi Wang",
+    venue: "First Conference on Language Modeling (COLM), 2024",
+    url: "https://arxiv.org/abs/2308.08155",
   },
   {
     image: "/papers/paper-5-neurips.png",
-    date: "Dec 2024",
-    category: "Dynamic Topologies",
+    date: "Preprint 26 May 2025 · NeurIPS 2025",
+    category: "Adaptive orchestration",
     title: "Multi-Agent Collaboration via Evolving Orchestration",
-    desc: "Proves that adaptive orchestration graphs break epistemic conformity traps, enabling heterogeneous model collectives to statistically outperform static single-model inference on complex logic tasks.",
-    source: "By Dang, Qian, Luo et al.",
-    venue: "NeurIPS 2024",
-    url: "https://doi.org/10.52202/085713-5502",
+    desc: "Studies evolving orchestration strategies for multi-agent collaboration and reports results on the paper's evaluated tasks. Its findings should be read within those experimental settings, not as proof that every multi-agent workflow outperforms a single model.",
+    source: "Yufan Dang, Chen Qian, Xueheng Luo, Jingru Fan, Zihao Xie, Ruijie Shi, Weize Chen, Cheng Yang, Xiaoyin Che, Ye Tian, Xuantang Xiong, Lei Han, Zhiyuan Liu, and Maosong Sun",
+    venue: "Advances in Neural Information Processing Systems (NeurIPS), 2025",
+    url: "https://proceedings.neurips.cc/paper_files/paper/2025/hash/f1320d2e2842169c6fc89dcbd80e94d0-Abstract-Conference.html",
   },
   {
     image: "/papers/paper-6-metagpt.png",
-    date: "Aug 01, 2023",
-    category: "Role Differentiation",
+    date: "Preprint 1 Aug 2023 · ICLR 2024",
+    category: "Role-based agent workflows",
     title: "MetaGPT: Meta Programming for A Multi-Agent Collaborative Framework",
-    desc: "Encodes standardized operating procedures into agent workflows, verifying that structured peer critique and role differentiation systematically prune hallucinated outputs.",
-    source: "By Hong, Zhuge, Chen et al.",
-    venue: "DeepWisdom / arXiv",
-    url: "https://doi.org/10.48550/arXiv.2308.00352",
+    desc: "Proposes role-based agent collaboration organized around standardized operating procedures and structured intermediate outputs. It is a software-agent framework paper; it does not mean Assembly currently provides a dedicated coding mode or shared code artifacts.",
+    source: "Sirui Hong, Mingchen Zhuge, Jonathan Chen, Xiawu Zheng, Yuheng Cheng, Jinlin Wang, Ceyao Zhang, Zili Wang, Steven Ka Shing Yau, Zijuan Lin, Liyang Zhou, Chenyu Ran, Lingfeng Xiao, Chenglin Wu, and Jürgen Schmidhuber",
+    venue: "International Conference on Learning Representations (ICLR), 2024",
+    url: "https://arxiv.org/abs/2308.00352",
   },
 ];
 
@@ -145,9 +135,7 @@ export default function SciencePage() {
               show.
             </h2>
             <p className="assembly-science-yellow-subhead">
-              Single large language models produce convincing answers, but suffer from systematic
-              hallucinations and architectural blindspots. Assembly replaces singular inference with
-              a temporary, self-challenging collective of independent AI agents.
+              These papers study agent collaboration and AI-platform orchestration in their own experimental settings. They provide context for ideas Assembly explores; they do not prove that Assembly is more accurate or that multi-agent systems always outperform single models.
             </p>
           </header>
 
@@ -216,10 +204,7 @@ export default function SciencePage() {
                 Architectural homogeneity creates convincing illusions of correctness.
               </p>
               <p className="assembly-science-body">
-                Single large language models excel at fluent generation, but they suffer from ungrounded confidence.
-                When a lone LLM makes a subtle deductive mistake, its internal attention mechanism self-reinforces
-                that error across subsequent tokens. Simply asking the same model to &ldquo;double check&rdquo; or running
-                majority voting over identical checkpoints merely averages out identical systemic biases rather than uncovering ground truth.
+                A single model can produce a fluent answer with an unsupported claim or a missed counterargument. Asking it to review its own output may help in some cases, but it does not provide an independent check. Different models can also share training data, assumptions, and failure modes.
               </p>
             </article>
 
@@ -227,13 +212,10 @@ export default function SciencePage() {
               <span className="assembly-science-eyebrow">Cross-Architecture Dialectic</span>
               <h2>The Power of Cross-Family Critique</h2>
               <p className="assembly-science-subhead">
-                Truth emerges when competing model families are forced to interrogate each other.
+                Comparison can surface disagreements, but it does not guarantee truth.
               </p>
               <p className="assembly-science-body">
-                Assembly enforces strict model diversity across distinct foundational families&mdash;including Gemini, Llama,
-                Qwen, and DeepSeek. When an agent forms an initial hypothesis in isolation, a critic agent from an entirely
-                different model family is assigned to stress-test the reasoning, while empirical web verification and mathematical
-                entropy scoring actively prevent premature consensus.
+                Assembly's Solver agents make independent first attempts, then the team compares positions and evidence. A Critic challenges assumptions and weaknesses; research may gather external sources when appropriate and available. The consensus score is heuristic, based on agreement, confidence, evidence quality, contradictions, and new information. Model-family diversity does not remove shared biases, and there is no entropy-based correctness score.
               </p>
             </article>
           </div>

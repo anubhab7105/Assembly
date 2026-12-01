@@ -89,7 +89,7 @@ cd Assembly`}</CodeBlock>
                 <p className="mt-2 text-lg font-semibold text-white">http://127.0.0.1:3000/chat</p>
                 <p className="mt-2 text-sm leading-6 text-white/55">Keep the terminal open while using Assembly. Press Ctrl+C there to stop both local services.</p>
               </div>
-              <p className="mt-4 text-sm leading-7 text-white/60">This local web launcher is separate from the future standalone Tauri Windows installer. The launcher runs the local web workspace; the Tauri installer is planned as a separate, packaged desktop application.</p>
+              <p className="mt-4 text-sm leading-7 text-white/60">This launcher runs the supported local browser workspace. Assembly also retains an optional stateless APP_MODE=web backend configuration for users who deliberately self-host and configure a remote API endpoint. The Tauri desktop shell is experimental, not a released or independently supported application.</p>
             </div>
           </div>
         </section>

@@ -4,161 +4,146 @@ import { LegalPageLayout } from "@/components/legal-page-layout"
 export const metadata: Metadata = {
   title: "Privacy policy",
   description:
-    "How Assembly stores API keys, processes requests, and shares data with AI providers and hosting services.",
+    "How Assembly stores browser data, processes local and optional hosted requests, and shares inputs with model and search providers.",
   alternates: { canonical: "/privacy" },
 }
 
 export default function PrivacyPage() {
   return (
-    <LegalPageLayout title="Privacy Policy">
-      {/* The short version */}
+    <LegalPageLayout title="Privacy Policy" lastUpdated="December 1, 2026">
       <section className="space-y-4">
         <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
           The short version
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
-            <h3 className="text-sm font-semibold text-foreground">Zero tracking &amp; zero accounts</h3>
+            <h3 className="text-sm font-semibold text-foreground">Local-first workspace</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              No accounts. No login. No tracking cookies or analytics scripts set by Assembly.
+              The hosted website introduces Assembly. The supported investigation workspace is started locally from the repository; the browser UI sends active runs to the local FastAPI backend by default.
             </p>
           </div>
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
-            <h3 className="text-sm font-semibold text-foreground">Keys stay in your browser</h3>
+            <h3 className="text-sm font-semibold text-foreground">Passphrase-protected key vault</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Saved web API keys stay in your browser (IndexedDB with a localStorage fallback). They are encrypted at rest with a passphrase you choose (AES-256-GCM); the passphrase is never stored, and a lost passphrase cannot be recovered. Encryption at rest is not OS keychain protection.
+              Saved keys in the current vault are encrypted with AES-256-GCM using a PBKDF2-HMAC-SHA-256 derived key (600,000 iterations). This is not OS-protected storage and does not protect decrypted keys from same-origin JavaScript while unlocked.
             </p>
           </div>
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
-            <h3 className="text-sm font-semibold text-foreground">Transient execution only</h3>
+            <h3 className="text-sm font-semibold text-foreground">External inference and research</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              For capacity preflight and run requests, keys are sent transiently over HTTPS to contact your selected providers. Assembly never writes your keys to an application database or disk.
+              Model providers receive the inputs required for inference. When research runs, search providers may receive the full investigation question. Those services apply their own data policies.
             </p>
           </div>
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
-            <h3 className="text-sm font-semibold text-foreground">Outbound provider traffic</h3>
+            <h3 className="text-sm font-semibold text-foreground">No Assembly account</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              The Assembly backend makes outbound requests only to your selected providers. Hosting platforms process network traffic under their own operational policies.
+              Assembly does not require registration or a user account. History and settings are stored in browser storage; the optional hosted API mode is stateless.
             </p>
           </div>
         </div>
       </section>
 
-      {/* Data we handle */}
       <section className="space-y-4">
         <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
-          Data we handle
-        </h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
-          <div className="space-y-2 rounded-xl border border-border/40 bg-card/20 p-6">
-            <h3 className="text-base font-semibold text-foreground">
-              Saved in your browser
-            </h3>
-            <p className="text-sm text-muted-foreground leading-relaxed">
-              Provider API keys, run history (questions, answers, sources, scores), settings, usage counters, and your privacy notice acknowledgment. Keys are encrypted at rest with a passphrase you choose and stored in IndexedDB with a localStorage fallback (or the WebView browser profile in desktop mode). The passphrase and derived key are never stored, and a lost passphrase cannot be recovered. Encryption at rest is not an OS-protected credential vault, and same-origin JavaScript can read decrypted keys while the vault is unlocked. Remove keys in Settings or clear browser site data to delete the browser copy. If browser storage fails during removal, a key may remain saved.
-            </p>
-          </div>
-
-          <div className="space-y-2 rounded-xl border border-border/40 bg-card/20 p-6">
-            <h3 className="text-base font-semibold text-foreground">
-              On the hosted Assembly backend (transiently)
-            </h3>
-            <p className="text-sm text-muted-foreground leading-relaxed">
-              For capacity preflight, the browser sends all saved model-provider keys to the hosted Assembly backend over HTTPS to check quota readiness; a key-test request sends only the provider key being tested. Every run request sends all saved model-provider keys and any saved Tavily key, even when search is not used. When research runs, questions may be searched via Tavily, Wikipedia, arXiv, Semantic Scholar or DuckDuckGo depending on the search fallback path; Tavily receives it only when available and selected by that path, while the other listed services do not require a Tavily key. The backend uses submitted keys only for that active request and never writes them to the database or disk. Application logs scrub all key-like values. Hosting providers may process network traffic under their own policies.
-            </p>
-          </div>
-
-          <div className="space-y-2 rounded-xl border border-border/40 bg-card/20 p-6">
-            <h3 className="text-base font-semibold text-foreground">
-              Application logs &amp; rate limits
-            </h3>
-            <p className="text-sm text-muted-foreground leading-relaxed">
-              Assembly records operational metadata such as run identifiers, time budgets, response timings, and token counts. The in-memory rate limiter tracks client IP addresses to enforce fair-use limits. Hosting platforms (such as Vercel and Render) operate infrastructure logs under their respective terms.
-            </p>
-          </div>
-
-          <div className="space-y-2 rounded-xl border border-border/40 bg-card/20 p-6">
-            <h3 className="text-base font-semibold text-foreground">
-              What we never collect
-            </h3>
-            <p className="text-sm text-muted-foreground leading-relaxed">
-              Names, emails, passwords, payment card details, precise location, or advertising profiles. There is no user registration or sign-up form, so there is no user database to hand over.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* Third parties who see your inputs */}
-      <section className="space-y-4">
-        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
-          Third parties who see your inputs
-        </h2>
-        <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
-          Assembly sends your questions and context only to the providers and research sources that your run actually uses:
-        </p>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2">
-          <div className="rounded-xl border border-border/30 bg-card/30 p-4 space-y-1.5">
-            <h3 className="text-sm font-semibold text-foreground">Model Providers</h3>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              Google (Gemini), Groq, OpenRouter, Cerebras, GitHub Models, Sambanova. Your selected models receive prompt tokens under your own API credentials.
-            </p>
-          </div>
-          <div className="rounded-xl border border-border/30 bg-card/30 p-4 space-y-1.5">
-            <h3 className="text-sm font-semibold text-foreground">Web Search Services</h3>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              Tavily (when a Tavily key is supplied) receives query keywords. Fallback services include DuckDuckGo, Wikipedia, arXiv, and Semantic Scholar.
-            </p>
-          </div>
-          <div className="rounded-xl border border-border/30 bg-card/30 p-4 space-y-1.5">
-            <h3 className="text-sm font-semibold text-foreground">Hosting Infrastructure</h3>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              Frontend edge CDN (Vercel) and backend application hosting (Render). They process incoming network traffic under standard operational logging.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* Your rights */}
-      <section className="space-y-4">
-        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
-          Your rights (DPDP Act &amp; GDPR)
+          Deployment and request flow
         </h2>
         <div className="space-y-3 text-sm sm:text-base text-muted-foreground leading-relaxed">
           <p>
-            Under India&apos;s Digital Personal Data Protection Act 2023 (DPDP) and the European Union&apos;s General Data Protection Regulation (GDPR), you have the right to know what personal data is held about you, to correct it, to have it erased, and to withdraw consent.
+            The public hosted website is an introduction and setup guide. In the normal supported workflow, users clone the repository and run the local launcher, which starts the Next.js frontend and FastAPI backend together. The frontend sends preflight and investigation requests to that local backend over loopback.
           </p>
           <p>
-            Because Assembly stores your data in your own browser, you can exercise these rights directly:
+            A separately deployed or self-hosted backend remains an optional configuration. The stateless FastAPI API supports APP_MODE=web; if the frontend is explicitly configured with a remote API URL, requests go to that endpoint instead. This is not the default public website experience. Remote requests should use HTTPS.
           </p>
-          <ul className="list-disc pl-6 space-y-1.5 text-sm">
-            <li><strong className="text-foreground">To delete keys:</strong> Open Settings and click Remove on each provider card, or clear browser site data.</li>
-            <li><strong className="text-foreground">To delete history:</strong> Open History in the sidebar or executions view and delete any or all saved runs.</li>
-            <li><strong className="text-foreground">For server log inquiries:</strong> Email <a href="mailto:anubhab7105@gmail.com" className="font-medium text-foreground underline decoration-brand/50 hover:text-brand">anubhab7105@gmail.com</a> with your approximate run timestamp and IP address. We reply within 30 days.</li>
-          </ul>
+          <p>
+            Preflight requests include all saved model-provider keys, independently of model selection. A key-test request includes only the provider key being tested. An investigation request includes all saved model-provider keys. A saved Tavily key is included only when Web Sources is active. The backend uses submitted credentials for the active request and does not persist submitted web keys in an Assembly application database or on application disk.
+          </p>
         </div>
       </section>
 
-      {/* Children & Changes */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-8 pt-4">
-        <section className="space-y-3">
-          <h2 className="text-lg sm:text-xl font-bold tracking-tight text-foreground border-b border-border/30 pb-2">
-            Children
-          </h2>
-          <p className="text-sm text-muted-foreground leading-relaxed">
-            Assembly is not directed at children under 13 (or under the age your jurisdiction requires for consent). Do not submit children&apos;s personal information into the research composer.
-          </p>
-        </section>
+      <section className="space-y-4">
+        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
+          Browser storage and credentials
+        </h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="space-y-2 rounded-xl border border-border/40 bg-card/20 p-6">
+            <h3 className="text-base font-semibold text-foreground">Provider keys</h3>
+            <p className="text-sm text-muted-foreground leading-relaxed">
+              The key vault stores encrypted key records in IndexedDB with a localStorage fallback. It uses AES-256-GCM and PBKDF2-HMAC-SHA-256 with 600,000 iterations. You create, unlock, and lock the vault using a passphrase. The passphrase and derived key are not persisted; lost passphrases cannot be recovered.
+            </p>
+            <p className="text-sm text-muted-foreground leading-relaxed">
+              Legacy plaintext records from earlier versions can remain if migration or cleanup fails. While the vault is unlocked, same-origin JavaScript, including injected script in an XSS incident, can access decrypted credentials. Browser-side encryption is not equivalent to OS credential protection. If storage fails during removal, a copy may remain; clearing site data removes browser-held records.
+            </p>
+          </div>
+          <div className="space-y-2 rounded-xl border border-border/40 bg-card/20 p-6">
+            <h3 className="text-base font-semibold text-foreground">History and settings</h3>
+            <p className="text-sm text-muted-foreground leading-relaxed">
+              Investigation history, settings, usage information, and the privacy acknowledgment are stored in browser IndexedDB with a localStorage fallback. History and settings are not encrypted by Assembly. Browser storage can be read by same-origin JavaScript and may be cleared by browser settings, privacy tools, device policies, or a user clearing site data.
+            </p>
+            <p className="text-sm text-muted-foreground leading-relaxed">
+              Use in-app delete controls and export data where available before clearing site data or changing browser profiles. Browser storage is not cross-device backup. Clearing site data can permanently remove saved history and settings.
+            </p>
+          </div>
+        </div>
+      </section>
 
-        <section className="space-y-3">
-          <h2 className="text-lg sm:text-xl font-bold tracking-tight text-foreground border-b border-border/30 pb-2">
-            Changes to this notice
-          </h2>
-          <p className="text-sm text-muted-foreground leading-relaxed">
-            If this privacy policy changes materially, the in-app privacy notice version is incremented and you will be asked to review and acknowledge it again before running investigations.
+      <section className="space-y-4">
+        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
+          Inputs sent to external providers
+        </h2>
+        <div className="space-y-3 text-sm sm:text-base text-muted-foreground leading-relaxed">
+          <p>
+            Selected model providers receive prompts, context, and supported attachment contents needed to perform their inference requests. The configured model-provider integrations currently include Google Gemini, Groq, Cerebras, OpenRouter, Mistral, NVIDIA, and Hugging Face. The configured catalog in models.yaml is the source of truth and may change. Each provider controls its own retention, training, billing, and acceptable-use terms.
           </p>
-        </section>
-      </div>
+          <p>
+            When the Researcher role performs a search, the full investigation question may be sent to search providers used by the router: Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo. The router orders these providers according to question type and can fall back after errors; search is conditional and may return no results. A configured Tavily key is optional.
+          </p>
+          <p>
+            The Assembly application logs operational metadata such as run identifiers, tiers, timings, counts, and search-query lengths. It is not intended to log raw request bodies, full search-query text, or API key values. Hosting, CDN, reverse-proxy, and network providers may process traffic and retain operational logs under their own policies.
+          </p>
+        </div>
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
+          File attachments
+        </h2>
+        <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
+          The current chat composer accepts up to five text/source files, with a maximum of 256 KiB per file and 384 KiB combined. It supports text and source/configuration formats; PDF, DOCX, images, and OCR are not supported by this composer. Attachment contents are sent to the configured Assembly backend during the active investigation and may be included in selected model-provider requests. Browser history retains attachment filename, media type, and size metadata, not the file body.
+        </p>
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
+          Processing and storage boundaries
+        </h2>
+        <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
+          The normal local chat run and optional stateless APP_MODE=web run process active investigation data in backend memory. They do not persist request questions, answers, attachment contents, or submitted web keys in an Assembly application database or on application disk. Separate desktop/development execution-history routes can store records in local SQLite when those routes are used; this database is not encrypted at rest by Assembly. The Tauri shell remains experimental and is not a released or independently supported product.
+        </p>
+        <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
+          Assembly does not require user registration or an Assembly account. Removing local browser data does not delete information already received by model providers, search services, or hosting infrastructure. Assembly cannot control those external services' retention or deletion practices.
+        </p>
+      </section>
+
+      <section className="space-y-4">
+        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
+          Managing and deleting your data
+        </h2>
+        <ul className="list-disc pl-6 space-y-2 text-sm sm:text-base text-muted-foreground leading-relaxed">
+          <li>Remove saved provider keys in Settings. If browser storage fails during removal, a copy may remain; clearing browser site data removes the browser-held copy.</li>
+          <li>Delete saved investigations through the History interface. Export history before clearing site data or switching browser profiles.</li>
+          <li>Use your browser's site-data controls to clear IndexedDB, localStorage, and any cookies associated with the site.</li>
+          <li>Contact external providers directly for information they have already received; Assembly cannot delete their records on your behalf.</li>
+        </ul>
+      </section>
+
+      <section className="space-y-3 rounded-xl border border-border/40 bg-card/20 p-6">
+        <h2 className="text-lg sm:text-xl font-bold tracking-tight text-foreground border-b border-border/30 pb-2">
+          Before you submit information
+        </h2>
+        <p className="text-sm text-muted-foreground leading-relaxed">
+          Review the current terms of each configured model, search, and hosting provider before submitting information that is personal, confidential, or sensitive. Do not rely on Assembly's local-first architecture as a promise that inputs never leave your machine: model inference and optional research require external provider requests.
+        </p>
+      </section>
     </LegalPageLayout>
   )
 }

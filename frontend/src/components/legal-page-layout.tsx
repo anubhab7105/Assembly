@@ -16,6 +16,7 @@ interface LegalPageLayoutProps {
 export function LegalPageLayout({
   title,
   children,
+  lastUpdated,
 }: LegalPageLayoutProps) {
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col pt-20">
@@ -33,6 +34,9 @@ export function LegalPageLayout({
         >
           {title}
         </h1>
+        {lastUpdated && (
+          <p className="mt-3 text-xs text-muted-foreground">Last updated: {lastUpdated}</p>
+        )}
 
         {/* Full-width elegant dividing rule */}
         <hr className="border-t border-border/50 my-8 sm:my-10" />

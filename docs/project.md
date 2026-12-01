@@ -1,57 +1,55 @@
 # Project notes
 
 > **Current architecture summary, verified 2026-12-01.** For product intent, see
-> [`docs/PRD.md`](PRD.md) (v1.4). For the component map, see
-> [`docs/architecture.md`](architecture.md). The original Phase-1 log is retained
-> below as a **historical, pre-D8 record**; it is not current behaviour.
+> [`docs/PRD.md`](PRD.md); for the component map, see
+> [`docs/architecture.md`](architecture.md). The original Phase-1 log remains
+> below as a historical, pre-D8 record and is not current behaviour.
 
-## Current architecture
-
-### Hosted web mode (stateless, no accounts)
+## Current public and supported workspace
 
 | Area | Current behaviour |
 |---|---|
-| Accounts and authentication | **None.** There is no signup, login, email/password account, Google OAuth, JWT, session, `get_current_user`, or user table. D8 intentionally makes the hosted API anonymous. |
-| Execution | `POST /api/run` starts a run and returns a `text/event-stream` (SSE) response. Run coordination is in memory; the web backend has no application database and does not persist question, answer, attachment, or key content. |
-| Progress and cancellation | SSE events stream on the original request. Heartbeats keep the connection alive. A client disconnect cancels the run. Web runs cannot be re-attached after a disconnect; that is a desktop/dev capability. |
-| History | Browser IndexedDB with a localStorage fallback (`frontend/src/lib/storage.ts`). History is client-owned, not encrypted by Assembly, and can be erased with site data. Export/Import JSON is the backup path. |
-| Provider keys | Saved keys are encrypted in the browser vault (`frontend/src/lib/key-vault.ts`: AES-256-GCM, PBKDF2-HMAC-SHA-256, 600,000 iterations) and sent in request bodies over HTTPS for preflight, key tests, and runs. Legacy plaintext browser records can remain if migration/removal fails. The backend uses them transiently in memory and does not write them to disk or the application database. Hosting/proxy logs and provider handling are outside Assembly's control. |
-| Abuse controls | Per-IP rate limits, per-IP and global concurrency caps, body limits, CORS allow-list, and Origin checks (`src/core/rate_limit.py`, `src/api/run.py`, `src/main.py`). These are not user authentication. |
-| Persistence | No web database, no SQLite file, and no server-side history. `src/main.py` skips database initialization when `APP_MODE=web`. |
+| Public website | The hosted Vercel site is an introduction, product overview, legal pages, and local setup guide. It does not host the default investigation workspace. |
+| Supported workspace | Clone the repository and run `start_assembly.bat` or `start_assembly.sh`. The launcher bootstraps dependencies and starts the Next.js frontend and FastAPI backend together. |
+| Orchestration and model calls | The local FastAPI backend runs planning, Solver/Researcher/Critic/Synthesizer orchestration, debate, heuristic consensus evaluation, and synthesis. Model inference is performed by external providers configured by the user. |
+| Accounts | No Assembly registration, login, or user account is required. |
+| BYOK | Users configure their own model-provider keys. A Tavily search key is optional. Provider availability, billing, and quotas are controlled by each provider. |
+| Browser storage | The supported chat UI stores history, settings, usage information, and the key vault in IndexedDB with a localStorage fallback. History/settings are not encrypted by Assembly. Keys in the vault are passphrase-encrypted; legacy plaintext copies may remain if migration or cleanup fails. |
+| Active request data | The normal local chat path processes active investigations in FastAPI memory. Preflight/run requests include all saved model-provider keys; key tests send only the tested provider key. The optional Tavily key is included only when Web Sources is active. |
+| Research | The active SearchRouter can try Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo in question-type-dependent order. It may fall back after failures or return no external sources. The full question may be used as the search query. |
+| Optional hosted backend | `APP_MODE=web` remains supported for a separately deployed stateless FastAPI backend. It handles active runs in memory and does not create server-side web history. It is an optional self-hosted/remote configuration, not the default public website experience. |
+| Experimental desktop | The Tauri shell under `desktop/` is experimental and not a released or independently supported product. The repository's regular launcher starts the browser-based local workspace, not a Tauri installer. |
+| Other local persistence | Separate desktop/development execution-history API routes can use local SQLite. That database is not encrypted at rest by Assembly and is not the normal browser chat history store. |
 
-Verified route and limit details are in [`docs/threat-model.md`](threat-model.md) §3.4. In short: `POST /api/run` is 5 requests/min/IP with 2 concurrent runs/IP and 20 concurrent runs per process; `POST /api/preflight` and `POST /api/keys/test` are 10 requests/min/IP each; the `/api/run` body cap is 105 MiB (attachments), while other routes use the 1 MiB cap.
+### Key-vault details
 
-### Desktop and development mode (local storage and a local token)
+`frontend/src/lib/key-vault.ts` uses AES-256-GCM with a key derived by
+PBKDF2-HMAC-SHA-256 (600,000 iterations). The user creates, unlocks, and locks
+the vault with a passphrase. The passphrase and derived key are not persisted;
+a lost passphrase cannot be recovered. Browser encryption is not OS-protected
+credential storage. Same-origin JavaScript can access decrypted keys while the
+vault is unlocked, and legacy plaintext records can remain if migration or
+cleanup fails.
 
-| Area | Current behaviour |
-|---|---|
-| Backend location | The Python backend runs locally, either as the desktop sidecar or as the development server. Desktop requests do not pass through the hosted Assembly backend. |
-| Accounts and authentication | **None.** Desktop has no login and no user accounts. It uses a local token (per-launch by default; overridable), which is not web authentication. |
-| Local token | `Settings.desktop_token` defaults to `secrets.token_hex(32)` generated when the module loads, so it rotates per backend launch unless `DESKTOP_TOKEN` is set in the environment or `.env` (`src/core/config.py`). A fixed override does not rotate, and an empty override allows non-health HTTP requests without a token to pass the middleware comparison; the WebSocket still rejects an empty configured token. By default, desktop HTTP requests must send the token as `Authorization: Bearer …` or `X-Assembly-Token`; the local execution WebSocket sends it in the first message. `/health` and `/ready` are unauthenticated; `/shutdown` has its own token check. Dev HTTP requests are not token-checked, so dev mode must stay loopback-bound. |
-| History | Local SQLite through the desktop/dev API (`src/database/models.py`). The schema has execution, agent-run, agent-message, debate, consensus, event, quota, and source tables — **no `User` or `Conversation` table**, and messages are agent-scoped rather than account-scoped. The database is not encrypted at rest by Assembly. |
-| Execution routes | `POST /api/executions/`, `GET /api/executions/{id}`, `GET /api/executions/{id}/events`, and `POST /api/executions/{id}/cancel` are desktop/dev-only. In web mode the current response is 500, not the intended 404, because `get_db` rejects the stateless request before `_require_desktop()` runs; no execution data is accessed. The `/api/executions/{id}` routes have no `user_id` ownership check because there are no users. |
-| Execution WebSocket | `/api/executions/ws/{execution_id}` is local-only. Hosted web closes it. Desktop requires the first-message token; development mode has a deliberately narrower no-token exception only with `APP_MODE=dev`, `APP_ENV=development`, and an exact configured Origin on a loopback-bound listener. |
-| Key storage | The supported web UI saves keys in the passphrase-encrypted browser vault (`frontend/src/lib/key-vault.ts`) and sends them to the hosted backend over HTTPS. Desktop use of that vault and loopback requests depends on integrating the Next.js frontend with the experimental Tauri shell, whose current loader is a placeholder, not the Assembly UI. A Windows Credential Manager (`keyring`) adapter exists in `src/core/keystore.py`, but the current Settings save path does not use it as the primary store. |
-| Release status | The Tauri shell under `desktop/` is experimental and not independently supported. The Next.js frontend is not wired into it; release work is tracked by issue #19. |
+### Product scope and implementation limits
 
-The local token only limits other local programs from calling the sidecar. It is not a hosted-web credential, does not identify a user, and does not grant access to another machine or to hosted data.
+The implemented core roles are Solver (independent problem-solving),
+Researcher (evidence gathering when research runs), Critic (assumption and
+weakness challenge), and Synthesizer (combines team outputs). The consensus
+score is a heuristic based on agreement, confidence, evidence quality,
+contradictions, and new information; it is not a calibrated probability.
+Research is conditional and can fail or return no results. Distinct model
+families do not guarantee absence of shared bias.
 
-### What does not exist in the current product
+There is no dedicated coding mode, shared code/test artifact, or specialized
+security/performance reviewer. Those items remain deferred/optional in the PRD;
+domain-specific subjects can be posed as general-purpose investigations.
 
-- Web signup, login, logout, password reset, email/password credentials, Google OAuth, or any account UI.
-- Web JWT issuance/validation, user sessions, refresh tokens, bcrypt password hashes, or a `User` table.
-- `src/api/auth.py`, `src/api/conversations.py`, or `src/core/security.py` — these were deleted with the D8 change.
-- Per-user server-side history, conversation ownership filters, or per-user web authorization.
-- Server-side web persistence of questions, answers, attachments, or provider keys.
-- A web endpoint that returns a persisted execution by ID; web progress exists only on the active SSE response.
-
-### Data-handling boundary
-
-Assembly can control what its own application logs and persists. It cannot control what a model provider, search provider, hosting platform, CDN, or reverse proxy does with requests. Provider free tiers may retain or train on submitted data; users should review each provider's terms before sending sensitive material.
-
-For the full threat analysis, see [`docs/threat-model.md`](threat-model.md). For key-handling details, see [`docs/security.md`](security.md) and [`docs/privacy.md`](privacy.md).
-
----
+For the active model/provider catalog and family metadata, use `models.yaml`.
+Seven configured model families do not mean seven are required for a run: the
+gate requires at least two available families to start and recommends three.
+Actual availability depends on valid keys, selected models, and current
+provider capacity.
 
 ## Historical Phase-1 log (superseded, pre-D8)
 
