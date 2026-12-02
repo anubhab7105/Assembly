@@ -19,7 +19,7 @@ export default function PrivacyPage() {
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
             <h3 className="text-sm font-semibold text-foreground">Local-first workspace</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Assembly's source-controlled default workflow is local-first: the repository launcher starts the browser workspace and FastAPI backend on your machine. A deployed frontend can also be configured to use a remote backend.
+              Assembly&apos;s source-controlled default workflow is local-first: the repository launcher starts the browser workspace and FastAPI backend on your machine. A deployed frontend can also be configured to use a remote backend.
             </p>
           </div>
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
@@ -49,7 +49,7 @@ export default function PrivacyPage() {
         </h2>
         <div className="space-y-3 text-sm sm:text-base text-muted-foreground leading-relaxed">
           <p>
-            The repository's default supported workflow is local-first: users clone the repository and run the local launcher, which starts the Next.js frontend and FastAPI backend together. The frontend sends preflight and investigation requests to that local backend over loopback. The deployment guide documents a Vercel setup that runs the workspace against a separately deployed stateless FastAPI backend; visitors using a deployment configured this way send request data to that remote endpoint.
+            The repository&apos;s default supported workflow is local-first: users clone the repository and run the local launcher, which starts the Next.js frontend and FastAPI backend together. The frontend sends preflight and investigation requests to that local backend over loopback. The deployment guide documents a Vercel setup that runs the workspace against a separately deployed stateless FastAPI backend; visitors using a deployment configured this way send request data to that remote endpoint.
           </p>
           <p>
             As described in the deployment guide, configure the Vercel frontend with NEXT_PUBLIC_API_URL pointing to the Render backend and NEXT_PUBLIC_APP_MODE=web. In that configuration, /chat sends preflight, key-test, and investigation requests to the configured remote backend. This documented deployment path is distinct from running a local checkout, which uses the local FastAPI service. Other deployments can configure a different backend. Remote requests should use HTTPS.
@@ -117,7 +117,7 @@ export default function PrivacyPage() {
           Processing and storage boundaries
         </h2>
         <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
-          The local chat run and the deployed stateless APP_MODE=web run process active investigation data in their configured backend's memory. They do not persist request questions, answers, attachment contents, or submitted web keys in an Assembly application database or on application disk. Separate desktop/development execution-history routes can store records in local SQLite when those routes are used; this database is not encrypted at rest by Assembly. The Tauri shell remains experimental and is not a released or independently supported product.
+          The local chat run and the deployed stateless APP_MODE=web run process active investigation data in their configured backend&apos;s memory. They do not persist request questions, answers, attachment contents, or submitted web keys in an Assembly application database or on application disk. Separate desktop/development execution-history routes can store records in local SQLite when those routes are used; this database is not encrypted at rest by Assembly. The Tauri shell remains experimental and is not a released or independently supported product.
         </p>
         <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
           Assembly does not require user registration or an Assembly account. Removing local browser data does not delete information already received by model providers, search services, or hosting infrastructure. Assembly cannot control those external services&apos; retention or deletion practices.
