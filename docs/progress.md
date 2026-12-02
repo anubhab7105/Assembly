@@ -1194,3 +1194,10 @@
 - Corrected the acknowledgment-version documentation, the cookie policy string apostrophe, and the AutoGen author attribution (including Jiale Liu in the arXiv author order).
 - Decoupled catalog-supplied provider privacy notes from paragraph text in Settings, retaining the generic provider-note fallback; added a server-rendered regression test. Parameterized the cookie-banner legacy-value test over `accepted` and `rejected` and corrected the Tavily/configured-backend disclosure assertions.
 - Validation on `109f0ed`: backend tests passed; the frontend job reached the storage Vitest suite and failed only because the SSR test compared HTML-escaped `&#x27;` with a raw apostrophe. The assertion now normalizes that entity before comparison; a fresh CI run is required.
+
+
+## 2026-12-02 — PR #148 Codex privacy deployment disclosure follow-up
+
+- Corrected the public Privacy Policy and Settings privacy notice to match the documented Vercel deployment: the deployed frontend can send preflight, key-test, and run requests (including the documented request data and key scopes) to the configured stateless remote backend. The repository launcher remains the local-first path for local checkouts.
+- Added regression assertions tying the privacy disclosure to the deployment guide's `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_APP_MODE` configuration.
+- Validation: pending CI on this follow-up branch; no local test result is claimed.
