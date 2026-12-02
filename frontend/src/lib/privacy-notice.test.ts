@@ -105,7 +105,7 @@ describe("privacy-notice", () => {
     expect(publicPolicy).toContain("same-origin JavaScript");
     expect(publicPolicy).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo");
     expect(publicPolicy).toContain("256 KiB per file");
-    const deploymentGuide = fs.readFileSync(path.resolve(__dirname, "../../../../docs/deploy.md"), "utf-8");
+    const deploymentGuide = fs.readFileSync(path.resolve(__dirname, "../../../docs/deploy.md"), "utf-8");
     expect(deploymentGuide).toContain("NEXT_PUBLIC_API_URL");
     expect(deploymentGuide).toContain("NEXT_PUBLIC_APP_MODE");
     expect(publicPolicy).toContain("public Vercel deployment");
