@@ -4,7 +4,7 @@ import { LegalPageLayout } from "@/components/legal-page-layout"
 export const metadata: Metadata = {
   title: "Privacy policy",
   description:
-    "How Assembly stores browser data, processes local and optional hosted requests, and shares inputs with model and search providers.",
+    "How Assembly stores browser data, processes local and deployed remote requests, and shares inputs with model and search providers.",
   alternates: { canonical: "/privacy" },
 }
 
@@ -19,7 +19,7 @@ export default function PrivacyPage() {
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
             <h3 className="text-sm font-semibold text-foreground">Local-first workspace</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              The hosted website introduces Assembly. The supported investigation workspace is started locally from the repository; the browser UI sends active runs to the local FastAPI backend by default.
+              Assembly's source-controlled default workflow is local-first: the repository launcher starts the browser workspace and FastAPI backend on your machine. A deployed frontend can also be configured to use a remote backend.
             </p>
           </div>
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
@@ -37,7 +37,7 @@ export default function PrivacyPage() {
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
             <h3 className="text-sm font-semibold text-foreground">No Assembly account</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Assembly does not require registration or a user account. History and settings are stored in browser storage; the optional hosted API mode is stateless.
+              Assembly does not require registration or a user account. History and settings are stored in browser storage. A deployed frontend configured for the hosted API sends active request data to that remote backend, which is stateless.
             </p>
           </div>
         </div>
@@ -49,10 +49,10 @@ export default function PrivacyPage() {
         </h2>
         <div className="space-y-3 text-sm sm:text-base text-muted-foreground leading-relaxed">
           <p>
-            The public hosted website is an introduction and setup guide. In the normal supported workflow, users clone the repository and run the local launcher, which starts the Next.js frontend and FastAPI backend together. The frontend sends preflight and investigation requests to that local backend over loopback.
+            The repository's default supported workflow is local-first: users clone the repository and run the local launcher, which starts the Next.js frontend and FastAPI backend together. The frontend sends preflight and investigation requests to that local backend over loopback. The public Vercel deployment is also documented to run the workspace against a separately deployed stateless FastAPI backend; visitors using a deployment configured this way send request data to that remote endpoint.
           </p>
           <p>
-            A separately deployed or self-hosted backend remains an optional configuration. The stateless FastAPI API supports APP_MODE=web; if the frontend is explicitly configured with a remote API URL, requests go to that endpoint instead. This is not the default public website experience. Remote requests should use HTTPS.
+            The deployment guide configures the Vercel frontend with NEXT_PUBLIC_API_URL pointing to the Render backend and NEXT_PUBLIC_APP_MODE=web. In that deployment, /chat sends preflight, key-test, and investigation requests to the configured remote backend; this is a supported deployed request path, not only a private self-hosting option. Other deployments can configure a different backend, while a local checkout uses the local FastAPI service. Remote requests should use HTTPS.
           </p>
           <p>
             Preflight requests include all saved model-provider keys, independently of model selection. A key-test request includes only the provider key being tested. An investigation request includes all saved model-provider keys. A saved Tavily key is included only when Web Sources is active. The backend uses submitted credentials for the active request and does not persist submitted web keys in an Assembly application database or on application disk.
@@ -117,7 +117,7 @@ export default function PrivacyPage() {
           Processing and storage boundaries
         </h2>
         <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
-          The normal local chat run and optional stateless APP_MODE=web run process active investigation data in backend memory. They do not persist request questions, answers, attachment contents, or submitted web keys in an Assembly application database or on application disk. Separate desktop/development execution-history routes can store records in local SQLite when those routes are used; this database is not encrypted at rest by Assembly. The Tauri shell remains experimental and is not a released or independently supported product.
+          The local chat run and the deployed stateless APP_MODE=web run process active investigation data in their configured backend's memory. They do not persist request questions, answers, attachment contents, or submitted web keys in an Assembly application database or on application disk. Separate desktop/development execution-history routes can store records in local SQLite when those routes are used; this database is not encrypted at rest by Assembly. The Tauri shell remains experimental and is not a released or independently supported product.
         </p>
         <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
           Assembly does not require user registration or an Assembly account. Removing local browser data does not delete information already received by model providers, search services, or hosting infrastructure. Assembly cannot control those external services&apos; retention or deletion practices.
