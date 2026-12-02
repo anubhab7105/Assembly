@@ -612,3 +612,10 @@ Append-only log of significant technical and product decisions.
   browser-held history/settings, encrypted vault keys, backend request
   processing, model/search provider sharing, and hosting operational logs.
   No cookie consent mechanism or third-party cookie guarantee is introduced.
+
+
+## 2026-12-02 — Disclose the deployed remote workspace request path
+
+- Context: PR #148 Codex review found that the public Privacy Policy described the hosted site as introduction-only even though `docs/deploy.md` configures the Vercel frontend to connect to a Render `APP_MODE=web` backend and run the workspace remotely.
+- Decision: State that the repository's default launcher is local-first while the documented public Vercel deployment sends preflight, key-test, and investigation requests to its configured stateless remote backend. Keep the request payload/key scopes and backend in-memory processing disclosures explicit.
+- Consequences: Privacy wording now distinguishes a local checkout from the configured public deployment, without claiming that the hosted request path is merely hypothetical or that run inputs stay on the visitor's device.
