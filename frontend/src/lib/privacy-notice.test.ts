@@ -41,6 +41,9 @@ describe("privacy-notice", () => {
     expect(notice).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo");
     expect(notice).toContain("Research is conditional");
     expect(notice).toContain("APP_MODE=web");
+    expect(notice).toContain("public Vercel frontend");
+    expect(notice).toContain("NEXT_PUBLIC_API_URL");
+    expect(notice).toContain("configured remote backend");
     expect(notice).not.toContain("any saved Tavily key, even when search is not used");
   });
 
@@ -102,6 +105,10 @@ describe("privacy-notice", () => {
     expect(publicPolicy).toContain("same-origin JavaScript");
     expect(publicPolicy).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo");
     expect(publicPolicy).toContain("256 KiB per file");
-    expect(publicPolicy).toContain("public hosted website is an introduction");
+    const deploymentGuide = fs.readFileSync(path.resolve(__dirname, "../../../../docs/deploy.md"), "utf-8");
+    expect(deploymentGuide).toContain("NEXT_PUBLIC_API_URL");
+    expect(deploymentGuide).toContain("NEXT_PUBLIC_APP_MODE");
+    expect(publicPolicy).toContain("public Vercel deployment");
+    expect(publicPolicy).toContain("NEXT_PUBLIC_API_URL");
   });
 });
