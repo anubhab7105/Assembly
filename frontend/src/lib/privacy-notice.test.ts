@@ -108,7 +108,7 @@ describe("privacy-notice", () => {
     const deploymentGuide = fs.readFileSync(path.resolve(__dirname, "../../../docs/deploy.md"), "utf-8");
     expect(deploymentGuide).toContain("NEXT_PUBLIC_API_URL");
     expect(deploymentGuide).toContain("NEXT_PUBLIC_APP_MODE");
-    expect(publicPolicy).toContain("public Vercel deployment");
+    expect(publicPolicy).toContain("deployment guide documents a Vercel setup");
     expect(publicPolicy).toContain("NEXT_PUBLIC_API_URL");
   });
 });
