@@ -621,4 +621,133 @@ describe("useExecution hook", () => {
     expect(result.current.timerSeconds).toBe(30)
   })
 
+  it("normalizes backend wire payloads for team.ready roles, agent.status, disagreements, and confidence", () => {
+    const id = "local-wire-roles"
+    liveRun.begin(id, "Wire payload question", 5, [])
+    liveRun.append(id, { event_type: "run.started" })
+    liveRun.append(id, {
+      event_type: "team.ready",
+      data: {
+        roles: [
+          {
+            agent_id: "solver-1",
+            agent_type: "solver",
+            model: "gpt-oss-120b",
+            provider_name: "groq",
+            role_description: "Primary Solver",
+            family: "gpt-oss",
+          },
+          {
+            agent_id: "researcher-1",
+            agent_type: "researcher",
+            model: "gemma-4-26b-a4b-it:free",
+            provider_name: "openrouter",
+            role_description: "Web Researcher",
+            family: "gemma",
+          },
+        ],
+      },
+    })
+    liveRun.append(id, {
+      event_type: "agent.status",
+      data: {
+        role: "researcher",
+        activity: "Searching for evidence...",
+        state: "team_ready",
+      },
+    })
+    liveRun.append(id, {
+      event_type: "disagreement.opened",
+      data: {
+        description: "Models disagree on latency figures",
+        agents: ["solver-1", "critic-1"],
+        round: 1,
+      },
+    })
+    liveRun.append(id, {
+      event_type: "disagreement.resolved",
+      data: {
+        description: "Resolved: Models disagree on latency figures",
+        agents: ["solver-1", "critic-1"],
+        round: 2,
+      },
+    })
+    liveRun.append(id, {
+      event_type: "execution.completed",
+      data: {
+        answer: "Synthesized answer.",
+        confidence_label: "high",
+        consensus_score: 0.9,
+      },
+    })
+    liveRun.append(id, { event_type: "run.finished", status: "completed" })
+
+    const { result, unmount } = renderHook(() => useExecution(id))
+    expect(result.current.team).toEqual([
+      {
+        id: "solver-1",
+        role: "solver",
+        model_family: "gpt-oss",
+        state: "idle",
+        activity: "Awaiting instructions",
+      },
+      {
+        id: "researcher-1",
+        role: "researcher",
+        model_family: "gemma",
+        state: "working",
+        activity: "Searching for evidence...",
+      },
+    ])
+    expect(result.current.disagreements).toEqual([
+      {
+        id: "disagreement:solver-1, critic-1:Models disagree on latency figures",
+        agent_id: "solver-1, critic-1",
+        issue: "Models disagree on latency figures",
+        resolved: true,
+      },
+    ])
+    expect(result.current.confidence).toBe("High")
+
+    unmount()
+    liveRun.clear(id)
+  })
+
+  it("matches disagreement.resolved strictly by explicit id when a stable id is present", () => {
+    const id = "local-disagreement-id-scope"
+    liveRun.begin(id, "ID matching question", 5, [])
+    liveRun.append(id, {
+      event_type: "disagreement.opened",
+      data: { id: "d1", agent_id: "a1", issue: "Shared issue text" },
+    })
+    liveRun.append(id, {
+      event_type: "disagreement.opened",
+      data: { id: "d2", agent_id: "a2", issue: "Shared issue text" },
+    })
+    liveRun.append(id, {
+      event_type: "disagreement.resolved",
+      data: { id: "d2", agent_id: "a2", issue: "Shared issue text" },
+    })
+
+    const { result, unmount } = renderHook(() => useExecution(id))
+    expect(result.current.disagreements).toEqual([
+      { id: "d1", agent_id: "a1", issue: "Shared issue text" },
+      { id: "d2", agent_id: "a2", issue: "Shared issue text", resolved: true },
+    ])
+
+    unmount()
+    liveRun.clear(id)
+  })
+
+  it("handles team.ready events missing agents/roles arrays without throwing", () => {
+    const id = "local-empty-team-ready"
+    liveRun.begin(id, "Empty team payload", 5, [])
+    liveRun.append(id, { event_type: "team.ready", data: {} })
+
+    const { result, unmount } = renderHook(() => useExecution(id))
+    expect(result.current.team).toEqual([])
+    unmount()
+    liveRun.clear(id)
+  })
+
 })

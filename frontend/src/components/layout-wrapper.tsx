@@ -220,7 +220,7 @@ export function SidebarContent({ onClose }: { onClose?: () => void }) {
               <History className="size-4 mr-2 opacity-85" />
               <span>History</span>
               {executions.length > 0 && (
-                <span className="ml-2 text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-white/80 font-normal">
+                <span className="ml-2 text-[10px] px-2 py-0.5 rounded-full bg-black/5 text-foreground/80 dark:bg-white/10 dark:text-white/80 font-normal">
                   {executions.length}
                 </span>
               )}
@@ -284,13 +284,13 @@ export function SidebarContent({ onClose }: { onClose?: () => void }) {
                       }`}
                     >
                       <MessageSquare className="size-4 mr-2 shrink-0 opacity-80" />
-                      <span className="truncate text-xs font-semibold text-white/95">{ex.question}</span>
+                      <span className="truncate text-xs font-semibold text-current">{ex.question}</span>
                     </Link>
                     <button
                       type="button"
                       onClick={(e) => handleDelete(e, ex.id)}
                       aria-label={`Delete run: ${ex.question.slice(0, 60)}`}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-muted-foreground hover:text-danger hover:bg-white/10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+                      className="absolute right-3.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-muted-foreground hover:text-danger hover:bg-black/5 dark:hover:bg-white/10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
                       title="Delete execution"
                     >
                       <Trash2 className="size-3.5" />

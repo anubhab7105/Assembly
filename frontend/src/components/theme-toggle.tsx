@@ -24,11 +24,15 @@ function getServerThemeSnapshot(): Theme {
 }
 
 function subscribeTheme(onStoreChange: () => void) {
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key !== null && event.key !== STORAGE_KEY) return
+    onStoreChange()
+  }
   window.addEventListener(THEME_EVENT, onStoreChange)
-  window.addEventListener("storage", onStoreChange)
+  window.addEventListener("storage", handleStorage)
   return () => {
     window.removeEventListener(THEME_EVENT, onStoreChange)
-    window.removeEventListener("storage", onStoreChange)
+    window.removeEventListener("storage", handleStorage)
   }
 }
 
