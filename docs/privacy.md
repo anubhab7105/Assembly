@@ -62,9 +62,10 @@ updated notice.
   access remains a boundary: when the vault is unlocked, same-origin JavaScript
   can use decrypted key material.
 - The default launcher starts a local FastAPI backend and Next.js frontend.
-  A separately configured remote API or optional `APP_MODE=web` stateless
-  backend changes where requests are sent; the public Vercel website is the
-  introductory site, not the default investigation backend.
+  The deployment guide configures the public Vercel frontend with
+  `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_APP_MODE=web` to send workspace
+  requests to a separately deployed stateless backend. A different deployment
+  can use another configured API URL.
 - The normal local chat run processes active requests in memory. Optional
   desktop/development execution-history endpoints can persist records in local
   SQLite; the experimental Tauri shell is not a supported release.
