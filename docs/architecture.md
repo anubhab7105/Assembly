@@ -4,9 +4,9 @@ Assembly coordinates a temporary team of AI agents around a user question and ti
 
 ## Deployment and runtime modes
 
-- **Public deployment:** the hosted website introduces Assembly and links to local setup. It is not the default hosted investigation workspace.
+- **Public deployment:** the Vercel frontend is configured with `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_APP_MODE=web` to connect to a separately deployed stateless FastAPI backend. The hosted workspace can run investigations; preflight, key-test, and investigation requests are sent to that remote backend, which processes active request data in memory.
 - **Supported workspace:** users clone the repository; `start_assembly.bat` or `start_assembly.sh` runs the local bootstrap and starts the Next.js frontend with FastAPI. The orchestrator runs in the local backend; model inference calls the configured external providers using the user's BYOK credentials.
-- **Optional remote backend:** the stateless `APP_MODE=web` API remains technically supported for deliberate self-hosting. A user or operator must separately deploy it and configure the frontend API URL. The public Vercel introduction does not imply a hosted run service.
+- **Remote backend mode:** the stateless `APP_MODE=web` API serves the public Vercel workspace and can also be deployed separately for self-hosting. Configure the frontend API URL to point to that backend; it does not persist web investigation content.
 - **Experimental desktop:** the Tauri shell is experimental and is not a released or independently supported application. Do not describe it as the supported launcher.
 - **Data ownership:** the normal local chat path stores history and settings in browser IndexedDB with localStorage fallback. The active run is processed by the local API. Optional desktop/development execution-history routes can persist records to local SQLite; that database is not encrypted at rest by Assembly.
 
