@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-01 — Reaffirm free-tier-only release scope
+
+- Context: PRD v1.4 D1 described free or paid provider plans, while the release goals, non-goals, and repository hard constraints limit supported model access to free tiers and exclude paid models and billing.
+- Decision: Keep the free-tier-only constraint. Clarify in the model-access summary and D1/D2 that BYOK does not make paid plans supported, and that presence in `models.yaml` is not a promise that every provider or model has free access or is currently routable.
+- Consequences: This documentation correction adds no paid provider plan, paid-only model, or billing path. Free-tier quota and availability remain provider-specific and must be verified before use.
+
 ## 2026-11-28 — Documentation sweep: current vs historical, and the #82 encryption correction
 
 - Context: The Markdown set mixed current behaviour with pre-D8 design notes, the Tauri scaffold was described as if it shipped, and the PRD/TECH_STACK/WORKFLOW/privacy copy still described browser keys as "readable / not encrypted at rest" after the passphrase vault landed (#82). `README.md` was also left in an unresolved merge state with duplicated copies.
@@ -584,3 +590,32 @@ Append-only log of significant technical and product decisions.
 - Context: The interactive Assembly workspace uses a Next.js frontend and FastAPI backend, so a fresh local checkout needs both Python and Node.js dependencies installed and the database schema brought up to date before the services can run. Requiring contributors to coordinate those setup steps manually creates avoidable first-run friction and makes the local workflow less consistent across operating systems.
 - Decision: Add a first-run bootstrap that validates Python and Node.js prerequisites, creates a repository-local virtual environment, and installs Python dependencies from `requirements.txt` plus frontend dependencies with `npm ci --legacy-peer-deps`. Store dependency fingerprints inside the ignored `.venv` directory and refresh installations when the relevant dependency manifests or lockfiles change. Run Alembic migrations with local development settings and stop setup if a required step fails. Provide Windows and macOS/Linux launchers that delegate service startup and process lifecycle management to `scripts/dev_web.py`. Do not require a `.env` file or manually generated `QUOTA_SALT` for the normal local web workspace.
 - Consequences: A fresh checkout can prepare and start the local web workspace through one platform-specific launcher, while unchanged dependencies avoid unnecessary reinstallations. Migration or dependency setup failures prevent service startup and are reported to the user. The launcher manages the web frontend and backend; it is not a standalone Tauri desktop installer.
+
+
+## 2026-12-01 — Public local-first product and informational cookie notice
+
+- Context: The public website and several legal, marketing, and documentation
+  sections still described a hosted investigation product, used an obsolete
+  plaintext-key disclosure, and implied that the banner's Accept and Reject
+  actions changed cookie behavior. The current supported user path is the local
+  browser workspace; the hosted stateless API remains a supported optional
+  configuration.
+- Decision: Describe the hosted website as the introduction, the repository
+  launcher as the supported local workspace (Next.js + FastAPI), optional
+  `APP_MODE=web` as a separately deployed stateless backend, and Tauri as
+  experimental/not released. Keep the current passphrase-protected vault and
+  its migration, same-origin, and non-OS-storage caveats explicit. Use one
+  informational Dismiss action for the banner; persist `dismissed` while
+  continuing to recognize legacy `accepted`/`rejected` values. Treat this as
+  dismissal, not consent.
+- Consequences: Current public copy and privacy documentation distinguish
+  browser-held history/settings, encrypted vault keys, backend request
+  processing, model/search provider sharing, and hosting operational logs.
+  No cookie consent mechanism or third-party cookie guarantee is introduced.
+
+
+## 2026-12-02 — Disclose the deployed remote workspace request path
+
+- Context: PR #148 Codex review found that the public Privacy Policy described the hosted site as introduction-only even though `docs/deploy.md` configures the Vercel frontend to connect to a Render `APP_MODE=web` backend and run the workspace remotely.
+- Decision: State that the repository's default launcher is local-first while the documented public Vercel deployment sends preflight, key-test, and investigation requests to its configured stateless remote backend. Keep the request payload/key scopes and backend in-memory processing disclosures explicit.
+- Consequences: Privacy wording now distinguishes a local checkout from the configured public deployment, without claiming that the hosted request path is merely hypothetical or that run inputs stay on the visitor's device.

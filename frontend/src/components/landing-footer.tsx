@@ -27,7 +27,7 @@ export function LandingFooter() {
               <BrandOrbMark className="assembly-wordmark-mark--header" /><span>ssembly</span>
             </Link>
             <p className="assembly-rich-footer-desc">
-              Turn one hard question into a temporary team of independent AI agents. Cross-examined, cited, and transparent.
+              A local-first workspace for independent first passes, structured challenge, and final synthesis with sources where available.
             </p>
           </div>
 
@@ -37,7 +37,7 @@ export function LandingFooter() {
             <ul className="assembly-rich-footer-list">
               <li>
                 <Link href="/get-started" className="assembly-rich-footer-link assembly-rich-footer-link--cta">
-                  <span>Start an investigation</span>
+                  <span>Set up the local workspace</span>
                   <ArrowUpRight className="size-3.5" aria-hidden="true" />
                 </Link>
               </li>
@@ -75,7 +75,7 @@ export function LandingFooter() {
               </li>
               <li>
                 <Link href="/#your-control" className="assembly-rich-footer-link">
-                  Diversity Gate (7 Families)
+                  2 families minimum · 3 recommended
                 </Link>
               </li>
               <li>

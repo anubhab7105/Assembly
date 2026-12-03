@@ -8,13 +8,12 @@ import "../app/assembly-hero-experience.css";
 
 const PRODUCT_TABS = [
   "Multi-Agent Collaboration",
-  "Independent Problem Analysis",
-  "AI-Powered Research",
-  "Automated Fact-Checking",
-  "Agent-to-Agent Debate",
-  "Consensus Building",
-  "Answer Verification",
-  "Code Review and Analysis",
+  "Independent First Passes",
+  "Structured Disagreement",
+  "Evidence Gathering When Relevant",
+  "Adversarial Challenge Rounds",
+  "Heuristic Consensus",
+  "Final Synthesis",
 ];
 
 export function AssemblyHeroExperience() {
@@ -92,14 +91,14 @@ export function AssemblyHeroExperience() {
               </div>
               <div className="intro-desc">
                 <p>
-                  Assembly brings multiple AI agents together to solve your questions independently, challenge conflicting perspectives, and verify evidence. Through collaborative reasoning and intelligent research, it turns diverse insights into one carefully synthesized answer, within a time budget you control.
+                  Assembly is a local-first multi-agent workspace. Agents make independent first attempts, compare results, challenge assumptions, and gather evidence when research is appropriate. A final synthesis includes sources and uncertainty where available.
                 </p>
                 <div className="intro-cta-wrapper">
                   <Link
                     href="/get-started"
                     className="assembly-hero-cta-btn"
                   >
-                    <span>Start an investigation</span>
+                    <span>Set up the local workspace</span>
                     <ArrowUpRight className="size-4" />
                   </Link>
                 </div>
@@ -140,16 +139,16 @@ export function AssemblyHeroExperience() {
               <h2 className="product-title">Multi-Agent Consensus</h2>
               <div className="product-desc">
                 <p>
-                  Set a 3, 5, 10, or 15-minute time budget. Assembly immediately mobilizes an ad-hoc ensemble of specialized agents. Each model formulates its hypothesis in complete epistemic isolation before reviewing peer contributions, ensuring independent lines of reasoning that remain completely free from groupthink, prompt priming, or shared single-model bias.
+                  Choose a 3, 5, 10, or 15-minute time budget. Assembly forms a temporary team from the providers and model families available to your configuration. Solver agents make an independent first pass before reviewing peer contributions; this reduces early anchoring but does not eliminate shared biases or guarantee independent perspectives.
                 </p>
                 <p>
-                  Rather than trusting a single LLM or relying on passive majority voting, Assembly coordinates diverse model architectures (Gemini, Llama, Qwen, DeepSeek) across specialized roles: independent solvers, adversarial critics, and empirical researchers. Opposing model families rigorously cross-examine contradictory claims, expose hidden assumptions, and stress-test every weak assertion.
+                  The implemented roles are Solver, Researcher, Critic, and Synthesizer. The Solver works on the problem, the Researcher gathers evidence when a research pass is appropriate, the Critic challenges assumptions and weaknesses, and the Synthesizer combines the team&apos;s outputs. Model-family diversity depends on configured models and availability.
                 </p>
                 <p>
-                  Live web search results ground factual statements in verifiable primary sources, while an automated consensus engine continuously scores agreement rates, evidentiary weight, and confidence drift. If consensus emerges too quickly, an adversarial challenger round triggers to pressure fragile assumptions.
+                  When research is run, the search router tries available sources and can return no results. The consensus engine evaluates agreement, confidence, evidence quality, contradictions, and new information using a heuristic score. An adversarial challenge round may be used to test early agreement; neither research nor the score guarantees factual correctness.
                 </p>
                 <p>
-                  The final synthesizer distills the entire debate into one definitive, audit-ready answer complete with cited sources, dissenting viewpoints, and explicit uncertainty notes — delivering verifiable epistemic rigor within your exact time budget.
+                  The Synthesizer combines the team&apos;s work into a final response with sources, disagreements, and uncertainty notes where those are available. The result is a reasoned draft to review, not a definitive or audit-certified answer.
                 </p>
               </div>
             </div>
@@ -191,27 +190,22 @@ export function AssemblyHeroExperience() {
                 “Multi-agent orchestration that replaces single-model blind spots with rigorous cross-examination.”
               </div>
               <p className="approach-body">
-                Instead of trusting a single LLM or relying on passive majority voting, Assembly coordinates a temporary
-                team of models across distinct families. Agents formulate solutions in isolation, then actively
-                cross-examine contradictions.
+                Assembly coordinates a temporary team of agents. Solvers make independent first attempts, after which agents compare positions and
+                evidence, identify disagreements, and challenge assumptions.
               </p>
               <p className="approach-body">
-                Dedicated critics challenge assumptions while researchers verify factual claims against live web sources. If
-                consensus forms too easily, an adversarial check triggers — synthesizing one verified, sourced answer with
-                transparent uncertainty notes within your strict time budget.
+                The Critic looks for weak reasoning and unsupported assumptions. Research may gather external evidence when the plan calls for it and providers respond;
+                an adversarial challenge can test early agreement. The Synthesizer presents a response with sources and uncertainty where available.
               </p>
             </div>
 
             <div className="reviews-right rv rv-del-3">
-              <div className="reviews-right-tag">Zero Shared Blindspots</div>
+              <div className="reviews-right-tag">Model-family diversity</div>
               <p className="reviews-right-desc">
-                <strong>Multi-Family Redundancy:</strong> Single models share systematic blindspots. Assembly coordinates
-                models across distinct architectures (Gemini, Llama, Qwen, DeepSeek), guaranteeing independent critical
-                perspectives.
+                <strong>Different model families:</strong> Comparing models from multiple families can surface different perspectives. It does not guarantee independent reasoning or remove shared training-data and design biases.
               </p>
               <p className="reviews-right-desc">
-                <strong>Adversarial Pressure:</strong> When early agreement risks complacency, an automated challenger round
-                pressures the consensus, forcing models to defend or revise their conclusions.
+                <strong>Adversarial challenge:</strong> When the orchestration rules identify early agreement worth testing, a Critic can challenge the current position and ask agents to defend or revise it.
               </p>
             </div>
           </div>

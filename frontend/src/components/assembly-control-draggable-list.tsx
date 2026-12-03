@@ -13,7 +13,7 @@ export const CONTROL_ITEMS = [
   {
     icon: LockKeyhole,
     title: "Your credentials",
-    description: "Bring your own provider keys. Saved web keys stay in your browser.",
+    description: "Bring your own provider keys. Saved keys use a passphrase-protected browser vault.",
   },
   {
     icon: Timer,
@@ -23,7 +23,7 @@ export const CONTROL_ITEMS = [
   {
     icon: Search,
     title: "Your evidence",
-    description: "Review cited sources, confidence, and areas that remain uncertain.",
+    description: "Review sources, confidence, and uncertainty where available.",
   },
   {
     icon: MessageSquare,

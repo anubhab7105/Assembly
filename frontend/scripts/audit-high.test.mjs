@@ -2,6 +2,7 @@
 // Run: node --test scripts/audit-high.test.mjs
 // @vitest-environment node
 import { describe, it } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
   ALLOWLIST,
@@ -9,6 +10,26 @@ import {
   collectBlocking,
   validateReport,
 } from "./audit-high.mjs";
+
+const packageLock = JSON.parse(
+  readFileSync(new URL("../package-lock.json", import.meta.url), "utf8")
+);
+
+
+describe("vulnerable minimatch dependency remediation", () => {
+  it("locks both affected tooling chains to patched minimatch 11.0.8", () => {
+    for (const path of [
+      "node_modules/@ts-morph/common/node_modules/minimatch",
+      "node_modules/@typescript-eslint/typescript-estree/node_modules/minimatch",
+    ]) {
+      assert.equal(packageLock.packages[path]?.version, "11.0.8", path);
+    }
+    assert.equal(
+      packageLock.packages["node_modules/@isaacs/nonrecursive-glob-match"]?.version,
+      "1.1.0"
+    );
+  });
+});
 
 describe("audit-high fail-closed validation", () => {
   it("rejects npm audit service-error payloads", () => {

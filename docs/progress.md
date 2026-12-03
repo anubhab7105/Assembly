@@ -1180,3 +1180,24 @@
 - Verified against `src/main.py`, `src/core/config.py`, `src/core/rate_limit.py`, `src/api/run.py`, `src/api/preflight.py`, `src/api/keys.py`, `src/api/executions.py`, `src/database/models.py`, `src/research/`, `frontend/src/lib/key-vault.ts`, `frontend/src/lib/storage.ts`, `desktop/src/main.ts`, `render.yaml`, and `Dockerfile`. `git diff --check` passed; all changed-doc relative links and referenced source paths resolve.
 - Follow-up review corrections: documented that the desktop/dev execution REST routes currently return 500 in web mode because `get_db` rejects before `_require_desktop()`; made the Tavily-key transmission claim conditional on Web Sources being active; stated that dev HTTP is token-free and must remain loopback-bound. Refreshed the transitive `cross-spawn` lockfile to 7.1.2 for the npm audit gate.
 - CodeRabbit follow-up: clarified desktop-token default versus `DESKTOP_TOKEN` override (including the empty-override HTTP bypass), corrected E3 to reference GAP-7, marked desktop vault use as pending Next.js/Tauri integration, and added the legacy plaintext vault caveat.
+
+
+## 2026-12-01 — PR #148 Codex and CI follow-up
+
+- Reconciled PRD provider-access wording with the repository's free-tier-only release constraint. The model catalog is not presented as a promise that every provider/model has free access or is routable.
+- Updated the landing-page Playwright assertion to target the rendered “Set up the local workspace” hero link within the “About Assembly Multi-Agent” region (the same accessible name also appears in the footer), and changed the key-persistence test to dismiss the informational cookie notice using its current “Dismiss” action.
+- Follow-up CI on `4eae9bc`: lint, type-check, production build, Vitest, and backend tests passed; Playwright passed 28/29. The remaining failure was the duplicate hero/footer accessible name and is scoped in this follow-up.
+
+
+## 2026-12-01 — PR #148 privacy and disclosure review follow-up
+
+- Corrected the acknowledgment-version documentation, the cookie policy string apostrophe, and the AutoGen author attribution (including Jiale Liu in the arXiv author order).
+- Decoupled catalog-supplied provider privacy notes from paragraph text in Settings, retaining the generic provider-note fallback; added a server-rendered regression test. Parameterized the cookie-banner legacy-value test over `accepted` and `rejected` and corrected the Tavily/configured-backend disclosure assertions.
+- Validation on `109f0ed`: backend tests passed; the frontend job reached the storage Vitest suite and failed only because the SSR test compared HTML-escaped `&#x27;` with a raw apostrophe. The assertion now normalizes that entity before comparison; a fresh CI run is required.
+
+
+## 2026-12-02 — PR #148 Codex privacy deployment disclosure follow-up
+
+- Corrected the public Privacy Policy and Settings privacy notice to match the documented Vercel deployment: the deployed frontend can send preflight, key-test, and run requests (including the documented request data and key scopes) to the configured stateless remote backend. The repository launcher remains the local-first path for local checkouts.
+- Added regression assertions tying the privacy disclosure to the deployment guide's `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_APP_MODE` configuration.
+- Validation: pending CI on this follow-up branch; no local test result is claimed.

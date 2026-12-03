@@ -52,60 +52,6 @@ const TARGET_PROVIDERS: TargetProvider[] = [
 
 const ALL_SELECTABLE_PROVIDERS = TARGET_PROVIDERS
 
-const PROVIDER_METADATA: Record<
-  string,
-  { models: string; roles: string[]; highlight: string; link: string }
-> = {
-  gemini: {
-    models: "Gemini 2.5 Flash, Gemini 2.5 Pro",
-    roles: ["Solver", "Critic", "Planner", "Synthesizer", "Researcher", "Thinking"],
-    highlight: "Deep multi-step reasoning & structured synthesis",
-    link: "https://aistudio.google.com/app/apikey",
-  },
-  groq: {
-    models: "Llama 3.3 70B, Qwen 2.5 32B",
-    roles: ["Solver", "Critic", "Planner", "Researcher", "Synthesizer"],
-    highlight: "Ultra-fast token inference & cross-examination",
-    link: "https://console.groq.com/keys",
-  },
-  cerebras: {
-    models: "Llama 3.3 70B, Llama 3.1 8B",
-    roles: ["Solver", "Critic", "Synthesizer"],
-    highlight: "Sub-second wafer-scale generation",
-    link: "https://cloud.cerebras.ai/",
-  },
-  openrouter: {
-    models: "Gemma 2 9B, Nemotron 70B",
-    roles: ["Solver", "Critic", "Synthesizer"],
-    highlight: "Multi-architecture open weight diversity",
-    link: "https://openrouter.ai/keys",
-  },
-  mistral: {
-    models: "Mistral models from your account catalog",
-    roles: ["Solver", "Critic"],
-    highlight: "General-purpose text generation with an independent model family",
-    link: "https://console.mistral.ai/api-keys/",
-  },
-  huggingface: {
-    models: "Mistral 7B, Qwen 2.5 Coder",
-    roles: ["Solver", "Researcher"],
-    highlight: "Open model ecosystem & specialized weights",
-    link: "https://huggingface.co/settings/tokens",
-  },
-  nvidia: {
-    models: "Llama 3.1 70B, Nemotron 70B",
-    roles: ["Solver", "Critic", "Planner"],
-    highlight: "Enterprise scale reasoning & precision alignment",
-    link: "https://build.nvidia.com/",
-  },
-  tavily: {
-    models: "Tavily Real-time Search API",
-    roles: ["Web Search", "Fact Verification", "Citations"],
-    highlight: "Real-time web exploration & source validation",
-    link: "https://app.tavily.com/",
-  },
-}
-
 const KEY_STATUS_LABEL: Record<KeyStatus, string> = {
   unknown: "Not tested",
   valid: "Valid",
@@ -798,8 +744,8 @@ export function KeysManager() {
           </div>
           <p className="sr-only">
             {desktopMode
-              ? "Stored in this WebView browser profile; a saved Tavily key is sent to the local Assembly backend over loopback with every run request, even when search is not used."
-              : "Stored in this browser; a saved Tavily key is sent to the hosted Assembly backend over HTTPS (localhost is used for local development) with every run request, even when search is not used."}
+              ? "Stored in this WebView browser profile; sent with a run request only when Web Sources is active. Search providers may receive the full investigation question when research runs."
+              : "Stored in this browser; sent to the configured Assembly backend only with a run request when Web Sources is active. Search providers may receive the full investigation question when research runs."}
           </p>
         </CardContent>
       </Card>
@@ -1020,8 +966,8 @@ export function KeysManager() {
                   )}
                   <p className="sr-only">
                     {desktopMode
-                      ? "Stored in this WebView browser profile; sent to the local Assembly backend over loopback for preflight, key tests and runs, then used to authenticate with the provider."
-                      : "Stored in this browser; sent to the hosted Assembly backend over HTTPS (localhost is used for local development) for preflight, key tests and runs, then used to authenticate with the provider."}
+                      ? "Stored in the passphrase-protected WebView browser vault; sent to the local backend for preflight, key tests, and runs, then used for provider requests."
+                      : "Stored in the passphrase-protected browser vault; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests."}
                   </p>
                 </div>
               )
@@ -1036,7 +982,6 @@ export function KeysManager() {
           {TARGET_PROVIDERS.filter((p) => !savedKeys[p.id]).map((provider) => {
             const catProv = catalog?.providers.find((p) => p.id === provider.id)
             const st = statuses[provider.id] || "unknown"
-            const meta = PROVIDER_METADATA[provider.id]
             const hint = keyPrefixHint(provider.id)
             const steps = catProv?.key_steps ?? []
             const why = catProv ? whyProviderLine(catProv) : ""
@@ -1078,7 +1023,7 @@ export function KeysManager() {
                   </div>
 
                   <p className="text-[11px] text-muted-foreground line-clamp-1">
-                    {meta?.models ?? catProv?.models.map((m) => m.id).join(", ")}
+                    {catProv?.models.map((m) => m.id).join(", ") || "See the current model catalog"}
                   </p>
                 </div>
 
@@ -1140,8 +1085,8 @@ export function KeysManager() {
                 )}
                 <p className="sr-only">
                   {desktopMode
-                    ? "Stored in this WebView browser profile; sent to the local Assembly backend over loopback for preflight, key tests and runs, then used to authenticate with the provider."
-                    : "Stored in this browser; sent to the hosted Assembly backend over HTTPS (localhost is used for local development) for preflight, key tests and runs, then used to authenticate with the provider."}
+                    ? "Stored in the passphrase-protected WebView browser vault; sent to the local backend for preflight, key tests, and runs, then used for provider requests."
+                    : "Stored in the passphrase-protected browser vault; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests."}
                 </p>
               </div>
             )

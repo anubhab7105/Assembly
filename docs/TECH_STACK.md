@@ -4,11 +4,32 @@
 
 
 
-*v1.2 · November 28, 2026 · Companion to [`docs/PRD.md`](PRD.md) (v1.4) · Goal: hackathon demo first, free-tier only, BYOK*
+*Historical planning notes · original v1.2 planning baseline · see the current implementation note below and `models.yaml` for supported configuration*
 
 > **Verify before you rely on it.** Free-tier limits and model names change often. The numbers below come from third-party summaries read in October 2026. Open each provider's dashboard and confirm your own limits before the demo. Keep every limit and model name in a config file (`models.yaml`), never hard-coded.
 
 ---
+
+> **Current implementation note (2026-12-01):** This file contains older planning
+> recommendations. Its historical provider/model examples, free-tier assumptions,
+> quota estimates, and three-family minimum are not authoritative. The current
+> configured model providers, model IDs, families, roles, and quota metadata are
+> defined by the repository's `models.yaml` and surfaced by the catalog API.
+> Currently configured model-provider integrations are Gemini, Groq, Cerebras,
+> OpenRouter, Mistral, NVIDIA, and Hugging Face. The diversity gate requires at
+> least **2 available model families** to start and recommends **3**; it does not
+> require all seven catalog families. A provider is not the same thing as a
+> model family. Provider pricing, quotas, and terms are controlled by each
+> provider; Assembly itself does not charge users.
+>
+> The public hosted website is an introduction. The supported workspace runs
+> locally through the repository launcher (Next.js + FastAPI). A stateless
+> `APP_MODE=web` API remains an optional self-hosted/remote backend. The Tauri
+> shell is experimental and is not a released, independently supported product.
+>
+> The sections below retain their original planning context. Re-check each
+> recommendation against the current code and catalog before treating it as a
+> supported capability.
 
 ## 1. Decisions at a glance
 

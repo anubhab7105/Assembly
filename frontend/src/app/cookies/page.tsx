@@ -4,62 +4,58 @@ import { LegalPageLayout } from "@/components/legal-page-layout"
 export const metadata: Metadata = {
   title: "Cookie policy",
   description:
-    "Assembly sets no cookies and runs no analytics. Storage used instead: IndexedDB and localStorage on your device.",
+    "How the Assembly frontend uses browser storage and how that differs from cookies and hosting-provider logs.",
   alternates: { canonical: "/cookies" },
 }
 
 const ROWS: [string, string, string][] = [
-  ["_none by Assembly_", "No cookies are set by this site.", "Not applicable. Accept and Reject both leave the site cookie-free; only your choice is saved."],
-  ["assembly (IndexedDB)", "Your keys, run history, settings, usage counters, privacy acknowledgment. Stays on your device.", "Delete via History and Settings, or clear browser site data."],
-  ["assembly:* (localStorage)", "Fallback mirror used only when IndexedDB is unavailable, plus the cookie-banner choice (accepted or rejected).", "Clear browser site data. Runs still work; saved data may not persist."],
-  ["Host logs (Vercel, Render)", "IP addresses and request metadata in platform operational logs under their policies.", "Platform-controlled. See their policies."],
+  ["Application cookies", "The Assembly frontend does not intentionally set application cookies as part of its normal user flow. The informational notice does not provide cookie consent controls.", "Use your browser's site-data controls to inspect or clear cookies for the site."],
+  ["IndexedDB", "Primary browser storage for saved provider credentials in the vault, investigation history, settings, usage information, and the privacy acknowledgment. History and settings are not encrypted by Assembly; vault keys are encrypted with your passphrase.", "Use the in-app controls where available, export data before removal, or clear browser site data. Clearing site data can permanently remove these records."],
+  ["localStorage", "Fallback when IndexedDB is unavailable, plus small UI preferences and the informational notice dismissal value. Older accepted/rejected banner values are still recognized so existing visitors are not shown the notice again.", "Clear this site's local storage or all site data in your browser."],
+  ["Hosting and network logs", "Hosting, CDN, reverse-proxy, and network providers may process IP addresses, request metadata, and operational traffic under their own policies. Those logs are not browser cookies or Assembly localStorage.", "Controlled by the relevant hosting or network provider; review its policy and retention controls."],
+  ["Model and search providers", "When you run an investigation, configured model providers receive the inputs required for inference. When research is performed, search providers may receive the full investigation question. This is external processing, not browser cookie storage.", "Review each provider's terms and account controls. Clearing browser data does not delete information already sent to those services."],
 ]
 
 export default function CookiesPage() {
   return (
-    <LegalPageLayout title="Cookie Policy">
-      {/* No cookies, no analytics */}
+    <LegalPageLayout title="Cookie Policy" lastUpdated="December 1, 2026">
       <section className="space-y-4">
         <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
-          No cookies, no analytics
+          Cookies and the notice
         </h2>
         <div className="rounded-xl border border-border/40 bg-card/30 p-6 space-y-3">
           <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
-            Assembly sets zero cookies: no session cookies (there are no accounts), no consent-tracking cookies, and no third-party advertising or analytics cookies.
+            The Assembly frontend does not intentionally set application cookies for its normal workspace flow. The banner at the bottom of the page is informational: its single Dismiss button saves a small localStorage value and does not grant or withdraw consent or change cookie behavior.
           </p>
           <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
-            There is no Google Analytics, no Meta Pixel, no Hotjar, and no social tracking beacons on this site. Fonts are fully self-hosted, ensuring loading a page never calls external font CDNs. Both the &ldquo;Accept&rdquo; and &ldquo;Reject&rdquo; options in the bottom notice leave the site 100% cookie-free.
+            This statement describes the Assembly frontend only. It does not establish that a hosting platform, CDN, browser extension, or external provider never uses cookies or other identifiers. Those services operate under their own policies.
           </p>
         </div>
       </section>
 
-      {/* What is stored instead table */}
       <section className="space-y-4">
         <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
-          What is stored instead
+          Browser storage is not a cookie
         </h2>
+        <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
+          Cookies are values managed by the browser&apos;s cookie mechanism and can be attached to matching network requests. IndexedDB is a browser database for structured records. localStorage is a key/value store scoped to a site origin. Assembly uses IndexedDB with a localStorage fallback for application data; these stores are separate from cookies and remain subject to browser storage and privacy settings.
+        </p>
         <div className="overflow-hidden rounded-xl border border-border/40 bg-card/20">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-border/40 bg-muted/40 font-semibold text-foreground">
                 <tr>
-                  <th scope="col" className="p-4 sm:px-6">Storage mechanism</th>
-                  <th scope="col" className="p-4 sm:px-6">What is stored &amp; why</th>
-                  <th scope="col" className="p-4 sm:px-6">How to remove</th>
+                  <th scope="col" className="p-4 sm:px-6">Mechanism</th>
+                  <th scope="col" className="p-4 sm:px-6">Use</th>
+                  <th scope="col" className="p-4 sm:px-6">How to remove or manage</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/30">
-                {ROWS.map(([name, purpose, optOut]) => (
+                {ROWS.map(([name, purpose, removal]) => (
                   <tr key={name} className="hover:bg-muted/10 transition-colors">
-                    <td className="p-4 sm:px-6 font-mono text-xs sm:text-sm font-medium text-foreground whitespace-nowrap align-top">
-                      {name}
-                    </td>
-                    <td className="p-4 sm:px-6 text-muted-foreground leading-relaxed align-top">
-                      {purpose}
-                    </td>
-                    <td className="p-4 sm:px-6 text-muted-foreground leading-relaxed align-top">
-                      {optOut}
-                    </td>
+                    <td className="p-4 sm:px-6 font-mono text-xs sm:text-sm font-medium text-foreground align-top">{name}</td>
+                    <td className="p-4 sm:px-6 text-muted-foreground leading-relaxed align-top">{purpose}</td>
+                    <td className="p-4 sm:px-6 text-muted-foreground leading-relaxed align-top">{removal}</td>
                   </tr>
                 ))}
               </tbody>
@@ -68,23 +64,21 @@ export default function CookiesPage() {
         </div>
       </section>
 
-      {/* How to inspect and clear your data */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <section className="space-y-3 rounded-xl border border-border/40 bg-card/20 p-6">
           <h2 className="text-lg sm:text-xl font-bold tracking-tight text-foreground border-b border-border/30 pb-2">
-            Inspect &amp; clear your data
+            Inspect and clear browser data
           </h2>
           <p className="text-sm text-muted-foreground leading-relaxed">
-            You can verify Assembly&apos;s storage yourself by pressing F12 in your browser, opening Developer Tools, and navigating to the Application / Storage tab. There are zero entries under Cookies. To wipe all local research data, click &ldquo;Clear site data&rdquo; or delete keys in Settings.
+            Open your browser&apos;s Developer Tools and inspect Application or Storage. Cookies, IndexedDB, and localStorage appear in separate sections. Remove records in the app where supported, export history before clearing it, or use the browser&apos;s site-data controls to remove browser-held records. Clearing site data can permanently delete history and settings.
           </p>
         </section>
-
         <section className="space-y-3 rounded-xl border border-border/40 bg-card/20 p-6">
           <h2 className="text-lg sm:text-xl font-bold tracking-tight text-foreground border-b border-border/30 pb-2">
-            Changes to storage practice
+            External services
           </h2>
           <p className="text-sm text-muted-foreground leading-relaxed">
-            If we ever introduce local caching mechanisms or alter our storage architecture, this document will be updated immediately with explicit disclosure and opt-out instructions.
+            Provider and hosting logs are outside the browser&apos;s local storage and are governed by the relevant provider&apos;s policies. Removing browser data does not remove information already received by model providers, search services, or hosting infrastructure.
           </p>
         </section>
       </div>

@@ -1,39 +1,38 @@
 /**
- * Privacy notice — single source of truth for the consent text used by the
- * Settings Privacy section (privacy-section.tsx). docs/privacy.md carries the
- * same wording. Do not duplicate the text elsewhere.
+ * Privacy notice — single source of truth for the Settings Privacy section.
+ * Keep docs/privacy.md synchronized with these paragraphs.
  */
 
-export const PRIVACY_NOTICE_VERSION = 7;
-
+export const PRIVACY_NOTICE_VERSION = 8;
 export const PRIVACY_ACK_KEY = "privacy_notice_ack";
 
 export const GENERIC_PROVIDER_NOTE =
-  "Check this provider's terms for how free-tier inputs are handled.";
+  "Review this provider's terms for input handling, retention, and usage.";
 
 export interface EnabledProviderNote {
   id: string;
   privacy_note?: string | null;
 }
 
-/** Web-mode dialog paragraphs (a)–(g), in order. */
 export const WEB_PRIVACY_PARAGRAPHS: string[] = [
-  "Assembly web mode sends your question, all saved model-provider keys (not only keys for selected models) and model choices to the hosted Assembly backend over HTTPS (localhost is used for local development). Preflight requests include all saved model-provider keys, independent of model selection; a key-test request includes only the provider key being tested; every run request includes all saved model-provider keys and any saved Tavily key, even when search is not used. When research runs, Assembly may send your full question as a search query to Tavily, Wikipedia, arXiv, Semantic Scholar or DuckDuckGo, depending on the search fallback path. Tavily receives it only when available and selected by that path; the other listed services do not require a Tavily key. Submitted keys are not persisted by the Assembly application.",
-  "Saved web API keys stay in this browser across refreshes. Encryption at rest applies only to keys stored in the passphrase-protected vault (AES-256-GCM, with the key derived via PBKDF2), which is stored in IndexedDB with a localStorage fallback. Keys saved by earlier versions remain readable in browser storage until the vault is created; if migration cannot remove them, a readable plaintext copy can remain even after the encrypted key is saved. The passphrase and derived key are never stored; you create, unlock, and lock the vault in Settings. If you lose the passphrase, saved keys cannot be recovered. You can remove them in Settings, but if browser storage fails during removal, a key may remain saved. Clearing browser/site data removes them. Encryption at rest is not an OS-protected credential vault; same-origin JavaScript, including code injected through an XSS vulnerability, can read decrypted keys while the vault is unlocked.",
-  "The Assembly application processes active request/run data in memory and does not write submitted web keys, questions or answers to its application database or disk. Its application logs record operational metadata (run id, tier, timings, counts and search-query lengths), not raw request bodies, search-query text or key values. Hosting providers may process network traffic and keep their own operational logs under their policies.",
-  "Your run history and settings stay in this browser (IndexedDB, with the documented localStorage fallback). The hosted application does not persist web run content or submitted API keys.",
-  "Each model provider handles your inputs under its own policy:",
-  "Avoid sending sensitive or confidential information.",
+  "The source-controlled default workflow runs the Next.js frontend and FastAPI backend locally through the repository launcher. The deployment guide also configures the public Vercel frontend to use a separately deployed stateless APP_MODE=web FastAPI backend through NEXT_PUBLIC_API_URL. In that deployed configuration, preflight, key-test, and investigation requests are sent to the configured remote backend; a local checkout sends them to its local backend. Preflight and run requests include all saved model-provider keys regardless of model selection; a key-test request includes only the provider key being tested. A saved Tavily key is included in a run request only when Web Sources is active.",
+  "Selected model providers receive the prompts, context, and supported attachment contents needed to perform their inference requests. When the Researcher role performs a search, the full investigation question may be sent as a search query to providers used by the search router: Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo. Research is conditional; provider errors or empty results can leave a run with no external sources. Each model and search provider handles submitted data under its own terms and retention practices.",
+  "Saved provider keys are stored in IndexedDB with a localStorage fallback. Keys in the passphrase-protected vault are encrypted using AES-256-GCM; the encryption key is derived with PBKDF2-HMAC-SHA-256 using 600,000 iterations. You create, unlock, and lock the vault in Settings. The passphrase and derived key are not persisted, and a lost passphrase cannot be recovered. Legacy plaintext records can remain if migration or cleanup fails. Browser encryption is not OS-protected credential storage; same-origin JavaScript, including injected code in an XSS incident, can access decrypted keys while the vault is unlocked. If storage fails during removal, a key may remain saved. Clearing browser site data removes the browser-held copy.",
+  "The local FastAPI service and the deployed stateless APP_MODE=web backend process active investigation requests in memory. The hosted backend does not persist web questions, answers, attachments, or submitted keys in an Assembly application database or on application disk. Application logs are limited to operational metadata such as run identifiers, tiers, timings, counts, and search-query lengths; they are not intended to record raw request bodies, full search queries, or key values. Separate desktop/development execution-history routes can use local SQLite when those routes are used; that database is not encrypted at rest by Assembly. Hosting providers may process network traffic and retain operational logs under their own policies.",
+  "Investigation history, settings, usage data, and the privacy acknowledgment are stored in this browser using IndexedDB with a localStorage fallback. Browser history and settings are not encrypted by Assembly. You can export history where the UI offers export, delete saved history and keys in the app, or clear browser site data. Clearing site data can permanently remove browser-held records; browser storage is not a cross-device backup.",
+  "The current chat composer accepts up to five text/source files, with a 256 KiB limit per file and 384 KiB total per investigation. The supported extensions are text and source/configuration formats; PDF, DOCX, images, and OCR are not supported by this composer. Attachment contents are sent to the configured Assembly backend for the active run and may be included in selected model-provider requests. Browser history stores attachment filename, media type, and size metadata, not the file body.",
+  "Assembly does not require user registration or an Assembly account. Local browser storage is controlled by this browser profile and may be cleared by browser settings, privacy tools, or device policies.",
+  "Avoid sending sensitive or confidential information unless you have reviewed the handling terms of the configured model, search, and hosting providers."
 ];
 
-/** Desktop-mode dialog paragraphs (shorter, no server wording). */
 export const DESKTOP_PRIVACY_PARAGRAPHS: string[] = [
-  "Desktop mode uses an Assembly backend running locally on your PC. Its requests do not pass through the hosted Assembly web backend.",
-  "When research runs, Assembly may send your full question as a search query to Tavily, Wikipedia, arXiv, Semantic Scholar or DuckDuckGo, depending on the search fallback path. Tavily receives it only when available and selected by that path; the other listed services do not require a Tavily key.",
-  "Desktop run history is stored locally in SQLite. UI settings and the current Settings key vault use the embedded WebView browser storage. Saved keys are encrypted at rest with a passphrase you choose (AES-256-GCM, with the key derived via PBKDF2); the passphrase and derived key are never stored, and a lost passphrase cannot be recovered. Same-origin JavaScript, including injected code in an XSS incident, can read decrypted keys while the vault is unlocked.",
-  "Each model provider handles your inputs under its own policy:",
-  "Avoid sending sensitive or confidential information.",
-  "The current Settings flow stores passphrase-encrypted keys in the WebView browser profile (IndexedDB with a localStorage fallback; AES-256-GCM at rest). If browser storage fails during removal, a key may remain saved; clearing WebView site data removes the browser copy. Preflight requests send all saved model-provider keys to the local backend over loopback, independently of model selection; a key-test request sends only the provider key being tested. Every run request also sends all saved model-provider keys and any saved Tavily key, even when search is not used; the local backend makes provider requests. The repository has a Windows Credential Manager adapter, but the current Settings save flow does not use it as the primary key store.",
+  "The Tauri desktop shell is experimental and is not a released or independently supported product. The supported user workflow is the local browser-based workspace started by the repository launcher.",
+  "When local development or desktop execution endpoints are used, requests go to the local FastAPI backend over loopback. The current Settings key vault uses browser/WebView storage; it is not OS-protected storage and does not use the Windows Credential Manager as its primary key store.",
+  "Desktop/development execution-history routes can store execution records in local SQLite when those routes are used. That database is not encrypted at rest by Assembly. The browser history, settings, and key vault are separate browser/WebView storage.",
+  "When the Researcher role performs a search, the full investigation question may be sent to providers used by the search router: Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo. Research is conditional and can return no external sources. Selected model providers receive the prompts, context, and supported attachment contents needed for inference.",
+  "Saved provider keys in the browser/WebView vault are encrypted using AES-256-GCM with a key derived by PBKDF2-HMAC-SHA-256 using 600,000 iterations. The passphrase and derived key are not persisted. Legacy plaintext records can remain if migration or cleanup fails; same-origin JavaScript can access decrypted keys while the vault is unlocked. This is not OS-protected credential storage, and a lost passphrase cannot be recovered.",
+  "Each configured model provider and search provider applies its own data-handling, retention, and usage terms. Hosting providers may process network traffic and retain operational logs under their own policies.",
+  "Avoid sending sensitive or confidential information unless you have reviewed the relevant provider terms."
 ];
 
 export function providerNoteFor(provider: EnabledProviderNote): string {

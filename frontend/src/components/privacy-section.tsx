@@ -50,30 +50,29 @@ export function PrivacySection({
       <div className="rounded-lg border border-white/10 bg-white/[0.03] p-3.5 text-xs text-white/80 leading-relaxed flex items-start gap-2.5">
         <Shield className="size-4 text-brand shrink-0 mt-0.5" />
         <p>
-          Saved keys stay in this browser across refreshes and can be removed here or cleared with site data. Keys are stored unencrypted in local browser storage, not protected by the OS.
+          Saved keys use a passphrase-protected browser vault (AES-256-GCM). Legacy plaintext copies may remain if migration fails; same-origin JavaScript can access decrypted keys while the vault is unlocked. History and settings are not encrypted by Assembly.
         </p>
       </div>
 
       <div className="space-y-2 text-sm text-muted-foreground">
-        {paragraphs.map((p, i) =>
-          p === "Each model provider handles your inputs under its own policy:" ? (
-            <div key={i}>
-              <p>{p}</p>
-              <ul className="mt-1 space-y-1">
-                {providers.map((pr) => (
-                  <li key={pr.id}>
-                    <span className="font-mono font-medium text-foreground">
-                      {pr.id}
-                    </span>
-                    {": "}
-                    {providerNoteFor(pr)}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : (
-            <p key={i}>{p}</p>
-          ),
+        {paragraphs.map((paragraph, index) => (
+          <p key={index}>{paragraph}</p>
+        ))}
+        {providers.length > 0 && (
+          <div>
+            <p className="font-medium text-foreground">Provider-specific privacy notes</p>
+            <ul className="mt-1 space-y-1">
+              {providers.map((provider) => (
+                <li key={provider.id}>
+                  <span className="font-mono font-medium text-foreground">
+                    {provider.id}
+                  </span>
+                  {": "}
+                  {providerNoteFor(provider)}
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </div>
       {ackAt && <p className="text-xs text-muted-foreground">Acknowledged: {ackAt}</p>}
