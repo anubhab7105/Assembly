@@ -108,6 +108,8 @@ export default function Home() {
   const [catalogTick, setCatalogTick] = useState(0)
   const [showModelSettings, setShowModelSettings] = useState(false)
   const [enabledIds, setEnabledIds] = useState<string[]>([])
+  const [runnableModelIds, setRunnableModelIds] = useState<string[]>([])
+  const keyVerificationGeneration = useRef(0)
   const [preflightGate, setPreflightGate] = useState<{ signature: string; gate: DiversityGate } | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [showContextPopover, setShowContextPopover] = useState(false)
@@ -160,6 +162,7 @@ export default function Home() {
       for (const p of catalog.providers) {
         if (!p.enabled || !p.limits_ready || !enabled.has(p.id)) continue
         for (const m of p.models) {
+          if (!runnableModelIds.includes(m.id)) continue
           if (selection.selected.length > 0 && !selection.selected.includes(m.id)) continue
           const coreRoles = ["solver", "critic"].filter((role) => m.roles.includes(role))
           if (coreRoles.length > 0 && !fams.includes(m.family)) fams.push(m.family)
@@ -167,11 +170,13 @@ export default function Home() {
         }
       }
     }
+    const runnable = new Set(runnableModelIds)
     const runnableProviderCount = catalog?.providers.filter(
-      (provider) => provider.enabled && provider.limits_ready && enabled.has(provider.id),
+      (provider) => provider.enabled && provider.limits_ready
+        && provider.models.some((model) => runnable.has(model.id)),
     ).length ?? 0
     return evaluateGate(fams, runnableProviderCount, [...rolesReady])
-  }, [catalog, enabledIds, selection.selected])
+  }, [catalog, enabledIds, runnableModelIds, selection.selected])
 
   const gateSignature = JSON.stringify({
     enabledIds: [...enabledIds].sort(),
@@ -189,22 +194,59 @@ export default function Home() {
   const shownGate = preflightGateIsCurrent ? preflightGate.gate : gate
 
   useEffect(() => {
-    const refreshKeys = () => {
-      globalVault.allKeys().then((k) => {
-        // Tavily is an optional search credential, not a runnable model provider.
-        const modelProviderIds = Object.keys(k).filter((id) => id !== "tavily")
-        setEnabledIds(modelProviderIds)
-        if (!k.tavily?.trim()) {
-          setWebSourcesActive(false)
+    const refreshKeys = async () => {
+      const generation = ++keyVerificationGeneration.current
+      try {
+        const [keys, currentCatalog] = await Promise.all([
+          globalVault.allKeys(),
+          ApiClient.catalog(),
+        ])
+        if (generation !== keyVerificationGeneration.current) return
+        setCatalog(currentCatalog)
+        // A saved credential is not proof that the provider/model can run.
+        // Mirror the backend's key test, quota-readiness and per-model
+        // availability checks before counting anything in the browser gate.
+        const checks = await Promise.all(currentCatalog.providers.map(async (provider) => {
+          const key = keys[provider.id]
+          if (!provider.enabled || !provider.limits_ready || !key?.trim()) return null
+          try {
+            const result = await ApiClient.testKey(provider.id, key)
+            const verification = result.verification
+            if (
+              result.status !== "valid"
+              || !verification?.provider_enabled
+              || !verification.quota_metadata_ready
+            ) return null
+            const available = new Set(
+              verification.models.filter((model) => model.available === true).map((model) => model.id),
+            )
+            return {
+              providerId: provider.id,
+              modelIds: provider.models.filter((model) => available.has(model.id)).map((model) => model.id),
+            }
+          } catch {
+            return null
+          }
+        }))
+        if (generation !== keyVerificationGeneration.current) return
+        const ready = checks.filter((item) => item !== null && item.modelIds.length > 0)
+        setEnabledIds(ready.map((item) => item.providerId))
+        setRunnableModelIds(ready.flatMap((item) => item.modelIds))
+        if (!keys.tavily?.trim()) setWebSourcesActive(false)
+      } catch {
+        if (generation === keyVerificationGeneration.current) {
+          setEnabledIds([])
+          setRunnableModelIds([])
         }
-      }).catch(() => {})
+      }
     }
-    refreshKeys()
+    void refreshKeys()
     // The vault is persistent: re-read when the tab regains focus so the
     // picker gate and the execution request always agree on readiness.
     window.addEventListener("focus", refreshKeys)
     document.addEventListener("visibilitychange", refreshKeys)
     return () => {
+      keyVerificationGeneration.current += 1
       window.removeEventListener("focus", refreshKeys)
       document.removeEventListener("visibilitychange", refreshKeys)
     }
@@ -971,7 +1013,7 @@ export default function Home() {
               Auto selection by default. Optional model overrides and role pins.
             </DialogDescription>
           </DialogHeader>
-          <ModelPicker value={selection} onChange={setSelection} keyedProviderIds={enabledIds} />
+          <ModelPicker value={selection} onChange={setSelection} keyedProviderIds={enabledIds} runnableModelIds={runnableModelIds} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowModelSettings(false)}>Done</Button>
           </DialogFooter>
