@@ -213,7 +213,7 @@ export default function Home() {
             const result = await ApiClient.testKey(provider.id, key)
             const verification = result.verification
             if (
-              result.status !== "valid"
+              !(result.status === "valid" || result.status === "model_unavailable")
               || !verification?.provider_enabled
               || !verification.quota_metadata_ready
             ) return null
