@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { ModelPicker } from "./model-picker"
 import { ApiClient } from "@/lib/api-client"
 
@@ -96,5 +96,59 @@ describe("ModelPicker per-model availability", () => {
     expect((screen.getByRole("checkbox", { name: /gpt-oss-20b/ }) as HTMLInputElement).disabled).toBe(false)
     const pinSelect = screen.getByRole("combobox", { name: "Pin model" })
     expect(Array.from((pinSelect as HTMLSelectElement).options).map((option) => option.value)).toEqual(["", "gpt-oss-20b"])
+  })
+})
+
+
+describe("ModelPicker pin validation", () => {
+  beforeEach(() => {
+    vi.mocked(ApiClient.catalog).mockResolvedValue(catalog as never)
+  })
+
+  it("rejects a pin draft when that model is no longer runnable", async () => {
+    const onChange = vi.fn()
+    const { rerender } = render(
+      <ModelPicker
+        value={{ selected: ["gpt-oss-20b"], pins: {} }}
+        onChange={onChange}
+        keyedProviderIds={["groq"]}
+        runnableModelIds={["gpt-oss-20b"]}
+      />,
+    )
+    await screen.findByTestId("picker-gate-chip")
+    fireEvent.change(screen.getByRole("combobox", { name: "Pin model" }), {
+      target: { value: "gpt-oss-20b" },
+    })
+
+    rerender(
+      <ModelPicker
+        value={{ selected: ["qwen-27b"], pins: {} }}
+        onChange={onChange}
+        keyedProviderIds={["groq"]}
+        runnableModelIds={["qwen-27b"]}
+      />,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Apply pin" }))
+
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it("keeps the empty pin choice so an existing pin can be removed", async () => {
+    const onChange = vi.fn()
+    render(
+      <ModelPicker
+        value={{ selected: [], pins: { critic: "gpt-oss-20b" } }}
+        onChange={onChange}
+        keyedProviderIds={["groq"]}
+        runnableModelIds={["gpt-oss-20b", "qwen-27b"]}
+      />,
+    )
+    await screen.findByTestId("picker-gate-chip")
+    const pinSelect = screen.getByRole("combobox", { name: "Pin model" })
+    expect(Array.from((pinSelect as HTMLSelectElement).options).map((option) => option.value)).toContain("")
+    fireEvent.change(pinSelect, { target: { value: "" } })
+    fireEvent.click(screen.getByRole("button", { name: "Apply pin" }))
+
+    expect(onChange).toHaveBeenCalledWith({ selected: [], pins: {} })
   })
 })
