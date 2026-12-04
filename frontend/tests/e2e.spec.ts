@@ -43,8 +43,31 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     })
     await page.route("**/api/keys/test", async route => {
       const body = route.request().postDataJSON() as { provider?: string } | null
+      const provider = body?.provider ?? "groq"
+      const modelsByProvider: Record<string, string[]> = {
+        gemini: ["gemini-3.8-flash"],
+        groq: ["openai/gpt-oss-20b"],
+        openrouter: ["google/gemma-4-26b-a4b-it:free"],
+      }
+      const availableModels = modelsByProvider[provider] ?? []
       await route.fulfill({
-        json: { provider: body?.provider ?? "groq", valid: true, rate_limited: false },
+        json: {
+          provider,
+          valid: true,
+          rate_limited: false,
+          available_models: availableModels,
+          verification: {
+            checked_at: new Date().toISOString(),
+            provider_enabled: true,
+            model_catalog_checked: true,
+            models: availableModels.map((id) => ({ id, available: true })),
+            observed_quotas: [],
+            unverified_fields: [],
+            quota_metadata_ready: true,
+            quota_metadata_issue: null,
+            note: "E2E fixture: provider key and model availability verified.",
+          },
+        },
       })
     })
     await page.route("**/api/preflight", async route => {
