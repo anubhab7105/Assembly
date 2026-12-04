@@ -229,7 +229,10 @@ export default function Home() {
           }
         }))
         if (generation !== keyVerificationGeneration.current) return
-        const ready = checks.filter((item) => item !== null && item.modelIds.length > 0)
+        const ready = checks.filter(
+          (item): item is { providerId: string; modelIds: string[] } =>
+            item !== null && item.modelIds.length > 0,
+        )
         setEnabledIds(ready.map((item) => item.providerId))
         setRunnableModelIds(ready.flatMap((item) => item.modelIds))
         if (!keys.tavily?.trim()) setWebSourcesActive(false)
