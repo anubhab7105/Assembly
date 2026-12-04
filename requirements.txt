@@ -1,5 +1,8 @@
 # Assembly MVP Dependencies
+# FastAPI 0.165.x telemetry currently calls the OpenTelemetry logger API with positional
+# arguments; 1.46 changed that API signature. Keep the compatible 1.45 series until FastAPI adapts.
 fastapi>=0.115.0
+opentelemetry-api>=1.44.0,<1.46.0
 uvicorn[standard]>=0.34.0
 sqlalchemy>=2.0.0
 pydantic>=2.0.0
