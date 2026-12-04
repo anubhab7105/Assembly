@@ -110,6 +110,7 @@ export default function Home() {
   const [enabledIds, setEnabledIds] = useState<string[]>([])
   const [runnableModelIds, setRunnableModelIds] = useState<string[]>([])
   const keyVerificationGeneration = useRef(0)
+  const refreshKeysRef = useRef<(() => Promise<void>) | null>(null)
   const [preflightGate, setPreflightGate] = useState<{ signature: string; gate: DiversityGate } | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [showContextPopover, setShowContextPopover] = useState(false)
@@ -156,6 +157,8 @@ export default function Home() {
 
   const gate = React.useMemo(() => {
     const enabled = new Set(enabledIds)
+    const runnable = new Set(runnableModelIds)
+    const unavailableSelectedModels = selection.selected.filter((modelId) => !runnable.has(modelId))
     const fams: string[] = []
     const rolesReady = new Set<string>()
     if (catalog) {
@@ -170,16 +173,29 @@ export default function Home() {
         }
       }
     }
-    const runnable = new Set(runnableModelIds)
     const runnableProviderCount = catalog?.providers.filter(
       (provider) => provider.enabled && provider.limits_ready
         && provider.models.some((model) => runnable.has(model.id)),
     ).length ?? 0
-    return evaluateGate(fams, runnableProviderCount, [...rolesReady])
+    const evaluatedGate = evaluateGate(fams, runnableProviderCount, [...rolesReady])
+    if (unavailableSelectedModels.length > 0) {
+      const names = unavailableSelectedModels.map((modelId) => `"${modelId}"`).join(", ")
+      const verb = unavailableSelectedModels.length === 1 ? "is" : "are"
+      const pronoun = unavailableSelectedModels.length === 1 ? "it" : "them"
+      return {
+        ...evaluatedGate,
+        level: "BLOCKED" as const,
+        reasons: [
+          `Selected model${unavailableSelectedModels.length === 1 ? "" : "s"} ${names} ${verb} not verified as available for the saved provider key. Remove ${pronoun} from model selection before starting an investigation.`,
+        ],
+      }
+    }
+    return evaluatedGate
   }, [catalog, enabledIds, runnableModelIds, selection.selected])
 
   const gateSignature = JSON.stringify({
     enabledIds: [...enabledIds].sort(),
+    runnableModelIds: [...runnableModelIds].sort(),
     selected: [...selection.selected].sort(),
     pins: selection.pins,
   })
@@ -191,18 +207,33 @@ export default function Home() {
     preflightGateIsCurrent &&
     preflightGate?.gate.level === "BLOCKED" &&
     gate.level !== "BLOCKED"
-  const shownGate = preflightGateIsCurrent ? preflightGate.gate : gate
+  const selectedModelsVerified = selection.selected.every((modelId) => runnableModelIds.includes(modelId))
+  const shownGate = !selectedModelsVerified
+    ? gate
+    : preflightGateIsCurrent ? preflightGate.gate : gate
 
   useEffect(() => {
     const refreshKeys = async () => {
       const generation = ++keyVerificationGeneration.current
+      let currentCatalog: Catalog
       try {
-        const [keys, currentCatalog] = await Promise.all([
-          globalVault.allKeys(),
-          ApiClient.catalog(),
-        ])
+        currentCatalog = await ApiClient.catalog()
+      } catch {
+        if (generation === keyVerificationGeneration.current) {
+          setCatalog(null)
+          setCatalogFailed(true)
+          setEnabledIds([])
+          setRunnableModelIds([])
+        }
+        return
+      }
+      if (generation !== keyVerificationGeneration.current) return
+      setCatalog(currentCatalog)
+      setCatalogFailed(false)
+
+      try {
+        const keys = await globalVault.allKeys()
         if (generation !== keyVerificationGeneration.current) return
-        setCatalog(currentCatalog)
         // A saved credential is not proof that the provider/model can run.
         // Mirror the backend's key test, quota-readiness and per-model
         // availability checks before counting anything in the browser gate.
@@ -243,28 +274,23 @@ export default function Home() {
         }
       }
     }
-    void refreshKeys()
+    refreshKeysRef.current = refreshKeys
     // The vault is persistent: re-read when the tab regains focus so the
     // picker gate and the execution request always agree on readiness.
     window.addEventListener("focus", refreshKeys)
     document.addEventListener("visibilitychange", refreshKeys)
     return () => {
       keyVerificationGeneration.current += 1
+      refreshKeysRef.current = null
       window.removeEventListener("focus", refreshKeys)
       document.removeEventListener("visibilitychange", refreshKeys)
     }
   }, [])
 
+  // A catalog retry must also restore the saved-key/model verification state;
+  // refreshing only the catalogue would leave both readiness lists empty.
   useEffect(() => {
-    ApiClient.catalog()
-      .then((c) => {
-        setCatalog(c)
-        setCatalogFailed(false)
-      })
-      .catch(() => {
-        setCatalog(null)
-        setCatalogFailed(true)
-      })
+    void refreshKeysRef.current?.()
   }, [catalogTick])
 
   useEffect(() => {
