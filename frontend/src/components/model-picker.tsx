@@ -179,9 +179,18 @@ export function ModelPicker({
               const next = { ...value.pins }
               delete next[pinRole]
               onChange({ ...value, pins: next })
-            } else {
-              onChange({ ...value, pins: { ...value.pins, [pinRole]: pinModel } })
+              setPinDraft(null)
+              return
             }
+            if (!pinChoices.some((model) => model.id === pinModel)) {
+              // Availability or the selected-model set may have changed since
+              // this draft was chosen. Reject it rather than persisting a pin
+              // the current run cannot satisfy.
+              setPinDraft(null)
+              return
+            }
+            onChange({ ...value, pins: { ...value.pins, [pinRole]: pinModel } })
+            setPinDraft(null)
           }}
         >
           Apply pin
