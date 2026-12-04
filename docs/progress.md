@@ -1201,3 +1201,11 @@
 - Corrected the public Privacy Policy and Settings privacy notice to match the documented Vercel deployment: the deployed frontend can send preflight, key-test, and run requests (including the documented request data and key scopes) to the configured stateless remote backend. The repository launcher remains the local-first path for local checkouts.
 - Added regression assertions tying the privacy disclosure to the deployment guide's `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_APP_MODE` configuration.
 - Validation: pending CI on this follow-up branch; no local test result is claimed.
+
+
+## 2026-12-04 — Runnable model consistency (Issue #46)
+
+- Changed: chat readiness now re-verifies saved provider credentials against the backend key-test endpoint and admits only enabled providers with fresh quota metadata and explicitly available configured models. Model picker checkboxes, role-pin options, and family/role counts consume that verified model set; unavailable catalogue entries remain visible but disabled with a reason. Refreshes are generation-guarded so stale async responses cannot overwrite newer key state.
+- Backend contract: retained the existing shared verify_run_provider_keys path used by preflight and run; it validates supplied keys, provider permission, quota readiness, model availability, explicit selections, and then builds the request-scoped router from verified models. A valid key with an unavailable default model can still use other models explicitly confirmed available.
+- Tests added: picker coverage for a provider key that confirms only a subset of its catalogue models; assertions cover readiness counts, disabled checkboxes, and pin options.
+- Verification: GitHub compare confirms the branch is based on current main and contains the focused changes. Automated Vitest/TypeScript/pytest execution was not available in this GitHub-only editing session; CI should provide the executable validation before merge. Live provider credentials were not used.
