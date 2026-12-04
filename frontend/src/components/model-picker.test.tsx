@@ -51,6 +51,7 @@ describe("ModelPicker family counting", () => {
         value={{ selected: [], pins: {} }}
         onChange={() => {}}
         keyedProviderIds={["groq"]}
+        runnableModelIds={["gpt-oss-20b", "qwen-27b"]}
       />,
     )
     expect((await screen.findByTestId("picker-gate-chip")).textContent).toContain(
@@ -66,11 +67,34 @@ describe("ModelPicker family counting", () => {
 
   it("shows BLOCKED with no keys instead of promising catalog families", async () => {
     render(
-      <ModelPicker value={{ selected: [], pins: {} }} onChange={() => {}} keyedProviderIds={[]} />,
+      <ModelPicker value={{ selected: [], pins: {} }} onChange={() => {}} keyedProviderIds={[]} runnableModelIds={[]} />,
     )
     expect((await screen.findByTestId("picker-gate-chip")).textContent).toContain(
       "0 families ready",
     )
     expect((screen.getByRole("checkbox", { name: /gpt-oss-20b/ }) as HTMLInputElement).disabled).toBe(true)
+  })
+})
+
+
+describe("ModelPicker per-model availability", () => {
+  beforeEach(() => {
+    vi.mocked(ApiClient.catalog).mockResolvedValue(catalog as never)
+  })
+
+  it("excludes models not confirmed available for the saved key", async () => {
+    render(
+      <ModelPicker
+        value={{ selected: [], pins: {} }}
+        onChange={() => {}}
+        keyedProviderIds={["groq"]}
+        runnableModelIds={["gpt-oss-20b"]}
+      />,
+    )
+    expect((await screen.findByTestId("picker-gate-chip")).textContent).toContain("1 families ready")
+    expect((screen.getByRole("checkbox", { name: /qwen-27b/ }) as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByRole("checkbox", { name: /gpt-oss-20b/ }) as HTMLInputElement).disabled).toBe(false)
+    const pinSelect = screen.getByRole("combobox", { name: "Pin model" })
+    expect(Array.from((pinSelect as HTMLSelectElement).options).map((option) => option.value)).toEqual(["", "gpt-oss-20b"])
   })
 })
