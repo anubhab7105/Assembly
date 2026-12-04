@@ -17,12 +17,14 @@ export function ModelPicker({
   value,
   onChange,
   keyedProviderIds,
+  runnableModelIds,
 }: {
   value: ModelSelection
   onChange: (v: ModelSelection) => void
-  /** Provider ids holding a usable key. Families count only from these —
-   * counting keyless providers overpromises coverage the run cannot use. */
+  /** Providers whose credentials passed the current key verification. */
   keyedProviderIds?: string[]
+  /** Models confirmed available for those credentials and ready quota metadata. */
+  runnableModelIds?: string[]
 }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -45,16 +47,20 @@ export function ModelPicker({
   }
 
   const keyed = new Set(keyedProviderIds ?? [])
+  const runnable = new Set(runnableModelIds ?? [])
+  const modelCanRun = (provider: Catalog["providers"][number], modelId: string) =>
+    provider.enabled && provider.limits_ready && keyed.has(provider.id) && runnable.has(modelId)
   const providerCanRun = (provider: Catalog["providers"][number]) =>
-    provider.enabled && provider.limits_ready && keyed.has(provider.id)
+    provider.models.some((model) => modelCanRun(provider, model.id))
   const eligibleModels = catalog?.providers.flatMap((provider) =>
-    providerCanRun(provider) ? provider.models : [],
+    provider.models.filter((model) => modelCanRun(provider, model.id)),
   ) ?? []
   const families = new Set<string>()
   const rolesReady = new Set<string>()
   const eligibleProviders = catalog?.providers.filter(providerCanRun) ?? []
   for (const provider of eligibleProviders) {
     for (const model of provider.models) {
+      if (!modelCanRun(provider, model.id)) continue
       if (value.selected.length > 0 && !value.selected.includes(model.id)) continue
       const coreRoles = ["solver", "critic"].filter((role) => model.roles.includes(role))
       if (coreRoles.length > 0) {
@@ -102,26 +108,26 @@ export function ModelPicker({
               {p.id}
               {!p.enabled && <span className="ml-2 normal-case text-danger">disabled</span>}
               {p.enabled && !p.limits_ready && <span className="ml-2 normal-case text-warning">{p.limits_issue || "quota limits unverified"}</span>}
-              {p.enabled && p.limits_ready && !keyed.has(p.id) && <span className="ml-2 normal-case text-muted-foreground">add API key to enable</span>}
+              {p.enabled && p.limits_ready && !providerCanRun(p) && <span className="ml-2 normal-case text-muted-foreground">verify API key and model availability in Settings</span>}
             </p>
             <div className="flex flex-wrap gap-2">
               {p.models.map((m) => (
                 <label
                   key={m.id}
                   className={`flex min-h-11 items-center gap-1.5 rounded-md border px-2.5 py-2 text-xs font-mono transition-colors ${
-                    !providerCanRun(p) ? "cursor-not-allowed opacity-45" : "cursor-pointer"
+                    !modelCanRun(p, m.id) ? "cursor-not-allowed opacity-45" : "cursor-pointer"
                   } ${
                     value.selected.includes(m.id)
                       ? "border-brand bg-brand/10 text-foreground"
                       : "border-border text-muted-foreground hover:text-foreground"
                   }`}
-                  title={!p.enabled ? "Provider is disabled" : !p.limits_ready ? (p.limits_issue || "Quota limits are not verified") : !keyed.has(p.id) ? "Add an API key for this provider" : undefined}
+                  title={!p.enabled ? "Provider is disabled" : !p.limits_ready ? (p.limits_issue || "Quota limits are not verified") : !keyed.has(p.id) ? "Add and verify an API key in Settings" : !runnable.has(m.id) ? "This model was not confirmed available for the saved key" : undefined}
                 >
                   <input
                     type="checkbox"
                     className="accent-brand"
                     checked={value.selected.includes(m.id)}
-                    disabled={!providerCanRun(p) && !value.selected.includes(m.id)}
+                    disabled={!modelCanRun(p, m.id) && !value.selected.includes(m.id)}
                     onChange={() => toggle(m.id)}
                   />
                   {m.id}
