@@ -385,10 +385,9 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
   })
 
   test("catalog retry refreshes saved-key model readiness", async ({ page }) => {
-    let failNextCatalog = false
+    let catalogUnavailable = false
     await page.route("**/api/catalog", async (route) => {
-      if (failNextCatalog) {
-        failNextCatalog = false
+      if (catalogUnavailable) {
         await route.fulfill({ status: 503, json: { detail: "Temporary catalog failure" } })
         return
       }
@@ -406,9 +405,12 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
       })
     }
 
-    failNextCatalog = true
+    catalogUnavailable = true
     await page.getByRole("link", { name: /Back to investigation/i }).click()
     await expect(page.getByTestId("server-unreachable-banner")).toBeVisible()
+    // Keep the mock unavailable until the UI has exposed Retry, so concurrent
+    // focus/visibility refreshes cannot consume a one-shot failure first.
+    catalogUnavailable = false
     await page.getByTestId("server-unreachable-banner").getByRole("button", { name: "Retry" }).click()
 
     await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", {
@@ -481,10 +483,13 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
       /Selected model "gemini-3\.8-flash" is not verified as available/,
       { timeout: 15000 },
     )
+    await page.getByRole("button", { name: /Done/i }).click()
     await expect(page.getByRole("button", { name: /Start run/i })).toBeDisabled()
 
     // A stale selected checkbox remains actionable so the user can remove it.
+    await page.getByRole("button", { name: /Open model and role settings/i }).click()
     await picker.locator("label").filter({ hasText: "gemini-3.8-flash" }).click()
+    await page.getByRole("button", { name: /Done/i }).click()
     await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready")
     await expect(page.getByRole("button", { name: /Start run/i })).toBeEnabled()
   })
