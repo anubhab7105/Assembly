@@ -384,6 +384,111 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expect(trigger).not.toHaveAttribute("aria-controls")
   })
 
+  test("catalog retry refreshes saved-key model readiness", async ({ page }) => {
+    let failNextCatalog = false
+    await page.route("**/api/catalog", async (route) => {
+      if (failNextCatalog) {
+        failNextCatalog = false
+        await route.fulfill({ status: 503, json: { detail: "Temporary catalog failure" } })
+        return
+      }
+      await route.fallback()
+    })
+
+    await page.goto("/settings")
+    await unlockVault(page)
+    for (const provider of ["groq", "openrouter"]) {
+      const card = page.getByTestId(`provider-card-${provider}`)
+      await card.locator('input[type="password"]').fill(CANARY_KEY)
+      await card.getByRole("button", { name: /Test Saved Key|Save & Test/i }).click()
+      await expect(card.getByTestId(`test-result-${provider}`)).toContainText(/valid/i, {
+        timeout: 10000,
+      })
+    }
+
+    failNextCatalog = true
+    await page.getByRole("link", { name: /Back to investigation/i }).click()
+    await expect(page.getByTestId("server-unreachable-banner")).toBeVisible()
+    await page.getByTestId("server-unreachable-banner").getByRole("button", { name: "Retry" }).click()
+
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", {
+      timeout: 15000,
+    })
+    await expect(page.getByTestId("server-unreachable-banner")).toHaveCount(0)
+  })
+
+  test("blocks launch when a selected model loses verified availability", async ({ page }) => {
+    let unavailableProvider: string | null = null
+    const modelsByProvider: Record<string, string[]> = {
+      gemini: ["gemini-3.8-flash"],
+      groq: ["openai/gpt-oss-20b"],
+      openrouter: ["google/gemma-4-26b-a4b-it:free"],
+    }
+    await page.route("**/api/keys/test", async (route) => {
+      const body = route.request().postDataJSON() as { provider?: string } | null
+      const provider = body?.provider ?? "groq"
+      const availableModels = provider === unavailableProvider ? [] : modelsByProvider[provider] ?? []
+      const allProviderModels = modelsByProvider[provider] ?? []
+      await route.fulfill({
+        json: {
+          provider,
+          valid: true,
+          rate_limited: false,
+          available_models: availableModels,
+          verification: {
+            checked_at: new Date().toISOString(),
+            provider_enabled: true,
+            model_catalog_checked: true,
+            models: allProviderModels.map((id) => ({
+              id,
+              available: availableModels.includes(id),
+            })),
+            observed_quotas: [],
+            unverified_fields: [],
+            quota_metadata_ready: true,
+            quota_metadata_issue: null,
+            note: "E2E fixture: provider key and model availability verified.",
+          },
+        },
+      })
+    })
+
+    await page.goto("/settings")
+    await unlockVault(page)
+    for (const provider of ["gemini", "groq", "openrouter"]) {
+      const card = page.getByTestId(`provider-card-${provider}`)
+      await card.locator('input[type="password"]').fill(CANARY_KEY)
+      await card.getByRole("button", { name: /Test Saved Key|Save & Test/i }).click()
+      await expect(card.getByTestId(`test-result-${provider}`)).toContainText(/valid/i, {
+        timeout: 10000,
+      })
+    }
+
+    await page.getByRole("link", { name: /Back to investigation/i }).click()
+    await expect(page.getByTestId("diversity-chip")).toContainText("3 families ready", {
+      timeout: 15000,
+    })
+    await page.getByRole("button", { name: /Open model and role settings/i }).click()
+    const picker = page.getByTestId("model-picker")
+    for (const modelId of Object.values(modelsByProvider).flat()) {
+      await picker.locator("label").filter({ hasText: modelId }).click()
+    }
+    await expect(page.getByTestId("diversity-chip")).toContainText("3 families ready")
+
+    unavailableProvider = "gemini"
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await expect(page.getByTestId("diversity-chip")).toContainText(
+      /Selected model "gemini-3\.8-flash" is not verified as available/,
+      { timeout: 15000 },
+    )
+    await expect(page.getByRole("button", { name: /Start run/i })).toBeDisabled()
+
+    // A stale selected checkbox remains actionable so the user can remove it.
+    await picker.locator("label").filter({ hasText: "gemini-3.8-flash" }).click()
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready")
+    await expect(page.getByRole("button", { name: /Start run/i })).toBeEnabled()
+  })
+
   test("chat loads directly without blocking privacy modal dialogs", async ({ page }) => {
     await page.goto("/chat")
     const dialog = page.getByRole("dialog", { name: "Privacy notice" })
