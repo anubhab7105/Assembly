@@ -470,6 +470,11 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expect(page.getByTestId("diversity-chip")).toContainText("3 families ready", {
       timeout: 15000,
     })
+    // Keep the launch control enabled by content so the availability gate is
+    // the only reason it becomes disabled during this scenario.
+    await page.locator("#research-question").fill(
+      "Can the picker recover when a selected model becomes unavailable?",
+    )
     await page.getByRole("button", { name: /Open model and role settings/i }).click()
     const picker = page.getByTestId("model-picker")
     for (const modelId of Object.values(modelsByProvider).flat()) {
