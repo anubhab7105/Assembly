@@ -1224,3 +1224,10 @@
 - Updated the existing scoped `minimatch` overrides for `@ts-morph/common` and `@typescript-eslint/typescript-estree` from 11.0.8 to 11.0.10, the upstream fixed release for GHSA-3924-r96c-gp9w; regenerated the matching lockfile package records and integrity values.
 - Updated the audit regression test to require 11.0.10 in both affected tooling chains. Kept the audit gate fail-closed and did not add an advisory allowlist exception.
 - Validation: verified both package-lock entries and override values are aligned; GitHub Actions will run the npm audit gate and remaining frontend checks on this commit.
+
+
+## 2026-12-05 — Fix browser timer type-check failure on PR #151
+
+- CI passed the npm audit gate after the `minimatch` 11.0.10 update, then exposed a TypeScript mismatch in the key-refresh debounce: the timer is created with `window.setTimeout`, so its handle is a browser `number`, not Node's `Timeout` type.
+- Typed the browser timer handle as `number | null`; behavior is unchanged.
+- Validation: pending TypeScript and full frontend CI rerun.

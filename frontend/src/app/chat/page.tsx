@@ -227,7 +227,7 @@ export default function Home() {
     : preflightGateIsCurrent ? preflightGate.gate : gate
 
   useEffect(() => {
-    let refreshTimer: ReturnType<typeof window.setTimeout> | null = null
+    let refreshTimer: number | null = null
 
     const refreshKeys = async () => {
       lastKeyVerificationRefreshAtRef.current = Date.now()
