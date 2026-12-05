@@ -13,6 +13,11 @@ type ImportFile = Pick<File, "size" | "text"> & {
 
 const PREFLIGHT_SLICE_BYTES = 128 * 1024
 
+/** Prompt shown before an imported file is merged into existing history. */
+export const HISTORY_IMPORT_CONFIRMATION =
+  "Import this history file? Imported runs will be merged with your existing history. " +
+  "Runs with matching IDs are replaced; everything else stays. This cannot be undone."
+
 const TOO_LARGE_EXTERNAL_MSG =
   "This file is too large to import. Maximum allowed size is 5 MiB. Your existing history was not changed."
 
@@ -105,4 +110,21 @@ export async function importHistoryFile(
   }
 
   await importJSON(text)
+}
+
+/**
+ * Asks for explicit confirmation, then imports the file.
+ *
+ * Confirmation happens before the file is read, so cancelling performs no
+ * reads and no writes. Returns false when the user cancels and true once the
+ * import has been applied; validation and merge errors propagate to the caller.
+ */
+export async function confirmAndImportHistoryFile(
+  file: ImportFile,
+  importJSON: (text: string) => Promise<unknown>,
+  confirm: (message: string) => boolean = (message) => window.confirm(message),
+): Promise<boolean> {
+  if (!confirm(HISTORY_IMPORT_CONFIRMATION)) return false
+  await importHistoryFile(file, importJSON)
+  return true
 }

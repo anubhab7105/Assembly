@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-05 — Confirm history imports before merging (FE-06)
+
+- Context: Both import entry points read the whole file and called `storage.importJSON` immediately, so an import could merge and replace records without any confirmation. The bounded preflight in `frontend/src/lib/history-import.ts` (size check before reading, version-1 envelope validation) was exercised only by tests, and the history page reported a generic failure message instead of the actual validation error.
+- Decision: Add `confirmAndImportHistoryFile`, which shows one explicit confirmation before the file is read and then delegates to the existing `importHistoryFile` preflight and `storage.importJSON` validation/merge. Use the native `window.confirm` dialog, matching the existing delete-record prompts, and route both the sidebar and `/history` import controls through it. Keep parsing and merging in the storage layer; the UI only orchestrates confirmation, error display, and refresh.
+- Consequences: Cancelling performs no read and no write, and does not change current history. Oversized files are rejected before the full file is read. Malformed or structurally invalid imports still fail before the first write. The two entry points now share one import path, and the history page surfaces the underlying storage error. A custom dialog can replace `window.confirm` later without touching validation or merge behaviour.
+
 ## 2026-12-01 — Reaffirm free-tier-only release scope
 
 - Context: PRD v1.4 D1 described free or paid provider plans, while the release goals, non-goals, and repository hard constraints limit supported model access to free tiers and exclude paid models and billing.

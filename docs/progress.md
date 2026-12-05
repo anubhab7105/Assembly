@@ -1,3 +1,11 @@
+## 2026-12-05 — Issue FE-06: confirm history imports before merging
+
+- Added `confirmAndImportHistoryFile` to `frontend/src/lib/history-import.ts`. It asks for explicit confirmation before the file is read, then reuses the existing bounded preflight and `storage.importJSON` validation/merge. Cancelling returns without reading the file, so no data is written.
+- Wired the shared helper into both import entry points: the sidebar (`layout-wrapper.tsx`) and the `/history` page. Both now enforce the existing 5 MiB / 50 MiB backup limits before reading the whole file.
+- The history page now surfaces the storage validation message (for example an invalid record row) instead of a generic "check the export" message.
+- Added tests for confirmation, cancellation (no read, no merge), and no-mutation-on-failure after confirmation. Existing storage tests still cover malformed JSON, unsupported versions, and invalid records.
+- Validation: `npx vitest run --config vitest.storage.config.mts src/lib/history-import.test.ts src/lib/storage.test.ts` (27 passed), `npx eslint` on the changed files, and `npx tsc --noEmit` all clean.
+
 ## 2026-11-29 — PR #141 review follow-ups
 
 - Revalidate accepted capacity proposals against the latest preflight result; stale proposals reopen the confirmation dialog without changing the original requested tier.

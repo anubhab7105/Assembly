@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import {
+  confirmAndImportHistoryFile,
+  HISTORY_IMPORT_CONFIRMATION,
   importHistoryFile,
   MAX_IMPORT_FILE_SIZE,
 } from "./history-import"
@@ -182,5 +184,67 @@ describe("History import file size validation", () => {
     )
     expect(emptyHistoryFile.text).not.toHaveBeenCalled()
     expect(importEmptySpoof).not.toHaveBeenCalled()
+  })
+})
+
+describe("History import confirmation", () => {
+  beforeEach(() => {
+    setupBrowserStorageGlobals()
+  })
+
+  it("merges only after the user confirms", async () => {
+    const file = {
+      size: 4 * 1024 * 1024,
+      text: vi.fn().mockResolvedValue("{}"),
+    }
+    const importJSON = vi.fn().mockResolvedValue(undefined)
+    const confirm = vi.fn().mockReturnValue(true)
+
+    await expect(confirmAndImportHistoryFile(file, importJSON, confirm)).resolves.toBe(true)
+
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(confirm).toHaveBeenCalledWith(HISTORY_IMPORT_CONFIRMATION)
+    expect(confirm.mock.calls[0][0]).toContain("merged with your existing history")
+    expect(file.text).toHaveBeenCalledOnce()
+    expect(importJSON).toHaveBeenCalledWith("{}")
+  })
+
+  it("does not read or merge the file when the user cancels", async () => {
+    const file = {
+      size: 4 * 1024 * 1024,
+      text: vi.fn().mockResolvedValue("{}"),
+    }
+    const importJSON = vi.fn()
+    const confirm = vi.fn().mockReturnValue(false)
+
+    await expect(confirmAndImportHistoryFile(file, importJSON, confirm)).resolves.toBe(false)
+
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(file.text).not.toHaveBeenCalled()
+    expect(importJSON).not.toHaveBeenCalled()
+  })
+
+  it("leaves existing history unchanged when validation fails after confirmation", async () => {
+    const storage = new BrowserStorage()
+    await storage.saveHistory({
+      id: "existing",
+      question: "Existing question?",
+      answer: "Existing answer",
+      status: "completed",
+      created_at: "2026-01-01T00:00:00.000Z",
+      minutes: 5,
+    })
+    const before = await storage.exportJSON()
+
+    const invalidPayload = JSON.stringify({ version: 1, history: [{}], usage: [] })
+    const file = makeByteBackedFile(invalidPayload)
+    const confirm = vi.fn().mockReturnValue(true)
+
+    await expect(
+      confirmAndImportHistoryFile(file, (text) => storage.importJSON(text), confirm),
+    ).rejects.toThrow("invalid history record")
+
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(await storage.exportJSON()).toBe(before)
   })
 })

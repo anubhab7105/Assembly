@@ -5,6 +5,7 @@ import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { ToastProvider, useToast } from "@/components/ui/toast"
 import { storage, type HistoryRecord } from "@/lib/storage"
+import { confirmAndImportHistoryFile } from "@/lib/history-import"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
@@ -143,8 +144,8 @@ export function SidebarContent({ onClose }: { onClose?: () => void }) {
     if (importing) return
     setImporting(true)
     try {
-      const text = await file.text()
-      await storage.importJSON(text)
+      const imported = await confirmAndImportHistoryFile(file, (text) => storage.importJSON(text))
+      if (!imported) return
       await loadExecutions()
       window.dispatchEvent(new CustomEvent("assembly:history-change"))
       toast({ title: "Import complete", description: "History and usage were imported successfully.", variant: "success" })
