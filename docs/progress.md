@@ -1217,3 +1217,10 @@
 - Removed the direct opentelemetry-api requirement. Disabled FastAPI's optional telemetry log adapter because Assembly already uses its own key-masking logger, and raised the existing FastAPI minimum to 0.164.0 for that configuration option.
 - Added Playwright coverage for hidden-tab suppression, coalesced visible-tab events, and readiness retention on a rate-limited provider response.
 - Validation: pending GitHub Actions on the latest PR commit; no local execution is claimed.
+
+
+## 2026-12-05 — Fix frontend npm audit gate on PR #151
+
+- Updated the existing scoped `minimatch` overrides for `@ts-morph/common` and `@typescript-eslint/typescript-estree` from 11.0.8 to 11.0.10, the upstream fixed release for GHSA-3924-r96c-gp9w; regenerated the matching lockfile package records and integrity values.
+- Updated the audit regression test to require 11.0.10 in both affected tooling chains. Kept the audit gate fail-closed and did not add an advisory allowlist exception.
+- Validation: verified both package-lock entries and override values are aligned; GitHub Actions will run the npm audit gate and remaining frontend checks on this commit.
