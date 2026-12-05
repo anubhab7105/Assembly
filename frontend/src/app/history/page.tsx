@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { storage, type HistoryRecord } from "@/lib/storage"
+import { confirmAndImportHistoryFile } from "@/lib/history-import"
 import { useToast } from "@/components/ui/toast"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
@@ -132,13 +133,16 @@ export default function HistoryPage() {
     if (importing) return
     setImporting(true)
     try {
-      await storage.importJSON(await file.text())
+      const imported = await confirmAndImportHistoryFile(file, (text) => storage.importJSON(text))
+      if (!imported) return
       await load()
       toast({ title: "Import complete", description: "History and usage were imported.", variant: "success" })
-    } catch {
+    } catch (error) {
       toast({
         title: "Import failed",
-        description: "Check that this is a valid Assembly history export and try again.",
+        description: error instanceof Error
+          ? error.message
+          : "Check that this is a valid Assembly history export and try again.",
         variant: "danger",
       })
     } finally {
