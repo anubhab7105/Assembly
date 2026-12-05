@@ -25,6 +25,8 @@ const TIME_BUDGETS = [3, 5, 10, 15]
 const MAX_ATTACHMENTS = 5
 const MAX_FILE_BYTES = 256 * 1024
 const MAX_TOTAL_BYTES = 384 * 1024
+const KEY_VERIFICATION_REFRESH_DEBOUNCE_MS = 250
+const KEY_VERIFICATION_REFRESH_MIN_INTERVAL_MS = 60_000
 const SUPPORTED_EXTENSIONS = new Set([
   "txt", "md", "csv", "json", "log", "py", "js", "jsx", "ts", "tsx",
   "html", "css", "yml", "yaml", "toml", "ini", "cfg", "conf", "xml",
@@ -37,6 +39,16 @@ type DraftAttachment = {
   media_type: string
   content: string
   size: number
+}
+
+type VerifiedProviderModels = {
+  keyFingerprint: string
+  modelIds: string[]
+}
+
+async function fingerprintProviderKey(key: string): Promise<string> {
+  const digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(key))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
 let chatIntroHasPlayedInCurrentSession = false
@@ -110,6 +122,8 @@ export default function Home() {
   const [enabledIds, setEnabledIds] = useState<string[]>([])
   const [runnableModelIds, setRunnableModelIds] = useState<string[]>([])
   const keyVerificationGeneration = useRef(0)
+  const verifiedProviderModelsRef = useRef<Record<string, VerifiedProviderModels>>({})
+  const lastKeyVerificationRefreshAtRef = useRef(0)
   const refreshKeysRef = useRef<(() => Promise<void>) | null>(null)
   const [preflightGate, setPreflightGate] = useState<{ signature: string; gate: DiversityGate } | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -213,13 +227,17 @@ export default function Home() {
     : preflightGateIsCurrent ? preflightGate.gate : gate
 
   useEffect(() => {
+    let refreshTimer: ReturnType<typeof window.setTimeout> | null = null
+
     const refreshKeys = async () => {
+      lastKeyVerificationRefreshAtRef.current = Date.now()
       const generation = ++keyVerificationGeneration.current
       let currentCatalog: Catalog
       try {
         currentCatalog = await ApiClient.catalog()
       } catch {
         if (generation === keyVerificationGeneration.current) {
+          verifiedProviderModelsRef.current = {}
           setCatalog(null)
           setCatalogFailed(true)
           setEnabledIds([])
@@ -239,51 +257,126 @@ export default function Home() {
         // availability checks before counting anything in the browser gate.
         const checks = await Promise.all(currentCatalog.providers.map(async (provider) => {
           const key = keys[provider.id]
-          if (!provider.enabled || !provider.limits_ready || !key?.trim()) return null
+          if (!provider.enabled || !provider.limits_ready || !key?.trim()) {
+            return { providerId: provider.id, outcome: "unavailable" as const }
+          }
+
+          let keyFingerprint: string
+          try {
+            keyFingerprint = await fingerprintProviderKey(key)
+          } catch {
+            return { providerId: provider.id, outcome: "unavailable" as const }
+          }
+
           try {
             const result = await ApiClient.testKey(provider.id, key)
+            if (result.status === "rate_limited" || result.status === "unreachable") {
+              return { providerId: provider.id, keyFingerprint, outcome: "transient" as const }
+            }
+
             const verification = result.verification
             if (
               !(result.status === "valid" || result.status === "model_unavailable")
               || !verification?.provider_enabled
               || !verification.quota_metadata_ready
-            ) return null
+            ) {
+              return { providerId: provider.id, outcome: "unavailable" as const }
+            }
+
             const available = new Set(
               verification.models.filter((model) => model.available === true).map((model) => model.id),
             )
             return {
               providerId: provider.id,
+              keyFingerprint,
+              outcome: "verified" as const,
               modelIds: provider.models.filter((model) => available.has(model.id)).map((model) => model.id),
             }
           } catch {
-            return null
+            // Network failures and HTTP 429s are not evidence that a previously
+            // verified key/model pair has become unavailable.
+            return { providerId: provider.id, keyFingerprint, outcome: "transient" as const }
           }
         }))
         if (generation !== keyVerificationGeneration.current) return
-        const ready = checks.filter(
-          (item): item is { providerId: string; modelIds: string[] } =>
-            item !== null && item.modelIds.length > 0,
-        )
+
+        const nextVerified = { ...verifiedProviderModelsRef.current }
+        const catalogProviderIds = new Set(currentCatalog.providers.map((provider) => provider.id))
+        for (const providerId of Object.keys(nextVerified)) {
+          if (!catalogProviderIds.has(providerId)) delete nextVerified[providerId]
+        }
+        for (const check of checks) {
+          if (check.outcome === "verified") {
+            if (check.modelIds.length > 0) {
+              nextVerified[check.providerId] = {
+                keyFingerprint: check.keyFingerprint,
+                modelIds: check.modelIds,
+              }
+            } else {
+              delete nextVerified[check.providerId]
+            }
+          } else if (check.outcome === "transient") {
+            // Keep a positive result only for the exact same saved key. A
+            // changed key must be verified before its models count as runnable.
+            if (nextVerified[check.providerId]?.keyFingerprint !== check.keyFingerprint) {
+              delete nextVerified[check.providerId]
+            }
+          } else {
+            delete nextVerified[check.providerId]
+          }
+        }
+        verifiedProviderModelsRef.current = nextVerified
+
+        const ready = currentCatalog.providers.flatMap((provider) => {
+          if (!provider.enabled || !provider.limits_ready) return []
+          const verified = nextVerified[provider.id]
+          if (!verified) return []
+          const catalogModelIds = new Set(provider.models.map((model) => model.id))
+          const modelIds = verified.modelIds.filter((modelId) => catalogModelIds.has(modelId))
+          return modelIds.length > 0 ? [{ providerId: provider.id, modelIds }] : []
+        })
         setEnabledIds(ready.map((item) => item.providerId))
         setRunnableModelIds(ready.flatMap((item) => item.modelIds))
         if (!keys.tavily?.trim()) setWebSourcesActive(false)
       } catch {
         if (generation === keyVerificationGeneration.current) {
+          verifiedProviderModelsRef.current = {}
           setEnabledIds([])
           setRunnableModelIds([])
         }
       }
     }
+
+    const scheduleRefresh = () => {
+      if (document.visibilityState !== "visible") {
+        if (refreshTimer !== null) window.clearTimeout(refreshTimer)
+        refreshTimer = null
+        return
+      }
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer)
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null
+        if (document.visibilityState !== "visible") return
+        if (
+          Date.now() - lastKeyVerificationRefreshAtRef.current
+          < KEY_VERIFICATION_REFRESH_MIN_INTERVAL_MS
+        ) return
+        void refreshKeys()
+      }, KEY_VERIFICATION_REFRESH_DEBOUNCE_MS)
+    }
+
     refreshKeysRef.current = refreshKeys
-    // The vault is persistent: re-read when the tab regains focus so the
-    // picker gate and the execution request always agree on readiness.
-    window.addEventListener("focus", refreshKeys)
-    document.addEventListener("visibilitychange", refreshKeys)
+    void refreshKeys()
+    // Coalesce focus + visibility events, ignore hidden tabs, and avoid
+    // repeatedly probing every saved provider on quick tab switches.
+    window.addEventListener("focus", scheduleRefresh)
+    document.addEventListener("visibilitychange", scheduleRefresh)
     return () => {
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer)
       keyVerificationGeneration.current += 1
       refreshKeysRef.current = null
-      window.removeEventListener("focus", refreshKeys)
-      document.removeEventListener("visibilitychange", refreshKeys)
+      window.removeEventListener("focus", scheduleRefresh)
+      document.removeEventListener("visibilitychange", scheduleRefresh)
     }
   }, [])
 
