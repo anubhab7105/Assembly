@@ -192,11 +192,9 @@ class ModelsConfig(BaseModel):
     providers: dict[str, ProviderSpec] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def _unique_enabled_model_ids(self) -> "ModelsConfig":
+    def _unique_model_ids(self) -> "ModelsConfig":
         owners: dict[str, set[str]] = {}
         for provider_id, spec in self.providers.items():
-            if not spec.enabled:
-                continue
             for model in spec.models:
                 owners.setdefault(model.id, set()).add(provider_id)
         duplicates = {
@@ -209,7 +207,7 @@ class ModelsConfig(BaseModel):
                 f"{model_id!r}: {', '.join(provider_ids)}"
                 for model_id, provider_ids in sorted(duplicates.items())
             )
-            raise ValueError("duplicate model ids across enabled providers: " + details)
+            raise ValueError("duplicate model ids across providers: " + details)
         return self
 
     def model_spec(self, provider_id: str, model_id: str) -> ModelSpec:
