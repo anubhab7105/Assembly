@@ -519,7 +519,85 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expect.poll(() => keyTestRequests).toBe(requestsBeforeFocus + 3)
     await expect(page.getByTestId("diversity-chip")).toContainText("3 families ready")
 
-    rateLimitedProvider = null
+    unavailableProvider = "gemini"
+    // Trigger midway through the throttle interval. The refresh must be
+    // deferred, not discarded, and retain Groq's positive result when Groq
+    // returns a transient rate-limit response in that same pass.
+    await page.clock.fastForward(30_000)
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+      window.dispatchEvent(new Event("focus"))
+    })
+    await page.clock.fastForward(300)
+    expect(keyTestRequests).toBe(requestsBeforeFocus + 3)
+    await page.clock.fastForward(30_000)
+    await expect.poll(() => keyTestRequests).toBe(requestsBeforeFocus + 6)
+    await expect(page.getByTestId("diversity-chip")).toContainText(
+      /Selected model "gemini-3\.8-flash" is not verified as available/,
+      { timeout: 15000 },
+    )
+    const groqModel = picker.getByRole("checkbox", { name: /openai\/gpt-oss-20b/ })
+    await expect(groqModel).toBeChecked()
+    await expect(groqModel).toBeEnabled()
+    await page.getByRole("button", { name: /Done/i }).click()
+    await expect(page.getByRole("button", { name: /Start run/i })).toBeDisabled()
+
+    // A stale selected checkbox remains actionable so the user can remove it.
+    await page.getByRole("button", { name: /Open model and role settings/i }).click()
+    await picker.locator("label").filter({ hasText: "gemini-3.8-flash" }).click()
+    await page.getByRole("button", { name: /Done/i }).click()
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready")
+    await expect(groqModel).toBeChecked()
+    await expect(page.getByRole("button", { name: /Start run/i })).toBeEnabled()
+  })
+
+  test("blocks an unavailable role pin in Auto mode and allows removing it", async ({ page }) => {
+    await page.clock.install()
+    let unavailableProvider: string | null = null
+    const modelsByProvider: Record<string, string[]> = {
+      gemini: ["gemini-3.8-flash"],
+      groq: ["openai/gpt-oss-20b"],
+      openrouter: ["google/gemma-4-26b-a4b-it:free"],
+    }
+    await page.route("**/api/keys/test", async (route) => {
+      const body = route.request().postDataJSON() as { provider?: string } | null
+      const provider = body?.provider ?? "groq"
+      const allModels = modelsByProvider[provider] ?? []
+      const available = provider === unavailableProvider ? [] : allModels
+      await route.fulfill({
+        json: {
+          provider, valid: true, rate_limited: false, available_models: available,
+          verification: {
+            checked_at: new Date().toISOString(), provider_enabled: true,
+            model_catalog_checked: true,
+            models: allModels.map((id) => ({ id, available: available.includes(id) })),
+            observed_quotas: [], unverified_fields: [], quota_metadata_ready: true,
+            quota_metadata_issue: null, note: "E2E fixture: provider key and model availability verified.",
+          },
+        },
+      })
+    })
+
+    await page.goto("/settings")
+    await unlockVault(page)
+    for (const provider of ["gemini", "groq", "openrouter"]) {
+      const card = page.getByTestId(`provider-card-${provider}`)
+      await card.locator('input[type="password"]').fill(CANARY_KEY)
+      await card.getByRole("button", { name: /Test Saved Key|Save & Test/i }).click()
+      await expect(card.getByTestId(`test-result-${provider}`)).toContainText(/valid/i, { timeout: 10000 })
+    }
+
+    await page.getByRole("link", { name: /Back to investigation/i }).click()
+    await expect(page.getByTestId("diversity-chip")).toContainText("3 families ready", { timeout: 15000 })
+    await page.locator("#research-question").fill("Can Auto mode block an unavailable pinned model?")
+    await page.getByRole("button", { name: /Open model and role settings/i }).click()
+    const picker = page.getByTestId("model-picker")
+    const pinSelect = picker.getByRole("combobox", { name: "Pin model" })
+    await pinSelect.selectOption("gemini-3.8-flash")
+    await picker.getByRole("button", { name: "Apply pin" }).click()
+    await page.getByRole("button", { name: /Done/i }).click()
+    await expect(page.getByRole("button", { name: /Start run/i })).toBeEnabled()
+
     unavailableProvider = "gemini"
     await page.clock.fastForward(60_001)
     await page.evaluate(() => {
@@ -527,17 +605,16 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
       window.dispatchEvent(new Event("focus"))
     })
     await page.clock.fastForward(300)
-    await expect.poll(() => keyTestRequests).toBe(requestsBeforeFocus + 6)
     await expect(page.getByTestId("diversity-chip")).toContainText(
-      /Selected model "gemini-3\.8-flash" is not verified as available/,
+      /Pinned model "gemini-3\.8-flash" for role "critic" is not verified as available/,
       { timeout: 15000 },
     )
-    await page.getByRole("button", { name: /Done/i }).click()
     await expect(page.getByRole("button", { name: /Start run/i })).toBeDisabled()
 
-    // A stale selected checkbox remains actionable so the user can remove it.
     await page.getByRole("button", { name: /Open model and role settings/i }).click()
-    await picker.locator("label").filter({ hasText: "gemini-3.8-flash" }).click()
+    const updatedPin = page.getByTestId("model-picker").getByRole("combobox", { name: "Pin model" })
+    await updatedPin.selectOption("")
+    await page.getByTestId("model-picker").getByRole("button", { name: "Apply pin" }).click()
     await page.getByRole("button", { name: /Done/i }).click()
     await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready")
     await expect(page.getByRole("button", { name: /Start run/i })).toBeEnabled()
