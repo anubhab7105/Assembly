@@ -1,5 +1,7 @@
 # Assembly MVP Dependencies
-fastapi>=0.115.0
+# FastAPI 0.164+ exposes the telemetry configuration used to disable
+# its optional log adapter; Assembly uses its own key-masking logger.
+fastapi>=0.164.0
 uvicorn[standard]>=0.34.0
 sqlalchemy>=2.0.0
 pydantic>=2.0.0
