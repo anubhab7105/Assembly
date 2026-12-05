@@ -633,3 +633,10 @@ Append-only log of significant technical and product decisions.
 - Context: Focus and visibility events could trigger repeated key tests, including while the page was hidden. A transient 429 could also leave the page blocked without a future automatic retry. A replaced key could leave the old key's positive model verification active while the new key was being tested.
 - Decision: Run focus/visibility refreshes only while visible, coalesce them with a 250 ms debounce, and limit provider revalidation to one pass per minute. Schedule a trailing refresh when an event arrives during that interval. Retain a previous positive result after a transient network/rate-limit outcome only when the saved key fingerprint is unchanged; evict cached eligibility for changed or missing fingerprints before starting provider checks.
 - Consequences: Hidden tabs do not trigger checks, throttled recovery requests are not lost, and only models verified for the current saved key remain selectable. The backend continues to revalidate keys and model availability immediately before execution.
+
+
+## 2026-12-05 — Keep model IDs unambiguous and include role pins in readiness
+
+- Context: The browser and backend exchange bare model IDs. If the same ID appears under multiple providers, the backend's catalogue lookup can resolve a different provider than the one whose key/model pair the browser verified. Auto mode also carries role pins even when the explicit model selection is empty, so selected-model-only readiness does not cover those pinned models.
+- Decision: Reject duplicate model IDs across the full provider catalogue during ModelsConfig validation. Include every role pin in the browser launch gate: it must be verified for a current saved provider key, exist in the catalogue, support that role, and remain inside an explicit model selection when one is active. An empty Auto selection with no pins remains valid.
+- Consequences: A bare model ID has one provider owner throughout the frontend and backend. Launch readiness blocks stale or incompatible role pins before sending preflight/run requests.

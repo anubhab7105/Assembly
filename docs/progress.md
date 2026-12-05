@@ -1224,3 +1224,12 @@
 - CI exposed a TypeScript mismatch in the key-refresh debounce: the timer is created with `window.setTimeout`, so its handle is a browser `number`, not Node's `Timeout` type.
 - Typed the browser timer handle as `number | null`; behavior is unchanged.
 - Validation: pending TypeScript and full frontend CI rerun.
+
+
+## 2026-12-05 — PR #151 review follow-up: pin and provider identity checks
+
+- Evicted verified model eligibility for changed or missing provider-key fingerprints before starting provider checks. Transient rate-limit/network responses retain positive eligibility only for the unchanged fingerprint.
+- Added a trailing refresh when focus/visibility activity arrives during the 60-second automatic revalidation interval; the trailing timer remains visibility-aware and is cancelled on hide/cleanup.
+- Added local readiness blocking for unavailable or role-incompatible pins, including Auto mode with an empty explicit selection.
+- Added backend catalogue validation rejecting duplicate model IDs across providers, plus a regression test. Added the model-picker unit suite to CI and strengthened Playwright coverage for Auto-mode pins and same-refresh Groq retention.
+- Validation: CI on this feature branch requires the separate dependency compatibility PR #153 to land first; feature CI will be rerun against the updated base after that prerequisite.
