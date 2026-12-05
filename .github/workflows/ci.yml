@@ -49,8 +49,8 @@ jobs:
       run: npx vitest run --config vitest.config.mts src/components/final-answer.test.tsx src/components/execution-timing.test.tsx src/hooks/use-execution.test.ts src/lib/execution-timing.test.ts
     - name: Run theme toggle tests
       run: npx vitest run --config vitest.config.mts src/components/theme-toggle.test.tsx
-    - name: Run sidebar history loading tests
-      run: npx vitest run --config vitest.config.mts src/components/layout-wrapper.test.tsx
+    - name: Run sidebar and model picker component tests
+      run: npx vitest run --config vitest.config.mts src/components/layout-wrapper.test.tsx src/components/model-picker.test.tsx
     - name: Run Vitest storage lifecycle tests
       run: npm test
     - name: Install Playwright Browsers

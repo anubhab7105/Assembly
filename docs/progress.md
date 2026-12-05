@@ -1202,10 +1202,33 @@
 - Added regression assertions tying the privacy disclosure to the deployment guide's `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_APP_MODE` configuration.
 - Validation: pending CI on this follow-up branch; no local test result is claimed.
 
+## 2026-12-04 — Runnable model consistency (Issue #46)
 
-## 2026-12-05 — CI dependency compatibility fixes (Issue #152)
+- Changed: chat readiness now re-verifies saved provider credentials against the backend key-test endpoint and admits only enabled providers with fresh quota metadata and explicitly available configured models. Model picker checkboxes, role-pin options, and family/role counts consume that verified model set; unavailable catalogue entries remain visible but disabled with a reason. Refreshes are generation-guarded so stale async responses cannot overwrite newer key state.
+- Backend contract: retained the existing shared verify_run_provider_keys path used by preflight and run; it validates supplied keys, provider permission, quota readiness, model availability, explicit selections, and then builds the request-scoped router from verified models. A valid key with an unavailable default model can still use other models explicitly confirmed available.
+- Tests added: picker coverage for a provider key that confirms only a subset of its catalogue models; assertions cover readiness counts, disabled checkboxes, and pin options.
+- Verification: GitHub compare confirms the branch is based on current main and contains the focused changes. Automated Vitest/TypeScript/pytest execution was not available in this GitHub-only editing session; CI should provide the executable validation before merge. Live provider credentials were not used.
 
-- Raised the existing FastAPI minimum to 0.164.0 and disabled FastAPI's optional OpenTelemetry log adapter; Assembly continues using its own key-masking logger.
-- Updated the narrowly scoped minimatch overrides for `@ts-morph/common` and `@typescript-eslint/typescript-estree` to 11.0.10, refreshed their lockfile entries, and updated the lockfile regression assertion.
-- Kept these CI/dependency changes separate from PR #151's runnable-model consistency work. No broad audit allowlist exception was added.
-- Validation: pending CI on the issue-linked maintenance PR.
+
+## 2026-12-05 — Codex review follow-up for PR #151
+
+- Debounced and throttled focus/visibility-triggered key verification; hidden tabs no longer trigger checks. Changed key fingerprints evict stale model eligibility before verification, same-key transient results retain positive eligibility, and throttled recovery requests receive a trailing refresh.
+- Removed the direct opentelemetry-api requirement. Disabled FastAPI's optional telemetry log adapter because Assembly already uses its own key-masking logger, and raised the existing FastAPI minimum to 0.164.0 for that configuration option.
+- Added Playwright coverage for hidden-tab suppression, coalesced visible-tab events, and readiness retention on a rate-limited provider response.
+- Validation: pending GitHub Actions on the latest PR commit; no local execution is claimed.
+
+
+## 2026-12-05 — Fix browser timer type-check failure on PR #151
+
+- CI exposed a TypeScript mismatch in the key-refresh debounce: the timer is created with `window.setTimeout`, so its handle is a browser `number`, not Node's `Timeout` type.
+- Typed the browser timer handle as `number | null`; behavior is unchanged.
+- Validation: pending TypeScript and full frontend CI rerun.
+
+
+## 2026-12-05 — PR #151 review follow-up: pin and provider identity checks
+
+- Evicted verified model eligibility for changed or missing provider-key fingerprints before starting provider checks. Transient rate-limit/network responses retain positive eligibility only for the unchanged fingerprint.
+- Added a trailing refresh when focus/visibility activity arrives during the 60-second automatic revalidation interval; the trailing timer remains visibility-aware and is cancelled on hide/cleanup.
+- Added local readiness blocking for unavailable or role-incompatible pins, including Auto mode with an empty explicit selection.
+- Added backend catalogue validation rejecting duplicate model IDs across providers, plus a regression test. Added the model-picker unit suite to CI and strengthened Playwright coverage for Auto-mode pins and same-refresh Groq retention.
+- Validation: dependency compatibility prerequisite PR #153 has merged into main; full feature-branch CI is being rerun against the updated base.
