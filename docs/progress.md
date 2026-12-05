@@ -1201,3 +1201,11 @@
 - Corrected the public Privacy Policy and Settings privacy notice to match the documented Vercel deployment: the deployed frontend can send preflight, key-test, and run requests (including the documented request data and key scopes) to the configured stateless remote backend. The repository launcher remains the local-first path for local checkouts.
 - Added regression assertions tying the privacy disclosure to the deployment guide's `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_APP_MODE` configuration.
 - Validation: pending CI on this follow-up branch; no local test result is claimed.
+
+
+## 2026-12-05 — CI dependency compatibility fixes (Issue #152)
+
+- Raised the existing FastAPI minimum to 0.164.0 and disabled FastAPI's optional OpenTelemetry log adapter; Assembly continues using its own key-masking logger.
+- Updated the narrowly scoped minimatch overrides for `@ts-morph/common` and `@typescript-eslint/typescript-estree` to 11.0.10, refreshed their lockfile entries, and updated the lockfile regression assertion.
+- Kept these CI/dependency changes separate from PR #151's runnable-model consistency work. No broad audit allowlist exception was added.
+- Validation: pending CI on the issue-linked maintenance PR.

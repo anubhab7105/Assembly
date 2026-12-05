@@ -619,3 +619,10 @@ Append-only log of significant technical and product decisions.
 - Context: PR #148 Codex review found that the public Privacy Policy described the hosted site as introduction-only even though `docs/deploy.md` configures the Vercel frontend to connect to a Render `APP_MODE=web` backend and run the workspace remotely.
 - Decision: State that the repository's default launcher is local-first while the documented public Vercel deployment sends preflight, key-test, and investigation requests to its configured stateless remote backend. Keep the request payload/key scopes and backend in-memory processing disclosures explicit.
 - Consequences: Privacy wording now distinguishes a local checkout from the configured public deployment, without claiming that the hosted request path is merely hypothetical or that run inputs stay on the visitor's device.
+
+
+## 2026-12-05 — Isolate CI dependency compatibility fixes (Issue #152)
+
+- Context: CI for PR #151 exposed a FastAPI/OpenTelemetry telemetry-log adapter incompatibility and a high-severity minimatch advisory in two frontend development-tooling dependency paths. These maintenance fixes are unrelated to runnable-model consistency and must remain in their own change.
+- Decision: Use FastAPI's supported telemetry configuration to disable its optional log adapter because Assembly uses its own key-masking logger. Raise the existing FastAPI minimum to 0.164.0. Move only the `@ts-morph/common` and `@typescript-eslint/typescript-estree` minimatch overrides to 11.0.10, refresh the lockfile, and assert both resolved versions in the audit regression test.
+- Consequences: The backend avoids the incompatible optional log adapter, the frontend audit gate no longer resolves the affected minimatch release, and no broad audit exception is added. These changes are isolated from PR #151.
