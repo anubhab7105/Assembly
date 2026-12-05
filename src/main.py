@@ -120,9 +120,6 @@ app = FastAPI(
     description="Multi-Agent AI Consensus Platform",
     version="0.1.0",
     lifespan=lifespan,
-    # Assembly uses its own key-masking application logger. FastAPI's
-    # optional OpenTelemetry log adapter is not configured or exported here.
-    telemetry={"logs": False},
     # Production serves no interactive docs: /docs, /redoc and
     # /openapi.json are dev-only (prevents catalog/schema enumeration).
     docs_url=None if settings.is_production else "/docs",
