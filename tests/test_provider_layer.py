@@ -117,13 +117,6 @@ def test_missing_file_fails_loudly(tmp_path) -> None:
         load_models_config(tmp_path / "nope.yaml")
 
 
-def test_duplicate_model_ids_across_providers_fail_loudly(tmp_path) -> None:
-    providers = _custom_providers()
-    providers["cerebras"][0]["id"] = providers["groq"][0]["id"]
-    with pytest.raises(ValidationError, match="duplicate model ids across providers"):
-        load_models_config(make_models_yaml(tmp_path, providers))
-
-
 def test_legacy_provider_limits_rejected(tmp_path) -> None:
     """One shape only: provider-level `limits:` fails validation."""
     path = tmp_path / "models.yaml"

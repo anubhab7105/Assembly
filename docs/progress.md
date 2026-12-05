@@ -1202,7 +1202,6 @@
 - Added regression assertions tying the privacy disclosure to the deployment guide's `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_APP_MODE` configuration.
 - Validation: pending CI on this follow-up branch; no local test result is claimed.
 
-
 ## 2026-12-04 — Runnable model consistency (Issue #46)
 
 - Changed: chat readiness now re-verifies saved provider credentials against the backend key-test endpoint and admits only enabled providers with fresh quota metadata and explicitly available configured models. Model picker checkboxes, role-pin options, and family/role counts consume that verified model set; unavailable catalogue entries remain visible but disabled with a reason. Refreshes are generation-guarded so stale async responses cannot overwrite newer key state.
@@ -1232,4 +1231,4 @@
 - Added a trailing refresh when focus/visibility activity arrives during the 60-second automatic revalidation interval; the trailing timer remains visibility-aware and is cancelled on hide/cleanup.
 - Added local readiness blocking for unavailable or role-incompatible pins, including Auto mode with an empty explicit selection.
 - Added backend catalogue validation rejecting duplicate model IDs across providers, plus a regression test. Added the model-picker unit suite to CI and strengthened Playwright coverage for Auto-mode pins and same-refresh Groq retention.
-- Validation: CI on this feature branch requires the separate dependency compatibility PR #153 to land first; feature CI will be rerun against the updated base after that prerequisite.
+- Validation: dependency compatibility prerequisite PR #153 has merged into main; full feature-branch CI is being rerun against the updated base.

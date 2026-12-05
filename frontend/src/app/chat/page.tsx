@@ -25,8 +25,6 @@ const TIME_BUDGETS = [3, 5, 10, 15]
 const MAX_ATTACHMENTS = 5
 const MAX_FILE_BYTES = 256 * 1024
 const MAX_TOTAL_BYTES = 384 * 1024
-const KEY_VERIFICATION_REFRESH_DEBOUNCE_MS = 250
-const KEY_VERIFICATION_REFRESH_MIN_INTERVAL_MS = 60_000
 const SUPPORTED_EXTENSIONS = new Set([
   "txt", "md", "csv", "json", "log", "py", "js", "jsx", "ts", "tsx",
   "html", "css", "yml", "yaml", "toml", "ini", "cfg", "conf", "xml",
@@ -39,16 +37,6 @@ type DraftAttachment = {
   media_type: string
   content: string
   size: number
-}
-
-type VerifiedProviderModels = {
-  keyFingerprint: string
-  modelIds: string[]
-}
-
-async function fingerprintProviderKey(key: string): Promise<string> {
-  const digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(key))
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
 let chatIntroHasPlayedInCurrentSession = false
@@ -120,11 +108,6 @@ export default function Home() {
   const [catalogTick, setCatalogTick] = useState(0)
   const [showModelSettings, setShowModelSettings] = useState(false)
   const [enabledIds, setEnabledIds] = useState<string[]>([])
-  const [runnableModelIds, setRunnableModelIds] = useState<string[]>([])
-  const keyVerificationGeneration = useRef(0)
-  const verifiedProviderModelsRef = useRef<Record<string, VerifiedProviderModels>>({})
-  const lastKeyVerificationRefreshAtRef = useRef(0)
-  const refreshKeysRef = useRef<(() => Promise<void>) | null>(null)
   const [preflightGate, setPreflightGate] = useState<{ signature: string; gate: DiversityGate } | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [showContextPopover, setShowContextPopover] = useState(false)
@@ -171,51 +154,27 @@ export default function Home() {
 
   const gate = React.useMemo(() => {
     const enabled = new Set(enabledIds)
-    const runnable = new Set(runnableModelIds)
-    const unavailableSelectedModels = selection.selected.filter((modelId) => !runnable.has(modelId))
-    const unavailablePinnedModels = Object.entries(selection.pins).filter(([role, modelId]) => {
-      const compatible = catalog?.providers.some((provider) =>
-        provider.models.some((model) => model.id === modelId && model.roles.includes(role)),
-      ) ?? false
-      return !runnable.has(modelId) || !compatible
-        || (selection.selected.length > 0 && !selection.selected.includes(modelId))
-    })
     const fams: string[] = []
     const rolesReady = new Set<string>()
     if (catalog) {
-      for (const provider of catalog.providers) {
-        if (!provider.enabled || !provider.limits_ready || !enabled.has(provider.id)) continue
-        for (const model of provider.models) {
-          if (!runnable.has(model.id)) continue
-          if (selection.selected.length > 0 && !selection.selected.includes(model.id)) continue
-          const coreRoles = ["solver", "critic"].filter((role) => model.roles.includes(role))
-          if (coreRoles.length > 0 && !fams.includes(model.family)) fams.push(model.family)
+      for (const p of catalog.providers) {
+        if (!p.enabled || !p.limits_ready || !enabled.has(p.id)) continue
+        for (const m of p.models) {
+          if (selection.selected.length > 0 && !selection.selected.includes(m.id)) continue
+          const coreRoles = ["solver", "critic"].filter((role) => m.roles.includes(role))
+          if (coreRoles.length > 0 && !fams.includes(m.family)) fams.push(m.family)
           coreRoles.forEach((role) => rolesReady.add(role))
         }
       }
     }
     const runnableProviderCount = catalog?.providers.filter(
-      (provider) => provider.enabled && provider.limits_ready
-        && provider.models.some((model) => runnable.has(model.id)),
+      (provider) => provider.enabled && provider.limits_ready && enabled.has(provider.id),
     ).length ?? 0
-    const evaluatedGate = evaluateGate(fams, runnableProviderCount, [...rolesReady])
-    const blockedReasons = [
-      ...unavailablePinnedModels.map(([role, modelId]) =>
-        `Pinned model "${modelId}" for role "${role}" is not verified as available for the saved provider key. Remove or replace this pin before starting an investigation.`,
-      ),
-      ...unavailableSelectedModels.map((modelId) =>
-        `Selected model "${modelId}" is not verified as available for the saved provider key. Remove it from model selection before starting an investigation.`,
-      ),
-    ]
-    if (blockedReasons.length > 0) {
-      return { ...evaluatedGate, level: "BLOCKED" as const, reasons: blockedReasons }
-    }
-    return evaluatedGate
-  }, [catalog, enabledIds, runnableModelIds, selection.selected, selection.pins])
+    return evaluateGate(fams, runnableProviderCount, [...rolesReady])
+  }, [catalog, enabledIds, selection.selected])
 
   const gateSignature = JSON.stringify({
     enabledIds: [...enabledIds].sort(),
-    runnableModelIds: [...runnableModelIds].sort(),
     selected: [...selection.selected].sort(),
     pins: selection.pins,
   })
@@ -227,203 +186,40 @@ export default function Home() {
     preflightGateIsCurrent &&
     preflightGate?.gate.level === "BLOCKED" &&
     gate.level !== "BLOCKED"
-  const pinnedModelsVerified = Object.entries(selection.pins).every(([role, modelId]) => {
-    const compatible = catalog?.providers.some((provider) =>
-      provider.models.some((model) => model.id === modelId && model.roles.includes(role)),
-    ) ?? false
-    return runnableModelIds.includes(modelId) && compatible
-      && (selection.selected.length === 0 || selection.selected.includes(modelId))
-  })
-  const selectedModelsVerified = selection.selected.every((modelId) => runnableModelIds.includes(modelId))
-    && pinnedModelsVerified
-  const shownGate = !selectedModelsVerified
-    ? gate
-    : preflightGateIsCurrent ? preflightGate.gate : gate
+  const shownGate = preflightGateIsCurrent ? preflightGate.gate : gate
 
   useEffect(() => {
-    let refreshTimer: number | null = null
-
-    const refreshKeys = async () => {
-      lastKeyVerificationRefreshAtRef.current = Date.now()
-      const generation = ++keyVerificationGeneration.current
-      let keys: Record<string, string>
-      try {
-        keys = await globalVault.allKeys()
-      } catch {
-        if (generation === keyVerificationGeneration.current) {
-          verifiedProviderModelsRef.current = {}
-          setEnabledIds([])
-          setRunnableModelIds([])
+    const refreshKeys = () => {
+      globalVault.allKeys().then((k) => {
+        // Tavily is an optional search credential, not a runnable model provider.
+        const modelProviderIds = Object.keys(k).filter((id) => id !== "tavily")
+        setEnabledIds(modelProviderIds)
+        if (!k.tavily?.trim()) {
+          setWebSourcesActive(false)
         }
-        return
-      }
-      if (generation !== keyVerificationGeneration.current) return
-
-      // Evict cached eligibility for changed/missing credentials before
-      // making any provider checks. Only the same exact key may reuse a result.
-      const keyFingerprints: Record<string, string> = {}
-      await Promise.all(Object.entries(keys).map(async ([providerId, key]) => {
-        if (providerId === "tavily" || !key?.trim()) return
-        try {
-          keyFingerprints[providerId] = await fingerprintProviderKey(key)
-        } catch {
-          // Fingerprint failure is fail-closed.
-        }
-      }))
-      if (generation !== keyVerificationGeneration.current) return
-
-      const matchingKeyCache = { ...verifiedProviderModelsRef.current }
-      for (const [providerId, verified] of Object.entries(matchingKeyCache)) {
-        if (keyFingerprints[providerId] !== verified.keyFingerprint) delete matchingKeyCache[providerId]
-      }
-      verifiedProviderModelsRef.current = matchingKeyCache
-      setEnabledIds(Object.keys(matchingKeyCache))
-      setRunnableModelIds(Object.values(matchingKeyCache).flatMap((item) => item.modelIds))
-
-      let currentCatalog: Catalog
-      try {
-        currentCatalog = await ApiClient.catalog()
-      } catch {
-        if (generation === keyVerificationGeneration.current) {
-          verifiedProviderModelsRef.current = {}
-          setCatalog(null)
-          setCatalogFailed(true)
-          setEnabledIds([])
-          setRunnableModelIds([])
-        }
-        return
-      }
-      if (generation !== keyVerificationGeneration.current) return
-      setCatalog(currentCatalog)
-      setCatalogFailed(false)
-
-      // Catalogue changes can disable or remove a previously verified provider.
-      const catalogByProvider = new Map(currentCatalog.providers.map((provider) => [provider.id, provider]))
-      const catalogEligibleCache = { ...verifiedProviderModelsRef.current }
-      for (const providerId of Object.keys(catalogEligibleCache)) {
-        const provider = catalogByProvider.get(providerId)
-        if (!provider?.enabled || !provider.limits_ready) delete catalogEligibleCache[providerId]
-      }
-      verifiedProviderModelsRef.current = catalogEligibleCache
-      setEnabledIds(Object.keys(catalogEligibleCache))
-      setRunnableModelIds(Object.values(catalogEligibleCache).flatMap((item) => item.modelIds))
-
-      try {
-        const checks = await Promise.all(currentCatalog.providers.map(async (provider) => {
-          const key = keys[provider.id]
-          const keyFingerprint = keyFingerprints[provider.id]
-          if (!provider.enabled || !provider.limits_ready || !key?.trim() || !keyFingerprint) {
-            return { providerId: provider.id, outcome: "unavailable" as const }
-          }
-          try {
-            const result = await ApiClient.testKey(provider.id, key)
-            if (result.status === "rate_limited" || result.status === "unreachable") {
-              return { providerId: provider.id, keyFingerprint, outcome: "transient" as const }
-            }
-            const verification = result.verification
-            if (
-              !(result.status === "valid" || result.status === "model_unavailable")
-              || !verification?.provider_enabled
-              || !verification.quota_metadata_ready
-            ) {
-              return { providerId: provider.id, outcome: "unavailable" as const }
-            }
-            const available = new Set(
-              verification.models.filter((model) => model.available === true).map((model) => model.id),
-            )
-            return {
-              providerId: provider.id,
-              keyFingerprint,
-              outcome: "verified" as const,
-              modelIds: provider.models.filter((model) => available.has(model.id)).map((model) => model.id),
-            }
-          } catch {
-            return { providerId: provider.id, keyFingerprint, outcome: "transient" as const }
-          }
-        }))
-        if (generation !== keyVerificationGeneration.current) return
-
-        const nextVerified = { ...verifiedProviderModelsRef.current }
-        for (const check of checks) {
-          if (check.outcome === "verified") {
-            if (check.modelIds.length > 0) {
-              nextVerified[check.providerId] = {
-                keyFingerprint: check.keyFingerprint,
-                modelIds: check.modelIds,
-              }
-            } else {
-              delete nextVerified[check.providerId]
-            }
-          } else if (check.outcome === "transient") {
-            if (nextVerified[check.providerId]?.keyFingerprint !== check.keyFingerprint) {
-              delete nextVerified[check.providerId]
-            }
-          } else {
-            delete nextVerified[check.providerId]
-          }
-        }
-        verifiedProviderModelsRef.current = nextVerified
-        const ready = currentCatalog.providers.flatMap((provider) => {
-          if (!provider.enabled || !provider.limits_ready) return []
-          const verified = nextVerified[provider.id]
-          if (!verified) return []
-          const catalogIds = new Set(provider.models.map((model) => model.id))
-          const modelIds = verified.modelIds.filter((modelId) => catalogIds.has(modelId))
-          return modelIds.length > 0 ? [{ providerId: provider.id, modelIds }] : []
-        })
-        setEnabledIds(ready.map((item) => item.providerId))
-        setRunnableModelIds(ready.flatMap((item) => item.modelIds))
-        if (!keys.tavily?.trim()) setWebSourcesActive(false)
-      } catch {
-        if (generation === keyVerificationGeneration.current) {
-          verifiedProviderModelsRef.current = {}
-          setEnabledIds([])
-          setRunnableModelIds([])
-        }
-      }
+      }).catch(() => {})
     }
-
-    const runScheduledRefresh = () => {
-      refreshTimer = null
-      if (document.visibilityState !== "visible") return
-      const remaining = KEY_VERIFICATION_REFRESH_MIN_INTERVAL_MS
-        - (Date.now() - lastKeyVerificationRefreshAtRef.current)
-      if (remaining > 0) {
-        refreshTimer = window.setTimeout(runScheduledRefresh, remaining)
-        return
-      }
-      void refreshKeys()
-    }
-
-    const scheduleRefresh = () => {
-      if (document.visibilityState !== "visible") {
-        if (refreshTimer !== null) window.clearTimeout(refreshTimer)
-        refreshTimer = null
-        return
-      }
-      if (refreshTimer !== null) window.clearTimeout(refreshTimer)
-      refreshTimer = window.setTimeout(runScheduledRefresh, KEY_VERIFICATION_REFRESH_DEBOUNCE_MS)
-    }
-
-    refreshKeysRef.current = refreshKeys
-    void refreshKeys()
-    // Coalesce focus + visibility events, ignore hidden tabs, and avoid
-    // repeatedly probing every saved provider on quick tab switches.
-    window.addEventListener("focus", scheduleRefresh)
-    document.addEventListener("visibilitychange", scheduleRefresh)
+    refreshKeys()
+    // The vault is persistent: re-read when the tab regains focus so the
+    // picker gate and the execution request always agree on readiness.
+    window.addEventListener("focus", refreshKeys)
+    document.addEventListener("visibilitychange", refreshKeys)
     return () => {
-      if (refreshTimer !== null) window.clearTimeout(refreshTimer)
-      keyVerificationGeneration.current += 1
-      refreshKeysRef.current = null
-      window.removeEventListener("focus", scheduleRefresh)
-      document.removeEventListener("visibilitychange", scheduleRefresh)
+      window.removeEventListener("focus", refreshKeys)
+      document.removeEventListener("visibilitychange", refreshKeys)
     }
   }, [])
 
-  // A catalog retry must also restore the saved-key/model verification state;
-  // refreshing only the catalogue would leave both readiness lists empty.
   useEffect(() => {
-    void refreshKeysRef.current?.()
+    ApiClient.catalog()
+      .then((c) => {
+        setCatalog(c)
+        setCatalogFailed(false)
+      })
+      .catch(() => {
+        setCatalog(null)
+        setCatalogFailed(true)
+      })
   }, [catalogTick])
 
   useEffect(() => {
@@ -1175,7 +971,7 @@ export default function Home() {
               Auto selection by default. Optional model overrides and role pins.
             </DialogDescription>
           </DialogHeader>
-          <ModelPicker value={selection} onChange={setSelection} keyedProviderIds={enabledIds} runnableModelIds={runnableModelIds} />
+          <ModelPicker value={selection} onChange={setSelection} keyedProviderIds={enabledIds} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowModelSettings(false)}>Done</Button>
           </DialogFooter>
