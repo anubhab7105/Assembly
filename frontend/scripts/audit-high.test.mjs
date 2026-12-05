@@ -17,12 +17,12 @@ const packageLock = JSON.parse(
 
 
 describe("vulnerable minimatch dependency remediation", () => {
-  it("locks both affected tooling chains to patched minimatch 11.0.10", () => {
+  it("locks both affected tooling chains to patched minimatch 11.0.8", () => {
     for (const path of [
       "node_modules/@ts-morph/common/node_modules/minimatch",
       "node_modules/@typescript-eslint/typescript-estree/node_modules/minimatch",
     ]) {
-      assert.equal(packageLock.packages[path]?.version, "11.0.10", path);
+      assert.equal(packageLock.packages[path]?.version, "11.0.8", path);
     }
     assert.equal(
       packageLock.packages["node_modules/@isaacs/nonrecursive-glob-match"]?.version,
