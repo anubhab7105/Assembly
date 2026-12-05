@@ -1209,3 +1209,11 @@
 - Backend contract: retained the existing shared verify_run_provider_keys path used by preflight and run; it validates supplied keys, provider permission, quota readiness, model availability, explicit selections, and then builds the request-scoped router from verified models. A valid key with an unavailable default model can still use other models explicitly confirmed available.
 - Tests added: picker coverage for a provider key that confirms only a subset of its catalogue models; assertions cover readiness counts, disabled checkboxes, and pin options.
 - Verification: GitHub compare confirms the branch is based on current main and contains the focused changes. Automated Vitest/TypeScript/pytest execution was not available in this GitHub-only editing session; CI should provide the executable validation before merge. Live provider credentials were not used.
+
+
+## 2026-12-05 — Codex review follow-up for PR #151
+
+- Debounced and throttled focus/visibility-triggered key verification; hidden tabs no longer trigger checks. A rate-limited or unreachable check retains the last verified model set only when the saved key fingerprint is unchanged.
+- Removed the direct opentelemetry-api requirement. Disabled FastAPI's optional telemetry log adapter because Assembly already uses its own key-masking logger, and raised the existing FastAPI minimum to 0.164.0 for that configuration option.
+- Added Playwright coverage for hidden-tab suppression, coalesced visible-tab events, and readiness retention on a rate-limited provider response.
+- Validation: pending GitHub Actions on the latest PR commit; no local execution is claimed.
