@@ -420,6 +420,9 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
   })
 
   test("blocks launch when a selected model loses verified availability", async ({ page }) => {
+    await page.clock.install()
+    let keyTestRequests = 0
+    let rateLimitedProvider: string | null = null
     let unavailableProvider: string | null = null
     const modelsByProvider: Record<string, string[]> = {
       gemini: ["gemini-3.8-flash"],
@@ -427,8 +430,20 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
       openrouter: ["google/gemma-4-26b-a4b-it:free"],
     }
     await page.route("**/api/keys/test", async (route) => {
+      keyTestRequests += 1
       const body = route.request().postDataJSON() as { provider?: string } | null
       const provider = body?.provider ?? "groq"
+      if (provider === rateLimitedProvider) {
+        await route.fulfill({
+          json: {
+            provider,
+            valid: true,
+            rate_limited: true,
+            message: "Too many test attempts; wait and retry.",
+          },
+        })
+        return
+      }
       const availableModels = provider === unavailableProvider ? [] : modelsByProvider[provider] ?? []
       const allProviderModels = modelsByProvider[provider] ?? []
       await route.fulfill({
@@ -482,8 +497,37 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     }
     await expect(page.getByTestId("diversity-chip")).toContainText("3 families ready")
 
+    const requestsBeforeFocus = keyTestRequests
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" })
+      document.dispatchEvent(new Event("visibilitychange"))
+      window.dispatchEvent(new Event("focus"))
+    })
+    await page.clock.fastForward(300)
+    expect(keyTestRequests).toBe(requestsBeforeFocus)
+
+    // A visible-tab focus/visibility burst should make one provider-check pass.
+    // A rate-limited answer must retain the last verified state for the same key.
+    rateLimitedProvider = "groq"
+    await page.clock.fastForward(60_001)
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" })
+      document.dispatchEvent(new Event("visibilitychange"))
+      window.dispatchEvent(new Event("focus"))
+    })
+    await page.clock.fastForward(300)
+    await expect.poll(() => keyTestRequests).toBe(requestsBeforeFocus + 3)
+    await expect(page.getByTestId("diversity-chip")).toContainText("3 families ready")
+
+    rateLimitedProvider = null
     unavailableProvider = "gemini"
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await page.clock.fastForward(60_001)
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+      window.dispatchEvent(new Event("focus"))
+    })
+    await page.clock.fastForward(300)
+    await expect.poll(() => keyTestRequests).toBe(requestsBeforeFocus + 6)
     await expect(page.getByTestId("diversity-chip")).toContainText(
       /Selected model "gemini-3\.8-flash" is not verified as available/,
       { timeout: 15000 },
