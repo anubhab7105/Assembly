@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Model families the independence accounting understands. Two providers
 # serving the same family are NOT independent (see docs/TECH_STACK.md).
@@ -190,6 +190,27 @@ class ModelsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     providers: dict[str, ProviderSpec] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_enabled_model_ids(self) -> "ModelsConfig":
+        owners: dict[str, set[str]] = {}
+        for provider_id, spec in self.providers.items():
+            if not spec.enabled:
+                continue
+            for model in spec.models:
+                owners.setdefault(model.id, set()).add(provider_id)
+        duplicates = {
+            model_id: sorted(provider_ids)
+            for model_id, provider_ids in owners.items()
+            if len(provider_ids) > 1
+        }
+        if duplicates:
+            details = "; ".join(
+                f"{model_id!r}: {', '.join(provider_ids)}"
+                for model_id, provider_ids in sorted(duplicates.items())
+            )
+            raise ValueError("duplicate model ids across enabled providers: " + details)
+        return self
 
     def model_spec(self, provider_id: str, model_id: str) -> ModelSpec:
         """Look up one catalog model. Raises KeyError on unknown ids."""

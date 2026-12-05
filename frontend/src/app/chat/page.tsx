@@ -173,16 +173,23 @@ export default function Home() {
     const enabled = new Set(enabledIds)
     const runnable = new Set(runnableModelIds)
     const unavailableSelectedModels = selection.selected.filter((modelId) => !runnable.has(modelId))
+    const unavailablePinnedModels = Object.entries(selection.pins).filter(([role, modelId]) => {
+      const compatible = catalog?.providers.some((provider) =>
+        provider.models.some((model) => model.id === modelId && model.roles.includes(role)),
+      ) ?? false
+      return !runnable.has(modelId) || !compatible
+        || (selection.selected.length > 0 && !selection.selected.includes(modelId))
+    })
     const fams: string[] = []
     const rolesReady = new Set<string>()
     if (catalog) {
-      for (const p of catalog.providers) {
-        if (!p.enabled || !p.limits_ready || !enabled.has(p.id)) continue
-        for (const m of p.models) {
-          if (!runnableModelIds.includes(m.id)) continue
-          if (selection.selected.length > 0 && !selection.selected.includes(m.id)) continue
-          const coreRoles = ["solver", "critic"].filter((role) => m.roles.includes(role))
-          if (coreRoles.length > 0 && !fams.includes(m.family)) fams.push(m.family)
+      for (const provider of catalog.providers) {
+        if (!provider.enabled || !provider.limits_ready || !enabled.has(provider.id)) continue
+        for (const model of provider.models) {
+          if (!runnable.has(model.id)) continue
+          if (selection.selected.length > 0 && !selection.selected.includes(model.id)) continue
+          const coreRoles = ["solver", "critic"].filter((role) => model.roles.includes(role))
+          if (coreRoles.length > 0 && !fams.includes(model.family)) fams.push(model.family)
           coreRoles.forEach((role) => rolesReady.add(role))
         }
       }
@@ -192,20 +199,19 @@ export default function Home() {
         && provider.models.some((model) => runnable.has(model.id)),
     ).length ?? 0
     const evaluatedGate = evaluateGate(fams, runnableProviderCount, [...rolesReady])
-    if (unavailableSelectedModels.length > 0) {
-      const names = unavailableSelectedModels.map((modelId) => `"${modelId}"`).join(", ")
-      const verb = unavailableSelectedModels.length === 1 ? "is" : "are"
-      const pronoun = unavailableSelectedModels.length === 1 ? "it" : "them"
-      return {
-        ...evaluatedGate,
-        level: "BLOCKED" as const,
-        reasons: [
-          `Selected model${unavailableSelectedModels.length === 1 ? "" : "s"} ${names} ${verb} not verified as available for the saved provider key. Remove ${pronoun} from model selection before starting an investigation.`,
-        ],
-      }
+    const blockedReasons = [
+      ...unavailablePinnedModels.map(([role, modelId]) =>
+        `Pinned model "${modelId}" for role "${role}" is not verified as available for the saved provider key. Remove or replace this pin before starting an investigation.`,
+      ),
+      ...unavailableSelectedModels.map((modelId) =>
+        `Selected model "${modelId}" is not verified as available for the saved provider key. Remove it from model selection before starting an investigation.`,
+      ),
+    ]
+    if (blockedReasons.length > 0) {
+      return { ...evaluatedGate, level: "BLOCKED" as const, reasons: blockedReasons }
     }
     return evaluatedGate
-  }, [catalog, enabledIds, runnableModelIds, selection.selected])
+  }, [catalog, enabledIds, runnableModelIds, selection.selected, selection.pins])
 
   const gateSignature = JSON.stringify({
     enabledIds: [...enabledIds].sort(),
@@ -221,7 +227,15 @@ export default function Home() {
     preflightGateIsCurrent &&
     preflightGate?.gate.level === "BLOCKED" &&
     gate.level !== "BLOCKED"
+  const pinnedModelsVerified = Object.entries(selection.pins).every(([role, modelId]) => {
+    const compatible = catalog?.providers.some((provider) =>
+      provider.models.some((model) => model.id === modelId && model.roles.includes(role)),
+    ) ?? false
+    return runnableModelIds.includes(modelId) && compatible
+      && (selection.selected.length === 0 || selection.selected.includes(modelId))
+  })
   const selectedModelsVerified = selection.selected.every((modelId) => runnableModelIds.includes(modelId))
+    && pinnedModelsVerified
   const shownGate = !selectedModelsVerified
     ? gate
     : preflightGateIsCurrent ? preflightGate.gate : gate
@@ -232,6 +246,40 @@ export default function Home() {
     const refreshKeys = async () => {
       lastKeyVerificationRefreshAtRef.current = Date.now()
       const generation = ++keyVerificationGeneration.current
+      let keys: Record<string, string>
+      try {
+        keys = await globalVault.allKeys()
+      } catch {
+        if (generation === keyVerificationGeneration.current) {
+          verifiedProviderModelsRef.current = {}
+          setEnabledIds([])
+          setRunnableModelIds([])
+        }
+        return
+      }
+      if (generation !== keyVerificationGeneration.current) return
+
+      // Evict cached eligibility for changed/missing credentials before
+      // making any provider checks. Only the same exact key may reuse a result.
+      const keyFingerprints: Record<string, string> = {}
+      await Promise.all(Object.entries(keys).map(async ([providerId, key]) => {
+        if (providerId === "tavily" || !key?.trim()) return
+        try {
+          keyFingerprints[providerId] = await fingerprintProviderKey(key)
+        } catch {
+          // Fingerprint failure is fail-closed.
+        }
+      }))
+      if (generation !== keyVerificationGeneration.current) return
+
+      const matchingKeyCache = { ...verifiedProviderModelsRef.current }
+      for (const [providerId, verified] of Object.entries(matchingKeyCache)) {
+        if (keyFingerprints[providerId] !== verified.keyFingerprint) delete matchingKeyCache[providerId]
+      }
+      verifiedProviderModelsRef.current = matchingKeyCache
+      setEnabledIds(Object.keys(matchingKeyCache))
+      setRunnableModelIds(Object.values(matchingKeyCache).flatMap((item) => item.modelIds))
+
       let currentCatalog: Catalog
       try {
         currentCatalog = await ApiClient.catalog()
@@ -249,31 +297,29 @@ export default function Home() {
       setCatalog(currentCatalog)
       setCatalogFailed(false)
 
+      // Catalogue changes can disable or remove a previously verified provider.
+      const catalogByProvider = new Map(currentCatalog.providers.map((provider) => [provider.id, provider]))
+      const catalogEligibleCache = { ...verifiedProviderModelsRef.current }
+      for (const providerId of Object.keys(catalogEligibleCache)) {
+        const provider = catalogByProvider.get(providerId)
+        if (!provider?.enabled || !provider.limits_ready) delete catalogEligibleCache[providerId]
+      }
+      verifiedProviderModelsRef.current = catalogEligibleCache
+      setEnabledIds(Object.keys(catalogEligibleCache))
+      setRunnableModelIds(Object.values(catalogEligibleCache).flatMap((item) => item.modelIds))
+
       try {
-        const keys = await globalVault.allKeys()
-        if (generation !== keyVerificationGeneration.current) return
-        // A saved credential is not proof that the provider/model can run.
-        // Mirror the backend's key test, quota-readiness and per-model
-        // availability checks before counting anything in the browser gate.
         const checks = await Promise.all(currentCatalog.providers.map(async (provider) => {
           const key = keys[provider.id]
-          if (!provider.enabled || !provider.limits_ready || !key?.trim()) {
+          const keyFingerprint = keyFingerprints[provider.id]
+          if (!provider.enabled || !provider.limits_ready || !key?.trim() || !keyFingerprint) {
             return { providerId: provider.id, outcome: "unavailable" as const }
           }
-
-          let keyFingerprint: string
-          try {
-            keyFingerprint = await fingerprintProviderKey(key)
-          } catch {
-            return { providerId: provider.id, outcome: "unavailable" as const }
-          }
-
           try {
             const result = await ApiClient.testKey(provider.id, key)
             if (result.status === "rate_limited" || result.status === "unreachable") {
               return { providerId: provider.id, keyFingerprint, outcome: "transient" as const }
             }
-
             const verification = result.verification
             if (
               !(result.status === "valid" || result.status === "model_unavailable")
@@ -282,7 +328,6 @@ export default function Home() {
             ) {
               return { providerId: provider.id, outcome: "unavailable" as const }
             }
-
             const available = new Set(
               verification.models.filter((model) => model.available === true).map((model) => model.id),
             )
@@ -293,18 +338,12 @@ export default function Home() {
               modelIds: provider.models.filter((model) => available.has(model.id)).map((model) => model.id),
             }
           } catch {
-            // Network failures and HTTP 429s are not evidence that a previously
-            // verified key/model pair has become unavailable.
             return { providerId: provider.id, keyFingerprint, outcome: "transient" as const }
           }
         }))
         if (generation !== keyVerificationGeneration.current) return
 
         const nextVerified = { ...verifiedProviderModelsRef.current }
-        const catalogProviderIds = new Set(currentCatalog.providers.map((provider) => provider.id))
-        for (const providerId of Object.keys(nextVerified)) {
-          if (!catalogProviderIds.has(providerId)) delete nextVerified[providerId]
-        }
         for (const check of checks) {
           if (check.outcome === "verified") {
             if (check.modelIds.length > 0) {
@@ -316,8 +355,6 @@ export default function Home() {
               delete nextVerified[check.providerId]
             }
           } else if (check.outcome === "transient") {
-            // Keep a positive result only for the exact same saved key. A
-            // changed key must be verified before its models count as runnable.
             if (nextVerified[check.providerId]?.keyFingerprint !== check.keyFingerprint) {
               delete nextVerified[check.providerId]
             }
@@ -326,13 +363,12 @@ export default function Home() {
           }
         }
         verifiedProviderModelsRef.current = nextVerified
-
         const ready = currentCatalog.providers.flatMap((provider) => {
           if (!provider.enabled || !provider.limits_ready) return []
           const verified = nextVerified[provider.id]
           if (!verified) return []
-          const catalogModelIds = new Set(provider.models.map((model) => model.id))
-          const modelIds = verified.modelIds.filter((modelId) => catalogModelIds.has(modelId))
+          const catalogIds = new Set(provider.models.map((model) => model.id))
+          const modelIds = verified.modelIds.filter((modelId) => catalogIds.has(modelId))
           return modelIds.length > 0 ? [{ providerId: provider.id, modelIds }] : []
         })
         setEnabledIds(ready.map((item) => item.providerId))
@@ -347,6 +383,18 @@ export default function Home() {
       }
     }
 
+    const runScheduledRefresh = () => {
+      refreshTimer = null
+      if (document.visibilityState !== "visible") return
+      const remaining = KEY_VERIFICATION_REFRESH_MIN_INTERVAL_MS
+        - (Date.now() - lastKeyVerificationRefreshAtRef.current)
+      if (remaining > 0) {
+        refreshTimer = window.setTimeout(runScheduledRefresh, remaining)
+        return
+      }
+      void refreshKeys()
+    }
+
     const scheduleRefresh = () => {
       if (document.visibilityState !== "visible") {
         if (refreshTimer !== null) window.clearTimeout(refreshTimer)
@@ -354,15 +402,7 @@ export default function Home() {
         return
       }
       if (refreshTimer !== null) window.clearTimeout(refreshTimer)
-      refreshTimer = window.setTimeout(() => {
-        refreshTimer = null
-        if (document.visibilityState !== "visible") return
-        if (
-          Date.now() - lastKeyVerificationRefreshAtRef.current
-          < KEY_VERIFICATION_REFRESH_MIN_INTERVAL_MS
-        ) return
-        void refreshKeys()
-      }, KEY_VERIFICATION_REFRESH_DEBOUNCE_MS)
+      refreshTimer = window.setTimeout(runScheduledRefresh, KEY_VERIFICATION_REFRESH_DEBOUNCE_MS)
     }
 
     refreshKeysRef.current = refreshKeys
