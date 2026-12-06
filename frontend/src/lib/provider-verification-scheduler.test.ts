@@ -19,6 +19,7 @@ vi.mock("./provider-verification-store", () => ({
   deleteProviderVerification: vi.fn(),
   getProviderVerification: vi.fn(),
   isProviderVerificationDue: vi.fn(),
+  providerVerificationMatchesModels: vi.fn(),
   saveProviderVerification: vi.fn(),
 }));
 
@@ -76,6 +77,8 @@ describe("provider verification refresh scheduler", () => {
     });
     vi.mocked(getProviderVerification).mockResolvedValue(null);
     vi.mocked(isProviderVerificationDue).mockReturnValue(true);
+    const { providerVerificationMatchesModels } = await import("./provider-verification-store");
+    vi.mocked(providerVerificationMatchesModels).mockReturnValue(true);
     vi.mocked(saveProviderVerification).mockResolvedValue(undefined);
   });
 
@@ -128,7 +131,6 @@ describe("provider verification refresh scheduler", () => {
   });
 
   it("starts a tab-lifetime periodic scheduler and refreshes after startup", async () => {
-    vi.useFakeTimers();
     const intervalSpy = vi.spyOn(window, "setInterval");
     const updates: Event[] = [];
     const onUpdate = (event: Event) => updates.push(event);
