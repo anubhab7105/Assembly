@@ -462,7 +462,7 @@ async def test_tpd_pre_reject_before_sending(tmp_path) -> None:
 
 
 async def test_concurrent_waiters_recheck_daily_token_budget_before_reserving(
-    tmp_path,
+    tmp_path, monkeypatch
 ) -> None:
     limiter, _ = _limiter(
         tmp_path,
@@ -475,17 +475,31 @@ async def test_concurrent_waiters_recheck_daily_token_budget_before_reserving(
         limiter._record("alpha", fingerprint, "solo-tpd", 4, True)
     assert limiter._today_counters("alpha", fingerprint, "solo-tpd") == (49, 196)
 
-    # Hold the provider slot while both tasks pass their first admission check.
+    # Hold the slot while both tasks pass their first admission check.
     slot = limiter._slot_for("alpha")
     await slot.acquire()
+    original_check = limiter._check_daily_quota
+    initial_checks = 0
+    slot_released = False
+    both_admitted = asyncio.Event()
+
+    def tracked_check(*args, **kwargs) -> None:
+        nonlocal initial_checks
+        original_check(*args, **kwargs)
+        if not slot_released:
+            initial_checks += 1
+            if initial_checks == 2:
+                both_admitted.set()
+
+    monkeypatch.setattr(limiter, "_check_daily_quota", tracked_check)
     tasks = [
         asyncio.create_task(
             limiter.acquire("alpha", fingerprint, "solo-tpd", est_tokens=4)
         )
         for _ in range(2)
     ]
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    await both_admitted.wait()
+    slot_released = True
     slot.release()
 
     completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
