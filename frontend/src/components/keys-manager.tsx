@@ -164,6 +164,9 @@ export function KeysManager() {
     // Starts once per tab and continues across client-side route changes.
     // The first pass checks only records that are missing or due for refresh.
     startProviderVerificationScheduler()
+    // Unlocking again must re-evaluate expired records even when the singleton
+    // scheduler was started earlier in this tab.
+    void refreshProviderVerifications()
   }, [nextVerificationGeneration])
 
   useEffect(() => {
