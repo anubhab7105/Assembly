@@ -18,7 +18,7 @@ import {
   clearProviderVerifications,
   getProviderVerification,
   isProviderVerificationDue,
-  providerVerificationMatchesModels,
+  providerVerificationMatchesProvider,
   saveProviderVerification,
 } from "./provider-verification-store";
 
@@ -71,8 +71,21 @@ describe("provider verification cache", () => {
     await saveProviderVerification("groq", API_KEY, "valid", metadata, Date.parse(VERIFIED_AT));
     const record = await getProviderVerification("groq", API_KEY);
 
-    expect(providerVerificationMatchesModels(record, ["openai/gpt-oss-20b"])).toBe(true);
-    expect(providerVerificationMatchesModels(record, ["another-model"])).toBe(false);
+    const currentProvider = {
+      enabled: true,
+      limits_ready: true,
+      limits_issue: null,
+      models: [{ id: "openai/gpt-oss-20b" }],
+    };
+    expect(providerVerificationMatchesProvider(record, currentProvider)).toBe(true);
+    expect(providerVerificationMatchesProvider(record, {
+      ...currentProvider,
+      models: [{ id: "another-model" }],
+    })).toBe(false);
+    expect(providerVerificationMatchesProvider(record, {
+      ...currentProvider,
+      limits_ready: false,
+    })).toBe(false);
   });
 
   it("marks successful checks due after 24 hours", async () => {
