@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { KeysManager } from "./keys-manager";
 import { ToastProvider } from "./ui/toast";
 import { ApiClient } from "@/lib/api-client";
+import { refreshProviderVerifications } from "@/lib/provider-verification-scheduler";
 import { globalVault } from "@/lib/key-vault";
 
 vi.mock("@/lib/api-client", async (importOriginal) => {
@@ -146,6 +147,21 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     expect(tavily.value).toBe("");
     expect(provider.value).toBe("");
     expect(globalVault.lock).toHaveBeenCalled();
+  });
+
+  it("exposes a manual refresh-all action for saved provider keys", async () => {
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+    vi.mocked(globalVault.allKeys).mockResolvedValue({ groq: "gsk-saved-canary" });
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("refresh-all-providers"));
+    await waitFor(() => {
+      expect(refreshProviderVerifications).toHaveBeenCalledWith({ force: true });
+    });
   });
 
   it("shows banner, stepper, copy-link, hint, why line and fallback", async () => {
