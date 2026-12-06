@@ -21,15 +21,14 @@ describe("privacy-notice", () => {
     expect(needsAck(buildAck())).toBe(false);
   });
 
-  it("discloses the vault construction and its limitations", () => {
+  it("discloses local unencrypted key storage and its limitations", () => {
     const notice = WEB_PRIVACY_PARAGRAPHS.join(" ");
-    expect(PRIVACY_NOTICE_VERSION).toBe(8);
-    expect(notice).toContain("AES-256-GCM");
-    expect(notice).toContain("PBKDF2-HMAC-SHA-256 using 600,000 iterations");
-    expect(notice).toContain("Legacy plaintext records can remain if migration or cleanup fails");
+    expect(PRIVACY_NOTICE_VERSION).toBe(9);
+    expect(notice).toContain("stored locally in this browser profile");
+    expect(notice).toContain("New keys are not encrypted by Assembly");
+    expect(notice).toContain("do not require a separate vault passphrase");
     expect(notice).toContain("same-origin JavaScript");
-    expect(notice).toContain("lost passphrase cannot be recovered");
-    expect(notice).toContain("not OS-protected credential storage");
+    expect(notice).toContain("one-time unlock with the previous passphrase");
   });
 
   it("describes real request destinations, key scopes, and conditional research", () => {
@@ -101,7 +100,7 @@ describe("privacy-notice", () => {
       expect(doc).toContain(paragraph);
     }
     const publicPolicy = fs.readFileSync(path.resolve(__dirname, "../app/privacy/page.tsx"), "utf-8");
-    expect(publicPolicy).toContain("AES-256-GCM");
+    expect(publicPolicy).toContain("not encrypted by Assembly");
     expect(publicPolicy).toContain("same-origin JavaScript");
     expect(publicPolicy).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo");
     expect(publicPolicy).toContain("256 KiB per file");
