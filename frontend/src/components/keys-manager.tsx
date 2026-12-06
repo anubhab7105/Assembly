@@ -25,6 +25,7 @@ import {
 } from "@/lib/provider-verification-scheduler"
 import {
   clearProviderVerifications,
+  getProviderKeyFingerprint,
   getProviderVerification,
   isProviderVerificationDue,
   providerVerificationMatchesProvider,
@@ -96,6 +97,8 @@ export function KeysManager() {
   const [statuses, setStatuses] = useState<Record<string, KeyStatus>>({})
   const [refreshingProviders, setRefreshingProviders] = useState(false)
   const [verifications, setVerifications] = useState<Record<string, KeyMetadataVerification>>({})
+  const savedKeysRef = React.useRef(savedKeys)
+  savedKeysRef.current = savedKeys
   const verificationGenerations = React.useRef<Record<string, number>>({})
 
   const nextVerificationGeneration = React.useCallback((providerId: string): number => {
@@ -169,20 +172,60 @@ export function KeysManager() {
     // Starts once per tab and continues across client-side route changes.
     // The first pass checks only records that are missing or due for refresh.
     startProviderVerificationScheduler()
-    // Unlocking again must re-evaluate expired records even when the singleton
-    // scheduler was started earlier in this tab.
-    void refreshProviderVerifications()
-  }, [nextVerificationGeneration])
+    // Await the shared in-flight pass so catalog/storage failures do not leave
+    // restored rows indefinitely stuck in the pending state.
+    const summary = await refreshProviderVerifications()
+    if (summary.unavailable) {
+      const stillCurrent = providersToVerify
+        .filter(provider => generations.get(provider.id) === verificationGenerations.current[provider.id]
+          && savedKeysRef.current[provider.id] === keys[provider.id])
+        .map(provider => provider.id)
+      setStatuses((prev) => {
+        const next = { ...prev }
+        for (const providerId of stillCurrent) {
+          if (next[providerId] === "testing") next[providerId] = "unknown"
+        }
+        return next
+      })
+      toast({
+        title: "Provider check unavailable",
+        description: "The provider catalog could not be loaded. Your saved keys are unchanged; retry the check when the server is available.",
+        variant: "warning",
+      })
+    }
+  }, [nextVerificationGeneration, toast])
 
   useEffect(() => {
-    const handleVerificationUpdate = (event: Event) => {
+    const handleVerificationUpdate = async (event: Event) => {
       const detail = (event as CustomEvent<ProviderVerificationUpdate>).detail
-      if (!detail?.providerId) return
-      setStatuses((prev) => ({ ...prev, [detail.providerId]: detail.status }))
+      if (!detail?.providerId || !detail.keyFingerprint) return
+      const providerId = detail.providerId
+      const generation = verificationGenerations.current[providerId] ?? 0
+      const candidateKey = savedKeysRef.current[providerId]
+      if (!candidateKey || !globalVault.isUnlocked()) return
+
+      const candidateFingerprint = await getProviderKeyFingerprint(providerId, candidateKey)
+      if (
+        !candidateFingerprint
+        || candidateFingerprint !== detail.keyFingerprint
+        || verificationGenerations.current[providerId] !== generation
+        || savedKeysRef.current[providerId] !== candidateKey
+        || !globalVault.isUnlocked()
+      ) return
+
+      const activeKey = await globalVault.getKey(providerId).catch(() => null)
+      if (
+        activeKey !== candidateKey
+        || !globalVault.isUnlocked()
+        || verificationGenerations.current[providerId] !== generation
+        || savedKeysRef.current[providerId] !== candidateKey
+      ) return
+
+      setStatuses((prev) => ({ ...prev, [providerId]: detail.status }))
       setVerifications((prev) => {
         const next = { ...prev }
-        if (detail.verification) next[detail.providerId] = detail.verification
-        else if (detail.status !== "testing") delete next[detail.providerId]
+        if (detail.verification) next[providerId] = detail.verification
+        else if (detail.status !== "testing") delete next[providerId]
         return next
       })
     }
@@ -362,10 +405,15 @@ export function KeysManager() {
     try {
       const res = await ApiClient.testKey(providerId, rawKey)
       if (verificationGenerations.current[providerId] !== generation) return true
-      await recordProviderVerification(providerId, rawKey, {
+      const recorded = await recordProviderVerification(providerId, rawKey, {
         status: res.status,
         verification: res.verification,
       })
+      if (verificationGenerations.current[providerId] !== generation) return true
+      const activeKey = globalVault.isUnlocked()
+        ? await globalVault.getKey(providerId).catch(() => null)
+        : null
+      if (!recorded || activeKey !== rawKey || verificationGenerations.current[providerId] !== generation) return true
       startProviderVerificationScheduler()
       setStatuses((prev) => ({ ...prev, [providerId]: res.status }))
       if (res.verification) {
@@ -385,7 +433,12 @@ export function KeysManager() {
       }
     } catch {
       if (verificationGenerations.current[providerId] !== generation) return true
-      await recordProviderVerification(providerId, rawKey, { status: "unreachable" })
+      const recorded = await recordProviderVerification(providerId, rawKey, { status: "unreachable" })
+      if (verificationGenerations.current[providerId] !== generation) return true
+      const activeKey = globalVault.isUnlocked()
+        ? await globalVault.getKey(providerId).catch(() => null)
+        : null
+      if (!recorded || activeKey !== rawKey || verificationGenerations.current[providerId] !== generation) return true
       startProviderVerificationScheduler()
       setStatuses((prev) => ({ ...prev, [providerId]: "unreachable" }))
       toast({ title: "Couldn't reach provider", description: "Couldn't reach the server; retry will be scheduled automatically.", variant: "danger" })
@@ -424,6 +477,7 @@ export function KeysManager() {
     }
     if (verificationGenerations.current[providerId] !== generation) return
     await removeProviderVerification(providerId)
+    if (verificationGenerations.current[providerId] !== generation) return
     setSavedKeys((prev) => {
       if (!(providerId in prev)) return prev
       const next = { ...prev }
@@ -523,6 +577,14 @@ export function KeysManager() {
     setRefreshingProviders(true)
     try {
       const summary = await refreshProviderVerifications({ force: true })
+      if (summary.unavailable) {
+        toast({
+          title: "Provider refresh unavailable",
+          description: "The provider catalog could not be loaded. Saved keys are unchanged; try again when the server is available.",
+          variant: "warning",
+        })
+        return
+      }
       toast({
         title: "Provider refresh complete",
         description: `${summary.checked} checked, ${summary.reused} reused, ${summary.failed} needing attention.`,
