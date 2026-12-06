@@ -15,6 +15,19 @@ import {
 import { globalVault } from "@/lib/key-vault"
 import { env } from "@/lib/env"
 import { ApiClient, type Catalog, type KeyMetadataVerification } from "@/lib/api-client"
+import {
+  PROVIDER_VERIFICATION_EVENT,
+  recordProviderVerification,
+  refreshProviderVerifications,
+  removeProviderVerification,
+  startProviderVerificationScheduler,
+  type ProviderVerificationUpdate,
+} from "@/lib/provider-verification-scheduler"
+import {
+  clearProviderVerifications,
+  getProviderVerification,
+  isProviderVerificationDue,
+} from "@/lib/provider-verification-store"
 import { evaluateGate, gateChipText } from "@/lib/diversity-gate"
 import {
   detectProviderByPrefix,
@@ -80,6 +93,7 @@ export function KeysManager() {
   const [inputs, setInputs] = useState<Record<string, string>>({})
   const [savedKeys, setSavedKeys] = useState<Record<string, string>>({})
   const [statuses, setStatuses] = useState<Record<string, KeyStatus>>({})
+  const [refreshingProviders, setRefreshingProviders] = useState(false)
   const [verifications, setVerifications] = useState<Record<string, KeyMetadataVerification>>({})
   const verificationGenerations = React.useRef<Record<string, number>>({})
 
@@ -103,8 +117,8 @@ export function KeysManager() {
     })
   }
 
-  // Restored credentials are not considered run-ready until the exact saved
-  // key has been checked against the current provider catalogue again.
+  // Restore cached verification for the exact saved key. Stale or missing
+  // records are rechecked by the tab-lifetime background scheduler.
   const verifyRestoredProviderKeys = React.useCallback(async (
     keys: Record<string, string>,
     providerCatalog: Catalog | null,
@@ -122,34 +136,51 @@ export function KeysManager() {
       generations.set(provider.id, nextVerificationGeneration(provider.id))
     }
 
-    setStatuses((prev) => {
-      const next = { ...prev }
-      for (const provider of providersToVerify) next[provider.id] = "testing"
-      return next
-    })
-    setVerifications((prev) => {
-      const next = { ...prev }
-      for (const provider of providersToVerify) delete next[provider.id]
-      return next
-    })
-
-    await Promise.all(
-      providersToVerify.map(async (provider) => {
-        const generation = generations.get(provider.id)
-        try {
-          const result = await ApiClient.testKey(provider.id, keys[provider.id])
-          if (generation !== verificationGenerations.current[provider.id]) return
-          setStatuses((prev) => ({ ...prev, [provider.id]: result.status }))
-          if (result.verification) {
-            setVerifications((prev) => ({ ...prev, [provider.id]: result.verification! }))
-          }
-        } catch {
-          if (generation !== verificationGenerations.current[provider.id]) return
-          setStatuses((prev) => ({ ...prev, [provider.id]: "unreachable" }))
+    await Promise.all(providersToVerify.map(async (provider) => {
+      const generation = generations.get(provider.id)
+      const record = await getProviderVerification(provider.id, keys[provider.id])
+      if (generation !== verificationGenerations.current[provider.id]) return
+      if (record && !isProviderVerificationDue(record)) {
+        setStatuses((prev) => ({ ...prev, [provider.id]: record.status }))
+        if (record.verification) {
+          setVerifications((prev) => ({ ...prev, [provider.id]: record.verification! }))
+        } else {
+          setVerifications((prev) => {
+            const next = { ...prev }
+            delete next[provider.id]
+            return next
+          })
         }
-      }),
-    )
+      } else {
+        setStatuses((prev) => ({ ...prev, [provider.id]: "testing" }))
+        setVerifications((prev) => {
+          const next = { ...prev }
+          delete next[provider.id]
+          return next
+        })
+      }
+    }))
+
+    // Starts once per tab and continues across client-side route changes.
+    // The first pass checks only records that are missing or due for refresh.
+    startProviderVerificationScheduler()
   }, [nextVerificationGeneration])
+
+  useEffect(() => {
+    const handleVerificationUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<ProviderVerificationUpdate>).detail
+      if (!detail?.providerId) return
+      setStatuses((prev) => ({ ...prev, [detail.providerId]: detail.status }))
+      setVerifications((prev) => {
+        const next = { ...prev }
+        if (detail.verification) next[detail.providerId] = detail.verification
+        else if (detail.status !== "testing") delete next[detail.providerId]
+        return next
+      })
+    }
+    window.addEventListener(PROVIDER_VERIFICATION_EVENT, handleVerificationUpdate)
+    return () => window.removeEventListener(PROVIDER_VERIFICATION_EVENT, handleVerificationUpdate)
+  }, [])
   const [saveErrors, setSaveErrors] = useState<Record<string, string>>({})
   const [passphrase, setPassphrase] = useState("")
   const [vaultLoaded, setVaultLoaded] = useState(false)
@@ -241,6 +272,7 @@ export function KeysManager() {
     setNeedsSetup(true)
     setVaultUnlocked(false)
     setUnlockError(null)
+    void clearProviderVerifications(Object.keys(savedKeys).filter((id) => id !== "tavily"))
     setSavedKeys({})
     setInputs({})
     setStatuses({})
@@ -322,6 +354,11 @@ export function KeysManager() {
     try {
       const res = await ApiClient.testKey(providerId, rawKey)
       if (verificationGenerations.current[providerId] !== generation) return true
+      await recordProviderVerification(providerId, rawKey, {
+        status: res.status,
+        verification: res.verification,
+      })
+      startProviderVerificationScheduler()
       setStatuses((prev) => ({ ...prev, [providerId]: res.status }))
       if (res.verification) {
         setVerifications((prev) => ({ ...prev, [providerId]: res.verification! }))
@@ -376,6 +413,7 @@ export function KeysManager() {
       return
     }
     if (verificationGenerations.current[providerId] !== generation) return
+    await removeProviderVerification(providerId)
     setSavedKeys((prev) => {
       if (!(providerId in prev)) return prev
       const next = { ...prev }
@@ -445,6 +483,9 @@ export function KeysManager() {
         resetTestingStatuses(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
       }
     }
+    if (desktopStoreCleared) {
+      void clearProviderVerifications(Object.keys(savedKeys).filter((id) => id !== "tavily"))
+    }
     setNeedsUnlock(false)
     setNeedsSetup(true)
     setVaultUnlocked(false)
@@ -463,6 +504,20 @@ export function KeysManager() {
         description: "Browser-stored keys were removed, but the desktop credential-store request failed. Some OS-stored keys may remain; reconnect and clear them again.",
         variant: "warning",
       })
+    }
+  }
+
+  const handleRefreshAllProviders = async () => {
+    setRefreshingProviders(true)
+    try {
+      const summary = await refreshProviderVerifications({ force: true })
+      toast({
+        title: "Provider refresh complete",
+        description: `${summary.checked} checked, ${summary.reused} reused, ${summary.failed} needing attention.`,
+        variant: summary.failed > 0 ? "warning" : "success",
+      })
+    } finally {
+      setRefreshingProviders(false)
     }
   }
 
@@ -760,7 +815,20 @@ export function KeysManager() {
             </span>
           </div>
           {(activeProviderCount > 0 || tavilySaved) && (
-            <Button
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleRefreshAllProviders()}
+                disabled={refreshingProviders || activeProviderCount === 0}
+                data-testid="refresh-all-providers"
+                className="text-xs h-8"
+              >
+                <RefreshCw className={`size-3.5 mr-1.5 ${refreshingProviders ? "animate-spin" : ""}`} />
+                Refresh all
+              </Button>
+              <Button
               variant="ghost"
               size="sm"
               onClick={() => void handleClearAll()}
@@ -769,6 +837,7 @@ export function KeysManager() {
             >
               Clear all keys
             </Button>
+            </div>
           )}
         </div>
 
