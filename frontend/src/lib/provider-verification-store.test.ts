@@ -44,6 +44,7 @@ describe("provider verification cache", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
