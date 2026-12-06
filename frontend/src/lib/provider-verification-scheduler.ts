@@ -76,10 +76,7 @@ export function refreshProviderVerifications(
     const current = refreshInFlight;
     const queued = current
       .catch(() => ({ checked: 0, reused: 0, failed: 0 }))
-      .then(() => {
-        queuedForcedRefresh = null;
-        return refreshProviderVerifications(options);
-      })
+      .then(() => refreshProviderVerifications(options))
       .finally(() => {
         queuedForcedRefresh = null;
       });
