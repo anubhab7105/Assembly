@@ -367,8 +367,6 @@ test.describe("Keys survive refresh (P0)", () => {
     // Force a fresh probe so this scenario genuinely exercises an in-flight
     // verification when the provider-key deletion fails.
     await clearProviderVerificationCache(page, "groq")
-    // Force a fresh probe so the clear-all failure races an in-flight check.
-    await clearProviderVerificationCache(page, "groq")
     await page.reload()
     await unlockVault(page)
     await expect(card.getByTestId("test-result-groq")).toContainText(/testing/i)
@@ -405,6 +403,8 @@ test.describe("Keys survive refresh (P0)", () => {
         },
       })
     })
+    // Remove the save-time success so this scenario exercises a fresh in-flight check.
+    await clearProviderVerificationCache(page, "groq")
     await page.reload()
     await unlockVault(page)
     await expect(card.getByTestId("test-result-groq")).toContainText(/testing/i)
