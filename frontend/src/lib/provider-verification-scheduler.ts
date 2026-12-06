@@ -151,6 +151,17 @@ async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshS
           summary.failed += 1;
         }
       } catch {
+        // Persist a transient failure only if the same key is still saved.
+        // This activates the jittered exponential retry window instead of
+        // repeating a failed request on every focus/visibility wake.
+        try {
+          const currentKey = await globalVault.getKey(provider.id);
+          if (currentKey === key) {
+            await recordProviderVerification(provider.id, key, { status: "unreachable" });
+          }
+        } catch {
+          // The vault may have been locked during the request; discard the result.
+        }
         summary.failed += 1;
         publish({ providerId: provider.id, status: "unreachable" });
       }
