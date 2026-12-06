@@ -155,6 +155,24 @@ export async function saveProviderVerification(
   await writeStored(storageKey(providerId), record);
 }
 
+/** Ensure a cached model catalogue check still describes this provider config. */
+export function providerVerificationMatchesModels(
+  record: ProviderVerificationRecord | null,
+  modelIds: string[],
+): boolean {
+  if (!record) return false;
+  if (!record.verification) {
+    return record.status === "invalid"
+      || record.status === "rate_limited"
+      || record.status === "unreachable";
+  }
+  if (!record.verification.model_catalog_checked) return false;
+  const expected = [...modelIds].sort();
+  const checked = record.verification.models.map(model => model.id).sort();
+  return expected.length === checked.length
+    && expected.every((modelId, index) => modelId === checked[index]);
+}
+
 /** True when this result should be checked again (including transient failures). */
 export function isProviderVerificationDue(
   record: ProviderVerificationRecord | null,
