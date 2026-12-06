@@ -137,6 +137,21 @@ describe("provider verification refresh scheduler", () => {
     expect(ApiClient.catalog).toHaveBeenCalledTimes(2);
   });
 
+  it("persists transport failures as unreachable with a retry window", async () => {
+    vi.mocked(globalVault.allKeys).mockResolvedValue({ groq: "groq-test-key" });
+    vi.mocked(ApiClient.testKey).mockRejectedValueOnce(new Error("network down"));
+
+    const summary = await refreshProviderVerifications();
+
+    expect(summary.failed).toBe(1);
+    expect(saveProviderVerification).toHaveBeenCalledWith(
+      "groq",
+      "groq-test-key",
+      "unreachable",
+      undefined,
+    );
+  });
+
   it("does not persist an in-flight result after the saved key changes", async () => {
     vi.mocked(globalVault.allKeys).mockResolvedValue({ groq: "old-key" });
     vi.mocked(globalVault.getKey).mockResolvedValue("new-key");
