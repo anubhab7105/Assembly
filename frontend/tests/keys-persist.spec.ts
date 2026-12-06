@@ -99,6 +99,26 @@ async function restoreIndexedDbDelete(page: Page) {
   })
 }
 
+async function clearProviderVerificationCache(page: Page, providerId: string) {
+  await page.evaluate(async (id) => {
+    const cacheKey = `assembly:provider-verification:v1:${encodeURIComponent(id)}`
+    window.localStorage.removeItem(cacheKey)
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("keyval-store")
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction("keyval", "readwrite")
+      transaction.objectStore("keyval").delete(cacheKey)
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error)
+      transaction.onabort = () => reject(transaction.error)
+    })
+    db.close()
+  }, providerId)
+}
+
 test.describe("Keys survive refresh (P0)", () => {
   test.beforeEach(async ({ page }) => {
     await mockNetwork(page)
@@ -112,7 +132,7 @@ test.describe("Keys survive refresh (P0)", () => {
     await page.reload()
     await unlockVault(page)
     await expect(page.getByTestId("provider-card-groq")).toBeVisible({ timeout: 10000 })
-    // Restored keys are re-tested with their exact saved values before readiness is counted.
+    // Fresh exact-key verification metadata is reused; missing or stale results are re-tested.
     await expect(page.getByTestId("readiness-chip")).toContainText("gpt-oss", { timeout: 10000 })
     // Placeholder shows the masked restored key, not the empty prompt.
     await expect(page.getByTestId("provider-card-groq").locator('input[type="password"]')).toHaveAttribute(
@@ -344,6 +364,9 @@ test.describe("Keys survive refresh (P0)", () => {
         },
       })
     })
+    // Force a fresh probe so this scenario genuinely exercises an in-flight
+    // verification when the provider-key deletion fails.
+    await clearProviderVerificationCache(page, "groq")
     await page.reload()
     await unlockVault(page)
     await expect(card.getByTestId("test-result-groq")).toContainText(/testing/i)
@@ -380,6 +403,8 @@ test.describe("Keys survive refresh (P0)", () => {
         },
       })
     })
+    // Remove the save-time success so this scenario exercises a fresh in-flight check.
+    await clearProviderVerificationCache(page, "groq")
     await page.reload()
     await unlockVault(page)
     await expect(card.getByTestId("test-result-groq")).toContainText(/testing/i)
@@ -418,6 +443,8 @@ test.describe("Keys survive refresh (P0)", () => {
         },
       })
     })
+    // Forget-failure must preserve the vault while a fresh verification is pending.
+    await clearProviderVerificationCache(page, "groq")
     await page.reload()
     await unlockVault(page)
     await expect(page.getByTestId("test-result-groq")).toContainText(/testing/i)

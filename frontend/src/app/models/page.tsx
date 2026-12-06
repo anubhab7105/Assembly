@@ -3,6 +3,10 @@
 import React, { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import { ApiClient, type Catalog, type CatalogProvider } from "@/lib/api-client"
+import {
+  recordProviderVerification,
+  startProviderVerificationScheduler,
+} from "@/lib/provider-verification-scheduler"
 import { globalVault } from "@/lib/key-vault"
 import { useToast } from "@/components/ui/toast"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -110,6 +114,22 @@ export default function ModelsPage() {
 
     try {
       const result = await ApiClient.testKey(provider.id, key)
+      const currentKey = globalVault.isUnlocked()
+        ? await globalVault.getKey(provider.id).catch(() => null)
+        : null
+      if (currentKey !== key) {
+        setTesting(false)
+        return
+      }
+      const recorded = await recordProviderVerification(provider.id, key, {
+        status: result.status,
+        verification: result.verification,
+      })
+      if (!recorded) {
+        setTesting(false)
+        return
+      }
+      startProviderVerificationScheduler()
       setTesting(false)
       if (result.status === "valid") {
         setMessageTone("success")
@@ -129,9 +149,22 @@ export default function ModelsPage() {
         setMessage(result.message ?? "That key did not authenticate. Copy it again with no extra spaces.")
       }
     } catch {
+      const currentKey = globalVault.isUnlocked()
+        ? await globalVault.getKey(provider.id).catch(() => null)
+        : null
+      if (currentKey !== key) {
+        setTesting(false)
+        return
+      }
+      const recorded = await recordProviderVerification(provider.id, key, { status: "unreachable" })
+      if (!recorded) {
+        setTesting(false)
+        return
+      }
+      startProviderVerificationScheduler()
       setTesting(false)
       setMessageTone("warning")
-      setMessage("The key was saved, but the test request failed. Try Save & Test again from Settings.")
+      setMessage("The key was saved, but the test request failed. Assembly will retry the provider check automatically.")
     }
   }
 

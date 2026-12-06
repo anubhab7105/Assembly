@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { KeysManager } from "./keys-manager";
 import { ToastProvider } from "./ui/toast";
 import { ApiClient } from "@/lib/api-client";
+import { refreshProviderVerifications } from "@/lib/provider-verification-scheduler";
+import { clearProviderVerifications } from "@/lib/provider-verification-store";
 import { globalVault } from "@/lib/key-vault";
 
 vi.mock("@/lib/api-client", async (importOriginal) => {
@@ -16,6 +18,27 @@ vi.mock("@/lib/api-client", async (importOriginal) => {
       testKey: vi.fn(),
       clearAllKeys: vi.fn(),
     },
+  };
+});
+
+vi.mock("@/lib/provider-verification-scheduler", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/provider-verification-scheduler")>();
+  return {
+    ...actual,
+    recordProviderVerification: vi.fn().mockResolvedValue(true),
+    refreshProviderVerifications: vi.fn().mockResolvedValue({ checked: 0, reused: 0, failed: 0, unavailable: false }),
+    removeProviderVerification: vi.fn().mockResolvedValue(undefined),
+    startProviderVerificationScheduler: vi.fn(),
+  };
+});
+
+vi.mock("@/lib/provider-verification-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/provider-verification-store")>();
+  return {
+    ...actual,
+    clearProviderVerifications: vi.fn().mockResolvedValue(undefined),
+    getProviderVerification: vi.fn().mockResolvedValue(null),
+    isProviderVerificationDue: vi.fn().mockReturnValue(true),
   };
 });
 
@@ -123,8 +146,41 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
 
     expect(universal.value).toBe("");
     expect(tavily.value).toBe("");
-    expect(provider.value).toBe("");
+    const clearedProvider = screen.getByTestId("provider-card-groq")
+      .querySelector<HTMLInputElement>('input[type="password"]');
+    expect(clearedProvider?.value).toBe("");
     expect(globalVault.lock).toHaveBeenCalled();
+  });
+
+  it("clears provider verification records when forgetting a locked vault", async () => {
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+    vi.mocked(globalVault.hasPersisted).mockResolvedValue(true);
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("forget-keys"));
+    await waitFor(() => expect(globalVault.clearAll).toHaveBeenCalled());
+    expect(clearProviderVerifications).toHaveBeenCalledWith(
+      expect.arrayContaining(["gemini", "groq", "cerebras", "openrouter", "mistral", "huggingface", "nvidia"]),
+    );
+  });
+
+  it("exposes a manual refresh-all action for saved provider keys", async () => {
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+    vi.mocked(globalVault.allKeys).mockResolvedValue({ groq: "gsk-saved-canary" });
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("refresh-all-providers"));
+    await waitFor(() => {
+      expect(refreshProviderVerifications).toHaveBeenCalledWith({ force: true });
+    });
   });
 
   it("shows banner, stepper, copy-link, hint, why line and fallback", async () => {
@@ -146,9 +202,8 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     expect((await screen.findByTestId("signup-note-groq")).textContent).toContain(
       "skip this provider",
     );
-    // Snapshot: stable rendered structure for the setup page
-    // (6 model providers + the standalone Tavily search-key card).
-    expect(container.querySelectorAll("[data-testid^='provider-card-']").length).toBe(7);
+    // Snapshot: 7 model providers plus the standalone Tavily search-key card.
+    expect(container.querySelectorAll("[data-testid^='provider-card-']").length).toBe(8);
     expect(await screen.findByTestId("provider-card-tavily")).toBeDefined();
     expect((await screen.findByTestId("provider-card-tavily")).textContent).toContain(
       "keyless sources",
@@ -162,7 +217,7 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     );
     expect(screen.getAllByText(
       /Stored in the passphrase-protected browser vault; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests\./i,
-    )).toHaveLength(6);
+    )).toHaveLength(7);
     expect(screen.getByText(
       /Stored in this browser; sent to the configured Assembly backend only with a run request when Web Sources is active\. Search providers may receive the full investigation question when research runs\./i,
     )).toBeDefined();
