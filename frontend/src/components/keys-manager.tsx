@@ -366,7 +366,7 @@ export function KeysManager() {
     const rawKey = cleanPastedKey(customKey || inputs[providerId] || savedKeys[providerId] || "")
     if (!rawKey) return false
     if (!globalVault.isUnlocked()) {
-      setUnlockError("Create or unlock your encrypted vault before saving keys.")
+      setUnlockError("Restore your existing encrypted keys once before saving new keys.")
       return false
     }
     const generation = nextVerificationGeneration(providerId)
