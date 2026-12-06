@@ -18,6 +18,7 @@ import {
   clearProviderVerifications,
   getProviderVerification,
   isProviderVerificationDue,
+  providerVerificationMatchesModels,
   saveProviderVerification,
 } from "./provider-verification-store";
 
@@ -64,6 +65,14 @@ describe("provider verification cache", () => {
 
     expect(await getProviderVerification("groq", "gsk-a-different-key")).toBeNull();
     expect(await getProviderVerification("openrouter", API_KEY)).toBeNull();
+  });
+
+  it("invalidates a cached model check when configured model IDs change", async () => {
+    await saveProviderVerification("groq", API_KEY, "valid", metadata, Date.parse(VERIFIED_AT));
+    const record = await getProviderVerification("groq", API_KEY);
+
+    expect(providerVerificationMatchesModels(record, ["openai/gpt-oss-20b"])).toBe(true);
+    expect(providerVerificationMatchesModels(record, ["another-model"])).toBe(false);
   });
 
   it("marks successful checks due after 24 hours", async () => {
