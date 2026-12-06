@@ -31,6 +31,7 @@ interface RefreshOptions {
 
 let schedulerStarted = false;
 let refreshInFlight: Promise<ProviderRefreshSummary> | null = null;
+let queuedForcedRefresh: Promise<ProviderRefreshSummary> | null = null;
 let refreshInterval: number | null = null;
 let lastWakeRefresh = 0;
 let wakeRefreshHandler: (() => void) | null = null;
@@ -63,18 +64,34 @@ export async function recordProviderVerification(
  * Refresh stale key-scoped observations. This is read-only: it never changes
  * models.yaml and never treats authentication/model discovery as quota proof.
  */
-export async function refreshProviderVerifications(
+export function refreshProviderVerifications(
   options: RefreshOptions = {},
 ): Promise<ProviderRefreshSummary> {
-  if (refreshInFlight) return refreshInFlight;
+  if (refreshInFlight) {
+    if (!options.force) return refreshInFlight;
+    if (queuedForcedRefresh) return queuedForcedRefresh;
 
-  const pending = performRefresh(options);
-  refreshInFlight = pending;
-  try {
-    return await pending;
-  } finally {
-    if (refreshInFlight === pending) refreshInFlight = null;
+    // A manual force refresh must not be swallowed by a non-forced startup
+    // pass. Queue one forced pass after the current request batch completes.
+    const current = refreshInFlight;
+    const queued = current
+      .catch(() => ({ checked: 0, reused: 0, failed: 0 }))
+      .then(() => {
+        queuedForcedRefresh = null;
+        return refreshProviderVerifications(options);
+      })
+      .finally(() => {
+        queuedForcedRefresh = null;
+      });
+    queuedForcedRefresh = queued;
+    return queued;
   }
+
+  const pending = performRefresh(options).finally(() => {
+    refreshInFlight = null;
+  });
+  refreshInFlight = pending;
+  return pending;
 }
 
 async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshSummary> {
