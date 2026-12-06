@@ -45,3 +45,33 @@ A successful API-key test or HTTP 200 response is not evidence of numeric quotas
 - [Mistral usage and rate limits](https://docs.mistral.ai/admin/billing-usage/usage-limits), [Mistral plan limits](https://docs.mistral.ai/admin/billing-usage/usage-limits/), and [Mistral Small 4 model card](https://docs.mistral.ai/models/model-cards/mistral-small-4-0-26-03).
 - [NVIDIA Llama 3.1 8B](https://build.nvidia.com/meta/llama-3_1-8b-instruct), [Llama 3.1 70B](https://build.nvidia.com/meta/llama-3_1-70b-instruct), and [Mixtral 8x7B](https://build.nvidia.com/mistralai/mixtral-8x7b-instruct).
 - [Hugging Face Inference Providers pricing and billing](https://huggingface.co/docs/inference-providers/pricing).
+
+
+## 2026-12-06 dashboard screenshots received
+
+The following corrections supersede the earlier provisional Groq and Mistral notes above.
+
+### Groq — verified from Default Project → Limits
+
+The user's authenticated Groq Console screenshot shows these project limits for all three configured models:
+
+| Model | RPM | RPD | TPM | TPD | Context |
+|---|---:|---:|---:|---:|---:|
+| `openai/gpt-oss-120b` | 30 | 1,000 | 8,000 | 200,000 | 131,072 |
+| `openai/gpt-oss-20b` | 30 | 1,000 | 8,000 | 200,000 | 131,072 |
+| `qwen/qwen3.8-27b` | 30 | 1,000 | 8,000 | 200,000 | 131,042 |
+
+RPM/RPD/TPM/TPD came from the user's **Default Project Limits** screenshot (dated 2026-12-06). The 29/30 shown in the UI is current usage against the 30 RPM limit. Context values came from the official model pages: [GPT-OSS 120B](https://console.groq.com/docs/model/openai/gpt-oss-120b), [GPT-OSS 20B](https://console.groq.com/docs/model/openai/gpt-oss-20b), and [Qwen 3.8 27B](https://console.groq.com/docs/model/qwen/qwen3.8-27b). The current catalog schema has no TPD property, so 200,000 TPD is retained in comments/audit documentation rather than added as an unsupported YAML field. `quota_last_verified` was refreshed to 2026-12-06.
+
+### Mistral — verified from Admin Panel → API → Rate limits
+
+The user's screenshot shows `mistral-small-2603` at **20,000 tokens/minute** and **1.00 request/second**, represented as 60 RPM. The official model card identifies `mistral-small-2603` as Mistral Small 4 and documents a 256K context window; it also lists `mistral-small-latest` as an alias: [Mistral Small 4 model card](https://docs.mistral.ai/models/model-cards/mistral-small-4-0-26-03).
+
+The Admin limits screenshot does not show requests/day. Therefore `rpd` remains `null`; no daily request value or unlimited status is inferred. `quota_last_verified` records the date the visible RPS/TPM limits were checked, not a claim that every required field is known. Since RPD remains unknown, the existing readiness guard must continue to exclude this provider from routing.
+
+### Screenshots not sufficient to update
+
+- **Gemini:** the screenshot shows `Gemini 3.8 Live` (Live API) with a visible 65K TPM limit. Assembly currently configures `gemini-3.8-flash`, which is not the same model entry. The screenshot does not establish the configured model's RPM/RPD/TPM; no Gemini rate fields were changed.
+- **OpenRouter:** the screenshot is an activity overview showing spend, request count and token volume. These are usage figures, not the account's free-model daily allowance. The actual `free_model_daily_requests.limit` still needs to be read from the key metadata endpoint. No account allowance was inferred from the $0.00 spend.
+- **Cerebras, NVIDIA and Hugging Face:** no account-dashboard screenshots were included in this update. Their quota fields remain unchanged.
+
