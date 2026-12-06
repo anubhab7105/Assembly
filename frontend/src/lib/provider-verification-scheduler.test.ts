@@ -120,6 +120,23 @@ describe("provider verification refresh scheduler", () => {
     expect(ApiClient.testKey).toHaveBeenCalledTimes(1);
   });
 
+  it("queues a manual force refresh behind an in-progress startup pass", async () => {
+    let releaseFirstCatalog: ((value: typeof catalog) => void) | undefined;
+    vi.mocked(ApiClient.catalog).mockImplementationOnce(
+      () => new Promise(resolve => { releaseFirstCatalog = resolve; }),
+    );
+
+    const startup = refreshProviderVerifications();
+    await vi.waitFor(() => expect(ApiClient.catalog).toHaveBeenCalledTimes(1));
+    const manual = refreshProviderVerifications({ force: true });
+    releaseFirstCatalog?.(catalog);
+
+    const [startupResult, manualResult] = await Promise.all([startup, manual]);
+    expect(startupResult.checked).toBe(2);
+    expect(manualResult.checked).toBe(2);
+    expect(ApiClient.catalog).toHaveBeenCalledTimes(2);
+  });
+
   it("does not persist an in-flight result after the saved key changes", async () => {
     vi.mocked(globalVault.allKeys).mockResolvedValue({ groq: "old-key" });
     vi.mocked(globalVault.getKey).mockResolvedValue("new-key");
