@@ -23,7 +23,7 @@ vi.mock("./provider-verification-store", () => ({
   saveProviderVerification: vi.fn(),
 }));
 
-import { ApiClient } from "./api-client";
+import { ApiClient, type Catalog } from "./api-client";
 import { globalVault } from "./key-vault";
 import {
   PROVIDER_VERIFICATION_EVENT,
@@ -121,15 +121,15 @@ describe("provider verification refresh scheduler", () => {
   });
 
   it("queues a manual force refresh behind an in-progress startup pass", async () => {
-    let releaseFirstCatalog: ((value: typeof catalog) => void) | undefined;
+    let releaseFirstCatalog: ((value: Catalog) => void) | undefined;
     vi.mocked(ApiClient.catalog).mockImplementationOnce(
-      () => new Promise(resolve => { releaseFirstCatalog = resolve; }),
+      () => new Promise<Catalog>(resolve => { releaseFirstCatalog = resolve; }),
     );
 
     const startup = refreshProviderVerifications();
     await vi.waitFor(() => expect(ApiClient.catalog).toHaveBeenCalledTimes(1));
     const manual = refreshProviderVerifications({ force: true });
-    releaseFirstCatalog?.(catalog);
+    releaseFirstCatalog?.(catalog as never);
 
     const [startupResult, manualResult] = await Promise.all([startup, manual]);
     expect(startupResult.checked).toBe(2);
