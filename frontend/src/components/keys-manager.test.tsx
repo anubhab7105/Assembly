@@ -19,6 +19,27 @@ vi.mock("@/lib/api-client", async (importOriginal) => {
   };
 });
 
+vi.mock("@/lib/provider-verification-scheduler", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/provider-verification-scheduler")>();
+  return {
+    ...actual,
+    recordProviderVerification: vi.fn().mockResolvedValue(undefined),
+    refreshProviderVerifications: vi.fn().mockResolvedValue({ checked: 0, reused: 0, failed: 0 }),
+    removeProviderVerification: vi.fn().mockResolvedValue(undefined),
+    startProviderVerificationScheduler: vi.fn(),
+  };
+});
+
+vi.mock("@/lib/provider-verification-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/provider-verification-store")>();
+  return {
+    ...actual,
+    clearProviderVerifications: vi.fn().mockResolvedValue(undefined),
+    getProviderVerification: vi.fn().mockResolvedValue(null),
+    isProviderVerificationDue: vi.fn().mockReturnValue(true),
+  };
+});
+
 vi.mock("@/lib/key-vault", () => ({
   globalVault: {
     setKey: vi.fn(),
