@@ -385,8 +385,10 @@ export function KeysManager() {
       }
     } catch {
       if (verificationGenerations.current[providerId] !== generation) return true
+      await recordProviderVerification(providerId, rawKey, { status: "unreachable" })
+      startProviderVerificationScheduler()
       setStatuses((prev) => ({ ...prev, [providerId]: "unreachable" }))
-      toast({ title: "Couldn't reach provider", description: "Couldn't reach the server; try again.", variant: "danger" })
+      toast({ title: "Couldn't reach provider", description: "Couldn't reach the server; retry will be scheduled automatically.", variant: "danger" })
     }
     return true
   }
