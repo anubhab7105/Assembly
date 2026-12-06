@@ -98,6 +98,16 @@ def test_repo_catalog_loads_with_sane_entries() -> None:
             assert model.id and model.family and model.roles, provider_id
 
 
+def test_groq_project_dashboard_tpd_is_loaded_for_each_configured_model() -> None:
+    config = load_models_config()
+    groq = config.providers["groq"]
+    assert {model.id: model.limits.tpd for model in groq.models} == {
+        "openai/gpt-oss-20b": 200_000,
+        "openai/gpt-oss-120b": 200_000,
+        "qwen/qwen3.8-27b": 200_000,
+    }
+
+
 def test_unknown_family_fails_loudly(tmp_path) -> None:
     providers = _custom_providers()
     providers["groq"][0]["family"] = "skynet"

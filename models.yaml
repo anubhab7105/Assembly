@@ -66,9 +66,10 @@ providers:
     url: https://api.groq.com/openai/v1
     key_url: https://console.groq.com/keys
     # Default Project dashboard checked 2026-12-06. All three configured models
-    # show 30 RPM, 1K RPD, 8K TPM, and 200K TPD. TPD is documented here because
-    # the current catalog schema does not yet model tokens-per-day. Context
-    # windows are taken from the respective official Groq model cards.
+    # show 30 RPM, 1K RPD, 8K TPM, and 200K TPD. The optional per-model tpd field
+    # records the dashboard's daily token limit; it is enforced by the quota
+    # limiter and included in capacity estimates. Context windows are taken
+    # from the respective official Groq model cards.
     quota_source: https://console.groq.com/settings/project/limits
     quota_last_verified: 2026-12-06
     enabled: true
@@ -96,6 +97,7 @@ providers:
           rpm: 30 # source: Default Project Limits dashboard; checked: 2026-12-06
           rpd: 1000 # source: Default Project Limits dashboard; checked: 2026-12-06
           tpm: 8000 # source: Default Project Limits dashboard; checked: 2026-12-06
+          tpd: 200000 # source: Default Project Limits dashboard; checked: 2026-12-06
           context_tokens: 131072 # source: https://console.groq.com/docs/model/openai/gpt-oss-20b; checked: 2026-12-06
       - id: openai/gpt-oss-120b
         family: gpt-oss
@@ -105,6 +107,7 @@ providers:
           rpm: 30 # source: Default Project Limits dashboard; checked: 2026-12-06
           rpd: 1000 # source: Default Project Limits dashboard; checked: 2026-12-06
           tpm: 8000 # source: Default Project Limits dashboard; checked: 2026-12-06
+          tpd: 200000 # source: Default Project Limits dashboard; checked: 2026-12-06
           context_tokens: 131072 # source: https://console.groq.com/docs/model/openai/gpt-oss-120b; checked: 2026-12-06
       - id: qwen/qwen3.8-27b
         family: qwen
@@ -114,6 +117,7 @@ providers:
           rpm: 30 # source: Default Project Limits dashboard; checked: 2026-12-06
           rpd: 1000 # source: Default Project Limits dashboard; checked: 2026-12-06
           tpm: 8000 # source: Default Project Limits dashboard; checked: 2026-12-06
+          tpd: 200000 # source: Default Project Limits dashboard; checked: 2026-12-06
           context_tokens: 131042 # source: https://console.groq.com/docs/model/qwen/qwen3.8-27b; checked: 2026-12-06
 
   cerebras:
