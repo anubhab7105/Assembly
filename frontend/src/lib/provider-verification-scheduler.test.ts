@@ -131,10 +131,11 @@ describe("provider verification refresh scheduler", () => {
     vi.useFakeTimers();
     const intervalSpy = vi.spyOn(window, "setInterval");
     const updates: Event[] = [];
-    window.addEventListener(PROVIDER_VERIFICATION_EVENT, event => updates.push(event));
+    const onUpdate = (event: Event) => updates.push(event);
+    window.addEventListener(PROVIDER_VERIFICATION_EVENT, onUpdate);
 
     startProviderVerificationScheduler();
-    await vi.waitFor(() => expect(ApiClient.catalog).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(saveProviderVerification).toHaveBeenCalledTimes(2));
 
     expect(intervalSpy).toHaveBeenCalledWith(
       expect.any(Function),
@@ -142,7 +143,7 @@ describe("provider verification refresh scheduler", () => {
     );
     expect(updates.length).toBeGreaterThan(0);
 
-    window.removeEventListener(PROVIDER_VERIFICATION_EVENT, event => updates.push(event));
+    window.removeEventListener(PROVIDER_VERIFICATION_EVENT, onUpdate);
     intervalSpy.mockRestore();
   });
 
