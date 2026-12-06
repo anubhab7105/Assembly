@@ -33,19 +33,12 @@ providers:
   gemini:
     base: google-genai
     key_url: https://aistudio.google.com/apikey
-    # Kept enabled 2026-10-12 (NOT disabled): the key is valid (list 200,
-    # 50 models incl. gemini-3.8-flash) and disabling hides the frontend
-    # setup card + makes POST /api/keys/test 404 ("Unknown or disabled
-    # provider") — verified by 12 test failures on the disabled variant.
-    # rpm/rpd/tpm stay null pending account-dashboard values (2026-10-12
-    # 60 s probe returned HTTP 503 high-demand with no headers). The router
-    # blocks this provider until quota values AND a verification date exist.
-    # Official docs say exact limits depend on the project and must be read
-    # in AI Studio. No live account dashboard was available for this change.
-    # The provider is intentionally unavailable for routing until dashboard
-    # values and an actual verification date are recorded.
+    # AI Studio project Rate Limit dashboard checked 2026-12-06 for the
+    # exact configured text model gemini-3.8-flash: 5 RPM, 250K TPM, 20 RPD.
+    # The screenshot shows current usage 0 against each project limit.
+    # Model context is taken from the official Gemini 3.8 Flash model docs.
     quota_source: https://aistudio.google.com/rate-limit
-    quota_last_verified: null # pending account-dashboard verification
+    quota_last_verified: 2026-12-06
     enabled: true
     privacy_note: "Free-tier requests may be used by Google to improve its products. Avoid sending sensitive or confidential information."
     key_steps:
@@ -63,11 +56,10 @@ providers:
         roles: [solver, researcher, critic, synthesizer, planner]
         scope: model
         limits:
-          # Model context is public; project-level request/token quotas are not.
-          rpm: null # source: https://aistudio.google.com/docs/rate-limits; checked: pending project dashboard
-          rpd: null # source: https://aistudio.google.com/docs/rate-limits; checked: pending project dashboard
-          tpm: null # source: https://aistudio.google.com/docs/rate-limits; checked: pending project dashboard
-          context_tokens: 1048576 # source: https://aistudio.google.com/docs/models/gemini-3.8-flash; checked: 2026-12-06
+          rpm: 5 # source: AI Studio project Rate Limit dashboard; checked: 2026-12-06
+          rpd: 20 # source: AI Studio project Rate Limit dashboard; checked: 2026-12-06
+          tpm: 250000 # source: AI Studio project Rate Limit dashboard; checked: 2026-12-06
+          context_tokens: 1048576 # source: https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash; checked: 2026-12-06
 
   groq:
     base: openai-compatible
