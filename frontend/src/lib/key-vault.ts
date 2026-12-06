@@ -147,7 +147,10 @@ export class KeyVault {
 
   private async readStoredKeys(): Promise<unknown> {
     try {
-      if (this.primaryStoreAvailable) return await get<unknown>(KEYS_STORE_KEY)
+      if (this.primaryStoreAvailable) {
+        const stored = await get<unknown>(KEYS_STORE_KEY)
+        if (stored !== undefined) return stored
+      }
       if (typeof window === "undefined") return undefined
       const raw = window.localStorage.getItem(LS_FALLBACK_KEY)
       return raw ? JSON.parse(raw) as unknown : undefined
@@ -178,7 +181,10 @@ export class KeyVault {
 
   private async readCurrentEncrypted(): Promise<unknown> {
     try {
-      if (this.primaryStoreAvailable) return await get<unknown>(ENCRYPTED_STORE_KEY)
+      if (this.primaryStoreAvailable) {
+        const stored = await get<unknown>(ENCRYPTED_STORE_KEY)
+        if (stored !== undefined) return stored
+      }
       if (typeof window === "undefined") return undefined
       const raw = window.localStorage.getItem(ENCRYPTED_LS_FALLBACK_KEY)
       return raw ? JSON.parse(raw) as unknown : undefined
