@@ -4,6 +4,7 @@ import {
   deleteProviderVerification,
   getProviderVerification,
   isProviderVerificationDue,
+  providerVerificationMatchesModels,
   saveProviderVerification,
   type ProviderKeyStatus,
 } from "./provider-verification-store";
@@ -108,7 +109,11 @@ async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshS
     await Promise.all(batch.map(async provider => {
       const key = keys[provider.id];
       const cached = await getProviderVerification(provider.id, key);
-      if (!options.force && !isProviderVerificationDue(cached)) {
+      const catalogStillMatches = providerVerificationMatchesModels(
+        cached,
+        provider.models.map(model => model.id),
+      );
+      if (!options.force && catalogStillMatches && !isProviderVerificationDue(cached)) {
         summary.reused += 1;
         publish({
           providerId: provider.id,
@@ -131,7 +136,7 @@ async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshS
           status: result.status,
           verification: result.verification,
         });
-        if (result.status === "invalid" || result.status === "unreachable" || result.status === "rate_limited") {
+        if (result.status === "invalid" || result.status === "unreachable" || result.status === "rate_limited" || result.status === "model_unavailable") {
           summary.failed += 1;
         }
       } catch {
