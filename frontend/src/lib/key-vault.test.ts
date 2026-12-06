@@ -149,6 +149,20 @@ describe("KeyVault local persistence", () => {
     expect(await vault.hasLegacyEncrypted()).toBe(false)
   })
 
+  it("preserves a newer local record when another tab already completed migration", async () => {
+    await makeLegacyBlob(LEGACY_PASS, { groq: CANARY_A })
+    const vault = new KeyVault()
+    expect(await vault.initialize()).toEqual({ keys: {}, requiresLegacyUnlock: true })
+
+    const newerRecord = { groq: CANARY_B, openrouter: "sk-or-CANARY-NEWER-C3" }
+    store.set(KEYS_STORE_KEY, newerRecord)
+
+    await expect(vault.unlock(LEGACY_PASS)).resolves.toEqual(newerRecord)
+    expect(store.get(KEYS_STORE_KEY)).toEqual(newerRecord)
+    expect(await vault.allKeys()).toEqual(newerRecord)
+    expect(await vault.hasLegacyEncrypted()).toBe(false)
+  })
+
   it("rejects empty keys and invalid persisted key records", async () => {
     const vault = new KeyVault()
     await vault.initialize()
@@ -197,6 +211,38 @@ describe("KeyVault local persistence", () => {
 
     expect(await vault.allKeys()).toEqual({ tavily: CANARY_B })
     expect(store.get(KEYS_STORE_KEY)).toEqual({ tavily: CANARY_B })
+  })
+
+  it("clears leftover encrypted copies before committing a single-key removal", async () => {
+    const vault = new KeyVault()
+    await vault.initialize()
+    await vault.setKey("groq", CANARY_A)
+    await vault.setKey("tavily", CANARY_B)
+    await makeLegacyBlob(LEGACY_PASS, { groq: CANARY_A })
+
+    await vault.removeKey("groq")
+
+    expect(await vault.allKeys()).toEqual({ tavily: CANARY_B })
+    expect(store.get(KEYS_STORE_KEY)).toEqual({ tavily: CANARY_B })
+    expect(store.has("assembly_keys_encrypted_v2")).toBe(false)
+  })
+
+  it("does not commit a key removal when legacy ciphertext cleanup fails", async () => {
+    const vault = new KeyVault()
+    await vault.initialize()
+    await vault.setKey("groq", CANARY_A)
+    await makeLegacyBlob(LEGACY_PASS, { groq: CANARY_A })
+    vi.mocked(del).mockImplementation((key) => {
+      if (String(key) === "assembly_keys_encrypted_v2") {
+        return Promise.reject(new Error("legacy cleanup blocked"))
+      }
+      store.delete(String(key))
+      return Promise.resolve()
+    })
+
+    await expect(vault.removeKey("groq")).rejects.toBeInstanceOf(KeyStorageError)
+    expect(store.get(KEYS_STORE_KEY)).toEqual({ groq: CANARY_A })
+    expect(store.has("assembly_keys_encrypted_v2")).toBe(true)
   })
 
   it("clears all local and legacy key records and remains ready for new keys", async () => {

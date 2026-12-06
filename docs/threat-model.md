@@ -32,7 +32,7 @@ This document describes the architecture that exists in the repository. It does 
 ### Core assumptions
 
 1. Hosted deployments set `APP_MODE=web` and `APP_ENV=production`; `render.yaml` and the `Dockerfile` do that. Web mode initializes no database and writes no run data to disk.
-2. Hosted deployments terminate TLS at the hosting platform and set an explicit `CORS_ALLOW_LIST`; production startup refuses to boot without one (`src/main.py`, `src/core/config.py`). The application itself does not terminate TLS.
+2. Hosted deployments terminate TLS at the hosting platform and set an explicit `CORS_ALLOW_LIST`; production startup refuses to boot without one (`src/main.py`, `src/core/config.py`). The frontend sends API requests to the configured API URL and does not enforce the HTTPS scheme. Remote API URLs must use HTTPS; the default local workflow uses loopback HTTP. The application itself does not terminate TLS.
 3. Desktop and development mode are single-user local workflows. The development backend binds `127.0.0.1` when run through `src/main.py`; it must not be exposed through a proxy or public interface.
 4. Provider and search APIs receive the question, relevant prompt context, and the provider key needed for that request. Their handling of that data is outside Assembly's control.
 5. A desktop local token is a local-process boundary control, **not** web authentication and not a user identity. There is no per-user authorization in either mode.
@@ -43,7 +43,7 @@ This document describes the architecture that exists in the repository. It does 
 
 | Asset | Description | Sensitivity |
 |---|---|---|
-| **User AI provider keys** | New keys are stored without application-level encryption in the browser/WebView profile using IndexedDB with a localStorage fallback. Same-origin JavaScript or anyone with access to the browser profile/OS account may be able to read them. Web requests send keys to the configured backend over HTTPS when remote mode is selected; the default local workflow sends them to the local backend over loopback. Existing passphrase-encrypted records can be migrated once with the previous passphrase. | **Critical** |
+| **User AI provider keys** | New keys are stored without application-level encryption in the browser/WebView profile using IndexedDB with a localStorage fallback. Same-origin JavaScript or anyone with access to the browser profile/OS account may be able to read them. Web requests follow the configured API URL (`NEXT_PUBLIC_API_URL` or `window.ASSEMBLY_API_URL`); remote API URLs must use HTTPS, but the frontend does not enforce the scheme. The default local workflow sends them to the local backend over loopback HTTP. Existing passphrase-encrypted records can be migrated once with the previous passphrase. | **Critical** |
 | **Search provider keys** | Optional Tavily key stored in the same local browser profile. A run request sends all saved model-provider keys. When Web Sources is active, it also sends the saved Tavily key, even if the planner later does not search; when Web Sources is off, the frontend omits `search_keys`. Preflight does not send search keys. | **High** |
 | **Questions, prompts, attachments, agent outputs, and final answers** | Held in backend memory for the active web run only and streamed to the browser over SSE. Desktop/dev persist execution and event history in local SQLite. | **High** |
 | **Browser history and settings** | Client-owned IndexedDB records with a localStorage fallback (`frontend/src/lib/storage.ts`). History is not application-level encrypted; same-origin JavaScript can read it. Clearing browser/site data can erase it. | **High** |
@@ -66,7 +66,7 @@ There is no JWT secret, no user-session store, no password hash, and no server-s
    v
 [Static frontend host / CDN]
    |
-   |  Browser -> API (HTTPS):
+   |  Browser -> API (configured API URL; remote use must be HTTPS):
    |    POST /api/preflight, POST /api/keys/test, POST /api/run (SSE)
    |      provider/search keys in JSON bodies
    |    GET  /api/catalog, GET /api/providers/status
@@ -105,7 +105,7 @@ The hosted web backend is not on this path. Desktop/dev requests go directly fro
 
 | Boundary | Description and controls |
 |---|---|
-| **TB1 — Internet to hosted FastAPI** | HTTPS at the hosting platform; production CORS allow-list; Origin check for `/api/run` and `/api/executions/ws` when an Origin header is present; per-IP rate limits; body-size limits. **No user authentication and no per-user authorization.** |
+| **TB1 — Internet to hosted FastAPI** | TLS is terminated at the hosting platform for HTTPS API URLs. Browser requests follow the configured API URL, and the frontend does not enforce HTTPS for remote URLs; remote use must be configured with HTTPS. Production CORS allow-list; Origin check for `/api/run` and `/api/executions/ws` when an Origin header is present; per-IP rate limits; body-size limits. **No user authentication and no per-user authorization.** |
 | **TB2 — Browser to client storage** | Same-origin browser APIs. Provider keys, history, settings and usage are not encrypted by Assembly. Same-origin JavaScript, including injected code in an XSS incident, can read saved keys and browser data while the workspace is open. |
 | **TB3 — Assembly backend to external APIs** | HTTPS in hosted deployments and normally in desktop/dev. Provider keys travel in headers or request bodies, never in the provider URL. Assembly cannot control provider logging, retention, or training. |
 | **TB4 — Desktop WebView to sidecar** | Loopback `127.0.0.1` with a random port. Desktop mode requires the local token on non-health HTTP requests and in the first WebSocket message; the token is per-launch by default but may be a fixed override (an empty override disables the HTTP check, while the WebSocket rejects an empty token). Development HTTP has no token; the dev WebSocket has no token only with `APP_MODE=dev` + `APP_ENV=development`, an exact non-wildcard frontend Origin, and a loopback-bound listener. Dev mode is a single-user local workflow, not a remote-access mode. |
@@ -166,7 +166,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 
 | ID | Threat | Mode | Current mitigation / status |
 |---|---|---|---|
-| T1 | Modify a web request or SSE response in transit | Web | HTTPS at the hosting platform; HSTS response header; no certificate pinning and no application-level message signing. |
+| T1 | Modify a web request or SSE response in transit | Web | API transport follows the configured URL; the frontend does not enforce HTTPS for remote URLs, so remote deployments must configure HTTPS. Hosting terminates TLS for HTTPS deployments; HSTS is effective only over HTTPS. No certificate pinning or application-level message signing. |
 | T2 | Modify local desktop history or event rows | Desktop | Local SQLite with OS ACLs; no per-user ownership and no tamper-evident log. A local user or administrator can alter files. Accepted risk for a single-user local store. |
 | T3 | Replace or alter `models.yaml` or local configuration | Desktop/dev | Loaded at startup; not editable through the API. A local user with file access can change it; this is not a remote attack surface. |
 | T4 | Prompt injection through search results or fetched pages | Both | `src/research/sanitize.py` strips markup, escapes delimiters, labels content as untrusted, scans tripwires, and appends a standing instruction. The crawler fetches only bounded static pages. Detection is not proof; see GAP-4. |
@@ -239,7 +239,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | Prompt injection | Sanitization, delimiter escaping, untrusted-content labels, standing instruction, regex tripwires; not a proof of safety. |
 | SSRF | Bounded crawler with scheme/port/IP/redirect/size/time restrictions; DNS-rebinding residual risk. |
 | Error handling | Generic 500 and 422 responses; production API docs disabled; metadata-only application logs. |
-| TLS | Terminated by hosting; HSTS header set; no application-level TLS termination or certificate pinning. |
+| TLS | Hosting provides TLS for HTTPS endpoints, but the frontend does not enforce HTTPS for configured remote API URLs; remote use must be configured with HTTPS. Local loopback may use HTTP. No application-level TLS termination or certificate pinning. |
 
 ---
 
@@ -247,7 +247,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 
 1. The hosted backend runs `APP_MODE=web`; `render.yaml` and the `Dockerfile` enforce this for the documented deployment. A dev-mode process must not be exposed through a public proxy.
 2. `CORS_ALLOW_LIST` is configured in production and matches the deployed frontend origins.
-3. The hosting platform terminates TLS, protects its own logs, and applies its network controls. Assembly does not control those logs.
+3. The hosting platform terminates TLS for HTTPS requests, protects its own logs, and applies its network controls. The frontend does not enforce HTTPS for the configured remote API URL, so operators must use an HTTPS URL. Assembly does not control those logs.
 4. Desktop mode is single-user. The local token stops other local programs from casually calling the sidecar; it does not defend against a local administrator or a process that can read the launching shell's output.
 5. The browser/WebView is trusted to enforce same-origin policy. XSS in the frontend is a serious boundary failure: it can read saved provider keys and browser history whenever the workspace is open.
 6. Provider free tiers may retain or train on submitted data; users are told this and should not submit sensitive material without reviewing provider terms.
@@ -270,7 +270,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | GAP-8 | SSRF protection has a DNS-rebinding TOCTOU window | `src/research/crawler.py` validates resolved public IPs, but the HTTP client resolves the host again when connecting. No egress firewall or connection-time IP pinning was verified. |
 | GAP-9 | No WORM/signed audit trail | Web has no durable record; desktop SQLite is mutable. Accepted for the MVP. |
 | GAP-10 | Provider-side handling is outside Assembly's control | Provider free tiers may retain or train on inputs; hosting/proxy logs may retain metadata. Assembly cannot guarantee deletion or confidentiality at those layers. |
-| GAP-11 | No certificate pinning or application-level message signing | TLS is platform-provided; there is no separate integrity layer over HTTP/SSE. |
+| GAP-11 | No certificate pinning or application-level message signing | TLS is platform-provided only for HTTPS endpoints; the frontend does not enforce HTTPS for remote API URLs. There is no separate integrity layer over HTTP/SSE. |
 | GAP-12 | Dev mode has no authentication | It is intended for loopback single-user use. `src/main.py` binds `127.0.0.1` in dev, but there is no startup refusal for a dev+production or proxied-dev misconfiguration. |
 
 Historical GAP-1 through GAP-4 and GAP-9 from revision 1.0 referred to deleted JWT/auth modules. They are not current controls; see section 9.

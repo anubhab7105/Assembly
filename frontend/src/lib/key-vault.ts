@@ -159,24 +159,41 @@ export class KeyVault {
     }
   }
 
-  private async writeStoredKeys(keys: Record<string, string>): Promise<void> {
+  private async writeStoredKeys(
+    keys: Record<string, string>,
+    preserveExisting = false,
+  ): Promise<Record<string, string>> {
+    let keysToWrite = { ...keys }
+    if (preserveExisting) {
+      // Migration can race another tab that already wrote and edited the new
+      // local store. The caller holds the shared Web Lock while this is read.
+      const existing = await this.readStoredKeys()
+      if (existing !== undefined) {
+        if (!isKeysRecord(existing)) {
+          throw new KeyStorageError("The saved local key data is invalid. Existing data was left untouched.")
+        }
+        keysToWrite = { ...existing }
+      }
+    }
+
     try {
       if (this.primaryStoreAvailable) {
-        await set(KEYS_STORE_KEY, keys)
+        await set(KEYS_STORE_KEY, keysToWrite)
       } else {
         if (typeof window === "undefined") throw new Error("No browser storage")
-        window.localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(keys))
+        window.localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(keysToWrite))
       }
     } catch {
       throw new KeyStorageError()
     }
 
     const verified = await this.readStoredKeys()
-    if (!isKeysRecord(verified) || JSON.stringify(verified) !== JSON.stringify(keys)) {
+    if (!isKeysRecord(verified) || JSON.stringify(verified) !== JSON.stringify(keysToWrite)) {
       throw new KeyStorageError(
         "Local storage did not retain the saved keys. The previous data was left untouched.",
       )
     }
+    return { ...keysToWrite }
   }
 
   private async readCurrentEncrypted(): Promise<unknown> {
@@ -378,14 +395,14 @@ export class KeyVault {
       }
 
       assertCurrent()
-      await this.writeStoredKeys(keys)
+      const migratedKeys = await this.writeStoredKeys(keys, true)
       assertCurrent()
       await this.removeLegacyPlaintext().catch(() => undefined)
       await this.clearLegacyEncryptedBlobs(true)
       assertCurrent()
-      this.cache = { ...keys }
+      this.cache = { ...migratedKeys }
       this.loaded = true
-      return { ...keys }
+      return { ...migratedKeys }
     })
   }
 
@@ -421,6 +438,10 @@ export class KeyVault {
     await this.enqueue(() => withVaultWriteLock(async () => {
       this.assertLifecycleGeneration(generation)
       const latest = await this.readLatestKeys()
+      this.assertLifecycleGeneration(generation)
+      // Remove stale encrypted copies before committing the deletion. If
+      // cleanup fails, the current local record (including this key) is kept.
+      await this.clearLegacyEncryptedBlobs()
       this.assertLifecycleGeneration(generation)
       if (!(id in latest)) {
         this.cache = latest
