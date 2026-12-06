@@ -73,10 +73,12 @@ providers:
     base: openai-compatible
     url: https://api.groq.com/openai/v1
     key_url: https://console.groq.com/keys
-    # Official docs are a high-level reference; exact limits are organization-specific.
-    # Recorded 2026-10-09, so the 14-day guard blocks routing until refreshed.
-    quota_source: https://console.groq.com/docs/rate-limits
-    quota_last_verified: 2026-10-09
+    # Default Project dashboard checked 2026-12-06. All three configured models
+    # show 30 RPM, 1K RPD, 8K TPM, and 200K TPD. TPD is documented here because
+    # the current catalog schema does not yet model tokens-per-day. Context
+    # windows are taken from the respective official Groq model cards.
+    quota_source: https://console.groq.com/settings/project/limits
+    quota_last_verified: 2026-12-06
     enabled: true
     key_steps:
       - "Open the key page via the Get free key link."
@@ -99,31 +101,28 @@ providers:
         roles: [solver, critic, planner]
         scope: model
         limits:
-          rpm: 30 # source: verify report headers + console.groq.com/docs/rate-limits; checked: 2026-10-09
-          rpd: 1000 # source: verify report headers + console.groq.com/docs/rate-limits; checked: 2026-10-09
-          tpm: 8000 # source: verify report headers + console.groq.com/docs/rate-limits; checked: 2026-10-09
-          # Effective free-tier per-request limit, not the advertised context.
-          context_tokens: 8000 # source: console.groq.com/docs/rate-limits; checked: 2026-10-09
+          rpm: 30 # source: Default Project Limits dashboard; checked: 2026-12-06
+          rpd: 1000 # source: Default Project Limits dashboard; checked: 2026-12-06
+          tpm: 8000 # source: Default Project Limits dashboard; checked: 2026-12-06
+          context_tokens: 131072 # source: https://console.groq.com/docs/model/openai/gpt-oss-20b; checked: 2026-12-06
       - id: openai/gpt-oss-120b
         family: gpt-oss
         roles: [solver, critic, synthesizer]
         scope: model
         limits:
-          rpm: 30 # source: verify report headers + console.groq.com/docs/rate-limits; checked: 2026-10-09
-          rpd: 1000 # source: verify report headers + console.groq.com/docs/rate-limits; checked: 2026-10-09
-          tpm: 8000 # source: verify report headers + console.groq.com/docs/rate-limits; checked: 2026-10-09
-          # Effective free-tier per-request limit, not the advertised context.
-          context_tokens: 8000 # source: console.groq.com/docs/rate-limits; checked: 2026-10-09
+          rpm: 30 # source: Default Project Limits dashboard; checked: 2026-12-06
+          rpd: 1000 # source: Default Project Limits dashboard; checked: 2026-12-06
+          tpm: 8000 # source: Default Project Limits dashboard; checked: 2026-12-06
+          context_tokens: 131072 # source: https://console.groq.com/docs/model/openai/gpt-oss-120b; checked: 2026-12-06
       - id: qwen/qwen3.8-27b
         family: qwen
         roles: [solver, researcher]
         scope: model
         limits:
-          rpm: 30 # source: verify report headers + console.groq.com/docs/rate-limits; checked: 2026-10-09
-          rpd: 1000 # source: verify report headers + console.groq.com/docs/rate-limits; checked: 2026-10-09
-          tpm: 8000 # source: verify report headers + console.groq.com/docs/rate-limits; checked: 2026-10-09
-          # Effective free-tier per-request limit, not the advertised context.
-          context_tokens: 8000 # source: console.groq.com/docs/rate-limits; checked: 2026-10-09
+          rpm: 30 # source: Default Project Limits dashboard; checked: 2026-12-06
+          rpd: 1000 # source: Default Project Limits dashboard; checked: 2026-12-06
+          tpm: 8000 # source: Default Project Limits dashboard; checked: 2026-12-06
+          context_tokens: 131042 # source: https://console.groq.com/docs/model/qwen/qwen3.8-27b; checked: 2026-12-06
 
   cerebras:
     base: openai-compatible
@@ -215,8 +214,12 @@ providers:
     base: openai-compatible
     url: https://api.mistral.ai/v1
     key_url: https://console.mistral.ai
-    # Enabled for key setup. Routing remains blocked until account/model
-    # quota and context limits are verified from the provider dashboard.
+    # Admin Panel API Rate limits screenshot checked 2026-12-06 for
+    # mistral-small-2603: 1 request/second (60 RPM) and 20K TPM. The page
+    # does not expose a daily request limit; keep RPD unknown. Model context
+    # is 256K per the official Mistral Small 4 model card.
+    quota_source: https://admin.mistral.ai/platform/limits
+    quota_last_verified: 2026-12-06
     enabled: true
     key_steps:
       - "Open the key page via the Get free key link."
@@ -235,9 +238,9 @@ providers:
         roles: [solver, critic]
         scope: model
         limits:
-          rpm: null # source: console.mistral.ai billing/rate-limits; checked: unfilled
-          rpd: null # source: console.mistral.ai billing/rate-limits; checked: unfilled
-          tpm: null # source: console.mistral.ai billing/rate-limits; checked: unfilled
+          rpm: 60 # source: Admin Panel API Rate limits (1 request/second); checked: 2026-12-06
+          rpd: null # no daily request limit is exposed by the current Admin limits page
+          tpm: 20000 # source: Admin Panel API Rate limits; checked: 2026-12-06
           context_tokens: 262144 # source: https://docs.mistral.ai/models/model-cards/mistral-small-4-0-26-03; checked: 2026-12-06
 
   nvidia:
