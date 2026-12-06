@@ -2,6 +2,7 @@ import { ApiClient, type KeyMetadataVerification } from "./api-client";
 import { globalVault } from "./key-vault";
 import {
   deleteProviderVerification,
+  getProviderKeyFingerprint,
   getProviderVerification,
   isProviderVerificationDue,
   providerVerificationMatchesProvider,
@@ -10,10 +11,11 @@ import {
 } from "./provider-verification-store";
 
 export const PROVIDER_VERIFICATION_EVENT = "assembly:provider-verification-updated";
-export const PROVIDER_VERIFICATION_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
+export const PROVIDER_VERIFICATION_POLL_INTERVAL_MS = 60 * 1000;
 
 export interface ProviderVerificationUpdate {
   providerId: string;
+  keyFingerprint: string;
   status: ProviderKeyStatus | "testing";
   verification?: KeyMetadataVerification;
 }
@@ -22,6 +24,7 @@ export interface ProviderRefreshSummary {
   checked: number;
   reused: number;
   failed: number;
+  unavailable: boolean;
 }
 
 interface RefreshOptions {
@@ -51,13 +54,29 @@ export async function recordProviderVerification(
     status: ProviderKeyStatus;
     verification?: KeyMetadataVerification;
   },
-): Promise<void> {
+): Promise<boolean> {
+  const keyIsCurrent = async () => {
+    if (!globalVault.isUnlocked()) return false;
+    const currentKey = await globalVault.getKey(providerId).catch(() => null);
+    return globalVault.isUnlocked() && currentKey === key;
+  };
+
+  if (!await keyIsCurrent()) return false;
+  const keyFingerprint = await getProviderKeyFingerprint(providerId, key);
+  if (!keyFingerprint || !await keyIsCurrent()) return false;
+
   await saveProviderVerification(providerId, key, result.status, result.verification);
+  // Recheck after the asynchronous write: a replacement or Forget may have
+  // happened while storage was persisting the result.
+  if (!await keyIsCurrent()) return false;
+
   publish({
     providerId,
+    keyFingerprint,
     status: result.status,
     ...(result.verification ? { verification: result.verification } : {}),
   });
+  return true;
 }
 
 /**
@@ -75,7 +94,7 @@ export function refreshProviderVerifications(
     // pass. Queue one forced pass after the current request batch completes.
     const current = refreshInFlight;
     const queued = current
-      .catch(() => ({ checked: 0, reused: 0, failed: 0 }))
+      .catch(() => ({ checked: 0, reused: 0, failed: 0, unavailable: true }))
       .then(() => refreshProviderVerifications(options))
       .finally(() => {
         queuedForcedRefresh = null;
@@ -91,23 +110,38 @@ export function refreshProviderVerifications(
   return pending;
 }
 
+function isSchedulerActive(): boolean {
+  return typeof document !== "undefined"
+    && document.visibilityState === "visible"
+    && globalVault.isUnlocked();
+}
+
+async function isCurrentUnlockedKey(providerId: string, expectedKey: string): Promise<boolean> {
+  if (!isSchedulerActive()) return false;
+  const currentKey = await globalVault.getKey(providerId).catch(() => null);
+  return currentKey === expectedKey && isSchedulerActive();
+}
+
 async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshSummary> {
-  const summary: ProviderRefreshSummary = { checked: 0, reused: 0, failed: 0 };
-  if (!globalVault.isUnlocked()) return summary;
+  const summary: ProviderRefreshSummary = { checked: 0, reused: 0, failed: 0, unavailable: false };
+  if (!isSchedulerActive()) return summary;
 
   let keys: Record<string, string>;
   try {
     keys = await globalVault.allKeys();
   } catch {
-    return summary;
+    return { ...summary, unavailable: true };
   }
+  if (!isSchedulerActive()) return summary;
 
   let catalog: Awaited<ReturnType<typeof ApiClient.catalog>>;
   try {
     catalog = await ApiClient.catalog();
   } catch {
-    return summary;
+    // A failed catalog request is not equivalent to a successful empty catalog.
+    return { ...summary, unavailable: true };
   }
+  if (!isSchedulerActive()) return summary;
 
   const providers = catalog.providers.filter(provider =>
     provider.enabled
@@ -119,53 +153,60 @@ async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshS
   // Limit parallel key checks so startup/focus does not create a request burst.
   const concurrency = 3;
   for (let offset = 0; offset < providers.length; offset += concurrency) {
+    if (!isSchedulerActive()) return summary;
     const batch = providers.slice(offset, offset + concurrency);
     await Promise.all(batch.map(async provider => {
       const key = keys[provider.id];
+      if (!await isCurrentUnlockedKey(provider.id, key)) return;
+
       const cached = await getProviderVerification(provider.id, key);
+      if (!await isCurrentUnlockedKey(provider.id, key)) return;
+      const keyFingerprint = await getProviderKeyFingerprint(provider.id, key);
+      if (!keyFingerprint || !await isCurrentUnlockedKey(provider.id, key)) return;
+
       const catalogStillMatches = providerVerificationMatchesProvider(cached, provider);
       if (!options.force && catalogStillMatches && !isProviderVerificationDue(cached)) {
         summary.reused += 1;
         publish({
           providerId: provider.id,
+          keyFingerprint,
           status: cached!.status,
           ...(cached!.verification ? { verification: cached!.verification } : {}),
         });
         return;
       }
 
-      publish({ providerId: provider.id, status: "testing" });
-      summary.checked += 1;
+      // Recheck immediately before dispatch so queued work does not send a key
+      // after the vault locks, the tab hides, or the saved credential changes.
+      if (!await isCurrentUnlockedKey(provider.id, key)) return;
+      publish({ providerId: provider.id, keyFingerprint, status: "testing" });
+      let result: Awaited<ReturnType<typeof ApiClient.testKey>>;
       try {
-        const result = await ApiClient.testKey(provider.id, key);
-        // A key can be replaced/removed while the request is in flight. Never
-        // publish or persist a result for a credential that is no longer saved.
-        const currentKey = await globalVault.getKey(provider.id);
-        if (currentKey !== key) return;
-
-        await recordProviderVerification(provider.id, key, {
-          status: result.status,
-          verification: result.verification,
-        });
-        if (result.status === "invalid" || result.status === "unreachable" || result.status === "rate_limited" || result.status === "model_unavailable") {
-          summary.failed += 1;
-        }
+        summary.checked += 1;
+        result = await ApiClient.testKey(provider.id, key);
       } catch {
-        // Persist a transient failure only if the same key is still saved.
-        // This activates the jittered exponential retry window instead of
-        // repeating a failed request on every focus/visibility wake.
-        try {
-          const currentKey = await globalVault.getKey(provider.id);
-          if (currentKey === key) {
-            await recordProviderVerification(provider.id, key, { status: "unreachable" });
-          }
-        } catch {
-          // The vault may have been locked during the request; discard the result.
-        }
+        // A failure update is emitted only while the vault can still confirm
+        // that this exact credential remains saved.
+        if (!await isCurrentUnlockedKey(provider.id, key)) return;
+        const recorded = await recordProviderVerification(provider.id, key, { status: "unreachable" });
+        if (recorded) summary.failed += 1;
+        return;
+      }
+
+      if (!await isCurrentUnlockedKey(provider.id, key)) return;
+      const recorded = await recordProviderVerification(provider.id, key, {
+        status: result.status,
+        verification: result.verification,
+      });
+      if (!recorded) return;
+      if (result.status === "invalid" || result.status === "unreachable" || result.status === "rate_limited" || result.status === "model_unavailable") {
         summary.failed += 1;
-        publish({ providerId: provider.id, status: "unreachable" });
       }
     }));
+
+    // Do not begin another batch if a lifecycle transition happened during the
+    // previous requests. Each task also performs its own pre-dispatch check.
+    if (!isSchedulerActive()) return summary;
   }
   return summary;
 }
@@ -181,11 +222,13 @@ export function startProviderVerificationScheduler(): void {
   schedulerStarted = true;
   void refreshProviderVerifications();
 
+  // A short cache-aware poll observes next_check_at deadlines. The refresh
+  // itself remains due-only, so this does not trigger hourly provider probes.
   refreshInterval = window.setInterval(() => {
-    if (document.visibilityState === "visible" && globalVault.isUnlocked()) {
+    if (isSchedulerActive()) {
       void refreshProviderVerifications();
     }
-  }, PROVIDER_VERIFICATION_REFRESH_INTERVAL_MS);
+  }, PROVIDER_VERIFICATION_POLL_INTERVAL_MS);
 
   const refreshOnWake = () => {
     if (document.visibilityState !== "visible" || !globalVault.isUnlocked()) return;
