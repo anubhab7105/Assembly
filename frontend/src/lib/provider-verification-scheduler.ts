@@ -165,8 +165,24 @@ export function startProviderVerificationScheduler(): void {
     lastWakeRefresh = now;
     void refreshProviderVerifications();
   };
+  wakeRefreshHandler = refreshOnWake;
   window.addEventListener("focus", refreshOnWake);
   document.addEventListener("visibilitychange", refreshOnWake);
+}
+
+/** Stop the singleton scheduler; exported for tests and explicit lifecycle teardown. */
+export function stopProviderVerificationScheduler(): void {
+  if (typeof window !== "undefined" && wakeRefreshHandler) {
+    window.removeEventListener("focus", wakeRefreshHandler);
+    document.removeEventListener("visibilitychange", wakeRefreshHandler);
+  }
+  if (refreshInterval !== null && typeof window !== "undefined") {
+    window.clearInterval(refreshInterval);
+  }
+  refreshInterval = null;
+  wakeRefreshHandler = null;
+  schedulerStarted = false;
+  lastWakeRefresh = 0;
 }
 
 export async function removeProviderVerification(providerId: string): Promise<void> {
