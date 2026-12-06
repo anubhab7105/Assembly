@@ -3,6 +3,10 @@
 import React, { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import { ApiClient, type Catalog, type CatalogProvider } from "@/lib/api-client"
+import {
+  recordProviderVerification,
+  startProviderVerificationScheduler,
+} from "@/lib/provider-verification-scheduler"
 import { globalVault } from "@/lib/key-vault"
 import { useToast } from "@/components/ui/toast"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -110,6 +114,11 @@ export default function ModelsPage() {
 
     try {
       const result = await ApiClient.testKey(provider.id, key)
+      await recordProviderVerification(provider.id, key, {
+        status: result.status,
+        verification: result.verification,
+      })
+      startProviderVerificationScheduler()
       setTesting(false)
       if (result.status === "valid") {
         setMessageTone("success")
