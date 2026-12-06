@@ -240,8 +240,6 @@ export function KeysManager() {
   const [vaultLoaded, setVaultLoaded] = useState(false)
   const [tavilyInput, setTavilyInput] = useState("")
   const [needsUnlock, setNeedsUnlock] = useState(false)
-  const [needsSetup, setNeedsSetup] = useState(false)
-  const [vaultUnlocked, setVaultUnlocked] = useState(false)
   const [vaultError, setVaultError] = useState<string | null>(null)
   const [unlockError, setUnlockError] = useState<string | null>(null)
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null)
@@ -263,16 +261,12 @@ export function KeysManager() {
         setCatalog(null)
       }
       try {
-        if (globalVault.isUnlocked()) {
-          const keys = await globalVault.allKeys()
-          setSavedKeys(keys)
-          setVaultUnlocked(true)
-          void verifyRestoredProviderKeys(keys, loadedCatalog)
+        const initialized = await globalVault.initialize()
+        if (initialized.requiresLegacyUnlock) {
+          setNeedsUnlock(true)
         } else {
-          const hasStored = await globalVault.hasPersisted()
-          const hasLegacy = await globalVault.hasLegacyEncrypted()
-          if (hasStored || hasLegacy) setNeedsUnlock(true)
-          else setNeedsSetup(true)
+          setSavedKeys(initialized.keys)
+          void verifyRestoredProviderKeys(initialized.keys, loadedCatalog)
         }
       } catch (error) {
         setVaultError(error instanceof Error ? error.message : "Secure browser storage is unavailable.")
@@ -297,11 +291,9 @@ export function KeysManager() {
       setSavedKeys(keys)
       void verifyRestoredProviderKeys(keys, catalog)
       setNeedsUnlock(false)
-      setNeedsSetup(false)
-      setVaultUnlocked(true)
       setUnlockError(null)
       setPassphrase("")
-      toast({ title: "Vault unlocked", description: "Saved credentials are available in this session.", variant: "success" })
+      toast({ title: "Saved keys migrated", description: "Your existing credentials are now stored locally without a vault passphrase.", variant: "success" })
     } catch (e) {
       setUnlockError(
         e instanceof Error ? e.message : "Vault could not be unlocked. No saved data was changed.",
@@ -323,8 +315,6 @@ export function KeysManager() {
       return
     }
     setNeedsUnlock(false)
-    setNeedsSetup(true)
-    setVaultUnlocked(false)
     setUnlockError(null)
     void clearProviderVerifications(TARGET_PROVIDERS.map((provider) => provider.id))
     setSavedKeys({})
@@ -353,7 +343,7 @@ export function KeysManager() {
     const rawKey = cleanPastedKey(customKey || tavilyInput || savedKeys["tavily"] || "")
     if (!rawKey) return false
     if (!globalVault.isUnlocked()) {
-      setUnlockError("Create or unlock your encrypted vault before saving keys.")
+      setUnlockError("Restore your existing encrypted keys once before saving new keys.")
       return false
     }
     try {
@@ -555,8 +545,6 @@ export function KeysManager() {
       }
     }
     setNeedsUnlock(false)
-    setNeedsSetup(true)
-    setVaultUnlocked(false)
     setUnlockError(null)
     setSavedKeys({})
     setInputs({})
@@ -676,7 +664,7 @@ export function KeysManager() {
           </div>
           {/* Retained in DOM for persistent vault test contract */}
           <p data-testid="persisted-banner" className="sr-only">
-            Saved keys stay in this browser across refreshes and can be removed here or cleared with site data. Saved keys are encrypted before browser persistence and survive across refreshes after unlocking. The passphrase is not stored; active same-origin scripts may access keys while the vault is unlocked.
+            API keys are stored locally in this browser profile and survive refreshes. They are not passphrase-encrypted; anyone with access to this browser profile can access them.
           </p>
         </CardHeader>
       </Card>
@@ -691,7 +679,7 @@ export function KeysManager() {
                 Add API Key
               </CardTitle>
               <CardDescription className="text-xs text-muted-foreground mt-1">
-                Paste any API key — Assembly automatically detects the provider, displays its models and roles, and adds it to your active team.
+                Paste any API key — Assembly automatically detects the provider, displays its models and roles, and adds it to your active team. Keys are saved locally in this browser profile without a separate vault password.
               </CardDescription>
             </div>
             <button
@@ -1112,8 +1100,8 @@ export function KeysManager() {
                   )}
                   <p className="sr-only">
                     {desktopMode
-                      ? "Stored in the passphrase-protected WebView browser vault; sent to the local backend for preflight, key tests, and runs, then used for provider requests."
-                      : "Stored in the passphrase-protected browser vault; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests."}
+                      ? "Stored locally in this WebView browser profile; sent to the local backend for preflight, key tests, and runs, then used for provider requests."
+                      : "Stored locally in this browser profile; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests."}
                   </p>
                 </div>
               )
@@ -1231,8 +1219,8 @@ export function KeysManager() {
                 )}
                 <p className="sr-only">
                   {desktopMode
-                    ? "Stored in the passphrase-protected WebView browser vault; sent to the local backend for preflight, key tests, and runs, then used for provider requests."
-                    : "Stored in the passphrase-protected browser vault; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests."}
+                    ? "Stored locally in this WebView browser profile; sent to the local backend for preflight, key tests, and runs, then used for provider requests."
+                    : "Stored locally in this browser profile; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests."}
                 </p>
               </div>
             )
@@ -1241,25 +1229,12 @@ export function KeysManager() {
       </div>
 
       {vaultError && <p role="alert" data-testid="vault-error" className="text-sm text-red-500">{vaultError}</p>}
-      {needsSetup && (
-        <div className="rounded-xl border border-border bg-card p-5 space-y-3" data-testid="vault-setup-prompt">
-          <div>
-            <p className="font-medium">Protect your API keys</p>
-            <p className="text-xs text-muted-foreground">Create a passphrase of at least 12 characters. It encrypts your credentials before they are saved. The passphrase is never stored, and it cannot be recovered if lost.</p>
-          </div>
-          <div className="flex gap-2">
-            <input type="password" placeholder="Create vault passphrase" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoComplete="new-password" data-testid="vault-setup-passphrase" className="flex-1 rounded-md border border-border bg-muted/50 px-3 py-2 text-sm" />
-            <Button size="sm" onClick={() => void handleUnlock()} disabled={passphrase.length < 12} data-testid="vault-setup-submit">Create vault</Button>
-          </div>
-          {unlockError && <p role="alert" className="text-xs text-warning" data-testid="unlock-error">{unlockError}</p>}
-        </div>
-      )}
       {needsUnlock && (
         <div className="rounded-xl border border-border bg-card p-5 space-y-3 assembly-vault-card">
           <div data-testid="unlock-prompt" className="space-y-3">
             <div className="flex flex-col">
-              <span className="font-medium">Unlock saved keys</span>
-              <span className="text-xs text-muted-foreground">Enter the passphrase used to protect saved credentials. The passphrase is never stored.</span>
+              <span className="font-medium">Migrate existing saved keys</span>
+              <span className="text-xs text-muted-foreground">This one-time step is only for credentials saved by an older passphrase-protected vault. New keys no longer need a vault password. Enter your previous passphrase to migrate them locally, or choose Forget keys to remove the old encrypted data.</span>
             </div>
             <div className="flex gap-2">
               <input type="password" placeholder="Vault passphrase" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoComplete="off" data-testid="unlock-passphrase" className="flex-1 rounded-md border border-border bg-muted/50 px-3 py-2 text-sm" />
@@ -1270,21 +1245,6 @@ export function KeysManager() {
           </div>
         </div>
       )}
-      {vaultUnlocked && (
-        <div className="flex justify-end">
-          <Button variant="outline" size="sm" onClick={() => {
-            void globalVault.lock()
-            setSavedKeys({})
-            setInputs({})
-            setTavilyInput("")
-            setUniversalInput("")
-            setVaultUnlocked(false)
-            setNeedsUnlock(true)
-            setPassphrase("")
-          }} data-testid="lock-vault">Lock vault</Button>
-        </div>
-      )}
-
       {/* Delete Confirmation Modal (Google AI Studio style) */}
       {pendingDelete && (
         <div
