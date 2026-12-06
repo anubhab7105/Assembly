@@ -145,7 +145,9 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
 
     expect(universal.value).toBe("");
     expect(tavily.value).toBe("");
-    expect(provider.value).toBe("");
+    const clearedProvider = screen.getByTestId("provider-card-groq")
+      .querySelector<HTMLInputElement>('input[type="password"]');
+    expect(clearedProvider?.value).toBe("");
     expect(globalVault.lock).toHaveBeenCalled();
   });
 
