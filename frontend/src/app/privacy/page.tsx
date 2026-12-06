@@ -23,9 +23,9 @@ export default function PrivacyPage() {
             </p>
           </div>
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
-            <h3 className="text-sm font-semibold text-foreground">Passphrase-protected key vault</h3>
+            <h3 className="text-sm font-semibold text-foreground">Local browser key storage</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Saved keys in the current vault are encrypted with AES-256-GCM using a PBKDF2-HMAC-SHA-256 derived key (600,000 iterations). This is not OS-protected storage and does not protect decrypted keys from same-origin JavaScript while unlocked.
+              New provider keys are stored locally in this browser profile without application-level encryption or a separate vault password. Anyone with access to this profile or same-origin JavaScript may be able to read them.
             </p>
           </div>
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
@@ -68,10 +68,10 @@ export default function PrivacyPage() {
           <div className="space-y-2 rounded-xl border border-border/40 bg-card/20 p-6">
             <h3 className="text-base font-semibold text-foreground">Provider keys</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              The key vault stores encrypted key records in IndexedDB with a localStorage fallback. It uses AES-256-GCM and PBKDF2-HMAC-SHA-256 with 600,000 iterations. You create, unlock, and lock the vault using a passphrase. The passphrase and derived key are not persisted; lost passphrases cannot be recovered.
+              New provider keys are saved as local browser-profile data in IndexedDB with a localStorage fallback. Assembly does not encrypt these new records or require a separate vault passphrase. Protect the operating-system account and browser profile because anyone with access to them may be able to read the saved keys.
             </p>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Legacy plaintext records from earlier versions can remain if migration or cleanup fails. While the vault is unlocked, same-origin JavaScript, including injected script in an XSS incident, can access decrypted credentials. Browser-side encryption is not equivalent to OS credential protection. If storage fails during removal, a copy may remain; clearing site data removes browser-held records.
+              Existing passphrase-encrypted vaults are migrated only after a one-time unlock with the previous passphrase. If you do not know it, use Forget keys and add your provider keys again. Legacy plaintext records are migrated automatically. Same-origin JavaScript, including injected script in an XSS incident, can access saved keys while the workspace is open. If storage fails during removal, a copy may remain; clearing site data removes browser-held records.
             </p>
           </div>
           <div className="space-y-2 rounded-xl border border-border/40 bg-card/20 p-6">
