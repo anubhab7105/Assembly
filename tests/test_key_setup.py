@@ -12,7 +12,17 @@ from src.main import app
 from src.providers.config import ModelsConfig
 
 
-def test_catalog_includes_key_steps_and_fallback() -> None:
+def test_catalog_includes_key_steps_and_fallback(monkeypatch) -> None:
+    from src.providers import config as provider_config
+
+    class FixedDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 6)
+
+    # Keep this dashboard-backed catalog test deterministic beyond the
+    # metadata's 14-day freshness window.
+    monkeypatch.setattr(provider_config, "date", FixedDate)
     client = TestClient(app)
     resp = client.get("/api/catalog")
     assert resp.status_code == 200
@@ -29,13 +39,13 @@ def test_catalog_includes_key_steps_and_fallback() -> None:
     assert any((p.get("key_steps") or []) for p in enabled)
     # Null sensitive_signup renders the shared fallback in the UI contract.
     assert any(p.get("sensitive_signup") is None for p in data["providers"])
-    # Enabled does not imply routable when provider limits are unverified.
+    # Gemini has current project-backed quota metadata and is routable.
     gemini = by_id.get("gemini")
     assert gemini is not None and gemini["enabled"] is True
-    assert gemini["limits_ready"] is False
-    assert "quota_last_verified" in gemini["limits_issue"]
-    assert "gemini" not in data["families"]
-    assert "gemini" not in data["recommended_order"]
+    assert gemini["limits_ready"] is True
+    assert gemini["limits_issue"] is None
+    assert "gemini" in data["families"]
+    assert "gemini" in data["recommended_order"]
     assert SENSITIVE_SIGNUP_FALLBACK.startswith("Check this during signup")
     # Groq steps are generic (no invented signup facts).
     groq = by_id.get("groq")

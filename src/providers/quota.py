@@ -229,7 +229,7 @@ class QuotaLimiter:
         self._slots: dict[str, asyncio.Semaphore] = {}
         self._in_flight: dict[str, int] = {}
         self._warned_unknown_pairs: set[tuple[str, str]] = set()
-        self._day_counts: dict[tuple[str, str, str], list[int]] = {}
+        self._day_counts: dict[tuple[str, str, str, str], list[int]] = {}
         # Client usage is task-local rather than process-wide mutable state.
         self._snapshot: ContextVar[dict[tuple[str, str, str, str], tuple[int, int]]] = (
             ContextVar(
@@ -360,14 +360,23 @@ class QuotaLimiter:
         return sum(c for c, _t in entries), sum(t for _c, t in entries)
 
     def _today_counters(
-        self, provider: str, key_id: str, bucket: str
+        self,
+        provider: str,
+        key_id: str,
+        bucket: str,
+        *,
+        day: str | None = None,
     ) -> tuple[int, int]:
-        """(calls, tokens) spent today: max(memory, snapshot, DB).
+        """(calls, tokens) spent on one UTC day: max(memory, snapshot, DB).
 
-        Web mode has no DB: memory + client snapshot only. Desktop adds
-        persisted rows. Fail-open: a DB error reads as memory+snapshot.
+        Web mode has no DB: day-scoped memory + client snapshot only.
+        Desktop adds persisted rows. Fail-open: a DB error reads as
+        memory+snapshot for the requested UTC day.
         """
-        mem = self._day_counts.get((provider, key_id, bucket), [0, 0])
+        counter_day = day or today_str()
+        mem = self._day_counts.get(
+            (provider, key_id, bucket, counter_day), [0, 0]
+        )
         mem_c, mem_t = mem[0], mem[1]
         snap_c, snap_t = self._snapshot_for(provider, key_id, bucket)
         best_c, best_t = max(mem_c, snap_c), max(mem_t, snap_t)
@@ -385,7 +394,7 @@ class QuotaLimiter:
                     .filter(
                         QuotaUsage.provider == provider,
                         QuotaUsage.key_fingerprint == key_id,
-                        QuotaUsage.day == today_str(),
+                        QuotaUsage.day == counter_day,
                         QuotaUsage.model_id == bucket,
                     )
                     .first()
@@ -408,6 +417,8 @@ class QuotaLimiter:
         bucket: str,
         est_tokens: int,
         track_day: bool,
+        *,
+        day: str | None = None,
     ) -> None:
         now = time.monotonic()
         self._minute_calls.setdefault((provider, key_id, bucket), deque()).append(now)
@@ -417,8 +428,11 @@ class QuotaLimiter:
             )
         if not track_day:
             return
-        # In-memory day counters work in every mode (web has no DB).
-        slot = self._day_counts.setdefault((provider, key_id, bucket), [0, 0])
+        # Admission and debit share the same UTC date, even at midnight.
+        counter_day = day or today_str()
+        slot = self._day_counts.setdefault(
+            (provider, key_id, bucket, counter_day), [0, 0]
+        )
         slot[0] += 1
         slot[1] += max(0, est_tokens)
         try:
@@ -435,7 +449,7 @@ class QuotaLimiter:
                     .filter(
                         QuotaUsage.provider == provider,
                         QuotaUsage.key_fingerprint == key_id,
-                        QuotaUsage.day == today_str(),
+                        QuotaUsage.day == counter_day,
                         QuotaUsage.model_id == bucket,
                     )
                     .first()
@@ -444,7 +458,7 @@ class QuotaLimiter:
                     row = QuotaUsage(
                         provider=provider,
                         key_fingerprint=key_id,
-                        day=today_str(),
+                        day=counter_day,
                         model_id=bucket,
                     )
                     db.add(row)
@@ -459,6 +473,38 @@ class QuotaLimiter:
                 db.close()
         except Exception as exc:  # noqa: BLE001 — quota must never break runs
             logger.warning(f"Quota   │ day-counter write failed: {exc}")
+
+    def _check_daily_quota(
+        self,
+        provider: str,
+        key_id: str,
+        bucket: str,
+        est_tokens: int,
+        *,
+        rpd: int | None,
+        tpd: int | None,
+        day: str,
+    ) -> None:
+        """Reject a daily reservation that would exceed a known UTC-day cap.
+
+        Call before quota waits and again immediately before _record. This
+        method is synchronous so the final check and debit can be atomic
+        with respect to other coroutines on this event loop.
+        """
+        if rpd is None and tpd is None:
+            return
+        used_calls, used_tokens = self._today_counters(
+            provider, key_id, bucket, day=day
+        )
+        if rpd is not None and used_calls >= rpd:
+            raise QuotaExhausted(provider, key_id, "daily quota spent")
+        if tpd is not None and used_tokens + est_tokens > tpd:
+            raise QuotaExhausted(
+                provider,
+                key_id,
+                f"daily token budget spent ({used_tokens} of {tpd} "
+                "tokens used) — try tomorrow or a smaller max_tokens",
+            )
 
     def _slot_for(self, provider: str) -> asyncio.Semaphore:
         slot = self._slots.get(provider)
@@ -525,17 +571,16 @@ class QuotaLimiter:
                 f"estimated {est_tokens} tokens exceed the {model_id} "
                 f"daily token budget of {tpd} — reduce max_tokens",
             )
-        if rpd is not None or tpd is not None:
-            used_calls, used_tokens = self._today_counters(provider, key_id, bucket)
-            if rpd is not None and used_calls >= rpd:
-                raise QuotaExhausted(provider, key_id, "daily quota spent")
-            if tpd is not None and used_tokens + est_tokens > tpd:
-                raise QuotaExhausted(
-                    provider,
-                    key_id,
-                    f"daily token budget spent ({used_tokens} of {tpd} "
-                    "tokens used) — try tomorrow or a smaller max_tokens",
-                )
+        admission_day = today_str()
+        self._check_daily_quota(
+            provider,
+            key_id,
+            bucket,
+            est_tokens,
+            rpd=rpd,
+            tpd=tpd,
+            day=admission_day,
+        )
         deadline = now + self._max_wait
         if rpm is not None:
             self._prune(provider, key_id, bucket, now)
@@ -568,8 +613,26 @@ class QuotaLimiter:
         await slot.acquire()
         try:
             self._in_flight[provider] = self._in_flight.get(provider, 0) + 1
+            # The semaphore wait above may have let another request spend the
+            # remaining daily quota. Recheck and debit synchronously with no
+            # await between them, using one UTC day for both operations.
+            reservation_day = today_str()
+            self._check_daily_quota(
+                provider,
+                key_id,
+                bucket,
+                est_tokens,
+                rpd=rpd,
+                tpd=tpd,
+                day=reservation_day,
+            )
             self._record(
-                provider, key_id, bucket, est_tokens, rpd is not None or tpd is not None
+                provider,
+                key_id,
+                bucket,
+                est_tokens,
+                rpd is not None or tpd is not None,
+                day=reservation_day,
             )
         except BaseException:
             # A cancellation landing here must not leak the semaphore permit

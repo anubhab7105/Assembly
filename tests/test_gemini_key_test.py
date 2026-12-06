@@ -85,7 +85,8 @@ def test_list_200_is_valid(monkeypatch, fake_key: str) -> None:
     assert body["model_available"] is True
     assert body["verification"]["models"][0]["context_tokens"] == 1_000_000
     assert body["verification"]["provider_enabled"] is True
-    assert body["verification"]["quota_metadata_ready"] is False
+    # Static quota readiness describes the current catalog, not the probe.
+    assert body["verification"]["quota_metadata_ready"] is True
     assert fake_key not in res.text
 
 
