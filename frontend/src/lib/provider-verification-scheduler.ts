@@ -4,7 +4,7 @@ import {
   deleteProviderVerification,
   getProviderVerification,
   isProviderVerificationDue,
-  providerVerificationMatchesModels,
+  providerVerificationMatchesProvider,
   saveProviderVerification,
   type ProviderKeyStatus,
 } from "./provider-verification-store";
@@ -126,10 +126,7 @@ async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshS
     await Promise.all(batch.map(async provider => {
       const key = keys[provider.id];
       const cached = await getProviderVerification(provider.id, key);
-      const catalogStillMatches = providerVerificationMatchesModels(
-        cached,
-        provider.models.map(model => model.id),
-      );
+      const catalogStillMatches = providerVerificationMatchesProvider(cached, provider);
       if (!options.force && catalogStillMatches && !isProviderVerificationDue(cached)) {
         summary.reused += 1;
         publish({
