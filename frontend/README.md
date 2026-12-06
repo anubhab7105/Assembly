@@ -68,12 +68,13 @@ block in your commits so the tree stays clean.
 
 ## Key vault
 
-Saved provider keys are encrypted at rest in the browser by
-`src/lib/key-vault.ts`: AES-256-GCM with a passphrase-derived key
-(PBKDF2-HMAC-SHA-256, 600,000 iterations), stored in IndexedDB with a
-localStorage fallback. The passphrase and derived key are never stored. See
-[`docs/privacy.md`](../docs/privacy.md) and the consent copy in
-`src/lib/privacy-notice.ts`.
+New provider keys are stored locally in the browser profile by
+`src/lib/key-vault.ts`, using IndexedDB with a localStorage fallback. New
+records are not encrypted by Assembly and do not require a passphrase; protect
+the browser profile/OS account because same-origin JavaScript can read saved
+keys. Existing encrypted v3/v2 records can be migrated once with the previous
+passphrase or forgotten and re-added. See [`docs/privacy.md`](../docs/privacy.md)
+and the consent copy in `src/lib/privacy-notice.ts`.
 
 ## Checks
 
