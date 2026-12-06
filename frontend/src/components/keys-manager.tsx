@@ -27,6 +27,7 @@ import {
   clearProviderVerifications,
   getProviderVerification,
   isProviderVerificationDue,
+  providerVerificationMatchesModels,
 } from "@/lib/provider-verification-store"
 import { evaluateGate, gateChipText } from "@/lib/diversity-gate"
 import {
@@ -140,7 +141,11 @@ export function KeysManager() {
       const generation = generations.get(provider.id)
       const record = await getProviderVerification(provider.id, keys[provider.id])
       if (generation !== verificationGenerations.current[provider.id]) return
-      if (record && !isProviderVerificationDue(record)) {
+      if (
+        record
+        && providerVerificationMatchesModels(record, provider.models.map((model) => model.id))
+        && !isProviderVerificationDue(record)
+      ) {
         setStatuses((prev) => ({ ...prev, [provider.id]: record.status }))
         if (record.verification) {
           setVerifications((prev) => ({ ...prev, [provider.id]: record.verification! }))
