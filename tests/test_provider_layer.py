@@ -123,10 +123,17 @@ def test_catalog_freshness_gate_keeps_unknown_or_stale_providers_unroutable() ->
     # as readiness issues rather than being silently treated as unlimited.
     mistral_issue = provider_limits_issue("mistral", config.providers["mistral"], today=today)
     assert mistral_issue is not None and "rpd" in mistral_issue
-    openrouter_issue = provider_limits_issue("openrouter", config.providers["openrouter"], today=today)
+    openrouter_issue = provider_limits_issue(
+        "openrouter", config.providers["openrouter"], today=today
+    )
     assert openrouter_issue is not None and "STALE" in openrouter_issue
     for provider_id in ("cerebras", "nvidia", "huggingface"):
-        assert provider_limits_issue(provider_id, config.providers[provider_id], today=today) is not None
+        assert (
+            provider_limits_issue(
+                provider_id, config.providers[provider_id], today=today
+            )
+            is not None
+        )
 
 
 def test_unknown_family_fails_loudly(tmp_path) -> None:
