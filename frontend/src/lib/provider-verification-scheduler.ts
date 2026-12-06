@@ -207,6 +207,7 @@ export function stopProviderVerificationScheduler(): void {
   wakeRefreshHandler = null;
   schedulerStarted = false;
   lastWakeRefresh = 0;
+  queuedForcedRefresh = null;
 }
 
 export async function removeProviderVerification(providerId: string): Promise<void> {
