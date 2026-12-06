@@ -21,13 +21,52 @@ export const HISTORY_IMPORT_CONFIRMATION =
 const TOO_LARGE_EXTERNAL_MSG =
   "This file is too large to import. Maximum allowed size is 5 MiB. Your existing history was not changed."
 
-function extractTopLevelKeys(snippet: string): string[] {
+/**
+ * Collects keys that belong to the root object only (nesting depth 1).
+ *
+ * Nested keys such as usage `provider`/`model` fields are ignored. Callers
+ * scanning a suffix that resumes inside the root object pass `initialDepth`.
+ * String contents and escapes are skipped so braces inside values do not
+ * change the tracked depth.
+ */
+function extractTopLevelKeys(snippet: string, initialDepth = 0): string[] {
   const keys: string[] = []
-  const re = /"([a-zA-Z0-9_-]+)"\s*:/g
-  let match: RegExpExecArray | null
-  while ((match = re.exec(snippet)) !== null) {
-    keys.push(match[1])
+  let depth = initialDepth
+  let index = 0
+
+  while (index < snippet.length) {
+    const char = snippet[index]
+
+    if (char === '"') {
+      let end = index + 1
+      let value = ""
+      while (end < snippet.length) {
+        const current = snippet[end]
+        if (current === "\\") {
+          value += snippet[end + 1] ?? ""
+          end += 2
+          continue
+        }
+        if (current === '"') break
+        value += current
+        end += 1
+      }
+      if (end >= snippet.length) break
+
+      let after = end + 1
+      while (after < snippet.length && /\s/.test(snippet[after])) after += 1
+      if (depth === 1 && snippet[after] === ":") keys.push(value)
+
+      index = end + 1
+      continue
+    }
+
+    if (char === "{" || char === "[") depth += 1
+    else if (char === "}" || char === "]") depth -= 1
+
+    index += 1
   }
+
   return keys
 }
 
@@ -50,16 +89,18 @@ async function passesBackupPreflight(file: ImportFile): Promise<boolean> {
     return false
   }
 
-  // Reject any top-level key that is not version, history, or usage.
-  const headPrefix = head.split(/"history"\s*:\s*\[/)[0]
-  for (const key of extractTopLevelKeys(headPrefix)) {
+  // Reject any root-level key that is not version, history, or usage. Nested
+  // keys (for example usage `provider` entries) are not top-level keys.
+  for (const key of extractTopLevelKeys(head)) {
     if (key !== "version" && key !== "history" && key !== "usage") return false
   }
 
   const lastBracketIndex = tail.lastIndexOf("]")
   if (lastBracketIndex !== -1) {
+    // The last `]` closes the final top-level array, so the suffix resumes
+    // inside the root object.
     const tailSuffix = tail.slice(lastBracketIndex + 1)
-    for (const key of extractTopLevelKeys(tailSuffix)) {
+    for (const key of extractTopLevelKeys(tailSuffix, 1)) {
       if (key !== "version" && key !== "history" && key !== "usage") return false
     }
   }

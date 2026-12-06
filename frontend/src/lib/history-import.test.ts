@@ -141,6 +141,28 @@ describe("History import file size validation", () => {
     expect(importSpy).toHaveBeenCalledWith(reorderedPayload)
     expect(await storage.listHistory()).toHaveLength(24)
 
+    // Usage-first ordering (nested provider/model keys) also passes preflight:
+    // only root-level keys are validated.
+    const usageFirstPayload = JSON.stringify(
+      { usage: parsed.usage, history: parsed.history, version: parsed.version },
+      null,
+      2,
+    )
+    const usageFirstFile = makeByteBackedFile(usageFirstPayload)
+    expect(usageFirstFile.size).toBeGreaterThan(MAX_IMPORT_FILE_SIZE)
+    expect(usageFirstPayload.indexOf('"provider"')).toBeLessThan(
+      usageFirstPayload.indexOf('"history"'),
+    )
+
+    await storage.clearHistory()
+    importSpy.mockClear()
+    await importHistoryFile(usageFirstFile, (text) => storage.importJSON(text))
+    expect(importSpy).toHaveBeenCalledWith(usageFirstPayload)
+    expect(await storage.listHistory()).toHaveLength(24)
+    expect(await storage.getUsage()).toEqual([
+      { provider: "google", model: "gemini", count: 2, tokens: 1200 },
+    ])
+
     // Non-backup > 5 MiB fails preflight before reading full file.
     const externalPayload = JSON.stringify({
       external: true,

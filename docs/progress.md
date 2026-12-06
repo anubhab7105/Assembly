@@ -5,6 +5,7 @@
 - The history page now surfaces the storage validation message (for example an invalid record row) instead of a generic "check the export" message.
 - Added tests for confirmation, cancellation (no read, no merge), and no-mutation-on-failure after confirmation. Existing storage tests still cover malformed JSON, unsupported versions, and invalid records.
 - Added a prompt-injection regression test: instruction-like imported text (including script markup and a fake key-exfiltration `fetch`) is stored verbatim as inert history data, and the import path makes no network calls.
+- Preflight key validation is now depth-aware and inspects only root-level keys, so a valid usage-first backup with nested `provider`/`model` keys is no longer rejected; added a usage-first > 5 MiB restore case next to the reordered-backup case.
 - Validation: `npx vitest run --config vitest.storage.config.mts src/lib/history-import.test.ts src/lib/storage.test.ts` (28 passed), `npx eslint` on the changed files, and `npx tsc --noEmit` all clean.
 
 ## 2026-11-29 — PR #141 review follow-ups
