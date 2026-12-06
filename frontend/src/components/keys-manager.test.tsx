@@ -4,6 +4,7 @@ import { KeysManager } from "./keys-manager";
 import { ToastProvider } from "./ui/toast";
 import { ApiClient } from "@/lib/api-client";
 import { refreshProviderVerifications } from "@/lib/provider-verification-scheduler";
+import { clearProviderVerifications } from "@/lib/provider-verification-store";
 import { globalVault } from "@/lib/key-vault";
 
 vi.mock("@/lib/api-client", async (importOriginal) => {
@@ -149,6 +150,22 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
       .querySelector<HTMLInputElement>('input[type="password"]');
     expect(clearedProvider?.value).toBe("");
     expect(globalVault.lock).toHaveBeenCalled();
+  });
+
+  it("clears provider verification records when forgetting a locked vault", async () => {
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+    vi.mocked(globalVault.hasPersisted).mockResolvedValue(true);
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("forget-keys"));
+    await waitFor(() => expect(globalVault.clearAll).toHaveBeenCalled());
+    expect(clearProviderVerifications).toHaveBeenCalledWith(
+      expect.arrayContaining(["gemini", "groq", "cerebras", "openrouter", "mistral", "huggingface", "nvidia"]),
+    );
   });
 
   it("exposes a manual refresh-all action for saved provider keys", async () => {
