@@ -223,7 +223,8 @@ export async function saveProviderVerification(
     // to avoid synchronized requests when several provider checks fail together.
     const jitterFactor = isTransient ? 0.8 + Math.random() * 0.2 : 0.92 + Math.random() * 0.08;
     const jitteredDelay = Math.round(backoffDelay * jitterFactor);
-    const storedAt = Math.max(Date.now(), lastStoredAt + 1, (previous?.stored_at ?? 0) + 1);
+    const previousStoredAt = isRecord(previous) ? previous.stored_at ?? 0 : 0;
+    const storedAt = Math.max(Date.now(), lastStoredAt + 1, previousStoredAt + 1);
     lastStoredAt = storedAt;
 
     const record: ProviderVerificationRecord = {
