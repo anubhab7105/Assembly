@@ -39,6 +39,7 @@ const metadata = {
 
 describe("provider verification cache", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     records.clear();
     window.localStorage.clear();
     vi.stubGlobal("crypto", webcrypto as unknown as Crypto);
