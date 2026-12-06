@@ -112,3 +112,16 @@ The Settings **Save & Test** flow performs a read-only provider metadata check a
 This check sends no chat/generation prompt and does not spend model-generation tokens. It never writes `models.yaml`, never refreshes `quota_last_verified`, and never enables a disabled provider. Observations are scoped to the API key's account/organization and are shown as evidence for a maintainer review; they are not a replacement for the shared provider dashboard review described above.
 
 A provider remains excluded from routing whenever its shared `models.yaml` source/date/required limit fields are missing or stale, even when the submitted API key is valid. A valid credential, a key-specific quota observation, and globally reviewed provider quota metadata are separate states.
+
+
+## 9. Automatic local provider verification refresh (Issue #39)
+
+The key-test metadata check from [PR #120](https://github.com/anubhab7105/Assembly/pull/120) remains read-only. The local client now caches its result per provider and exact saved key, then refreshes missing or due records after the encrypted KeyVault is unlocked.
+
+- The browser persists only metadata and a SHA-256 key fingerprint in IndexedDB (with a localStorage fallback). It never persists raw API keys in the verification cache. The fingerprint prevents a replaced key from inheriting the previous key's positive result.
+- A fresh verification is reused for up to 24 hours. The background scheduler runs while the tab is open, starts after vault unlock, checks visible focus/visibility wakes, and uses at most three concurrent provider checks. It does not run while the vault is locked, the tab is hidden, or the application is closed.
+- Rate-limited checks become due again after five minutes; unreachable checks after two minutes. These cooldowns prevent focus events from repeatedly hammering a failing provider.
+- Use **Settings → Active Team Members → Refresh all** to request an immediate refresh. The existing per-provider **Save & Test** action remains the one-provider refresh path.
+- The Models page also records its Save & Test result in the same local cache. Removing a provider key or clearing the vault removes its associated verification cache.
+- These observations are local to this browser profile. They are not synced across devices and are not written to a backend database. Web mode is intentionally stateless, so SQLite is not appropriate for browser-owned account quota observations.
+- Cached key observations never update `models.yaml`, change `quota_last_verified`, enable disabled providers, or prove limits that the provider does not expose. The shared 14-day catalog freshness rule remains separate and authoritative. Manual dashboard confirmation is still required where no supported provider API exposes account-specific quotas.
