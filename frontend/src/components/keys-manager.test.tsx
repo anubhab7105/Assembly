@@ -123,7 +123,7 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     expect(globalVault.setKey).not.toHaveBeenCalled();
   });
 
-  it("removes saved provider rows and clears Tavily and universal inputs when locking", async () => {
+  it("clears provider, Tavily, and universal credential inputs when locking", async () => {
     vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
     vi.mocked(globalVault.allKeys).mockResolvedValue({ groq: "gsk-saved-canary", tavily: "tvly-saved-canary" });
     const { container } = render(
@@ -145,8 +145,7 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
 
     expect(universal.value).toBe("");
     expect(tavily.value).toBe("");
-    // Locking hides saved provider rows entirely; the DOM input is detached.
-    expect(screen.queryByTestId("provider-card-groq")).toBeNull();
+    expect(provider.value).toBe("");
     expect(globalVault.lock).toHaveBeenCalled();
   });
 
@@ -199,7 +198,7 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     );
     expect(screen.getAllByText(
       /Stored in the passphrase-protected browser vault; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests\./i,
-    )).toHaveLength(6);
+    )).toHaveLength(7);
     expect(screen.getByText(
       /Stored in this browser; sent to the configured Assembly backend only with a run request when Web Sources is active\. Search providers may receive the full investigation question when research runs\./i,
     )).toBeDefined();
