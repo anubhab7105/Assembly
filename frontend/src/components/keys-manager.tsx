@@ -479,6 +479,10 @@ export function KeysManager() {
       })
       return
     }
+    // Browser credentials are cleared in both web and desktop modes. Remove
+    // their verification records regardless of whether the optional desktop
+    // credential store can also be reached.
+    void clearProviderVerifications(Object.keys(savedKeys).filter((id) => id !== "tavily"))
 
     let desktopStoreCleared = true
     if (env.NEXT_PUBLIC_APP_MODE === "desktop") {
@@ -490,9 +494,6 @@ export function KeysManager() {
         // retryable rather than leaving invalidated checks stuck at testing.
         resetTestingStatuses(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
       }
-    }
-    if (desktopStoreCleared) {
-      void clearProviderVerifications(Object.keys(savedKeys).filter((id) => id !== "tavily"))
     }
     setNeedsUnlock(false)
     setNeedsSetup(true)
