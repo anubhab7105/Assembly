@@ -155,7 +155,8 @@ export async function saveProviderVerification(
     : PROVIDER_VERIFICATION_MAX_AGE_MS;
   // Spread refreshes across the 22–24 hour window and jitter transient retries
   // to avoid synchronized requests when several provider checks fail together.
-  const jitteredDelay = Math.round(backoffDelay * (0.8 + Math.random() * 0.2));
+  const jitterFactor = isTransient ? 0.8 + Math.random() * 0.2 : 0.92 + Math.random() * 0.08;
+  const jitteredDelay = Math.round(backoffDelay * jitterFactor);
 
   const record: ProviderVerificationRecord = {
     version: 1,
