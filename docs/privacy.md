@@ -10,7 +10,7 @@ The source-controlled default workflow runs the Next.js frontend and FastAPI bac
 
 Selected model providers receive the prompts, context, and supported attachment contents needed to perform their inference requests. When the Researcher role performs a search, the full investigation question may be sent as a search query to providers used by the search router: Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo. Research is conditional; provider errors or empty results can leave a run with no external sources. Each model and search provider handles submitted data under its own terms and retention practices.
 
-Saved provider keys are stored in IndexedDB with a localStorage fallback. Keys in the passphrase-protected vault are encrypted using AES-256-GCM; the encryption key is derived with PBKDF2-HMAC-SHA-256 using 600,000 iterations. You create, unlock, and lock the vault in Settings. The passphrase and derived key are not persisted, and a lost passphrase cannot be recovered. Legacy plaintext records can remain if migration or cleanup fails. Browser encryption is not OS-protected credential storage; same-origin JavaScript, including injected code in an XSS incident, can access decrypted keys while the vault is unlocked. If storage fails during removal, a key may remain saved. Clearing browser site data removes the browser-held copy.
+Saved provider keys are stored locally in this browser profile using IndexedDB with a localStorage fallback. New keys are not encrypted by Assembly and do not require a separate vault passphrase. Anyone with access to this browser profile, the operating-system account running it, or same-origin JavaScript (including injected code in an XSS incident) may be able to read saved keys. Older passphrase-encrypted vaults are migrated only after a one-time unlock with the previous passphrase; if you no longer know it, choose Forget keys and add the provider keys again. If storage fails during removal, a key may remain saved. Clearing browser site data removes the browser-held copy.
 
 The local FastAPI service and the deployed stateless APP_MODE=web backend process active investigation requests in memory. The hosted backend does not persist web questions, answers, attachments, or submitted keys in an Assembly application database or on application disk. Application logs are limited to operational metadata such as run identifiers, tiers, timings, counts, and search-query lengths; they are not intended to record raw request bodies, full search queries, or key values. Separate desktop/development execution-history routes can use local SQLite when those routes are used; that database is not encrypted at rest by Assembly. Hosting providers may process network traffic and retain operational logs under their own policies.
 
@@ -37,7 +37,7 @@ Desktop/development execution-history routes can store execution records in loca
 
 When the Researcher role performs a search, the full investigation question may be sent to providers used by the search router: Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo. Research is conditional and can return no external sources. Selected model providers receive the prompts, context, and supported attachment contents needed for inference.
 
-Saved provider keys in the browser/WebView vault are encrypted using AES-256-GCM with a key derived by PBKDF2-HMAC-SHA-256 using 600,000 iterations. The passphrase and derived key are not persisted. Legacy plaintext records can remain if migration or cleanup fails; same-origin JavaScript can access decrypted keys while the vault is unlocked. This is not OS-protected credential storage, and a lost passphrase cannot be recovered.
+Saved provider keys in browser/WebView storage are local to that profile and are not encrypted by Assembly or protected by Windows Credential Manager. The current Settings flow does not use the Credential Manager adapter as its primary key store. Same-origin JavaScript may read saved keys while the workspace is open. Existing passphrase-encrypted vaults require a one-time unlock with the previous passphrase to migrate, or can be removed and re-added.
 
 Each configured model provider and search provider applies its own data-handling, retention, and usage terms. Hosting providers may process network traffic and retain operational logs under their own policies.
 
@@ -54,13 +54,16 @@ updated notice.
 
 ## Implementation notes
 
-- The vault implementation is in `frontend/src/lib/key-vault.ts`. It uses
-  AES-256-GCM with PBKDF2-HMAC-SHA-256 at 600,000 iterations and an explicit
-  create/unlock/lock flow. The passphrase and derived key are not persisted.
+- The local key store implementation is in `frontend/src/lib/key-vault.ts`.
+  New credentials are stored without application-level encryption; no vault
+  creation, unlock, or lock step is required for new keys.
 - IndexedDB is the primary browser storage and localStorage is the fallback.
-  Browser history/settings are not encrypted by Assembly. Same-origin script
-  access remains a boundary: when the vault is unlocked, same-origin JavaScript
-  can use decrypted key material.
+  Provider keys, history, and settings are not encrypted by Assembly. Same-origin
+  JavaScript can read saved provider keys while the workspace is active.
+- Existing passphrase-encrypted v3/v2 records have a one-time migration path:
+  the previous passphrase decrypts the old record and copies keys into the new
+  local store. Users who do not know the old passphrase must forget those keys
+  and add them again. Legacy plaintext records are migrated automatically.
 - The default launcher starts a local FastAPI backend and Next.js frontend.
   The deployment guide configures the public Vercel frontend with
   `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_APP_MODE=web` to send workspace
