@@ -98,8 +98,11 @@ export function KeysManager() {
   const [refreshingProviders, setRefreshingProviders] = useState(false)
   const [verifications, setVerifications] = useState<Record<string, KeyMetadataVerification>>({})
   const savedKeysRef = React.useRef(savedKeys)
-  savedKeysRef.current = savedKeys
   const verificationGenerations = React.useRef<Record<string, number>>({})
+
+  useEffect(() => {
+    savedKeysRef.current = savedKeys
+  }, [savedKeys])
 
   const nextVerificationGeneration = React.useCallback((providerId: string): number => {
     const generation = (verificationGenerations.current[providerId] ?? 0) + 1
