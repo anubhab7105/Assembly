@@ -138,9 +138,14 @@ export default function ModelsPage() {
         setMessage(result.message ?? "That key did not authenticate. Copy it again with no extra spaces.")
       }
     } catch {
+      const currentKey = await globalVault.getKey(provider.id).catch(() => null)
+      if (currentKey === key) {
+        await recordProviderVerification(provider.id, key, { status: "unreachable" })
+        startProviderVerificationScheduler()
+      }
       setTesting(false)
       setMessageTone("warning")
-      setMessage("The key was saved, but the test request failed. Try Save & Test again from Settings.")
+      setMessage("The key was saved, but the test request failed. Assembly will retry the provider check automatically.")
     }
   }
 
