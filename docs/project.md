@@ -14,7 +14,7 @@
 | Orchestration and model calls | The local FastAPI backend runs planning, Solver/Researcher/Critic/Synthesizer orchestration, debate, heuristic consensus evaluation, and synthesis. Model inference is performed by external providers configured by the user. |
 | Accounts | No Assembly registration, login, or user account is required. |
 | BYOK | Users configure their own model-provider keys. A Tavily search key is optional. Provider availability, billing, and quotas are controlled by each provider. |
-| Browser storage | The supported chat UI stores history, settings, usage information, and the key vault in IndexedDB with a localStorage fallback. History/settings are not encrypted by Assembly. Keys in the vault are passphrase-encrypted; legacy plaintext copies may remain if migration or cleanup fails. |
+| Browser storage | The supported chat UI stores history, settings, usage information, and provider keys in IndexedDB with a localStorage fallback. None of these browser-held records are encrypted by Assembly; browser-profile or same-origin script access can expose saved keys. Existing passphrase-encrypted vault records have a one-time migration path. |
 | Active request data | The normal local chat path processes active investigations in FastAPI memory. Preflight/run requests include all saved model-provider keys; key tests send only the tested provider key. The optional Tavily key is included only when Web Sources is active. |
 | Research | The active SearchRouter can try Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo in question-type-dependent order. It may fall back after failures or return no external sources. The full question may be used as the search query. |
 | Optional hosted backend | `APP_MODE=web` remains supported for a separately deployed stateless FastAPI backend. It handles active runs in memory and does not create server-side web history. It is an optional self-hosted/remote configuration, not the default public website experience. |
@@ -23,13 +23,13 @@
 
 ### Key-vault details
 
-`frontend/src/lib/key-vault.ts` uses AES-256-GCM with a key derived by
-PBKDF2-HMAC-SHA-256 (600,000 iterations). The user creates, unlocks, and locks
-the vault with a passphrase. The passphrase and derived key are not persisted;
-a lost passphrase cannot be recovered. Browser encryption is not OS-protected
-credential storage. Same-origin JavaScript can access decrypted keys while the
-vault is unlocked, and legacy plaintext records can remain if migration or
-cleanup fails.
+`frontend/src/lib/key-vault.ts` stores new credentials locally in IndexedDB
+with a localStorage fallback, without application-level encryption or a
+user-created passphrase. Anyone with access to the browser profile/OS account
+or same-origin JavaScript may be able to read saved keys. Existing encrypted
+v3/v2 vault records can be unlocked once with the previous passphrase and
+migrated, or forgotten and re-added. The Windows Credential Manager adapter
+is not yet the primary Settings save path.
 
 ### Product scope and implementation limits
 
