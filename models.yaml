@@ -63,11 +63,11 @@ providers:
         roles: [solver, researcher, critic, synthesizer, planner]
         scope: model
         limits:
-          # Context size is also unverified; don't use this placeholder.
-          rpm: null # source: https://ai.google.dev/gemini-api/docs/rate-limits; checked: pending account dashboard
-          rpd: null # source: https://ai.google.dev/gemini-api/docs/rate-limits; checked: pending account dashboard
-          tpm: null # source: https://ai.google.dev/gemini-api/docs/rate-limits; checked: pending account dashboard
-          context_tokens: null # source: https://ai.google.dev/gemini-api/docs/models; checked: pending model confirmation
+          # Model context is public; project-level request/token quotas are not.
+          rpm: null # source: https://aistudio.google.com/docs/rate-limits; checked: pending project dashboard
+          rpd: null # source: https://aistudio.google.com/docs/rate-limits; checked: pending project dashboard
+          tpm: null # source: https://aistudio.google.com/docs/rate-limits; checked: pending project dashboard
+          context_tokens: 1048576 # source: https://aistudio.google.com/docs/models/gemini-3.8-flash; checked: 2026-12-06
 
   groq:
     base: openai-compatible
@@ -166,11 +166,14 @@ providers:
     base: openai-compatible
     url: https://openrouter.ai/api/v1
     key_url: https://openrouter.ai/keys
-    # Public Free-plan cap checked 2026-10-24; exact per-model and
-    # context assumptions still need account/model confirmation. Since this
-    # date only verifies the public plan cap, it does not certify the values
-    # below; keep the provider out of routing pending the dashboard review.
-    quota_source: https://openrouter.ai/pricing
+    # Current public free-variant rules: 20 RPM; the daily cap is 50 when
+    # lifetime credits purchased are below $10 and 1,000 at/above $10.
+    # GET /api/v1/key exposes free_model_daily_requests.limit for this key.
+    # There is no universal free-variant TPM value: underlying providers may
+    # impose model-specific limits. RPD/TPM remain null until this key's tier
+    # and effective limits are checked. Keep the old verification date; a
+    # public-docs review is not an account-dashboard verification.
+    quota_source: https://openrouter.ai/docs/api_reference/limits
     quota_last_verified: 2026-10-09
     enabled: true
     key_steps:
@@ -193,20 +196,20 @@ providers:
         # The free daily cap is shared across all free models on the key.
         scope: account
         limits:
-          rpm: 20 # source: openrouter.ai dashboard; checked: 2026-10-09
-          rpd: 50 # source: openrouter.ai dashboard (shared free-model cap); checked: 2026-10-09
-          tpm: unlimited # source: openrouter.ai dashboard (no token cap); checked: 2026-10-09
-          context_tokens: 262144 # source: openrouter.ai model page context; checked: 2026-10-09
+          rpm: 20 # source: official free-model limit docs; checked: 2026-12-06
+          rpd: null # source: GET /api/v1/key; varies with lifetime credits purchased
+          tpm: null # no universal free-variant TPM; provider/model-specific
+          context_tokens: 262144 # source: https://openrouter.ai/google/gemma-4-26b-a4b-it:free; checked: 2026-12-06
       - id: nvidia/nemotron-3-super-120b-a12b:free
         family: nemotron
         roles: [solver, critic, synthesizer]
         # The free daily cap is shared across all free models on the key.
         scope: account
         limits:
-          rpm: 20 # source: openrouter.ai dashboard; checked: 2026-10-09
-          rpd: 50 # source: openrouter.ai dashboard (shared free-model cap); checked: 2026-10-09
-          tpm: unlimited # source: openrouter.ai dashboard (no token cap); checked: 2026-10-09
-          context_tokens: 262144 # source: openrouter.ai model page context; checked: 2026-10-09
+          rpm: 20 # source: official free-model limit docs; checked: 2026-12-06
+          rpd: null # source: GET /api/v1/key; varies with lifetime credits purchased
+          tpm: null # no universal free-variant TPM; provider/model-specific
+          context_tokens: 262144 # source: https://openrouter.ai/nvidia/nemotron-3-super-120b-a12b:free; checked: 2026-12-06
 
   mistral:
     base: openai-compatible
@@ -225,8 +228,8 @@ providers:
       - "Open the provider's rate-limit page and record the current limits."
     sensitive_signup: null
     models:
-      # Verify the exact id in console.mistral.ai → Docs → Models (aliases
-      # like -latest move; pin the dated id once you confirm it works).
+      # Current official model card maps this alias to Mistral Small 4
+      # (v26.03) with a 256K input context. Confirm API access/tier separately.
       - id: mistral-small-latest
         family: mistral
         roles: [solver, critic]
@@ -235,7 +238,7 @@ providers:
           rpm: null # source: console.mistral.ai billing/rate-limits; checked: unfilled
           rpd: null # source: console.mistral.ai billing/rate-limits; checked: unfilled
           tpm: null # source: console.mistral.ai billing/rate-limits; checked: unfilled
-          context_tokens: null # source: console.mistral.ai docs/models; checked: unfilled
+          context_tokens: 262144 # source: https://docs.mistral.ai/models/model-cards/mistral-small-4-0-26-03; checked: 2026-12-06
 
   nvidia:
     base: openai-compatible
