@@ -123,7 +123,7 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     expect(globalVault.setKey).not.toHaveBeenCalled();
   });
 
-  it("clears provider, Tavily, and universal credential inputs when locking", async () => {
+  it("removes saved provider rows and clears Tavily and universal inputs when locking", async () => {
     vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
     vi.mocked(globalVault.allKeys).mockResolvedValue({ groq: "gsk-saved-canary", tavily: "tvly-saved-canary" });
     const { container } = render(
@@ -145,7 +145,8 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
 
     expect(universal.value).toBe("");
     expect(tavily.value).toBe("");
-    expect(provider.value).toBe("");
+    // Locking hides saved provider rows entirely; the DOM input is detached.
+    expect(screen.queryByTestId("provider-card-groq")).toBeNull();
     expect(globalVault.lock).toHaveBeenCalled();
   });
 
@@ -183,9 +184,8 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     expect((await screen.findByTestId("signup-note-groq")).textContent).toContain(
       "skip this provider",
     );
-    // Snapshot: stable rendered structure for the setup page
-    // (6 model providers + the standalone Tavily search-key card).
-    expect(container.querySelectorAll("[data-testid^='provider-card-']").length).toBe(7);
+    // Snapshot: 7 model providers plus the standalone Tavily search-key card.
+    expect(container.querySelectorAll("[data-testid^='provider-card-']").length).toBe(8);
     expect(await screen.findByTestId("provider-card-tavily")).toBeDefined();
     expect((await screen.findByTestId("provider-card-tavily")).textContent).toContain(
       "keyless sources",
