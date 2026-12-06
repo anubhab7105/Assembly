@@ -2,6 +2,14 @@
 
 Append-only log of significant technical and product decisions.
 
+
+## 2026-12-06 — Remove new-key vault passphrase from local-first Settings
+
+- Context: The supported workflow is a single-user local browser workspace and local FastAPI backend. The passphrase-protected browser vault added a separate unlock/setup step for each local browser profile, while the Settings flow was not integrated with the Windows Credential Manager adapter.
+- Decision: Store new provider and search keys as local browser-profile values in IndexedDB with the existing localStorage fallback. Do not encrypt new records with an Assembly-managed passphrase and remove the create/unlock/lock controls from normal Settings. Keep a one-time migration prompt only when an existing passphrase-encrypted v3/v2 record is found: decrypt with the previous passphrase and move keys into the new local store, or let the user forget those old records and add keys again. The local store is not OS-protected credential storage.
+- Consequences: New keys persist across browser refreshes without a separate password, but are readable by anyone with access to the browser profile/OS account and by same-origin JavaScript while the workspace is open. This is an explicit local single-user trade-off, not an encryption improvement. The Windows Credential Manager adapter remains available but is not yet wired into Settings. The privacy notice is updated to version 9 and discloses the new storage model. The optional remote stateless backend configuration remains supported; keys are still sent to the configured backend for active preflight, tests and runs.
+
+
 ## 2026-12-01 — Reaffirm free-tier-only release scope
 
 - Context: PRD v1.4 D1 described free or paid provider plans, while the release goals, non-goals, and repository hard constraints limit supported model access to free tiers and exclude paid models and billing.

@@ -50,7 +50,7 @@ export function PrivacySection({
       <div className="rounded-lg border border-white/10 bg-white/[0.03] p-3.5 text-xs text-white/80 leading-relaxed flex items-start gap-2.5">
         <Shield className="size-4 text-brand shrink-0 mt-0.5" />
         <p>
-          Saved keys use a passphrase-protected browser vault (AES-256-GCM). Legacy plaintext copies may remain if migration fails; same-origin JavaScript can access decrypted keys while the vault is unlocked. History and settings are not encrypted by Assembly.
+          Saved keys are stored locally in this browser profile in IndexedDB with a localStorage fallback, without a vault passphrase or application-level encryption. Anyone with access to this browser profile or same-origin JavaScript, including injected code in an XSS incident, can read them. History and settings are also not encrypted by Assembly.
         </p>
       </div>
 

@@ -1,7 +1,7 @@
 ﻿# Assembly — STRIDE Threat Model
 
-**Date:** 2026-12-01
-**Revision:** 2.0 — replaces the pre-D8 revision 1.0 (2026-10-09)
+**Date:** 2026-12-06
+**Revision:** 2.1 — documents passwordless local key storage (2026-12-06)
 **Scope:** Hosted web mode (Next.js frontend + stateless FastAPI backend) and local desktop/development mode (Tauri shell + Python sidecar or local backend)
 **Current product decision:** D8 — no accounts, no login, and no server-side web storage. See [PRD](PRD.md) §6 and §8.4 and [architecture](architecture.md).
 
@@ -14,7 +14,7 @@ This document describes the architecture that exists in the repository. It does 
 ### In scope
 
 - Anonymous browser requests to the hosted FastAPI backend.
-- Browser-held history, settings, usage counters, and the passphrase-encrypted provider-key vault.
+- Browser-held history, settings, usage counters, and locally stored provider-key records (not application-encrypted).
 - The local desktop/development backend, its SQLite history, and its local token (per-launch by default).
 - The local-only execution WebSocket at `/api/executions/ws/{execution_id}`.
 - Prompt-injection and SSRF exposure in the research path.
@@ -24,7 +24,7 @@ This document describes the architecture that exists in the repository. It does 
 
 - Compromise of a model provider, search provider, hosting platform, CDN, or reverse proxy.
 - Provider-side retention, training, logging, or jurisdiction. Those are governed by each provider's terms, not by Assembly.
-- Compromise of the user's operating system, browser profile, browser extensions, or a same-origin XSS incident while the key vault is unlocked.
+- Compromise of the user's operating system, browser profile, browser extensions, or a same-origin XSS incident while the workspace is open.
 - Correctness, hallucination, or model safety. A consensus score is a heuristic, not a calibrated probability.
 - Supply-chain review of every transitive dependency. See [dependency audits](dependency-audits.md).
 - The current Tauri shell is experimental and not independently supported (`desktop/README.md`). The desktop paths below describe the implemented backend behaviour, not a claim that the installer or full UI is release-ready.
@@ -32,7 +32,7 @@ This document describes the architecture that exists in the repository. It does 
 ### Core assumptions
 
 1. Hosted deployments set `APP_MODE=web` and `APP_ENV=production`; `render.yaml` and the `Dockerfile` do that. Web mode initializes no database and writes no run data to disk.
-2. Hosted deployments terminate TLS at the hosting platform and set an explicit `CORS_ALLOW_LIST`; production startup refuses to boot without one (`src/main.py`, `src/core/config.py`). The application itself does not terminate TLS.
+2. Hosted deployments terminate TLS at the hosting platform and set an explicit `CORS_ALLOW_LIST`; production startup refuses to boot without one (`src/main.py`, `src/core/config.py`). The frontend sends API requests to the configured API URL and does not enforce the HTTPS scheme. Remote API URLs must use HTTPS; the default local workflow uses loopback HTTP. The application itself does not terminate TLS.
 3. Desktop and development mode are single-user local workflows. The development backend binds `127.0.0.1` when run through `src/main.py`; it must not be exposed through a proxy or public interface.
 4. Provider and search APIs receive the question, relevant prompt context, and the provider key needed for that request. Their handling of that data is outside Assembly's control.
 5. A desktop local token is a local-process boundary control, **not** web authentication and not a user identity. There is no per-user authorization in either mode.
@@ -43,8 +43,8 @@ This document describes the architecture that exists in the repository. It does 
 
 | Asset | Description | Sensitivity |
 |---|---|---|
-| **User AI provider keys** | Saved in the browser vault as AES-256-GCM ciphertext under a passphrase-derived key (PBKDF2-HMAC-SHA-256, 600,000 iterations), stored in IndexedDB with a localStorage fallback. Decrypted keys exist in memory only while the vault is unlocked. Web requests send keys to the hosted backend over HTTPS in JSON bodies; desktop requests send them to the local backend over loopback. Legacy plaintext browser records can remain if migration/removal fails. | **Critical** |
-| **Search provider keys** | Optional Tavily key stored in the same browser vault. A run request sends all saved model-provider keys. When Web Sources is active, it also sends the saved Tavily key, even if the planner later does not search; when Web Sources is off, the frontend omits `search_keys`. Preflight does not send search keys. | **High** |
+| **User AI provider keys** | New keys are stored without application-level encryption in the browser/WebView profile using IndexedDB with a localStorage fallback. Same-origin JavaScript or anyone with access to the browser profile/OS account may be able to read them. Web requests follow the configured API URL (`NEXT_PUBLIC_API_URL` or `window.ASSEMBLY_API_URL`); remote API URLs must use HTTPS, but the frontend does not enforce the scheme. The default local workflow sends them to the local backend over loopback HTTP. Existing passphrase-encrypted records can be migrated once with the previous passphrase. | **Critical** |
+| **Search provider keys** | Optional Tavily key stored in the same local browser profile. A run request sends all saved model-provider keys. When Web Sources is active, it also sends the saved Tavily key, even if the planner later does not search; when Web Sources is off, the frontend omits `search_keys`. Preflight does not send search keys. | **High** |
 | **Questions, prompts, attachments, agent outputs, and final answers** | Held in backend memory for the active web run only and streamed to the browser over SSE. Desktop/dev persist execution and event history in local SQLite. | **High** |
 | **Browser history and settings** | Client-owned IndexedDB records with a localStorage fallback (`frontend/src/lib/storage.ts`). History is not application-level encrypted; same-origin JavaScript can read it. Clearing browser/site data can erase it. | **High** |
 | **Desktop local history** | Local SQLite database under the user's application-data directory (or a temporary fallback). Contains questions, answers, events, model/provider names, and token counts. No key column and no user table. Not encrypted at rest by Assembly. | **High** |
@@ -66,7 +66,7 @@ There is no JWT secret, no user-session store, no password hash, and no server-s
    v
 [Static frontend host / CDN]
    |
-   |  Browser -> API (HTTPS):
+   |  Browser -> API (configured API URL; remote use must be HTTPS):
    |    POST /api/preflight, POST /api/keys/test, POST /api/run (SSE)
    |      provider/search keys in JSON bodies
    |    GET  /api/catalog, GET /api/providers/status
@@ -80,7 +80,7 @@ There is no JWT secret, no user-session store, no password hash, and no server-s
    x  no database, no disk persistence, no per-user identity
 
 [User browser] <-- TB2 --> [IndexedDB / localStorage]
-   history, settings, usage, encrypted key vault
+   history, settings, usage, local provider-key store
 ```
 
 ### 3.2 Desktop and development mode
@@ -105,8 +105,8 @@ The hosted web backend is not on this path. Desktop/dev requests go directly fro
 
 | Boundary | Description and controls |
 |---|---|
-| **TB1 — Internet to hosted FastAPI** | HTTPS at the hosting platform; production CORS allow-list; Origin check for `/api/run` and `/api/executions/ws` when an Origin header is present; per-IP rate limits; body-size limits. **No user authentication and no per-user authorization.** |
-| **TB2 — Browser to client storage** | Same-origin browser APIs. The key vault is encrypted at rest; history/settings/usage are not. Same-origin JavaScript, including injected code in an XSS incident, can read decrypted keys while the vault is unlocked and can read history regardless. |
+| **TB1 — Internet to hosted FastAPI** | TLS is terminated at the hosting platform for HTTPS API URLs. Browser requests follow the configured API URL, and the frontend does not enforce HTTPS for remote URLs; remote use must be configured with HTTPS. Production CORS allow-list; Origin check for `/api/run` and `/api/executions/ws` when an Origin header is present; per-IP rate limits; body-size limits. **No user authentication and no per-user authorization.** |
+| **TB2 — Browser to client storage** | Same-origin browser APIs. Provider keys, history, settings and usage are not encrypted by Assembly. Same-origin JavaScript, including injected code in an XSS incident, can read saved keys and browser data while the workspace is open. |
 | **TB3 — Assembly backend to external APIs** | HTTPS in hosted deployments and normally in desktop/dev. Provider keys travel in headers or request bodies, never in the provider URL. Assembly cannot control provider logging, retention, or training. |
 | **TB4 — Desktop WebView to sidecar** | Loopback `127.0.0.1` with a random port. Desktop mode requires the local token on non-health HTTP requests and in the first WebSocket message; the token is per-launch by default but may be a fixed override (an empty override disables the HTTP check, while the WebSocket rejects an empty token). Development HTTP has no token; the dev WebSocket has no token only with `APP_MODE=dev` + `APP_ENV=development`, an exact non-wildcard frontend Origin, and a loopback-bound listener. Dev mode is a single-user local workflow, not a remote-access mode. |
 | **TB5 — Sidecar to local SQLite** | Local file under the user's application-data directory. OS file ACLs only; Assembly does not encrypt the database. |
@@ -143,7 +143,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | Malicious cross-origin web page | Browser requests to the public API and local desktop WebSocket; relies on CORS/Origin behavior and, for desktop, absence of the local token. |
 | Network attacker | Request/response interception, credential capture, TLS stripping outside the hosting platform. |
 | Malicious web content or search result | Prompt injection, citation poisoning, crawler SSRF, resource exhaustion during research. |
-| Same-origin script injection / XSS | Reads browser history, settings, and decrypted keys while the vault is unlocked; can issue requests as the user's browser. |
+| Same-origin script injection / XSS | Reads browser history, settings, and saved provider keys while the workspace is open; can issue requests as the user's browser. |
 | Local unprivileged process | Calls the desktop sidecar, reads process output or local files, attempts token replay. |
 | Local administrator / forensic access | Reads local SQLite, logs, browser profile, and the desktop token. |
 | Compromised provider or hosting platform | Sees prompts, answers, keys, and metadata within its own service; outside Assembly's control. |
@@ -166,7 +166,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 
 | ID | Threat | Mode | Current mitigation / status |
 |---|---|---|---|
-| T1 | Modify a web request or SSE response in transit | Web | HTTPS at the hosting platform; HSTS response header; no certificate pinning and no application-level message signing. |
+| T1 | Modify a web request or SSE response in transit | Web | API transport follows the configured URL; the frontend does not enforce HTTPS for remote URLs, so remote deployments must configure HTTPS. Hosting terminates TLS for HTTPS deployments; HSTS is effective only over HTTPS. No certificate pinning or application-level message signing. |
 | T2 | Modify local desktop history or event rows | Desktop | Local SQLite with OS ACLs; no per-user ownership and no tamper-evident log. A local user or administrator can alter files. Accepted risk for a single-user local store. |
 | T3 | Replace or alter `models.yaml` or local configuration | Desktop/dev | Loaded at startup; not editable through the API. A local user with file access can change it; this is not a remote attack surface. |
 | T4 | Prompt injection through search results or fetched pages | Both | `src/research/sanitize.py` strips markup, escapes delimiters, labels content as untrusted, scans tripwires, and appends a standing instruction. The crawler fetches only bounded static pages. Detection is not proof; see GAP-4. |
@@ -188,7 +188,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 |---|---|---|---|
 | I1 | Provider key appears in application logs | Both | `KeyMaskingFilter` on the Assembly, root, and selected third-party loggers; `SecretStr`; request handlers log metadata only; canary-key tests. Masking is pattern-based and not a guarantee for arbitrary encodings. |
 | I2 | Provider key appears in API responses or execution events | Both | `_FORBIDDEN_KEYS` event sanitization; generic 422 validation responses; run failure messages are low-cardinality codes; keys are not returned by status endpoints. |
-| I3 | Same-origin script reads decrypted provider keys | Web/desktop WebView | The browser vault encrypts keys at rest with AES-256-GCM and a passphrase-derived key, but same-origin JavaScript, including injected code in an XSS incident, can read keys while the vault is unlocked. A lost passphrase cannot be recovered. Encryption at rest is not OS keychain protection. Legacy plaintext copies can remain if migration or removal fails. |
+| I3 | Same-origin script reads decrypted provider keys | Web/desktop WebView | New keys are not encrypted by Assembly at rest. Same-origin JavaScript, including injected code in an XSS incident, or anyone with access to the browser profile/OS account may read them. This deliberately removes the passphrase requirement; existing encrypted v3/v2 records require a one-time previous-passphrase migration or must be forgotten and re-added. |
 | I4 | Browser history, settings, and usage are readable by same-origin script | Web/desktop WebView | History/settings/usage are stored in IndexedDB with a localStorage fallback and are not application-level encrypted. XSS or malicious same-origin code can read them. Clearing site data can remove them. |
 | I5 | Hosting or provider operational logs retain request data | Web | Assembly application logs are metadata-focused and do not intentionally log raw bodies or keys. Hosting/proxy logs and provider logs are outside Assembly's control and may retain IP addresses, timing, URLs, or request metadata under their policies. |
 | I6 | Stack traces or configuration values leak in errors | Both | Global exception handler returns a generic 500; validation returns a generic 422; production disables `/docs`, `/redoc`, and `/openapi.json`. Logs receive exception type and sanitized code, not raw messages. |
@@ -232,14 +232,14 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | Abuse control | Per-IP request limits, per-IP concurrency, per-process global concurrency, body caps, attachment-validation gate, origin checks, CORS allow-list. |
 | Desktop boundary | `secrets.token_hex(32)` token by default on local HTTP and first-message WebSocket auth; per launch unless overridden (fixed or empty). Loopback listener. Not web authentication. |
 | Dev WebSocket | No token only in local dev; exact configured Origin; loopback; web mode closes. |
-| Browser key storage | Passphrase-derived AES-256-GCM vault in IndexedDB/localStorage; decrypted keys in memory only while unlocked; same-origin/XSS caveat. |
+| Browser key storage | Plain local browser-profile key values in IndexedDB/localStorage; no application-level encryption; browser-profile and same-origin/XSS exposure. |
 | Browser history | IndexedDB with localStorage fallback; client-owned; not encrypted; can be cleared. |
 | Desktop storage | Local SQLite only; no user table; no key columns; no at-rest encryption. |
 | Key handling | `SecretStr`, key-masking log filter, event sanitization, generic 422/500 responses, ephemeral per-request key handling in web mode. |
 | Prompt injection | Sanitization, delimiter escaping, untrusted-content labels, standing instruction, regex tripwires; not a proof of safety. |
 | SSRF | Bounded crawler with scheme/port/IP/redirect/size/time restrictions; DNS-rebinding residual risk. |
 | Error handling | Generic 500 and 422 responses; production API docs disabled; metadata-only application logs. |
-| TLS | Terminated by hosting; HSTS header set; no application-level TLS termination or certificate pinning. |
+| TLS | Hosting provides TLS for HTTPS endpoints, but the frontend does not enforce HTTPS for configured remote API URLs; remote use must be configured with HTTPS. Local loopback may use HTTP. No application-level TLS termination or certificate pinning. |
 
 ---
 
@@ -247,9 +247,9 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 
 1. The hosted backend runs `APP_MODE=web`; `render.yaml` and the `Dockerfile` enforce this for the documented deployment. A dev-mode process must not be exposed through a public proxy.
 2. `CORS_ALLOW_LIST` is configured in production and matches the deployed frontend origins.
-3. The hosting platform terminates TLS, protects its own logs, and applies its network controls. Assembly does not control those logs.
+3. The hosting platform terminates TLS for HTTPS requests, protects its own logs, and applies its network controls. The frontend does not enforce HTTPS for the configured remote API URL, so operators must use an HTTPS URL. Assembly does not control those logs.
 4. Desktop mode is single-user. The local token stops other local programs from casually calling the sidecar; it does not defend against a local administrator or a process that can read the launching shell's output.
-5. The browser/WebView is trusted to enforce same-origin policy. XSS in the frontend is a serious boundary failure: it can read decrypted keys while the vault is unlocked and all browser history.
+5. The browser/WebView is trusted to enforce same-origin policy. XSS in the frontend is a serious boundary failure: it can read saved provider keys and browser history whenever the workspace is open.
 6. Provider free tiers may retain or train on submitted data; users are told this and should not submit sensitive material without reviewing provider terms.
 7. The desktop Tauri shell is experimental. The threat model describes backend behaviour that exists in the repository; it is not a release certification of the installer or full UI.
 8. Rate limits are in-process and best-effort. They are not a security boundary against a distributed attacker or a multi-worker deployment with shared limits assumed.
@@ -262,7 +262,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 |---|---|---|
 | GAP-1 | No web user identity and no per-user server authorization | D8 by design. Abuse control is per-IP only; IP rotation, NAT, and shared networks weaken it. There is no server-side attribution or per-user quota. |
 | GAP-2 | In-memory limits and run state are per process | `src/core/rate_limit.py`, `src/api/run.py`; `render.yaml` runs two workers. Limits and `_runs` are not shared across workers or persisted across restarts. |
-| GAP-3 | Browser vault protects only at rest, and only while locked | `frontend/src/lib/key-vault.ts`. Same-origin/XSS code can read decrypted keys while unlocked; legacy plaintext records may remain if migration/removal fails; losing the passphrase loses the keys. |
+| GAP-3 | Browser key storage is not encrypted at rest by Assembly | `frontend/src/lib/key-vault.ts`. Same-origin/XSS code or anyone with access to the browser profile/OS account can read locally stored keys. Existing encrypted records need a one-time passphrase migration or must be re-added. |
 | GAP-4 | Prompt-injection detection is a tripwire | `src/research/sanitize.py`. Paraphrased, obfuscated, or non-English instructions can evade patterns; the model can still be manipulated. |
 | GAP-5 | Browser history and settings are not encrypted | `frontend/src/lib/storage.ts`. They are readable by same-origin JavaScript and can be lost when site data is cleared. |
 | GAP-6 | Desktop SQLite is not encrypted at rest | `src/core/config.py`, `src/database/models.py`. OS ACLs are the only barrier; a local administrator can read or modify history. |
@@ -270,7 +270,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | GAP-8 | SSRF protection has a DNS-rebinding TOCTOU window | `src/research/crawler.py` validates resolved public IPs, but the HTTP client resolves the host again when connecting. No egress firewall or connection-time IP pinning was verified. |
 | GAP-9 | No WORM/signed audit trail | Web has no durable record; desktop SQLite is mutable. Accepted for the MVP. |
 | GAP-10 | Provider-side handling is outside Assembly's control | Provider free tiers may retain or train on inputs; hosting/proxy logs may retain metadata. Assembly cannot guarantee deletion or confidentiality at those layers. |
-| GAP-11 | No certificate pinning or application-level message signing | TLS is platform-provided; there is no separate integrity layer over HTTP/SSE. |
+| GAP-11 | No certificate pinning or application-level message signing | TLS is platform-provided only for HTTPS endpoints; the frontend does not enforce HTTPS for remote API URLs. There is no separate integrity layer over HTTP/SSE. |
 | GAP-12 | Dev mode has no authentication | It is intended for loopback single-user use. `src/main.py` binds `127.0.0.1` in dev, but there is no startup refusal for a dev+production or proxied-dev misconfiguration. |
 
 Historical GAP-1 through GAP-4 and GAP-9 from revision 1.0 referred to deleted JWT/auth modules. They are not current controls; see section 9.

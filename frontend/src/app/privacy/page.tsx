@@ -23,9 +23,9 @@ export default function PrivacyPage() {
             </p>
           </div>
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
-            <h3 className="text-sm font-semibold text-foreground">Passphrase-protected key vault</h3>
+            <h3 className="text-sm font-semibold text-foreground">Local browser key storage</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Saved keys in the current vault are encrypted with AES-256-GCM using a PBKDF2-HMAC-SHA-256 derived key (600,000 iterations). This is not OS-protected storage and does not protect decrypted keys from same-origin JavaScript while unlocked.
+              New provider keys are stored locally in this browser profile without application-level encryption or a separate vault password. Anyone with access to this profile or same-origin JavaScript may be able to read them.
             </p>
           </div>
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
@@ -52,7 +52,7 @@ export default function PrivacyPage() {
             The repository&apos;s default supported workflow is local-first: users clone the repository and run the local launcher, which starts the Next.js frontend and FastAPI backend together. The frontend sends preflight and investigation requests to that local backend over loopback. The deployment guide documents a Vercel setup that runs the workspace against a separately deployed stateless FastAPI backend; visitors using a deployment configured this way send request data to that remote endpoint.
           </p>
           <p>
-            As described in the deployment guide, configure the Vercel frontend with NEXT_PUBLIC_API_URL pointing to the Render backend and NEXT_PUBLIC_APP_MODE=web. In that configuration, /chat sends preflight, key-test, and investigation requests to the configured remote backend. This documented deployment path is distinct from running a local checkout, which uses the local FastAPI service. Other deployments can configure a different backend. Remote requests should use HTTPS.
+            As described in the deployment guide, configure the Vercel frontend with NEXT_PUBLIC_API_URL pointing to the Render backend and NEXT_PUBLIC_APP_MODE=web. In that configuration, /chat sends preflight, key-test, and investigation requests to the configured remote backend. This documented deployment path is distinct from running a local checkout, which uses the local FastAPI service. Other deployments can configure a different backend. Browser requests follow that configured API URL; the frontend does not enforce the URL scheme. Configure every remote backend with HTTPS (`https://`); an `http://` remote URL sends request data, including provider keys, without transport encryption.
           </p>
           <p>
             Preflight requests include all saved model-provider keys, independently of model selection. A key-test request includes only the provider key being tested. An investigation request includes all saved model-provider keys. A saved Tavily key is included only when Web Sources is active. The backend uses submitted credentials for the active request and does not persist submitted web keys in an Assembly application database or on application disk.
@@ -68,10 +68,10 @@ export default function PrivacyPage() {
           <div className="space-y-2 rounded-xl border border-border/40 bg-card/20 p-6">
             <h3 className="text-base font-semibold text-foreground">Provider keys</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              The key vault stores encrypted key records in IndexedDB with a localStorage fallback. It uses AES-256-GCM and PBKDF2-HMAC-SHA-256 with 600,000 iterations. You create, unlock, and lock the vault using a passphrase. The passphrase and derived key are not persisted; lost passphrases cannot be recovered.
+              New provider keys are saved as local browser-profile data in IndexedDB with a localStorage fallback. Assembly does not encrypt these new records or require a separate vault passphrase. Protect the operating-system account and browser profile because anyone with access to them may be able to read the saved keys.
             </p>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Legacy plaintext records from earlier versions can remain if migration or cleanup fails. While the vault is unlocked, same-origin JavaScript, including injected script in an XSS incident, can access decrypted credentials. Browser-side encryption is not equivalent to OS credential protection. If storage fails during removal, a copy may remain; clearing site data removes browser-held records.
+              Existing passphrase-encrypted vaults are migrated only after a one-time unlock with the previous passphrase. If you do not know it, use Forget keys and add your provider keys again. Legacy plaintext records are migrated automatically. Same-origin JavaScript, including injected script in an XSS incident, can access saved keys while the workspace is open. A failed cleanup after migration can leave a copy of the old encrypted ciphertext in browser storage. Removing a key clears remaining legacy encrypted records before committing the deletion; if cleanup fails, removal fails and the key remains saved so you can retry. If storage fails during removal, a key may remain saved; clearing site data removes browser-held records.
             </p>
           </div>
           <div className="space-y-2 rounded-xl border border-border/40 bg-card/20 p-6">

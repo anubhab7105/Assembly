@@ -48,6 +48,7 @@ vi.mock("@/lib/key-vault", () => ({
     removeKey: vi.fn(),
     getKey: vi.fn(),
     allKeys: vi.fn().mockResolvedValue({}),
+    initialize: vi.fn().mockResolvedValue({ keys: {}, requiresLegacyUnlock: false }),
     hasPersisted: vi.fn().mockResolvedValue(false),
     hasLegacyEncrypted: vi.fn().mockResolvedValue(false),
     isUnlocked: vi.fn().mockReturnValue(false),
@@ -95,7 +96,8 @@ const catalogFixture = {
 beforeEach(() => {
   vi.mocked(ApiClient.catalog).mockResolvedValue(catalogFixture as never);
   vi.mocked(ApiClient.wakeup).mockResolvedValue(undefined);
-  vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+  vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+  vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, requiresLegacyUnlock: false });
   vi.mocked(globalVault.hasPersisted).mockResolvedValue(false);
   vi.mocked(globalVault.hasLegacyEncrypted).mockResolvedValue(false);
   vi.mocked(globalVault.allKeys).mockResolvedValue({});
@@ -104,7 +106,7 @@ beforeEach(() => {
 
 describe("KeysManager setup page (FR-30 snapshot)", () => {
 
-  it("preserves the universal input when the locked vault rejects the save", async () => {
+  it("initializes local key storage and saves a key without creating a vault passphrase", async () => {
     const { container } = render(
       <ToastProvider>
         <KeysManager />
@@ -114,46 +116,38 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
       container.querySelector<HTMLInputElement>("#universal-key-input"),
     );
     if (!input) throw new Error("Universal key input was not rendered");
-    fireEvent.change(input, { target: { value: "gsk-unlock-required-canary" } });
+
+    vi.mocked(ApiClient.testKey).mockResolvedValue({ status: "valid", message: "Connected." } as never);
+    vi.mocked(globalVault.getKey).mockResolvedValue("gsk-local-canary");
+    fireEvent.change(input, { target: { value: "gsk-local-canary" } });
     fireEvent.click(screen.getByTestId("universal-save"));
 
-    await waitFor(() => {
-      expect(screen.getByTestId("unlock-error").textContent).toContain("Create or unlock");
-    });
-    expect(input.value).toBe("gsk-unlock-required-canary");
-    expect(globalVault.setKey).not.toHaveBeenCalled();
+    await waitFor(() => expect(globalVault.setKey).toHaveBeenCalledWith("groq", "gsk-local-canary"));
+    expect(globalVault.initialize).toHaveBeenCalled();
+    expect(screen.queryByText("Protect your API keys")).toBeNull();
+    expect(screen.queryByTestId("vault-setup-prompt")).toBeNull();
   });
 
-  it("clears provider, Tavily, and universal credential inputs when locking", async () => {
-    vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
-    vi.mocked(globalVault.allKeys).mockResolvedValue({ groq: "gsk-saved-canary", tavily: "tvly-saved-canary" });
-    const { container } = render(
+  it("keeps locally saved provider and search keys available without a lock control", async () => {
+    vi.mocked(globalVault.initialize).mockResolvedValue({
+      keys: { groq: "gsk-saved-canary", tavily: "tvly-saved-canary" },
+      requiresLegacyUnlock: false,
+    });
+    render(
       <ToastProvider>
         <KeysManager />
       </ToastProvider>,
     );
 
-    const lock = await screen.findByTestId("lock-vault");
-    const universal = container.querySelector<HTMLInputElement>("#universal-key-input");
-    const tavily = screen.getByTestId("tavily-input") as HTMLInputElement;
-    const provider = screen.getByTestId("provider-card-groq").querySelector<HTMLInputElement>('input[type="password"]');
-    if (!universal || !provider) throw new Error("Credential input was not rendered");
-
-    fireEvent.change(universal, { target: { value: "gsk-unsaved-universal" } });
-    fireEvent.change(tavily, { target: { value: "tvly-unsaved-tavily" } });
-    fireEvent.change(provider, { target: { value: "gsk-unsaved-provider" } });
-    fireEvent.click(lock);
-
-    expect(universal.value).toBe("");
-    expect(tavily.value).toBe("");
-    const clearedProvider = screen.getByTestId("provider-card-groq")
-      .querySelector<HTMLInputElement>('input[type="password"]');
-    expect(clearedProvider?.value).toBe("");
-    expect(globalVault.lock).toHaveBeenCalled();
+    expect(await screen.findByTestId("provider-card-groq")).toBeDefined();
+    expect(await screen.findByTestId("provider-card-tavily")).toBeDefined();
+    expect(screen.queryByTestId("lock-vault")).toBeNull();
+    expect(globalVault.lock).not.toHaveBeenCalled();
   });
 
   it("clears provider verification records when forgetting a locked vault", async () => {
     vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, requiresLegacyUnlock: true });
     vi.mocked(globalVault.hasPersisted).mockResolvedValue(true);
     render(
       <ToastProvider>
@@ -170,7 +164,10 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
 
   it("exposes a manual refresh-all action for saved provider keys", async () => {
     vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
-    vi.mocked(globalVault.allKeys).mockResolvedValue({ groq: "gsk-saved-canary" });
+    vi.mocked(globalVault.initialize).mockResolvedValue({
+      keys: { groq: "gsk-saved-canary" },
+      requiresLegacyUnlock: false,
+    });
     render(
       <ToastProvider>
         <KeysManager />
@@ -213,10 +210,10 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     // Persistent vault: saved keys survive refresh; the legacy unlock
     // prompt appears only for pre-fix encrypted blobs.
     expect((await screen.findByTestId("persisted-banner")).textContent).toContain(
-      "across refreshes",
+      "stored locally",
     );
     expect(screen.getAllByText(
-      /Stored in the passphrase-protected browser vault; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests\./i,
+      /Stored locally in this browser profile; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests\./i,
     )).toHaveLength(7);
     expect(screen.getByText(
       /Stored in this browser; sent to the configured Assembly backend only with a run request when Web Sources is active\. Search providers may receive the full investigation question when research runs\./i,

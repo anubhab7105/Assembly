@@ -1,22 +1,9 @@
 import { test, expect } from "@playwright/test"
 
 const CANARY_KEY = "sk-CANARY-123456789-TEST-KEY"
-const VAULT_PASSPHRASE = "assembly-e2e-vault-passphrase-2026"
-
 async function unlockVault(page: import("@playwright/test").Page) {
-  const setup = page.getByTestId("vault-setup-prompt")
-  const unlock = page.getByTestId("unlock-prompt")
-  if (await page.getByTestId("lock-vault").isVisible().catch(() => false)) return
-  await expect(setup.or(unlock)).toBeVisible({ timeout: 10000 })
-  if (await setup.isVisible().catch(() => false)) {
-    await setup.getByTestId("vault-setup-passphrase").fill(VAULT_PASSPHRASE)
-    await setup.getByTestId("vault-setup-submit").click()
-    await expect(setup).toBeHidden({ timeout: 10000 })
-    return
-  }
-  await unlock.getByTestId("unlock-passphrase").fill(VAULT_PASSPHRASE)
-  await unlock.getByTestId("unlock-submit").click()
-  await expect(unlock).toBeHidden({ timeout: 10000 })
+  // The new-key path is passwordless; wait until the Settings key form is ready.
+  await expect(page.locator("#universal-key-input")).toBeVisible({ timeout: 10000 })
 }
 
 

@@ -34,7 +34,7 @@ These steps have not been verified end-to-end on a clean Windows VM in this docu
 - **Data Directory**: The application data, including the `assembly.db` SQLite database (which stores conversation history and execution records), is located at:
   `%LOCALAPPDATA%\Assembly\Assembly\assembly.db`
   *(e.g., `C:\Users\<username>\AppData\Local\Assembly\Assembly\assembly.db`)*
-- **API Keys**: `frontend/src/lib/key-vault.ts` implements a passphrase-encrypted browser vault for the hosted web frontend (IndexedDB with a localStorage fallback; AES-256-GCM with a passphrase-derived key). Desktop use of that vault and loopback requests to the local backend is conditional on integrating the web frontend into the experimental Tauri shell. The backend contains a Windows Credential Manager adapter (`src/core/keystore.py`), but do not claim Settings keys are in Windows Credential Manager until the UI save path is integrated with the adapter and verified on a clean Windows VM.
+- **API Keys**: the supported browser workspace stores new keys in the local browser/WebView profile using IndexedDB with a localStorage fallback, without application-level encryption or a passphrase. The Tauri shell remains experimental and is not yet integrated with the Settings UI. The backend contains a Windows Credential Manager adapter (`src/core/keystore.py`), but do not claim Settings keys are in Windows Credential Manager until the UI save path is integrated with the adapter and verified on a clean Windows VM.
 - **Logs**:
   - The Python sidecar logs its output to standard output (`stdout`). 
   - If the backend fails to start, the splash screen will capture the logs and provide a "Show Logs" link for debugging.
@@ -45,7 +45,7 @@ These steps have not been verified end-to-end on a clean Windows VM in this docu
 When uninstalling the application via "Add or Remove Programs":
 - **Application Files**: The installed binaries and frontend assets in `C:\Program Files\tauri-app` will be removed.
 - **History & Data**: The `assembly.db` file in `%LOCALAPPDATA%\Assembly\Assembly\` is **retained** by default. Reinstalling the app will restore your history.
-- **API Keys**: The hosted web frontend stores its keys as passphrase-encrypted browser-vault values. A desktop build will use those values only after the web frontend is integrated into the Tauri shell; until then, Credential Manager entries should only be expected for keys explicitly written through the keyring integration.
+- **API Keys**: the browser workspace stores new keys as unencrypted local browser-profile values. A desktop build will use browser/WebView profile storage only after the web frontend is integrated into the Tauri shell; until the Settings save path is integrated with the keyring adapter, Credential Manager entries should only be expected for keys explicitly written through that adapter.
 
 ## SmartScreen and Code Signing
 

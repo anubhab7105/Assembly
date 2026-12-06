@@ -7,7 +7,7 @@ import { test, expect, type Page } from "@playwright/test";
 const CANARY_GROQ = "gsk-CANARY-PERSIST-GROQ-01";
 const CANARY_GEMINI = "AIza-CANARY-PERSIST-GEMINI-02";
 const CANARY_OPENROUTER = "sk-or-CANARY-PERSIST-OR-03";
-const VAULT_PASSPHRASE = "assembly-e2e-vault-passphrase-2026";
+const LEGACY_VAULT_PASSPHRASE = "assembly-e2e-legacy-vault-passphrase-2026";
 
 const CATALOG = {
   providers: [
@@ -52,19 +52,52 @@ async function mockNetwork(page: Page) {
 }
 
 async function unlockVault(page: Page) {
-  if (await page.getByTestId("lock-vault").isVisible().catch(() => false)) return
-  const setup = page.getByTestId("vault-setup-prompt")
-  const unlock = page.getByTestId("unlock-prompt")
-  await expect(setup.or(unlock)).toBeVisible({ timeout: 10000 })
-  if (await setup.isVisible().catch(() => false)) {
-    await setup.getByTestId("vault-setup-passphrase").fill(VAULT_PASSPHRASE)
-    await setup.getByTestId("vault-setup-submit").click()
-    await expect(setup).toBeHidden({ timeout: 10000 })
-    return
-  }
-  await unlock.getByTestId("unlock-passphrase").fill(VAULT_PASSPHRASE)
-  await unlock.getByTestId("unlock-submit").click()
-  await expect(unlock).toBeHidden({ timeout: 10000 })
+  // New local stores initialize without a password prompt.
+  await expect(page.locator("#universal-key-input")).toBeVisible({ timeout: 10000 })
+}
+
+async function seedLegacyEncryptedVault(page: Page) {
+  await page.evaluate(async ({ passphrase, keys }) => {
+    const salt = crypto.getRandomValues(new Uint8Array(16))
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveKey"])
+    const legacyKey = await crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: salt as BufferSource, iterations: 210_000, hash: "SHA-256" },
+      material,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt"],
+    )
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: iv as BufferSource },
+      legacyKey,
+      new TextEncoder().encode(JSON.stringify(keys)),
+    )
+    const toBase64 = (value: Uint8Array | ArrayBuffer) => {
+      const bytes = value instanceof Uint8Array ? value : new Uint8Array(value)
+      let binary = ""
+      for (const byte of bytes) binary += String.fromCharCode(byte)
+      return btoa(binary)
+    }
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("keyval-store")
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains("keyval")) request.result.createObjectStore("keyval")
+      }
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction("keyval", "readwrite")
+      transaction.objectStore("keyval").put({
+        v: 2, salt: toBase64(salt), iv: toBase64(iv), ciphertext: toBase64(ciphertext),
+      }, "assembly_keys_encrypted_v2")
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error)
+      transaction.onabort = () => reject(transaction.error)
+    })
+    db.close()
+  }, { passphrase: LEGACY_VAULT_PASSPHRASE, keys: { groq: CANARY_GROQ } })
 }
 
 async function saveKey(page: Page, provider: string, key: string) {
@@ -180,22 +213,23 @@ test.describe("Keys survive refresh (P0)", () => {
     await page.reload()
     await unlockVault(page)
     await expect(page.getByTestId("readiness-chip")).toContainText("gpt-oss", { timeout: 10000 })
-    // The verified ciphertext replaces the legacy plaintext record.
-    const encryptedRecord = await page.evaluate(async () => {
+    // Automatic migration replaces the legacy plaintext key with the new local record.
+    const localRecord = await page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open("keyval-store")
         request.onsuccess = () => resolve(request.result)
         request.onerror = () => reject(request.error)
       })
       const record = await new Promise<unknown>((resolve, reject) => {
-        const request = db.transaction("keyval", "readonly").objectStore("keyval").get("assembly_keys_encrypted_v3")
+        const request = db.transaction("keyval", "readonly").objectStore("keyval").get("assembly_keys_local_v4")
         request.onsuccess = () => resolve(request.result)
         request.onerror = () => reject(request.error)
       })
       db.close()
       return record
     })
-    expect(encryptedRecord).toMatchObject({ v: 3, kdf: "PBKDF2-SHA-256" })
+    expect(localRecord).toEqual({ groq: CANARY_GROQ })
+
     const legacyRecord = await page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open("keyval-store")
@@ -211,6 +245,23 @@ test.describe("Keys survive refresh (P0)", () => {
       return record
     })
     expect(legacyRecord).toBeUndefined()
+
+    const encryptedRecord = await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("keyval-store")
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const record = await new Promise<unknown>((resolve, reject) => {
+        const request = db.transaction("keyval", "readonly").objectStore("keyval").get("assembly_keys_encrypted_v3")
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      db.close()
+      return record
+    })
+    expect(encryptedRecord).toBeUndefined()
+
     await page.reload()
     await unlockVault(page)
     await expect(page.getByTestId("readiness-chip")).toContainText("gpt-oss", { timeout: 10000 })
@@ -417,51 +468,31 @@ test.describe("Keys survive refresh (P0)", () => {
     await expect(page.getByTestId("clear-all-keys")).toBeVisible()
   })
 
-  test("12. failed forget keeps the encrypted vault and lets the user unlock again", async ({ page }) => {
-    await page.addInitScript(() => {
-      window.localStorage.setItem("assembly:cookie-choice", "accepted")
-    })
+  test("12. forgetting a legacy encrypted vault remains retryable when deletion fails", async ({ page }) => {
+    await page.addInitScript(() => window.localStorage.setItem("assembly:cookie-choice", "accepted"))
+    await page.goto("/")
+    await seedLegacyEncryptedVault(page)
     await page.goto("/settings")
-    await saveKey(page, "groq", CANARY_GROQ)
-    await page.route("**/api/keys/test", async route => {
-      await new Promise(resolve => setTimeout(resolve, 1500))
-      await route.fulfill({
-        json: {
-          provider: "groq",
-          valid: true,
-          rate_limited: false,
-          verification: {
-            checked_at: "2026-11-27T18:00:00.000Z",
-            provider_enabled: true,
-            model_catalog_checked: true,
-            models: [{ id: "openai/gpt-oss-20b", available: true }],
-            observed_quotas: [],
-            unverified_fields: [],
-            quota_metadata_ready: true,
-            note: "Mocked verification.",
-          },
-        },
-      })
-    })
-    // Forget-failure must preserve the vault while a fresh verification is pending.
-    await clearProviderVerificationCache(page, "groq")
-    await page.reload()
-    await unlockVault(page)
-    await expect(page.getByTestId("test-result-groq")).toContainText(/testing/i)
-    await page.getByTestId("lock-vault").click()
+
+    const unlock = page.getByTestId("unlock-prompt")
+    await expect(unlock).toBeVisible()
     await blockIndexedDbDelete(page)
     await page.getByTestId("forget-keys").click()
-    await expect(page.getByTestId("forget-keys")).toBeVisible()
     await expect(page.getByText("Unable to remove saved keys")).toBeVisible()
-    // Let the subsequent unlock read the original encrypted vault normally.
+    await expect(unlock).toBeVisible()
+
+    // The failed forget left the separate legacy fixture intact.
     await restoreIndexedDbDelete(page)
-    await unlockVault(page)
+    await unlock.getByTestId("unlock-passphrase").fill(LEGACY_VAULT_PASSPHRASE)
+    await unlock.getByTestId("unlock-submit").click()
+    await expect(unlock).toBeHidden()
+
     const card = page.getByTestId("provider-card-groq")
     await expect(card).toBeVisible()
     await expect(card.getByTestId("test-result-groq")).toContainText(/valid|testing/i)
   })
 
-  test("9. keys never appear in URLs, console logs, or localStorage plaintext", async ({ page }) => {
+  test("9. keys stay out of URLs and logs while persisting in the local browser profile", async ({ page }) => {
     const consoleLogs: string[] = []
     page.on("console", msg => {
       consoleLogs.push(msg.text())
@@ -480,9 +511,8 @@ test.describe("Keys survive refresh (P0)", () => {
     for (const url of seenUrls) expect(url).not.toContain(CANARY_GROQ)
     expect(page.url()).not.toContain(CANARY_GROQ)
     for (const log of consoleLogs) expect(log).not.toContain(CANARY_GROQ)
-    // Both storage backends must remain ciphertext-only.
-    const ls = await page.evaluate(() => JSON.stringify(window.localStorage))
-    expect(ls).not.toContain(CANARY_GROQ)
+    // The IndexedDB record is intentionally local and unencrypted; it must not
+    // leak through URLs, logs, or the localStorage fallback.
     const persisted = await page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open("keyval-store")
@@ -490,29 +520,15 @@ test.describe("Keys survive refresh (P0)", () => {
         request.onerror = () => reject(request.error)
       })
       const record = await new Promise<unknown>((resolve, reject) => {
-        const request = db.transaction("keyval", "readonly").objectStore("keyval").get("assembly_keys_encrypted_v3")
+        const request = db.transaction("keyval", "readonly").objectStore("keyval").get("assembly_keys_local_v4")
         request.onsuccess = () => resolve(request.result)
         request.onerror = () => reject(request.error)
       })
       db.close()
-      return JSON.stringify(record)
+      return record
     })
-    expect(persisted).not.toContain(CANARY_GROQ)
-    expect(persisted).toContain("PBKDF2-SHA-256")
-    const allIndexedDbValues = await page.evaluate(async () => {
-      const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open("keyval-store")
-        request.onsuccess = () => resolve(request.result)
-        request.onerror = () => reject(request.error)
-      })
-      const values = await new Promise<unknown[]>((resolve, reject) => {
-        const request = db.transaction("keyval", "readonly").objectStore("keyval").getAll()
-        request.onsuccess = () => resolve(request.result)
-        request.onerror = () => reject(request.error)
-      })
-      db.close()
-      return values.map(value => JSON.stringify(value))
-    })
-    expect(allIndexedDbValues.every(value => !value.includes(CANARY_GROQ))).toBe(true)
+    expect(persisted).toEqual({ groq: CANARY_GROQ })
+    const fallback = await page.evaluate(() => window.localStorage.getItem("assembly:keys_local_v4"))
+    expect(fallback).toBeNull()
   })
 })

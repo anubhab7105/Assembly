@@ -12,6 +12,7 @@ export default defineConfig({
       "src/lib/api-client-attachments.test.ts",
       "src/lib/history-import.test.ts",
       "src/lib/attachments.test.ts",
+      "src/lib/key-vault.test.ts",
       "src/app/executions/external-links.test.tsx",
       "src/app/reduced-motion.test.ts",
     ],
