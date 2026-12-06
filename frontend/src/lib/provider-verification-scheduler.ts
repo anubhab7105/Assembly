@@ -62,16 +62,18 @@ export async function recordProviderVerification(
  * Refresh stale key-scoped observations. This is read-only: it never changes
  * models.yaml and never treats authentication/model discovery as quota proof.
  */
-export function refreshProviderVerifications(
+export async function refreshProviderVerifications(
   options: RefreshOptions = {},
 ): Promise<ProviderRefreshSummary> {
   if (refreshInFlight) return refreshInFlight;
 
-  const task = performRefresh(options).finally(() => {
-    if (refreshInFlight === task) refreshInFlight = null;
-  });
-  refreshInFlight = task;
-  return task;
+  const pending = performRefresh(options);
+  refreshInFlight = pending;
+  try {
+    return await pending;
+  } finally {
+    if (refreshInFlight === pending) refreshInFlight = null;
+  }
 }
 
 async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshSummary> {
@@ -85,7 +87,7 @@ async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshS
     return summary;
   }
 
-  let catalog;
+  let catalog: Awaited<ReturnType<typeof ApiClient.catalog>>;
   try {
     catalog = await ApiClient.catalog();
   } catch {
