@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { webcrypto } from "node:crypto";
+import { del, set } from "idb-keyval";
 
 const records = new Map<string, unknown>();
 vi.mock("idb-keyval", () => ({
@@ -39,6 +40,7 @@ const metadata = {
 describe("provider verification cache", () => {
   beforeEach(() => {
     records.clear();
+    window.localStorage.clear();
     vi.stubGlobal("crypto", webcrypto as unknown as Crypto);
     vi.stubGlobal("indexedDB", {});
   });
@@ -87,6 +89,69 @@ describe("provider verification cache", () => {
       ...currentProvider,
       limits_ready: false,
     })).toBe(false);
+  });
+
+  it("reuses metadata-free model-unavailable outcomes until their retry deadline", async () => {
+    const now = Date.parse(VERIFIED_AT);
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    await saveProviderVerification("groq", API_KEY, "model_unavailable", undefined, now);
+    const record = await getProviderVerification("groq", API_KEY);
+
+    expect(record?.status).toBe("model_unavailable");
+    expect(providerVerificationMatchesProvider(record, {
+      enabled: true,
+      models: [{ id: "openai/gpt-oss-20b" }],
+    })).toBe(true);
+    expect(isProviderVerificationDue(record, now + 23 * 60 * 60 * 1000)).toBe(false);
+    expect(isProviderVerificationDue(record, now + 24 * 60 * 60 * 1000)).toBe(true);
+  });
+
+  it("treats malformed nested model metadata as a cache miss", async () => {
+    await saveProviderVerification("groq", API_KEY, "valid", metadata);
+    const record = await getProviderVerification("groq", API_KEY);
+    const malformed = {
+      ...record!,
+      verification: {
+        ...metadata,
+        models: [{ id: 42, available: true }],
+      },
+    };
+
+    expect(providerVerificationMatchesProvider(malformed as never, {
+      enabled: true,
+      models: [{ id: "openai/gpt-oss-20b" }],
+    })).toBe(false);
+  });
+
+  it("reads the newer localStorage fallback when an IndexedDB write fails", async () => {
+    await saveProviderVerification("groq", API_KEY, "valid", metadata);
+    const previousIndexedDbRecord = records.get("assembly:provider-verification:v1:groq");
+    vi.mocked(set).mockRejectedValueOnce(new Error("IndexedDB write blocked"));
+
+    await saveProviderVerification("groq", API_KEY, "unreachable");
+
+    expect(records.get("assembly:provider-verification:v1:groq")).toEqual(previousIndexedDbRecord);
+    expect((await getProviderVerification("groq", API_KEY))?.status).toBe("unreachable");
+  });
+
+  it("orders a pending save before deletion and allows a later new-key save", async () => {
+    let finishIndexedDbWrite: (() => void) | undefined;
+    vi.mocked(set).mockImplementationOnce(() => new Promise<void>(resolve => {
+      finishIndexedDbWrite = resolve;
+    }));
+
+    const save = saveProviderVerification("groq", API_KEY, "valid", metadata);
+    await vi.waitFor(() => expect(set).toHaveBeenCalled());
+    const remove = clearProviderVerifications(["groq"]);
+    expect(del).not.toHaveBeenCalled();
+
+    finishIndexedDbWrite?.();
+    await Promise.all([save, remove]);
+    expect(del).toHaveBeenCalledWith("assembly:provider-verification:v1:groq");
+    expect(await getProviderVerification("groq", API_KEY)).toBeNull();
+
+    await saveProviderVerification("groq", "new-key-after-delete", "valid", metadata);
+    expect(await getProviderVerification("groq", "new-key-after-delete")).not.toBeNull();
   });
 
   it("marks successful checks due after 24 hours", async () => {
