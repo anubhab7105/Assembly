@@ -114,10 +114,21 @@ export default function ModelsPage() {
 
     try {
       const result = await ApiClient.testKey(provider.id, key)
-      await recordProviderVerification(provider.id, key, {
+      const currentKey = globalVault.isUnlocked()
+        ? await globalVault.getKey(provider.id).catch(() => null)
+        : null
+      if (currentKey !== key) {
+        setTesting(false)
+        return
+      }
+      const recorded = await recordProviderVerification(provider.id, key, {
         status: result.status,
         verification: result.verification,
       })
+      if (!recorded) {
+        setTesting(false)
+        return
+      }
       startProviderVerificationScheduler()
       setTesting(false)
       if (result.status === "valid") {
@@ -138,11 +149,19 @@ export default function ModelsPage() {
         setMessage(result.message ?? "That key did not authenticate. Copy it again with no extra spaces.")
       }
     } catch {
-      const currentKey = await globalVault.getKey(provider.id).catch(() => null)
-      if (currentKey === key) {
-        await recordProviderVerification(provider.id, key, { status: "unreachable" })
-        startProviderVerificationScheduler()
+      const currentKey = globalVault.isUnlocked()
+        ? await globalVault.getKey(provider.id).catch(() => null)
+        : null
+      if (currentKey !== key) {
+        setTesting(false)
+        return
       }
+      const recorded = await recordProviderVerification(provider.id, key, { status: "unreachable" })
+      if (!recorded) {
+        setTesting(false)
+        return
+      }
+      startProviderVerificationScheduler()
       setTesting(false)
       setMessageTone("warning")
       setMessage("The key was saved, but the test request failed. Assembly will retry the provider check automatically.")
