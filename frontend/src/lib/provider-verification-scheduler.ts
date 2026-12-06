@@ -32,6 +32,7 @@ let schedulerStarted = false;
 let refreshInFlight: Promise<ProviderRefreshSummary> | null = null;
 let refreshInterval: number | null = null;
 let lastWakeRefresh = 0;
+let wakeRefreshHandler: (() => void) | null = null;
 
 function publish(update: ProviderVerificationUpdate): void {
   if (typeof window === "undefined") return;
