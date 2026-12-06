@@ -25,8 +25,8 @@ vi.mock("@/lib/provider-verification-scheduler", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/provider-verification-scheduler")>();
   return {
     ...actual,
-    recordProviderVerification: vi.fn().mockResolvedValue(undefined),
-    refreshProviderVerifications: vi.fn().mockResolvedValue({ checked: 0, reused: 0, failed: 0 }),
+    recordProviderVerification: vi.fn().mockResolvedValue(true),
+    refreshProviderVerifications: vi.fn().mockResolvedValue({ checked: 0, reused: 0, failed: 0, unavailable: false }),
     removeProviderVerification: vi.fn().mockResolvedValue(undefined),
     startProviderVerificationScheduler: vi.fn(),
   };
