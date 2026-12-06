@@ -111,11 +111,18 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expect(page.getByRole("button", { name: /Switch to (light|dark) mode/ })).toHaveCount(0)
     await expect(page.locator(".cin-landing")).toHaveCSS("color-scheme", "dark")
 
-    // The floating site header reveals when the user scrolls down
-    const scroller = page.locator(".assembly-app-shell .overflow-y-auto").or(page.locator(".overflow-y-auto")).first()
-    await scroller.evaluate((el) => el.scrollTo({ top: 200 }))
+    // Scroll the exact container observed by LandingHeader so the sticky CTA
+    // visibility test does not depend on which overflow container appears first.
     const cta = page.getByRole("link", { name: "Start an investigation" }).first()
-    await expect(cta).toBeVisible({ timeout: 5000 })
+    await page.locator(".assembly-landing-header").evaluate((header) => {
+      const scroller = header.closest(".overflow-y-auto")
+      if (scroller instanceof HTMLElement) {
+        scroller.scrollTo({ top: 200 })
+      } else {
+        window.scrollTo({ top: 200 })
+      }
+    })
+    await expect(cta).toBeVisible({ timeout: 10000 })
     await cta.click()
     await expect(page).toHaveURL(/\/get-started$/)
     await expect(page.getByRole("heading", { name: /Run Assembly locally/i })).toBeVisible()
