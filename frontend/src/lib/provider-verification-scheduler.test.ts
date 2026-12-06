@@ -57,7 +57,7 @@ const catalog = {
     { id: "openrouter", enabled: true, limits_ready: true, limits_issue: null, models: [{ id: "model-b" }] },
     { id: "disabled", enabled: false, limits_ready: false, limits_issue: "disabled", models: [{ id: "model-c" }] },
   ],
-};
+} as unknown as Catalog;
 
 describe("provider verification refresh scheduler", () => {
   beforeEach(() => {
