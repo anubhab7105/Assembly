@@ -155,10 +155,15 @@ export async function saveProviderVerification(
   await writeStored(storageKey(providerId), record);
 }
 
-/** Ensure a cached model catalogue check still describes this provider config. */
-export function providerVerificationMatchesModels(
+/** Ensure a cached check still describes the provider's current config. */
+export function providerVerificationMatchesProvider(
   record: ProviderVerificationRecord | null,
-  modelIds: string[],
+  provider: {
+    enabled: boolean;
+    limits_ready?: boolean;
+    limits_issue?: string | null;
+    models: Array<{ id: string }>;
+  },
 ): boolean {
   if (!record) return false;
   if (!record.verification) {
@@ -166,9 +171,21 @@ export function providerVerificationMatchesModels(
       || record.status === "rate_limited"
       || record.status === "unreachable";
   }
-  if (!record.verification.model_catalog_checked) return false;
-  const expected = [...modelIds].sort();
-  const checked = record.verification.models.map(model => model.id).sort();
+  const verification = record.verification;
+  if (!verification.model_catalog_checked || verification.provider_enabled !== provider.enabled) {
+    return false;
+  }
+  if (
+    provider.limits_ready !== undefined
+    && verification.quota_metadata_ready !== provider.limits_ready
+  ) return false;
+  if (
+    provider.limits_issue !== undefined
+    && (verification.quota_metadata_issue ?? null) !== (provider.limits_issue ?? null)
+  ) return false;
+
+  const expected = provider.models.map(model => model.id).sort();
+  const checked = verification.models.map(model => model.id).sort();
   return expected.length === checked.length
     && expected.every((modelId, index) => modelId === checked[index]);
 }
