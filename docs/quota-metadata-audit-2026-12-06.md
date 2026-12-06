@@ -69,9 +69,9 @@ The user's screenshot shows `mistral-small-2603` at **20,000 tokens/minute** and
 
 The Admin limits screenshot does not show requests/day. Therefore `rpd` remains `null`; no daily request value or unlimited status is inferred. `quota_last_verified` records the date the visible RPS/TPM limits were checked, not a claim that every required field is known. Since RPD remains unknown, the existing readiness guard must continue to exclude this provider from routing.
 
-### Screenshots not sufficient to update
+### Additional screenshots received after the first dashboard batch
 
-- **Gemini:** the screenshot shows `Gemini 3.8 Live` (Live API) with a visible 65K TPM limit. Assembly currently configures `gemini-3.8-flash`, which is not the same model entry. The screenshot does not establish the configured model's RPM/RPD/TPM; no Gemini rate fields were changed.
-- **OpenRouter:** the screenshot is an activity overview showing spend, request count and token volume. These are usage figures, not the account's free-model daily allowance. The actual `free_model_daily_requests.limit` still needs to be read from the key metadata endpoint. No account allowance was inferred from the $0.00 spend.
+- **Gemini:** the later AI Studio screenshot explicitly shows the configured `Gemini 3.8 Flash` text-out model, with limits of **5 RPM, 250K TPM and 20 RPD** for the selected project. The earlier screenshot showing `Gemini 3.8 Live` was a different API category and was not used. The model context remains 1,048,576 from the official model documentation. These exact project values are now recorded in `models.yaml`, with `quota_last_verified: 2026-12-06`.
+- **OpenRouter:** the later screenshot is the official Limits documentation page. It confirms that free variants have **20 RPM**, with **50 RPD** when lifetime credits purchased are below $10 and **1,000 RPD** when at least $10 has been purchased. It also confirms that `GET /api/v1/key` returns `free_model_daily_requests.limit`. This validates the catalog's conditional-policy comments, but does not reveal which value applies to the user's key. Keep `rpd: null` until only that response field or the applicable account tier is checked. The earlier activity screenshot is usage data, not a quota.
 - **Cerebras, NVIDIA and Hugging Face:** no account-dashboard screenshots were included in this update. Their quota fields remain unchanged.
 
