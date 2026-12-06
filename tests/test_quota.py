@@ -461,6 +461,93 @@ async def test_tpd_pre_reject_before_sending(tmp_path) -> None:
         await limiter.acquire("alpha", fingerprint, "solo-tpd", est_tokens=500)
 
 
+async def test_concurrent_waiters_recheck_daily_token_budget_before_reserving(
+    tmp_path, monkeypatch
+) -> None:
+    limiter, _ = _limiter(
+        tmp_path,
+        providers=_tpd_providers(),
+        max_in_flight=1,
+    )
+    fingerprint = fingerprint_key("k-tpd-race")
+    # Leave room for exactly one of the two 4-token reservations.
+    for _ in range(49):
+        limiter._record("alpha", fingerprint, "solo-tpd", 4, True)
+    assert limiter._today_counters("alpha", fingerprint, "solo-tpd") == (49, 196)
+
+    # Hold the slot while both tasks pass their first admission check.
+    slot = limiter._slot_for("alpha")
+    await slot.acquire()
+    original_check = limiter._check_daily_quota
+    initial_checks = 0
+    slot_released = False
+    both_admitted = asyncio.Event()
+
+    def tracked_check(*args, **kwargs) -> None:
+        nonlocal initial_checks
+        original_check(*args, **kwargs)
+        if not slot_released:
+            initial_checks += 1
+            if initial_checks == 2:
+                both_admitted.set()
+
+    monkeypatch.setattr(limiter, "_check_daily_quota", tracked_check)
+    tasks = [
+        asyncio.create_task(
+            limiter.acquire("alpha", fingerprint, "solo-tpd", est_tokens=4)
+        )
+        for _ in range(2)
+    ]
+    await both_admitted.wait()
+    slot_released = True
+    slot.release()
+
+    completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    winner = next(iter(completed)).result()
+    winner.release()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert sum(isinstance(result, QuotaExhausted) for result in results) == 1
+    assert limiter._today_counters("alpha", fingerprint, "solo-tpd") == (50, 200)
+
+
+@pytest.mark.parametrize("web_mode", [False, True])
+async def test_tpd_in_memory_counters_reset_at_utc_midnight(
+    tmp_path, monkeypatch, web_mode: bool
+) -> None:
+    from src.core.config import settings
+
+    current_day = "2026-12-06"
+    monkeypatch.setattr("src.providers.quota.today_str", lambda: current_day)
+    if web_mode:
+        monkeypatch.setattr(settings, "app_mode", "web")
+
+    limiter, _ = _limiter(tmp_path, providers=_tpd_providers())
+    fingerprint = fingerprint_key(f"k-tpd-midnight-{web_mode}")
+    snapshot_token = limiter.set_usage_snapshot(
+        [], owner_key_ids={"alpha": fingerprint}
+    )
+    async with await limiter.acquire(
+        "alpha", fingerprint, "solo-tpd", est_tokens=200
+    ):
+        pass
+    assert limiter.is_exhausted("alpha", fingerprint, "solo-tpd")
+
+    # A new UTC day has a different memory key, an empty client snapshot
+    # and no database row. Yesterday's usage must not carry over.
+    current_day = "2026-12-07"
+    assert limiter._today_counters("alpha", fingerprint, "solo-tpd") == (0, 0)
+    assert not limiter.is_exhausted("alpha", fingerprint, "solo-tpd")
+    assert limiter.remaining("alpha", fingerprint, "solo-tpd")["tpd_remaining"] == 200
+
+    async with await limiter.acquire(
+        "alpha", fingerprint, "solo-tpd", est_tokens=200
+    ):
+        pass
+    assert limiter.is_exhausted("alpha", fingerprint, "solo-tpd")
+    limiter.reset_usage_snapshot(snapshot_token)
+
+
 async def test_tpd_absent_is_not_enforced(tmp_path) -> None:
     limiter, _ = _limiter(tmp_path)
     fingerprint = fingerprint_key("k-notpd")

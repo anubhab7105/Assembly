@@ -9,7 +9,7 @@ visible for key setup but excludes it from routing.
 
 Shape (one shape only — no legacy aliases):
   providers.<id>: quota_source + quota_last_verified
-  providers.<id>.models[].limits: {rpm, rpd, tpm, context_tokens}
+  providers.<id>.models[].limits: {rpm, rpd, tpm, context_tokens}; optional tpd
   providers.<id>.models[].scope: "model" | "account"
 
 Each limit accepts an int (>0), the literal "unlimited" (provider

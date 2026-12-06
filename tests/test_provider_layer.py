@@ -98,6 +98,44 @@ def test_repo_catalog_loads_with_sane_entries() -> None:
             assert model.id and model.family and model.roles, provider_id
 
 
+def test_groq_project_dashboard_tpd_is_loaded_for_each_configured_model() -> None:
+    config = load_models_config()
+    groq = config.providers["groq"]
+    assert {model.id: model.limits.tpd for model in groq.models} == {
+        "openai/gpt-oss-20b": 200_000,
+        "openai/gpt-oss-120b": 200_000,
+        "qwen/qwen3.8-27b": 200_000,
+    }
+
+
+def test_catalog_freshness_gate_keeps_unknown_or_stale_providers_unroutable() -> None:
+    from src.providers.config import provider_limits_issue
+
+    config = load_models_config()
+    today = date(2026, 12, 6)
+
+    # These dashboard-backed entries have all four required fields and a
+    # fresh verification date. Optional TPD must not block them.
+    assert provider_limits_issue("gemini", config.providers["gemini"], today=today) is None
+    assert provider_limits_issue("groq", config.providers["groq"], today=today) is None
+
+    # Unknown required fields and stale verification dates must remain visible
+    # as readiness issues rather than being silently treated as unlimited.
+    mistral_issue = provider_limits_issue("mistral", config.providers["mistral"], today=today)
+    assert mistral_issue is not None and "rpd" in mistral_issue
+    openrouter_issue = provider_limits_issue(
+        "openrouter", config.providers["openrouter"], today=today
+    )
+    assert openrouter_issue is not None and "STALE" in openrouter_issue
+    for provider_id in ("cerebras", "nvidia", "huggingface"):
+        assert (
+            provider_limits_issue(
+                provider_id, config.providers[provider_id], today=today
+            )
+            is not None
+        )
+
+
 def test_unknown_family_fails_loudly(tmp_path) -> None:
     providers = _custom_providers()
     providers["groq"][0]["family"] = "skynet"
@@ -203,11 +241,39 @@ def test_validate_filled_raises_on_enabled_nulls(tmp_path) -> None:
         )
 
 
-def test_repo_catalog_validation_flags_gemini() -> None:
-    from src.providers.config import LimitsNotFilledError, validate_limits_filled
+def test_provider_without_verification_date_is_rejected() -> None:
+    from src.providers.config import (
+        LimitsNotFilledError,
+        ProviderSpec,
+        validate_provider_limits,
+    )
 
+    incomplete = ProviderSpec.model_validate(
+        {
+            "base": "openai-compatible",
+            "url": "https://provider.example/v1",
+            "enabled": True,
+            "quota_source": "https://provider.example/limits",
+            "quota_last_verified": None,
+            "models": [
+                {
+                    "id": "fixture-model",
+                    "family": "gemini",
+                    "roles": ["solver"],
+                    "limits": {
+                        "rpm": 10,
+                        "rpd": 100,
+                        "tpm": 1000,
+                        "context_tokens": 32000,
+                    },
+                }
+            ],
+        }
+    )
     with pytest.raises(LimitsNotFilledError, match="quota_last_verified"):
-        validate_limits_filled(load_models_config())
+        validate_provider_limits(
+            "fixture-provider", incomplete, today=date(2026, 12, 6)
+        )
 
 
 def test_provider_limits_issue_is_safe_and_actionable(tmp_path) -> None:
