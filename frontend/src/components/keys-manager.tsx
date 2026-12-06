@@ -496,6 +496,7 @@ export function KeysManager() {
     setSavedKeys({})
     setInputs({})
     setStatuses({})
+    setVerifications({})
     setTavilyInput("")
     setUniversalInput("")
     setPassphrase("")
