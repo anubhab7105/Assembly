@@ -35,6 +35,7 @@ import {
 import {
   getProviderVerification,
   isProviderVerificationDue,
+  providerVerificationMatchesModels,
   saveProviderVerification,
 } from "./provider-verification-store";
 
@@ -77,7 +78,6 @@ describe("provider verification refresh scheduler", () => {
     });
     vi.mocked(getProviderVerification).mockResolvedValue(null);
     vi.mocked(isProviderVerificationDue).mockReturnValue(true);
-    const { providerVerificationMatchesModels } = await import("./provider-verification-store");
     vi.mocked(providerVerificationMatchesModels).mockReturnValue(true);
     vi.mocked(saveProviderVerification).mockResolvedValue(undefined);
   });
