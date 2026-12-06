@@ -16,7 +16,7 @@ const faqs = [
   },
   {
     question: "Where are my API keys and investigation history stored?",
-    answer: "Saved keys use a passphrase-protected browser vault: AES-256-GCM with a PBKDF2-HMAC-SHA-256 key (600,000 iterations), stored in IndexedDB with a localStorage fallback. Legacy plaintext copies can remain if migration or cleanup fails, and same-origin JavaScript can access decrypted keys while the vault is unlocked. History and settings are browser-held and are not encrypted by Assembly. Preflight and run requests send all saved model-provider keys to the configured backend; key tests send only the tested key. A saved Tavily key is sent only when Web Sources is active. Read the Privacy Policy for provider, attachment, and storage details.",
+    answer: "New saved keys are stored locally in the browser profile using IndexedDB with a localStorage fallback; Assembly does not encrypt them or require a vault passphrase. Anyone with access to the browser profile or same-origin JavaScript may be able to read saved keys. Existing encrypted vaults can be migrated once with the previous passphrase, or forgotten and re-added. History and settings are also browser-held and are not encrypted by Assembly. Preflight and run requests send all saved model-provider keys to the configured backend; key tests send only the tested key. A saved Tavily key is sent only when Web Sources is active. Read the Privacy Policy for provider, attachment, and storage details.",
   },
   {
     question: "Does each investigation need all seven model families?",
