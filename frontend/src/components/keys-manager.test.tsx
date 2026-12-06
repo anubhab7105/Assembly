@@ -164,7 +164,10 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
 
   it("exposes a manual refresh-all action for saved provider keys", async () => {
     vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
-    vi.mocked(globalVault.allKeys).mockResolvedValue({ groq: "gsk-saved-canary" });
+    vi.mocked(globalVault.initialize).mockResolvedValue({
+      keys: { groq: "gsk-saved-canary" },
+      requiresLegacyUnlock: false,
+    });
     render(
       <ToastProvider>
         <KeysManager />
