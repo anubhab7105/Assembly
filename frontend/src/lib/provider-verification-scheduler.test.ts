@@ -19,7 +19,7 @@ vi.mock("./provider-verification-store", () => ({
   deleteProviderVerification: vi.fn(),
   getProviderVerification: vi.fn(),
   isProviderVerificationDue: vi.fn(),
-  providerVerificationMatchesModels: vi.fn(),
+  providerVerificationMatchesProvider: vi.fn(),
   saveProviderVerification: vi.fn(),
 }));
 
@@ -35,7 +35,7 @@ import {
 import {
   getProviderVerification,
   isProviderVerificationDue,
-  providerVerificationMatchesModels,
+  providerVerificationMatchesProvider,
   saveProviderVerification,
 } from "./provider-verification-store";
 
@@ -53,9 +53,9 @@ const metadata = {
 
 const catalog = {
   providers: [
-    { id: "groq", enabled: true, models: [{ id: "model-a" }] },
-    { id: "openrouter", enabled: true, models: [{ id: "model-b" }] },
-    { id: "disabled", enabled: false, models: [{ id: "model-c" }] },
+    { id: "groq", enabled: true, limits_ready: true, limits_issue: null, models: [{ id: "model-a" }] },
+    { id: "openrouter", enabled: true, limits_ready: true, limits_issue: null, models: [{ id: "model-b" }] },
+    { id: "disabled", enabled: false, limits_ready: false, limits_issue: "disabled", models: [{ id: "model-c" }] },
   ],
 };
 
@@ -78,7 +78,7 @@ describe("provider verification refresh scheduler", () => {
     });
     vi.mocked(getProviderVerification).mockResolvedValue(null);
     vi.mocked(isProviderVerificationDue).mockReturnValue(true);
-    vi.mocked(providerVerificationMatchesModels).mockReturnValue(true);
+    vi.mocked(providerVerificationMatchesProvider).mockReturnValue(true);
     vi.mocked(saveProviderVerification).mockResolvedValue(undefined);
   });
 
