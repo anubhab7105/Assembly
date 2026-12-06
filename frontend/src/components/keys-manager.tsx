@@ -679,7 +679,7 @@ export function KeysManager() {
                 Add API Key
               </CardTitle>
               <CardDescription className="text-xs text-muted-foreground mt-1">
-                Paste any API key — Assembly automatically detects the provider, displays its models and roles, and adds it to your active team. Keys are saved locally in this browser profile without a separate vault password.
+                Paste any API key — Assembly automatically detects the provider, displays its models and roles, and adds it to your active team. Keys stay in this browser profile without a separate password; they are not encrypted by Assembly, so protect your OS account and browser profile.
               </CardDescription>
             </div>
             <button
