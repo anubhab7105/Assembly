@@ -108,6 +108,27 @@ def test_groq_project_dashboard_tpd_is_loaded_for_each_configured_model() -> Non
     }
 
 
+def test_catalog_freshness_gate_keeps_unknown_or_stale_providers_unroutable() -> None:
+    from src.providers.config import provider_limits_issue
+
+    config = load_models_config()
+    today = date(2026, 12, 6)
+
+    # These dashboard-backed entries have all four required fields and a
+    # fresh verification date. Optional TPD must not block them.
+    assert provider_limits_issue("gemini", config.providers["gemini"], today=today) is None
+    assert provider_limits_issue("groq", config.providers["groq"], today=today) is None
+
+    # Unknown required fields and stale verification dates must remain visible
+    # as readiness issues rather than being silently treated as unlimited.
+    mistral_issue = provider_limits_issue("mistral", config.providers["mistral"], today=today)
+    assert mistral_issue is not None and "rpd" in mistral_issue
+    openrouter_issue = provider_limits_issue("openrouter", config.providers["openrouter"], today=today)
+    assert openrouter_issue is not None and "STALE" in openrouter_issue
+    for provider_id in ("cerebras", "nvidia", "huggingface"):
+        assert provider_limits_issue(provider_id, config.providers[provider_id], today=today) is not None
+
+
 def test_unknown_family_fails_loudly(tmp_path) -> None:
     providers = _custom_providers()
     providers["groq"][0]["family"] = "skynet"
