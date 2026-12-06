@@ -179,7 +179,7 @@ describe("provider verification refresh scheduler", () => {
 
     expect(intervalSpy).toHaveBeenCalledWith(
       expect.any(Function),
-      PROVIDER_VERIFICATION_REFRESH_INTERVAL_MS,
+      PROVIDER_VERIFICATION_POLL_INTERVAL_MS,
     );
     expect(updates.length).toBeGreaterThan(0);
 
@@ -253,12 +253,13 @@ describe("provider verification refresh scheduler", () => {
       "provider-c": "provider-c-key",
       "provider-d": "provider-d-key",
     });
-    vi.mocked(globalVault.getKey).mockImplementation(async providerId => ({
+    const activeKeys: Record<string, string> = {
       groq: "groq-test-key",
       openrouter: "openrouter-test-key",
       "provider-c": "provider-c-key",
       "provider-d": "provider-d-key",
-    })[providerId] ?? null);
+    };
+    vi.mocked(globalVault.getKey).mockImplementation(async providerId => activeKeys[providerId] ?? null);
     vi.mocked(ApiClient.testKey).mockImplementation(async () => {
       vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
       return { status: "valid", verification: metadata } as never;
