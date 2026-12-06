@@ -15,6 +15,7 @@ export interface ProviderVerificationRecord {
   status: ProviderKeyStatus;
   checked_at: string;
   next_check_at: string;
+  retry_attempts?: number;
   verification?: KeyMetadataVerification;
 }
 
@@ -57,6 +58,7 @@ function isRecord(value: unknown): value is ProviderVerificationRecord {
     && isStatus(item.status)
     && typeof item.checked_at === "string"
     && typeof item.next_check_at === "string"
+    && (item.retry_attempts === undefined || (typeof item.retry_attempts === "number" && Number.isInteger(item.retry_attempts) && item.retry_attempts >= 0))
     && (item.verification === undefined || isVerification(item.verification));
 }
 
@@ -137,11 +139,23 @@ export async function saveProviderVerification(
 
   const parsedCheck = verification?.checked_at ? Date.parse(verification.checked_at) : Number.NaN;
   const checkedAt = Number.isFinite(parsedCheck) ? new Date(parsedCheck).toISOString() : new Date(now).toISOString();
-  const retryDelay = status === "rate_limited"
-    ? RATE_LIMIT_RETRY_MS
-    : status === "unreachable"
-      ? UNREACHABLE_RETRY_MS
-      : PROVIDER_VERIFICATION_MAX_AGE_MS;
+
+  const previous = await readStored(storageKey(providerId));
+  const previousAttempts = isRecord(previous)
+    && previous.key_fingerprint === keyFingerprint
+    && previous.status === status
+    ? previous.retry_attempts ?? 0
+    : 0;
+  const isTransient = status === "rate_limited" || status === "unreachable";
+  const retryAttempts = isTransient ? Math.min(previousAttempts + 1, 6) : 0;
+  const baseDelay = status === "rate_limited" ? RATE_LIMIT_RETRY_MS : UNREACHABLE_RETRY_MS;
+  const maxDelay = status === "rate_limited" ? 60 * 60 * 1000 : 30 * 60 * 1000;
+  const backoffDelay = isTransient
+    ? Math.min(baseDelay * 2 ** (retryAttempts - 1), maxDelay)
+    : PROVIDER_VERIFICATION_MAX_AGE_MS;
+  // Spread refreshes across the 22–24 hour window and jitter transient retries
+  // to avoid synchronized requests when several provider checks fail together.
+  const jitteredDelay = Math.round(backoffDelay * (0.8 + Math.random() * 0.2));
 
   const record: ProviderVerificationRecord = {
     version: 1,
@@ -149,7 +163,8 @@ export async function saveProviderVerification(
     key_fingerprint: keyFingerprint,
     status,
     checked_at: checkedAt,
-    next_check_at: new Date(now + retryDelay).toISOString(),
+    next_check_at: new Date(now + jitteredDelay).toISOString(),
+    retry_attempts: retryAttempts,
     ...(verification ? { verification } : {}),
   };
   await writeStored(storageKey(providerId), record);
