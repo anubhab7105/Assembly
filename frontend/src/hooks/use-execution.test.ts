@@ -130,6 +130,83 @@ describe("useExecution hook", () => {
     expect(result.current.status).toBe("running")
   })
 
+  it("does not reconnect after the hook unmounts", () => {
+    const { unmount } = renderHook(() => useExecution("exec_unmount"))
+    const firstSocket = mockSocket()
+    const close = vi.spyOn(firstSocket, "close")
+
+    unmount()
+    firstSocket.onclose?.()
+    act(() => {
+      vi.advanceTimersByTime(2000 * 6)
+    })
+
+    expect(close).toHaveBeenCalledOnce()
+    expect((globalThis as GlobalWithMockSocket).mockWs).toBe(firstSocket)
+  })
+
+  it("cancels a pending reconnect when the execution ID changes", () => {
+    const { rerender } = renderHook(
+      ({ id }: { id: string }) => useExecution(id),
+      { initialProps: { id: "exec_old" } },
+    )
+    const oldSocket = mockSocket()
+
+    act(() => oldSocket.onclose?.())
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    rerender({ id: "exec_new" })
+    const newSocket = mockSocket()
+    expect(newSocket.url).toContain("/exec_new")
+
+    act(() => {
+      vi.advanceTimersByTime(2000 * 6)
+    })
+    expect((globalThis as GlobalWithMockSocket).mockWs).toBe(newSocket)
+  })
+
+  it("ignores messages and close callbacks from a stale socket", () => {
+    const { result, rerender } = renderHook(
+      ({ id }: { id: string }) => useExecution(id),
+      { initialProps: { id: "exec_first" } },
+    )
+    const firstSocket = mockSocket()
+
+    rerender({ id: "exec_second" })
+    const secondSocket = mockSocket()
+    act(() => {
+      firstSocket.mockMessage({
+        event_type: "execution.completed",
+        execution_id: "exec_first",
+        seq: 1,
+        state: "completed",
+        timestamp: new Date().toISOString(),
+        data: { answer: "Stale answer" },
+      })
+      firstSocket.onclose?.()
+    })
+
+    expect(result.current.finalAnswer).toBeNull()
+    expect(result.current.connectionState).toBe("connected")
+    expect(secondSocket.url).toContain("/exec_second")
+  })
+
+  it("retries unexpected disconnects and falls back to polling after the maximum", () => {
+    const { result } = renderHook(() => useExecution("exec_retries"))
+    let socket = mockSocket()
+
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      act(() => socket.onclose?.())
+      act(() => {
+        vi.advanceTimersByTime(2000 * attempt)
+      })
+      socket = mockSocket()
+    }
+
+    act(() => socket.onclose?.())
+    expect(result.current.connectionState).toBe("polling")
+  })
+
   it("subscribes to the active web SSE run without opening a second transport", () => {
     const signal = liveRun.begin("local-live-1", "Live question", 5, [])
     liveRun.append("local-live-1", { event_type: "run.started", run_id: "server-run" })
