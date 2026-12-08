@@ -3,6 +3,8 @@
 Web mode stores nothing server-side. Desktop/dev keep local SQLite.
 """
 
+# ruff: noqa: E402
+
 import os
 import signal
 import sys
@@ -15,11 +17,12 @@ START_TIME = time.time()
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, WebSocketException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.api.catalog import router as catalog_router
 from src.api.executions import router as executions_router
@@ -297,9 +300,6 @@ async def validation_exception_handler(request, exc: RequestValidationError):
         pass
     return JSONResponse(status_code=422, content={"detail": "Invalid request."})
 
-
-from fastapi import WebSocketException
-from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
 @app.exception_handler(Exception)

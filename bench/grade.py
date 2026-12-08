@@ -11,6 +11,8 @@ Grades one or more bench/results/<run_id>.jsonl files:
 Keys come from the local key store via ModelRouter. Keys are never printed.
 """
 
+# ruff: noqa: E402
+
 from __future__ import annotations
 
 import argparse

@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config, pool
@@ -24,7 +25,7 @@ if settings.is_web:
     raise RuntimeError("Alembic is desktop SQLite only; web mode is stateless.")
 
 from src.database.base import Base
-from src.database.models import *
+from src.database.models import *  # noqa: F403 - register ORM models for Alembic autogenerate
 
 # add your model's MetaData object here
 # for 'autogenerate' support

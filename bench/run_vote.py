@@ -19,6 +19,8 @@ Writes bench/results/<run_id>.jsonl (resumable via --run-id). Keys come
 from the local key store; only provider/model/family names are logged.
 """
 
+# ruff: noqa: E402
+
 from __future__ import annotations
 
 import argparse

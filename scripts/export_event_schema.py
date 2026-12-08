@@ -11,6 +11,8 @@ The committed artifact lives at frontend/event-schema.json — regenerate
 it whenever src/api/events.py changes.
 """
 
+# ruff: noqa: E402
+
 import argparse
 import difflib
 import json

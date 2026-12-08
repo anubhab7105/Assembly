@@ -25,6 +25,8 @@ statuses, header values, and truncated error snippets — NEVER key
 material. Error snippets pass through the key-masking filter first.
 """
 
+# ruff: noqa: E402
+
 import argparse
 import asyncio
 import os

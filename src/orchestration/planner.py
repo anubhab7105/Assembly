@@ -271,7 +271,7 @@ Respond with JSON only:
                 assignment = self.router.route_for_planning(
                     allowed_families=allowed_families
                 )
-        except PinViolationError as exc:
+        except PinViolationError:
             logger.warning("Planner │ Pinned planner route unavailable; using zero-call heuristic plan")
             plan = self._heuristic_plan(
                 question, time_budget_minutes, "planner family not in pins"

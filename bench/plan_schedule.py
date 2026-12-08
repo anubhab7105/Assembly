@@ -8,6 +8,8 @@ Usage:
     python bench/plan_schedule.py --questions 40 --tier 5 --quota-report quota.json
 """
 
+# ruff: noqa: E402
+
 from __future__ import annotations
 
 import argparse

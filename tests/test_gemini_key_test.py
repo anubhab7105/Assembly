@@ -425,7 +425,6 @@ def test_openrouter_key_endpoint_transport_failure_is_retryable_not_auth_error(
 def test_openrouter_key_verification_status_is_required_for_routing(
     monkeypatch: pytest.MonkeyPatch, fake_key: str, key_status: int
 ) -> None:
-    from src.api.request_context import verify_run_provider_keys
     from src.providers.config import load_models_config
 
     model = load_models_config().providers["openrouter"].models[0].id
