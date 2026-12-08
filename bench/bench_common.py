@@ -11,6 +11,8 @@ Key rules (never relaxed):
 - Only provider/model/family NAMES appear in logs and result records.
 """
 
+# ruff: noqa: E402
+
 from __future__ import annotations
 
 import argparse

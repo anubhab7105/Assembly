@@ -10,6 +10,8 @@ Output: a versioned JSON recording playable with scripts/replay_run.py
         (demo-day fallback) or tests/test_replay.py (regression).
 """
 
+# ruff: noqa: E402
+
 import argparse
 import asyncio
 import sys

@@ -3,7 +3,11 @@
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict
 
-from src.providers.config import QUOTA_METADATA_MAX_AGE_DAYS, load_models_config, provider_limits_issue
+from src.providers.config import (
+    QUOTA_METADATA_MAX_AGE_DAYS,
+    load_models_config,
+    provider_limits_issue,
+)
 from src.providers.router import FAMILY_GATE_THRESHOLDS
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])

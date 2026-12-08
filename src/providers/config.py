@@ -19,6 +19,7 @@ see validate_limits_filled — fill it from the provider dashboard. The API
 stays available, but the affected provider is excluded from routing.
 """
 
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -316,9 +317,6 @@ def validate_limits_filled(config: ModelsConfig) -> None:
     """Raise LimitsNotFilledError if any enabled provider metadata is missing or stale."""
     for provider_id, spec in config.providers.items():
         validate_provider_limits(provider_id, spec)
-
-
-import sys
 
 
 def default_catalog_path() -> Path:

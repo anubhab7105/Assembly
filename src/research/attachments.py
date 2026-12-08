@@ -4,6 +4,7 @@ V1 deliberately supports bounded text formats only. Content stays in memory
 for the run request and is handled as untrusted data; no uploaded file is
 written to disk by this module.
 """
+
 from __future__ import annotations
 
 import csv
@@ -29,18 +30,48 @@ _UNSUPPORTED_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f]")
 
 # This is a text-format allowlist, not a content-type trust decision.
 SUPPORTED_EXTENSIONS = {
-    ".txt", ".md", ".csv", ".json", ".log",
-    ".py", ".js", ".jsx", ".ts", ".tsx", ".html", ".css",
-    ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf",
-    ".xml", ".sql", ".sh", ".ps1", ".bat", ".env.example",
+    ".txt",
+    ".md",
+    ".csv",
+    ".json",
+    ".log",
+    ".py",
+    ".js",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".html",
+    ".css",
+    ".yml",
+    ".yaml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".xml",
+    ".sql",
+    ".sh",
+    ".ps1",
+    ".bat",
+    ".env.example",
 }
 _TEXT_MIME_TYPES = {
-    "text/plain", "text/markdown", "text/csv", "application/json",
-    "application/x-ndjson", "application/xml", "text/xml",
-    "text/html", "text/css", "application/javascript",
-    "text/javascript", "application/x-yaml", "text/yaml",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/json",
+    "application/x-ndjson",
+    "application/xml",
+    "text/xml",
+    "text/html",
+    "text/css",
+    "application/javascript",
+    "text/javascript",
+    "application/x-yaml",
+    "text/yaml",
     "application/toml",
 }
+
 
 @dataclass(frozen=True)
 class Attachment:
@@ -51,6 +82,7 @@ class Attachment:
     @property
     def size_bytes(self) -> int:
         return len(self.content.encode("utf-8"))
+
 
 @dataclass(frozen=True)
 class AttachmentContext:
@@ -118,7 +150,9 @@ def validate_attachment(
             f"{safe_name}: file exceeds the {MAX_FILE_BYTES // (1024 * 1024)} MiB per-file limit."
         )
     if b"\x00" in content[:4096]:
-        raise AttachmentValidationError(f"{safe_name}: binary or encoded text is not supported.")
+        raise AttachmentValidationError(
+            f"{safe_name}: binary or encoded text is not supported."
+        )
     declared = (media_type or "").split(";", 1)[0].strip().lower()
     if (
         declared
@@ -134,7 +168,9 @@ def validate_attachment(
     try:
         text = content.decode("utf-8-sig", errors="strict")
     except UnicodeDecodeError as exc:
-        raise AttachmentValidationError(f"{safe_name}: file must be UTF-8 text.") from exc
+        raise AttachmentValidationError(
+            f"{safe_name}: file must be UTF-8 text."
+        ) from exc
     # Structured formats are parsed once before they reach the model.
     try:
         if ext == ".json":
@@ -189,7 +225,9 @@ def validate_attachments(
         encoded = item.get("content")
         media_type = item.get("media_type")
         if not isinstance(filename, str) or not isinstance(encoded, str):
-            raise AttachmentValidationError("Each attachment needs a filename and text content.")
+            raise AttachmentValidationError(
+                "Each attachment needs a filename and text content."
+            )
         # JSON API transmits the UTF-8 text as a string; no data URI/base64
         # means byte accounting is deterministic and avoids decode ambiguity.
         safe_name = safe_filename(filename)
@@ -204,12 +242,16 @@ def validate_attachments(
                 f"Attachments exceed the {MAX_TOTAL_BYTES // (1024 * 1024)} MiB combined limit."
             )
         if safe_name.casefold() in seen_names:
-            raise AttachmentValidationError("Attachment filenames must be unique in one investigation.")
-        parsed.append(validate_attachment(
-            filename=safe_name,
-            content=content_bytes,
-            media_type=media_type if isinstance(media_type, str) else None,
-        ))
+            raise AttachmentValidationError(
+                "Attachment filenames must be unique in one investigation."
+            )
+        parsed.append(
+            validate_attachment(
+                filename=safe_name,
+                content=content_bytes,
+                media_type=media_type if isinstance(media_type, str) else None,
+            )
+        )
         seen_names.add(safe_name.casefold())
         total_bytes += len(content_bytes)
     return parsed

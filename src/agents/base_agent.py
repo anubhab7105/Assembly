@@ -128,9 +128,7 @@ class AgentOutput(BaseModel):
         return calibrated, raw_float
 
 
-def add_attachment_context(
-    question: str, context: dict[str, Any] | None = None
-) -> str:
+def add_attachment_context(question: str, context: dict[str, Any] | None = None) -> str:
     """Append request-local, explicitly untrusted attachment data to a prompt.
 
     This helper adds no state to agents and never logs the file contents.

@@ -385,7 +385,9 @@ class DuckDuckGoSearchProvider(SearchProvider):
         if not query or not query.strip():
             return []
         limit = _clamp_max_results(max_results)
-        logger.info("Search  │ DuckDuckGo (unofficial) request (query_chars=%d)", len(query))
+        logger.info(
+            "Search  │ DuckDuckGo (unofficial) request (query_chars=%d)", len(query)
+        )
         try:
             async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
                 response = await client.get(

@@ -83,6 +83,10 @@ jobs:
       run: pip install -r requirements.txt -r requirements-dev.txt alembic pip-audit
     - name: Run Python dependency audit gate
       run: python scripts/audit_python.py
+    - name: Ruff lint
+      run: python -m ruff check .
+    - name: Ruff format check
+      run: python -m ruff format --check .
     - name: Check committed execution event schema
       run: python scripts/export_event_schema.py --check
     - name: Run SQLite migrations and tests

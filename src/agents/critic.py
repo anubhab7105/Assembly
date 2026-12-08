@@ -14,7 +14,7 @@ from src.research.sanitize import UNTRUSTED_SYSTEM_NOTE
 class CriticAgent(BaseAgent):
     """
     Critic: actively searches for flaws and challenges the consensus.
-    
+
     Critical for preventing AI echo chambers where models blindly
     agree with each other (cascading trust problem).
     """
@@ -58,7 +58,9 @@ You MUST respond with a JSON object in this exact format (no extra keys):
 ```"""
         return prompt + "\n\n" + UNTRUSTED_SYSTEM_NOTE
 
-    def build_user_prompt(self, question: str, context: dict[str, Any] | None = None) -> str:
+    def build_user_prompt(
+        self, question: str, context: dict[str, Any] | None = None
+    ) -> str:
         if context and context.get("mode") == "adversarial":
             return self._build_adversarial_prompt(
                 question,
@@ -81,7 +83,9 @@ You MUST respond with a JSON object in this exact format (no extra keys):
                 others_text += f"\n--- Agent {o['agent_id']} ({o['agent_type']}) ---\n"
                 others_text += f"Position: {o['position']}\n"
                 others_text += f"Confidence: {o['confidence']}\n"
-                others_text += f"Reasoning summary: {o.get('reasoning_summary', 'N/A')}\n"
+                others_text += (
+                    f"Reasoning summary: {o.get('reasoning_summary', 'N/A')}\n"
+                )
                 others_text += f"Evidence: {claims}\n"
 
             valid_ids_str = ", ".join(f'"{aid}"' for aid in valid_ids)

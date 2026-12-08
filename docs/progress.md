@@ -1232,3 +1232,10 @@
 - Added local readiness blocking for unavailable or role-incompatible pins, including Auto mode with an empty explicit selection.
 - Added backend catalogue validation rejecting duplicate model IDs across providers, plus a regression test. Added the model-picker unit suite to CI and strengthened Playwright coverage for Auto-mode pins and same-refresh Groq retention.
 - Validation: dependency compatibility prerequisite PR #153 has merged into main; full feature-branch CI is being rerun against the updated base.
+
+## 2026-12-09 — Issue #89 repository-wide Ruff gate
+
+- Standardized Ruff to version 0.14.10 for deterministic local and CI behavior.
+- Expanded `make lint` from a selected-file allowlist to `ruff check .` and `ruff format --check .`.
+- Added the same full-repository Ruff commands to backend CI after installing development dependencies.
+- CI cleanup: The first run reported 65 lint diagnostics and 55 files needing formatting. The branch now resolves the reported lint findings, repairs duplicated/incomplete attachment tests, and contains Ruff 0.14.10 formatting for all 55 files. Ruff lint, Ruff format, schema validation, frontend type-check, production build, Vitest, and Playwright passed in run #48143359558. The combined SQLite migration/full pytest step was still active at the time of this entry; its result is not yet verified.

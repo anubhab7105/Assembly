@@ -14,7 +14,7 @@ from src.research.sanitize import UNTRUSTED_SYSTEM_NOTE, sanitize_search_results
 class ResearcherAgent(BaseAgent):
     """
     Researcher: gathers evidence and provides research-backed analysis.
-    
+
     Can incorporate web search results when available.
     """
 
@@ -55,7 +55,9 @@ You MUST respond with a JSON object in this exact format (no extra keys):
 ```"""
         return prompt + "\n\n" + UNTRUSTED_SYSTEM_NOTE
 
-    def build_user_prompt(self, question: str, context: dict[str, Any] | None = None) -> str:
+    def build_user_prompt(
+        self, question: str, context: dict[str, Any] | None = None
+    ) -> str:
         # Web search results arrive via critique/run context, or via the
         # search_results attribute the orchestrator injects before the run.
         # They pass through the sanitizer: delimited UNTRUSTED blocks,
@@ -116,4 +118,6 @@ Respond with JSON only, no extra keys, in the format specified in your instructi
 {web_results}
 Question: {question}
 
-Respond with the JSON format specified in your instructions.""" + add_attachment_context("", context)
+Respond with the JSON format specified in your instructions.""" + add_attachment_context(
+            "", context
+        )

@@ -36,7 +36,11 @@ async def preflight(req: RunRequest, request: Request):
     from src.providers.router import PinViolationError
 
     try:
-        verified_keys, verified_models, provider_issues = await verify_run_provider_keys(
+        (
+            verified_keys,
+            verified_models,
+            provider_issues,
+        ) = await verify_run_provider_keys(
             dict(req.provider_keys or {}),
             list(req.model_selection.selected or []),
         )
@@ -64,10 +68,19 @@ async def preflight(req: RunRequest, request: Request):
                 update={
                     "feasible": False,
                     "explanation": (
-                        (result.diversity.reasons[0]
-                         if result.diversity.reasons
-                         else "At least 2 distinct usable solver/critic model families are required.")
-                        + ((" Provider readiness: " + "; ".join(ctx.provider_issues[:4])) if ctx.provider_issues else "")
+                        (
+                            result.diversity.reasons[0]
+                            if result.diversity.reasons
+                            else "At least 2 distinct usable solver/critic model families are required."
+                        )
+                        + (
+                            (
+                                " Provider readiness: "
+                                + "; ".join(ctx.provider_issues[:4])
+                            )
+                            if ctx.provider_issues
+                            else ""
+                        )
                     ),
                 }
             )

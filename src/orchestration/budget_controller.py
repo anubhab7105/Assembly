@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 @dataclass
 class BudgetState:
     """Current budget consumption for an execution."""
+
     # Limits
     time_budget_seconds: float = 300.0
     max_tokens: int = 100_000
@@ -44,13 +45,15 @@ class BudgetState:
 
     @property
     def token_fraction_used(self) -> float:
-        return min(1.0, self.tokens_used / self.max_tokens) if self.max_tokens > 0 else 0
+        return (
+            min(1.0, self.tokens_used / self.max_tokens) if self.max_tokens > 0 else 0
+        )
 
 
 class BudgetController:
     """
     Enforces execution budgets.
-    
+
     Tracks time, tokens, agents, debate rounds, and web searches.
     Provides decision signals to the orchestrator.
     """
@@ -88,7 +91,7 @@ class BudgetController:
     def _get_budget_config(self, minutes: int) -> dict:
         """
         Determine budget allocations based on time budget.
-        
+
         These are illustrative strategies, not hard-coded rules (PRD Section 7.4).
         max_debate_rounds is a CEILING: the consensus engine stops early via
         FINALIZE as soon as agreement is strong; extra rounds run only while
@@ -178,7 +181,9 @@ class BudgetController:
 
     def should_force_synthesis(self) -> bool:
         """Check if we MUST move to synthesis immediately."""
-        return self.is_near_deadline() or self.is_time_expired() or self.is_token_limited()
+        return (
+            self.is_near_deadline() or self.is_time_expired() or self.is_token_limited()
+        )
 
     def get_status(self) -> dict:
         """Get current budget status for progress reporting."""

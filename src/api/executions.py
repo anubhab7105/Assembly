@@ -64,8 +64,12 @@ def _build_preflight(
     router_override=None,
 ) -> PreflightResponse:
     suggestion = heuristic_suggestion(question)
-    router_obj = router_override if router_override is not None else _orchestrator.router
-    raw_snapshot = router_obj.quota_snapshot() if hasattr(router_obj, "quota_snapshot") else []
+    router_obj = (
+        router_override if router_override is not None else _orchestrator.router
+    )
+    raw_snapshot = (
+        router_obj.quota_snapshot() if hasattr(router_obj, "quota_snapshot") else []
+    )
     keys = [
         KeyBudget(
             provider=entry.get("provider", "unknown"),
@@ -176,19 +180,25 @@ def _build_preflight(
 
 
 @router.post("/", response_model=ExecutionResponse)
-async def create_execution(req: ExecutionRequest, request: Request, db: Session = Depends(get_db)):
+async def create_execution(
+    req: ExecutionRequest, request: Request, db: Session = Depends(get_db)
+):
     """Desktop/dev only: submit a question, track locally. Web uses /api/run."""
     _require_desktop()
     ip = client_ip(request)
     await check_rate_limit(f"ip:{ip}", "create_execution", 5, 60)
     if req.time_budget_minutes not in (3, 5, 10, 15):
-        raise HTTPException(status_code=400, detail="Time budget must be 3, 5, 10, or 15 minutes.")
+        raise HTTPException(
+            status_code=400, detail="Time budget must be 3, 5, 10, or 15 minutes."
+        )
     if len(req.question) > settings.max_question_chars:
         raise HTTPException(status_code=422, detail="Invalid request.")
 
     question_flags = scan_for_injection(req.question)
     if question_flags:
-        logger.warning(f"Exec    | Injection markers in question: {summarize_flags(question_flags)}")
+        logger.warning(
+            f"Exec    | Injection markers in question: {summarize_flags(question_flags)}"
+        )
 
     execution = Execution(
         question=req.question,
@@ -240,7 +250,10 @@ async def preflight() -> JSONResponse:
     """Gone: use POST /api/preflight (per-request keys in the body)."""
     return JSONResponse(
         status_code=410,
-        content={"detail": "Gone: use POST /api/preflight.", "use": "POST /api/preflight"},
+        content={
+            "detail": "Gone: use POST /api/preflight.",
+            "use": "POST /api/preflight",
+        },
     )
 
 
@@ -249,7 +262,10 @@ async def preflight_post() -> JSONResponse:
     """Gone: use POST /api/preflight (per-request keys in the body)."""
     return JSONResponse(
         status_code=410,
-        content={"detail": "Gone: use POST /api/preflight.", "use": "POST /api/preflight"},
+        content={
+            "detail": "Gone: use POST /api/preflight.",
+            "use": "POST /api/preflight",
+        },
     )
 
 
@@ -304,11 +320,7 @@ async def websocket_progress(websocket: WebSocket, execution_id: str):
         # The dev browser does not have the backend-generated desktop token.
         # Trust only an explicitly configured, non-wildcard frontend origin;
         # dev mode is a single-user local workflow, not a remote auth scheme.
-        if (
-            not origin
-            or "*" in allowed
-            or origin.rstrip("/") not in normalized_allowed
-        ):
+        if not origin or "*" in allowed or origin.rstrip("/") not in normalized_allowed:
             await websocket.close(
                 code=status.WS_1008_POLICY_VIOLATION, reason="Invalid Origin"
             )
@@ -319,7 +331,9 @@ async def websocket_progress(websocket: WebSocket, execution_id: str):
         and origin
         and origin.rstrip("/") not in normalized_allowed
     ):
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid Origin")
+        await websocket.close(
+            code=status.WS_1008_POLICY_VIOLATION, reason="Invalid Origin"
+        )
         return
 
     await websocket.accept()
@@ -354,7 +368,9 @@ async def websocket_progress(websocket: WebSocket, execution_id: str):
     current_conns = _ws_connections.get(execution_id, [])
     if len(current_conns) >= MAX_WS_CONNECTIONS_PER_EXEC:
         logger.warning(f"WS      | Connection cap reached for {execution_id[:8]}...")
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Too many connections")
+        await websocket.close(
+            code=status.WS_1008_POLICY_VIOLATION, reason="Too many connections"
+        )
         return
 
     try:
@@ -412,7 +428,9 @@ async def websocket_progress(websocket: WebSocket, execution_id: str):
 def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
     """Unregister one socket and drop its replay watermark."""
     if execution_id in _ws_connections:
-        _ws_connections[execution_id] = [ws for ws in _ws_connections[execution_id] if ws != websocket]
+        _ws_connections[execution_id] = [
+            ws for ws in _ws_connections[execution_id] if ws != websocket
+        ]
     _ws_seq.pop(id(websocket), None)
 
 
@@ -527,7 +545,9 @@ async def _run_execution(
         logger.info(f"Exec    │ Background execution {execution_id[:8]}... cancelled")
         _persist_state(execution_id, "cancelled", finished=True)
     except Exception as e:
-        logger.error("Exec    │ Background execution failed (type=%s)", type(e).__name__)
+        logger.error(
+            "Exec    │ Background execution failed (type=%s)", type(e).__name__
+        )
         db = SessionLocal()
         try:
             execution = db.query(Execution).filter(Execution.id == execution_id).first()
@@ -590,6 +610,8 @@ def _persist_state(execution_id: str, state: str, finished: bool = False) -> Non
             execution.completed_at = datetime.now(timezone.utc)
         db.commit()
     except Exception as e:  # noqa: BLE001 — reporting must not break execution
-        logger.warning(f"Exec    │ State persist skipped for {execution_id[:8]}...: {e}")
+        logger.warning(
+            f"Exec    │ State persist skipped for {execution_id[:8]}...: {e}"
+        )
     finally:
         db.close()

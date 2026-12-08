@@ -193,9 +193,12 @@ class SearchRouter:
         for provider in ordered:
             try:
                 results = await provider.search(query, max_results=limit)
-            except SearchQuotaExhausted as e:
+            except SearchQuotaExhausted:
                 attempted = True
-                logger.warning("Search  │ Quota exhausted for %s; falling back", provider.provider_name)
+                logger.warning(
+                    "Search  │ Quota exhausted for %s; falling back",
+                    provider.provider_name,
+                )
                 continue
             except SearchProviderError as e:
                 attempted = True

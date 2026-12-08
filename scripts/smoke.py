@@ -5,6 +5,8 @@ Keys:   loaded from .env.dev (git-ignored). This script NEVER prints keys —
         only provider/model names, counts, scores, and the final answer.
 """
 
+# ruff: noqa: E402
+
 import asyncio
 import sys
 import time

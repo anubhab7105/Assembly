@@ -116,12 +116,16 @@ def test_catalog_freshness_gate_keeps_unknown_or_stale_providers_unroutable() ->
 
     # These dashboard-backed entries have all four required fields and a
     # fresh verification date. Optional TPD must not block them.
-    assert provider_limits_issue("gemini", config.providers["gemini"], today=today) is None
+    assert (
+        provider_limits_issue("gemini", config.providers["gemini"], today=today) is None
+    )
     assert provider_limits_issue("groq", config.providers["groq"], today=today) is None
 
     # Unknown required fields and stale verification dates must remain visible
     # as readiness issues rather than being silently treated as unlimited.
-    mistral_issue = provider_limits_issue("mistral", config.providers["mistral"], today=today)
+    mistral_issue = provider_limits_issue(
+        "mistral", config.providers["mistral"], today=today
+    )
     assert mistral_issue is not None and "rpd" in mistral_issue
     openrouter_issue = provider_limits_issue(
         "openrouter", config.providers["openrouter"], today=today
@@ -546,12 +550,12 @@ async def test_gemini_uses_google_genai_async_client(monkeypatch) -> None:
     assert provider.is_available() is False
 
 
-
-
 def test_nvidia_example_placeholder_is_not_treated_as_a_real_key(monkeypatch) -> None:
     from pydantic import SecretStr
 
-    monkeypatch.setattr(settings, "nvidia_api_key", SecretStr("nvapi-your-nvidia-api-key"))
+    monkeypatch.setattr(
+        settings, "nvidia_api_key", SecretStr("nvapi-your-nvidia-api-key")
+    )
     assert settings.has_provider("nvidia") is False
 
 

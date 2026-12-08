@@ -71,7 +71,9 @@ async def count_invalid_request(ip: str) -> None:
     )
 
 
-async def check_rate_limit(key: str, action: str, limit: int, window_seconds: int) -> None:
+async def check_rate_limit(
+    key: str, action: str, limit: int, window_seconds: int
+) -> None:
     now = time.time()
     async with _rate_limit_lock:
         history = _rate_limit_history[(key, action)]
@@ -89,7 +91,9 @@ def rate_limiter(action: str, limit: int, window_seconds: int):
     """Dependency enforcing per-IP rate limits (no accounts)."""
 
     async def dependency(request: Request) -> bool:
-        await check_rate_limit(f"ip:{client_ip(request)}", action, limit, window_seconds)
+        await check_rate_limit(
+            f"ip:{client_ip(request)}", action, limit, window_seconds
+        )
         return True
 
     return dependency

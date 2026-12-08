@@ -27,6 +27,7 @@ class EventType(str, Enum):
 @dataclass
 class WorkspaceEvent:
     """A single event published to the shared workspace."""
+
     event_type: EventType
     agent_id: str
     execution_id: str
@@ -48,10 +49,10 @@ class WorkspaceEvent:
 class SharedWorkspace:
     """
     In-memory event bus for agent communication.
-    
+
     Agents publish structured events (solutions, critiques, evidence)
     and read events from other agents. The workspace is scoped per execution.
-    
+
     Advantages over direct API-to-API:
     - Better observability
     - Easier retries
@@ -94,7 +95,7 @@ class SharedWorkspace:
     ) -> list[WorkspaceEvent]:
         """
         Read events from the workspace, optionally filtered.
-        
+
         Args:
             execution_id: Which execution's events to read.
             event_type: Filter by event type.

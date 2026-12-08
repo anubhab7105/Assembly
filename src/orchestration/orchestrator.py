@@ -65,6 +65,7 @@ def cap_label_for_degraded(label: str, degraded: bool) -> str:
 
 class ExecutionResult:
     """Final result of an orchestrated execution."""
+
     def __init__(
         self,
         answer: str,
@@ -145,6 +146,7 @@ class Orchestrator:
     7. Synthesizer produces the final answer
     8. User receives answer + sources
     """
+
     def __init__(self):
         self.router = ModelRouter()
         # Search is built per execution (per-request keys + keyless
@@ -314,7 +316,10 @@ class Orchestrator:
                     event_type, payload, state=state_machine.state.value
                 )
             except Exception as e:  # noqa: BLE001 — observability must not break runs
-                logger.error("Exec    │ Dropping invalid progress event (type=%s)", type(e).__name__)
+                logger.error(
+                    "Exec    │ Dropping invalid progress event (type=%s)",
+                    type(e).__name__,
+                )
                 return None
             await self._send_event(on_progress, event)
             return event
@@ -446,7 +451,9 @@ class Orchestrator:
                     deadline.timeout_for_call(PLANNER_CALL_SECONDS)
                 ):
                     plan = await planner.plan(
-                        question + attachment_context, time_budget_minutes, allowed_families=allowed_families
+                        question + attachment_context,
+                        time_budget_minutes,
+                        allowed_families=allowed_families,
                     )
             except TimeoutError:
                 # The planner LLM call hung past its bound. asyncio delivers
@@ -457,8 +464,7 @@ class Orchestrator:
                 # failing the run. A user cancel still surfaces as
                 # CancelledError and is unaffected.
                 logger.warning(
-                    "Planner │ Classification timed out; using zero-call "
-                    "heuristic plan"
+                    "Planner │ Classification timed out; using zero-call heuristic plan"
                 )
                 plan = planner.heuristic_plan(
                     question + attachment_context,
@@ -659,7 +665,9 @@ class Orchestrator:
                         ProgressEventType.AGENT_STATUS,
                         {
                             "role": "researcher",
-                            "activity": f"Web search via {', '.join(used_sources)}."[:500],
+                            "activity": f"Web search via {', '.join(used_sources)}."[
+                                :500
+                            ],
                             "state": ExecState.TEAM_READY.value,
                         },
                     )
@@ -801,9 +809,7 @@ class Orchestrator:
                     note = stagnation_note()
                     if note not in warnings:
                         warnings.append(note)
-                    logger.info(
-                        "Exec    │ debate stagnated — forcing final synthesis"
-                    )
+                    logger.info("Exec    │ debate stagnated — forcing final synthesis")
                     break
                 # FR-5: plain debate needs an open disagreement or thin
                 # evidence; otherwise skip (no extra LLM calls spent).
@@ -945,9 +951,7 @@ class Orchestrator:
                 # Aggregate token usage from debate round (fresh calls only;
                 # carry-forwards with failed_round == round_number reuse stale
                 # output and must not double-count tokens).
-                fresh = [
-                    o for o in outputs if o.failed_round != round_number
-                ]
+                fresh = [o for o in outputs if o.failed_round != round_number]
                 round_tokens = sum(o.tokens_used for o in fresh)
                 total_tokens += round_tokens
                 budget.record_tokens(round_tokens)
@@ -991,9 +995,7 @@ class Orchestrator:
                 # FR-5: stagnant rounds emit round.stagnated (no extra LLM).
                 try:
                     curr_contradiction = float(
-                        (consensus_result.factors or {}).get(
-                            "contradiction_ratio", 0.0
-                        )
+                        (consensus_result.factors or {}).get("contradiction_ratio", 0.0)
                         or 0.0
                     )
                 except (TypeError, ValueError):
@@ -1165,7 +1167,9 @@ class Orchestrator:
                     "tokens_used": total_tokens,
                     "debate_rounds": round_number,
                     "elapsed_seconds": round(budget.state.elapsed_seconds, 1),
-                    "resolved_disagreement_count": result.verification.get("disagreements_resolved"),
+                    "resolved_disagreement_count": result.verification.get(
+                        "disagreements_resolved"
+                    ),
                     "verification": result.verification,
                 },
             )
@@ -1234,7 +1238,11 @@ class Orchestrator:
         except Exception as e:  # noqa: BLE001 — execution must fail closed, never crash the worker
             # Server side keeps the full (masked) error; clients get a
             # generic message — exception text may carry provider details.
-            logger.error("═══ EXECUTION FAILED: %s (error_type=%s) ═══", execution_id, type(e).__name__)
+            logger.error(
+                "═══ EXECUTION FAILED: %s (error_type=%s) ═══",
+                execution_id,
+                type(e).__name__,
+            )
             await emit_event(
                 ProgressEventType.EXECUTION_FAILED_PARTIAL,
                 {
@@ -1322,7 +1330,9 @@ class Orchestrator:
                 }
             return list(verdict.warnings), quota_payload
         except Exception as e:  # noqa: BLE001 — advisory only, never break the run
-            logger.warning("Capacity │ Advisory check skipped (type=%s)", type(e).__name__)
+            logger.warning(
+                "Capacity │ Advisory check skipped (type=%s)", type(e).__name__
+            )
             return [], None
 
     async def _run_adversarial_round(
@@ -1396,7 +1406,9 @@ class Orchestrator:
             # normal debate round here could consume the reserved final window.
             raise
         except Exception as e:  # noqa: BLE001 — a failed strike must not kill the run
-            logger.error("Orchestrator │ Adversarial round failed (type=%s)", type(e).__name__)
+            logger.error(
+                "Orchestrator │ Adversarial round failed (type=%s)", type(e).__name__
+            )
             if agent_manager is not None:
                 from src.orchestration.agent_manager import RETRYABLE_ERRORS
                 from src.orchestration.circuit_breaker import cross_run_health
@@ -1405,9 +1417,7 @@ class Orchestrator:
                     agent_manager.breaker.record_failure(
                         critic.model, critic.agent_type
                     )
-                    cross_run_health().record_failure(
-                        critic.model, critic.agent_type
-                    )
+                    cross_run_health().record_failure(critic.model, critic.agent_type)
             return None
         challenge = next(
             (o for o in new_outputs if o.agent_id == critic.agent_id), None
@@ -1424,4 +1434,7 @@ class Orchestrator:
             try:
                 await callback(event)
             except Exception as e:  # noqa: BLE001 — a broken callback must not kill the run
-                logger.error("Orchestrator │ Progress callback failed (type=%s)", type(e).__name__)
+                logger.error(
+                    "Orchestrator │ Progress callback failed (type=%s)",
+                    type(e).__name__,
+                )

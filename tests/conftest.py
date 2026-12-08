@@ -5,6 +5,8 @@ instances (no network), the database is in-memory SQLite, and the
 default mock plan sets needs_research=False so no search HTTP occurs.
 """
 
+# ruff: noqa: E402
+
 import sys
 from dataclasses import dataclass
 from datetime import date

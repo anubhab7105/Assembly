@@ -88,9 +88,7 @@ class _FetchedResponse:
     body: bytes
 
 
-Resolver = Callable[
-    [str, int], Iterable[str] | Awaitable[Iterable[str]]
-]
+Resolver = Callable[[str, int], Iterable[str] | Awaitable[Iterable[str]]]
 
 
 class _ReadableHTMLParser(HTMLParser):
@@ -122,10 +120,7 @@ class _ReadableHTMLParser(HTMLParser):
         if name == "title":
             self._title_depth += 1
         ignored = (
-            inherited
-            or is_hidden
-            or name in _BLOCKED_TAGS
-            or name in {"head", "title"}
+            inherited or is_hidden or name in _BLOCKED_TAGS or name in {"head", "title"}
         )
         if name == "a" and not ignored:
             href = attrs_map.get("href")

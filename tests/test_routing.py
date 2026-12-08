@@ -361,7 +361,10 @@ async def test_model_router_closes_each_unique_provider_once() -> None:
 
     provider = ClosableProvider()
     router._providers = {"provider-a": provider, "provider-b": provider}
-    router._fingerprints = {"provider-a": "fingerprint-a", "provider-b": "fingerprint-b"}
+    router._fingerprints = {
+        "provider-a": "fingerprint-a",
+        "provider-b": "fingerprint-b",
+    }
 
     await router.aclose()
     await router.aclose()

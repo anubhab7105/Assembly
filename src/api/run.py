@@ -209,8 +209,6 @@ async def _count_invalid_or_429(ip: str) -> JSONResponse | None:
     return None
 
 
-
-
 async def _execute_run(
     run_id: str,
     question: str,
@@ -254,6 +252,7 @@ async def _execute_run(
         stage_holder["stage"] = "limiter_init"
         limiter = get_limiter()
         from src.providers.quota import fingerprint_key
+
         key_ids = {
             provider: fingerprint_key(key)
             for provider, key in provider_keys.items()
@@ -385,16 +384,32 @@ async def start_run(req: RunRequest, request: Request):
     question = (req.question or "").strip()
     if not question:
         limited = await _count_invalid_or_429(ip)
-        return limited if limited is not None else JSONResponse(status_code=422, content={"detail": "Invalid request."})
+        return (
+            limited
+            if limited is not None
+            else JSONResponse(status_code=422, content={"detail": "Invalid request."})
+        )
     if len(question) > settings.max_question_chars:
         limited = await _count_invalid_or_429(ip)
-        return limited if limited is not None else JSONResponse(status_code=422, content={"detail": "Invalid request."})
+        return (
+            limited
+            if limited is not None
+            else JSONResponse(status_code=422, content={"detail": "Invalid request."})
+        )
     if req.time_budget_minutes not in (3, 5, 10, 15):
         limited = await _count_invalid_or_429(ip)
-        return limited if limited is not None else JSONResponse(status_code=422, content={"detail": "Invalid request."})
+        return (
+            limited
+            if limited is not None
+            else JSONResponse(status_code=422, content={"detail": "Invalid request."})
+        )
     if len(req.provider_keys or {}) > 20:
         limited = await _count_invalid_or_429(ip)
-        return limited if limited is not None else JSONResponse(status_code=422, content={"detail": "Invalid request."})
+        return (
+            limited
+            if limited is not None
+            else JSONResponse(status_code=422, content={"detail": "Invalid request."})
+        )
 
     if req.attachments:
         await check_rate_limit(
@@ -437,7 +452,11 @@ async def start_run(req: RunRequest, request: Request):
     from src.providers.router import PinViolationError
 
     try:
-        verified_keys, verified_models, provider_issues = await verify_run_provider_keys(
+        (
+            verified_keys,
+            verified_models,
+            provider_issues,
+        ) = await verify_run_provider_keys(
             dict(req.provider_keys or {}),
             list(req.model_selection.selected or []),
         )
@@ -469,7 +488,11 @@ async def start_run(req: RunRequest, request: Request):
                 "detail": (
                     "Not enough usable solver/critic model families. Add tested keys with fresh quota configuration "
                     + f"for at least {MINIMUM_FAMILIES} distinct families; three are recommended."
-                    + ((" Provider readiness: " + "; ".join(ctx.provider_issues[:4])) if ctx.provider_issues else "")
+                    + (
+                        (" Provider readiness: " + "; ".join(ctx.provider_issues[:4]))
+                        if ctx.provider_issues
+                        else ""
+                    )
                 ),
                 "minimum_families": MINIMUM_FAMILIES,
             },
@@ -496,7 +519,9 @@ async def start_run(req: RunRequest, request: Request):
             heuristic_suggestion(question),
         )
     except Exception as exc:  # noqa: BLE001 — capacity validation must fail closed
-        logger.warning("Run     │ capacity check rejected (type=%s)", type(exc).__name__)
+        logger.warning(
+            "Run     │ capacity check rejected (type=%s)", type(exc).__name__
+        )
         plan = None
     if plan is None or not plan.feasible:
         if ctx.quota_snapshot_token is not None:
@@ -505,10 +530,17 @@ async def start_run(req: RunRequest, request: Request):
         await ctx.aclose()
         return JSONResponse(
             status_code=429,
-            content={"code": "capacity_infeasible", "detail": "No execution plan fits the current provider capacity."},
+            content={
+                "code": "capacity_infeasible",
+                "detail": "No execution plan fits the current provider capacity.",
+            },
         )
 
-    confirmed_tier = req.confirmed_tier if req.confirmed_tier is not None else req.time_budget_minutes
+    confirmed_tier = (
+        req.confirmed_tier
+        if req.confirmed_tier is not None
+        else req.time_budget_minutes
+    )
     if plan.feasible_tier != confirmed_tier:
         if ctx.quota_snapshot_token is not None:
             limiter.reset_usage_snapshot(ctx.quota_snapshot_token)
@@ -573,8 +605,7 @@ async def start_run(req: RunRequest, request: Request):
     )
 
     logger.info(
-        f"Run     │ start tier={effective_tier} "
-        f"models={len(allowed) or 'auto'}"
+        f"Run     │ start tier={effective_tier} models={len(allowed) or 'auto'}"
     )
     if ctx.quota_snapshot_token is not None:
         get_limiter().reset_usage_snapshot(ctx.quota_snapshot_token)

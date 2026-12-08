@@ -9,7 +9,9 @@ import src.api.keys as keys_mod
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_gemini_catalog_extracts_only_documented_model_token_limits(fake_key: str) -> None:
+async def test_gemini_catalog_extracts_only_documented_model_token_limits(
+    fake_key: str,
+) -> None:
     respx.get(keys_mod._GEMINI_LIST_URL).mock(
         return_value=httpx.Response(
             200,
@@ -66,7 +68,13 @@ async def test_groq_models_probe_keeps_only_limit_headers_with_known_meanings(
         )
     )
 
-    status, ids, invalid_key_signal, metadata, quota_headers = await keys_mod._list_openai(
+    (
+        status,
+        ids,
+        invalid_key_signal,
+        metadata,
+        quota_headers,
+    ) = await keys_mod._list_openai(
         "https://api.groq.com/openai/v1",
         fake_key,
         {},
@@ -128,7 +136,9 @@ def test_quota_parser_rejects_non_integer_and_non_positive_values() -> None:
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_openrouter_invalid_unicode_digit_limit_stays_unverified(fake_key: str) -> None:
+async def test_openrouter_invalid_unicode_digit_limit_stays_unverified(
+    fake_key: str,
+) -> None:
     respx.get("https://openrouter.ai/api/v1/key").mock(
         return_value=httpx.Response(
             200, json={"data": {"free_model_daily_requests": {"limit": "²"}}}
@@ -146,20 +156,27 @@ async def test_huggingface_key_test_probes_each_configured_model(
 ) -> None:
     from src.providers.config import ProviderSpec
 
-    spec = ProviderSpec.model_validate({
-        "base": "huggingface",
-        "enabled": False,
-        "models": [
-            {"id": "org/model-a", "family": "llama", "roles": ["solver"]},
-            {"id": "org/model-b", "family": "llama", "roles": ["critic"]},
-        ],
-    })
+    spec = ProviderSpec.model_validate(
+        {
+            "base": "huggingface",
+            "enabled": False,
+            "models": [
+                {"id": "org/model-a", "family": "llama", "roles": ["solver"]},
+                {"id": "org/model-b", "family": "llama", "roles": ["critic"]},
+            ],
+        }
+    )
     monkeypatch.setattr(
-        keys_mod, "load_models_config",
+        keys_mod,
+        "load_models_config",
         lambda: type("Catalog", (), {"providers": {"huggingface": spec}})(),
     )
-    respx.get(keys_mod._HF_MODEL_URL.format(model="org/model-a")).mock(return_value=httpx.Response(200))
-    respx.get(keys_mod._HF_MODEL_URL.format(model="org/model-b")).mock(return_value=httpx.Response(404))
+    respx.get(keys_mod._HF_MODEL_URL.format(model="org/model-a")).mock(
+        return_value=httpx.Response(200)
+    )
+    respx.get(keys_mod._HF_MODEL_URL.format(model="org/model-b")).mock(
+        return_value=httpx.Response(404)
+    )
 
     response = await keys_mod.test_key(
         keys_mod.KeyTestRequest(provider="huggingface", key=fake_key),

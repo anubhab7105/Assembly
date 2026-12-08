@@ -72,7 +72,9 @@ class ConsensusReport:
     decision: str  # FINALIZE | DEBATE | ADVERSARIAL | FORCE_FINALIZE
     reason: str  # human-readable why for this decision
     factors: dict  # agreement, calibrated_confidence, evidence_quality, ...
-    open_disagreements: list  # [{agent_id, agent_type, family, disagrees_with, position}]
+    open_disagreements: (
+        list  # [{agent_id, agent_type, family, disagrees_with, position}]
+    )
     new_info_rate: float  # fraction of agents that changed position this round
     agreement_count: int  # raw support edges (descriptive, not family-weighted)
     disagreement_count: int  # raw disagree edges (descriptive, not family-weighted)
@@ -235,9 +237,7 @@ class ConsensusEngine:
             return None
         block_position = Counter(o.position for o in outputs).most_common(1)[0][0]
         consensus_families = {
-            (o.family or "").strip()
-            for o in outputs
-            if o.position == block_position
+            (o.family or "").strip() for o in outputs if o.position == block_position
         }
         for critic in critics:
             family = (getattr(critic, "family", "") or "").strip()
@@ -274,9 +274,7 @@ class ConsensusEngine:
             f"({getattr(critic, 'family', '')}) assumes the consensus is wrong"
         )
         challenge = await challenge_fn(question, others, round_number)
-        updated = [
-            challenge if o.agent_id == critic.agent_id else o for o in outputs
-        ]
+        updated = [challenge if o.agent_id == critic.agent_id else o for o in outputs]
         if all(o.agent_id != critic.agent_id for o in outputs):
             updated.append(challenge)
         report = self.evaluate(
@@ -322,11 +320,7 @@ class ConsensusEngine:
                 FORCE_FINALIZE,
                 "Quota nearly exhausted — finalizing from current positions.",
             )
-        if (
-            allow_adversarial
-            and score >= cfg.finalize_threshold
-            and round_number <= 1
-        ):
+        if allow_adversarial and score >= cfg.finalize_threshold and round_number <= 1:
             return (
                 ADVERSARIAL,
                 f"Score {score:.0%} in round 1 — suspiciously agreeable too "
@@ -495,9 +489,7 @@ class ConsensusEngine:
 
         return changed / total if total > 0 else 1.0
 
-    def _calculate_contradiction_ratio(
-        self, outputs: list[AgentOutput]
-    ) -> float:
+    def _calculate_contradiction_ratio(self, outputs: list[AgentOutput]) -> float:
         """Share of ordered family pairs standing in disagreement."""
         if len(outputs) <= 1:
             return 0.0
@@ -506,7 +498,8 @@ class ConsensusEngine:
         if total_pairs == 0:
             return 0.0
         disagreeing = sum(
-            1 for stance in self._family_stances(outputs).values()
+            1
+            for stance in self._family_stances(outputs).values()
             if stance == "disagree"
         )
         return disagreeing / total_pairs
@@ -531,9 +524,7 @@ class ConsensusEngine:
     @staticmethod
     def _has_external_evidence(outputs: list[AgentOutput]) -> bool:
         """Any attached sources or source-linked claims (vs bare opinion)."""
-        return any(
-            o.sources or any(e.source_id for e in o.evidence) for o in outputs
-        )
+        return any(o.sources or any(e.source_id for e in o.evidence) for o in outputs)
 
     @staticmethod
     def _positions_match(outputs: list[AgentOutput]) -> bool:

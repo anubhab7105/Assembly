@@ -473,7 +473,9 @@ def _ws_collect(client, token, execution_id, after_seq, want_count):
 
     messages: list[dict[str, Any]] = []
     is_local_dev = _settings.app_mode == "dev" and _settings.app_env == "development"
-    headers = {"origin": "http://localhost:3000" if is_local_dev else "tauri://localhost"}
+    headers = {
+        "origin": "http://localhost:3000" if is_local_dev else "tauri://localhost"
+    }
     with client.websocket_connect(
         f"/api/executions/ws/{execution_id}?after_seq={after_seq}",
         headers=headers,
@@ -490,7 +492,9 @@ def _ws_expect_silence(client, token, execution_id, after_seq) -> None:
     from src.core.config import settings as _settings
 
     is_local_dev = _settings.app_mode == "dev" and _settings.app_env == "development"
-    headers = {"origin": "http://localhost:3000" if is_local_dev else "tauri://localhost"}
+    headers = {
+        "origin": "http://localhost:3000" if is_local_dev else "tauri://localhost"
+    }
     with client.websocket_connect(
         f"/api/executions/ws/{execution_id}?after_seq={after_seq}",
         headers=headers,

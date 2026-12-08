@@ -256,7 +256,9 @@ class ModelRouter:
 
     async def aclose(self) -> None:
         """Close provider resources owned by this router after its run settles."""
-        providers = list({id(provider): provider for provider in self._providers.values()}.values())
+        providers = list(
+            {id(provider): provider for provider in self._providers.values()}.values()
+        )
         self._providers.clear()
         self._fingerprints.clear()
         for provider in providers:
@@ -329,7 +331,9 @@ class ModelRouter:
             ]
         elif count >= ok_at:
             level = "OK"
-            reasons = [f"{count} distinct solver/critic model families ready: {', '.join(families)}."]
+            reasons = [
+                f"{count} distinct solver/critic model families ready: {', '.join(families)}."
+            ]
         elif count == warn_at:
             level = "WARN"
             reasons = [

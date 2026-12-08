@@ -209,9 +209,7 @@ def sanitize_source(
     safe = strip_markup(escape_delimiters(raw))
     text, _ = truncate_to_budget(safe, max_chars)
     safe_title = strip_markup(escape_delimiters(title))[:200]
-    return SanitizedSource(
-        title=safe_title, url=url or "", text=text, flags=flags
-    )
+    return SanitizedSource(title=safe_title, url=url or "", text=text, flags=flags)
 
 
 def format_untrusted_block(index: int, title: str, url: str, text: str) -> str:
