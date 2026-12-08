@@ -631,7 +631,8 @@ class Orchestrator:
                         )
                         warnings.append(warning)
                         logger.warning("Research │ Search phase timed out; continuing")
-                budget.record_search(len(raw_search_results))
+                # SearchRouter owns search-attempt accounting (one unit per
+                # completed provider pass). Result cardinality is not usage.
                 used_sources = search_router.last_providers_used
 
                 # Crawl static HTML opportunistically within the execution
