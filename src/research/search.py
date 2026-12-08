@@ -33,7 +33,7 @@ class SearchEngine:
     ) -> list[dict[str, str]]:
         """
         Search the web and return structured results.
-        
+
         Returns:
             List of {title, url, snippet} dicts.
         """
@@ -67,11 +67,13 @@ class SearchEngine:
 
             results = []
             for item in data.get("results", []):
-                results.append({
-                    "title": item.get("title", ""),
-                    "url": item.get("url", ""),
-                    "snippet": item.get("content", "")[:500],
-                })
+                results.append(
+                    {
+                        "title": item.get("title", ""),
+                        "url": item.get("url", ""),
+                        "snippet": item.get("content", "")[:500],
+                    }
+                )
 
             logger.info(f"Search  │ Found {len(results)} results")
             return results

@@ -41,13 +41,15 @@ def _mock_filtered_router(monkeypatch):
         router = MockRouter(
             [MockProvider(provider_name="mock-a"), MockProvider(provider_name="mock-b")]
         )
-        router.quota_snapshot = lambda: [{
-            "provider": "mock-a",
-            "rpm_limit": 60,
-            "rpd_remaining": 1000,
-            "tpm_limit": 10000,
-            "tpd_remaining": 100000,
-        }]
+        router.quota_snapshot = lambda: [
+            {
+                "provider": "mock-a",
+                "rpm_limit": 60,
+                "rpd_remaining": 1000,
+                "tpm_limit": 10000,
+                "tpd_remaining": 100000,
+            }
+        ]
         return router
 
     monkeypatch.setattr(context_mod, "_filtered_router", _fake_filtered_router)
@@ -490,19 +492,19 @@ def test_run_rejects_oversized_attachment_before_creating_run(web_mode):
 
     run_count = len(run_mod._runs)
     res = TestClient(app).post(
-    "/api/run",
-    json={
-        "question": "Analyze file",
-        "time_budget_minutes": 3,
-        "attachments": [
-            {
-                "filename": "big.txt",
-                "media_type": "text/plain",
-                "content": "x" * (MAX_FILE_BYTES + 1),
-            }
-        ],
-    },
-)
+        "/api/run",
+        json={
+            "question": "Analyze file",
+            "time_budget_minutes": 3,
+            "attachments": [
+                {
+                    "filename": "big.txt",
+                    "media_type": "text/plain",
+                    "content": "x" * (MAX_FILE_BYTES + 1),
+                }
+            ],
+        },
+    )
     assert res.status_code == 422
     assert "per-file limit" in res.json()["detail"].lower()
     assert len(run_mod._runs) == run_count
@@ -531,7 +533,9 @@ def test_run_rejects_combined_over_50_mib_before_creating_run(web_mode):
     assert len(run_mod._runs) == run_count
 
 
-def test_run_accepts_empty_and_more_than_five_attachments_within_50_mib(web_mode, monkeypatch):
+def test_run_accepts_empty_and_more_than_five_attachments_within_50_mib(
+    web_mode, monkeypatch
+):
     import src.orchestration.orchestrator as orch_mod
     from src.main import app
     from src.orchestration.orchestrator import ExecutionResult
@@ -787,7 +791,9 @@ def test_run_reports_attachment_truncation_and_bounds_pre_validation_cost(
     ) as res:
         assert res.status_code == 200, res.text
         started_line = next(
-            line for line in res.iter_lines() if line.startswith("data: ") and '"run.started"' in line
+            line
+            for line in res.iter_lines()
+            if line.startswith("data: ") and '"run.started"' in line
         )
     started_event = json.loads(started_line.removeprefix("data: "))
     assert started_event["attachment_truncated"] is True
@@ -868,7 +874,11 @@ def test_run_rejects_with_503_when_attachment_validation_queue_full(
             "model_selection": {"selected": [], "pins": {}},
             "usage_snapshot": [],
             "attachments": [
-                {"filename": "test.txt", "media_type": "text/plain", "content": "valid content"}
+                {
+                    "filename": "test.txt",
+                    "media_type": "text/plain",
+                    "content": "valid content",
+                }
             ],
         },
     )

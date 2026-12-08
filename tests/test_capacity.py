@@ -249,6 +249,7 @@ def test_partial_quota_falls_back_to_smaller_tier_standard() -> None:
     assert (plan.agents, plan.rounds, plan.search_budget) == (3, 1, 2)
     assert any("15-minute tier needs" in w for w in plan.warnings)
 
+
 def test_daily_quota_does_not_scale_with_candidate_minutes() -> None:
     key = KeyBudget(
         provider="daily-limited",

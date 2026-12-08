@@ -527,9 +527,7 @@ async def test_tpd_in_memory_counters_reset_at_utc_midnight(
     snapshot_token = limiter.set_usage_snapshot(
         [], owner_key_ids={"alpha": fingerprint}
     )
-    async with await limiter.acquire(
-        "alpha", fingerprint, "solo-tpd", est_tokens=200
-    ):
+    async with await limiter.acquire("alpha", fingerprint, "solo-tpd", est_tokens=200):
         pass
     assert limiter.is_exhausted("alpha", fingerprint, "solo-tpd")
 
@@ -540,9 +538,7 @@ async def test_tpd_in_memory_counters_reset_at_utc_midnight(
     assert not limiter.is_exhausted("alpha", fingerprint, "solo-tpd")
     assert limiter.remaining("alpha", fingerprint, "solo-tpd")["tpd_remaining"] == 200
 
-    async with await limiter.acquire(
-        "alpha", fingerprint, "solo-tpd", est_tokens=200
-    ):
+    async with await limiter.acquire("alpha", fingerprint, "solo-tpd", est_tokens=200):
         pass
     assert limiter.is_exhausted("alpha", fingerprint, "solo-tpd")
     limiter.reset_usage_snapshot(snapshot_token)

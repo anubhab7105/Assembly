@@ -63,7 +63,9 @@ async def lifespan(app: FastAPI):
         init_db()
         logger.info("Server   │ Mode: desktop/dev (local SQLite)")
     logger.info(f"Server   │ Environment: {settings.app_env}")
-    logger.info(f"Server   │ CORS origins: {settings.cors_origins or 'none (same-origin)'}")
+    logger.info(
+        f"Server   │ CORS origins: {settings.cors_origins or 'none (same-origin)'}"
+    )
 
     try:
         from src.core.keystore import enforce_web_key_policy
@@ -110,7 +112,9 @@ async def lifespan(app: FastAPI):
 
         tasks = list(_run_tasks.items())
         for exec_id, task in tasks:
-            logger.info(f"Server   │ Canceling execution {exec_id} for graceful shutdown")
+            logger.info(
+                f"Server   │ Canceling execution {exec_id} for graceful shutdown"
+            )
             _orchestrator.request_cancel(exec_id)
             if not task.done():
                 task.cancel()
@@ -156,11 +160,16 @@ elif cors_origins:
 
 @app.middleware("http")
 async def desktop_token_middleware(request: Request, call_next):
-    if settings.app_mode == "desktop" and request.url.path not in [
-        "/health",
-        "/ready",
-        "/shutdown",
-    ] and not request.url.path.startswith("/ws/"):
+    if (
+        settings.app_mode == "desktop"
+        and request.url.path
+        not in [
+            "/health",
+            "/ready",
+            "/shutdown",
+        ]
+        and not request.url.path.startswith("/ws/")
+    ):
         token = request.headers.get("Authorization", "").removeprefix("Bearer ")
         if not token:
             token = request.headers.get("X-Assembly-Token", "")
@@ -202,7 +211,9 @@ async def limit_upload_size(request: Request, call_next):
                 if exc.status_code == 429:
                     return JSONResponse(
                         status_code=429,
-                        content={"detail": "Too many invalid requests; try again later."},
+                        content={
+                            "detail": "Too many invalid requests; try again later."
+                        },
                     )
             except Exception:  # noqa: BLE001, S110 — oversized bodies fail closed either way
                 pass
@@ -235,7 +246,9 @@ async def limit_upload_size(request: Request, call_next):
         if origin and request.url.path.startswith(("/api/run", "/api/executions/ws")):
             allowed = [o.rstrip("/") for o in settings.cors_origins]
             if origin.rstrip("/") not in allowed:
-                return JSONResponse(status_code=403, content={"detail": "Invalid origin."})
+                return JSONResponse(
+                    status_code=403, content={"detail": "Invalid origin."}
+                )
 
     try:
         response = await call_next(request)
@@ -260,11 +273,15 @@ async def limit_upload_size(request: Request, call_next):
 
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains; preload"
+    response.headers["Strict-Transport-Security"] = (
+        "max-age=63072000; includeSubDomains; preload"
+    )
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     # API serves JSON/SSE only: lock framing, no active content permissions.
-    response.headers["Content-Security-Policy"] = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    response.headers["Content-Security-Policy"] = (
+        "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    )
 
     return response
 
@@ -286,7 +303,10 @@ async def validation_exception_handler(request, exc: RequestValidationError):
     """
     from src.core.rate_limit import client_ip, count_invalid_request
 
-    shapes = [{key: error.get(key) for key in ("type", "loc", "msg")} for error in exc.errors()]
+    shapes = [
+        {key: error.get(key) for key in ("type", "loc", "msg")}
+        for error in exc.errors()
+    ]
     logger.warning("Validation failed: %s", shapes)
     try:
         await count_invalid_request(client_ip(request))
@@ -299,7 +319,6 @@ async def validation_exception_handler(request, exc: RequestValidationError):
     except Exception:  # noqa: BLE001, S110 — limiter trouble must not break the 422
         pass
     return JSONResponse(status_code=422, content={"detail": "Invalid request."})
-
 
 
 @app.exception_handler(Exception)
@@ -328,7 +347,9 @@ async def serve_frontend():
     index_path = STATIC_DIR / "index.html"
     if index_path.exists():
         return FileResponse(str(index_path))
-    return {"message": "Assembly API is running. Frontend not found at /static/index.html"}
+    return {
+        "message": "Assembly API is running. Frontend not found at /static/index.html"
+    }
 
 
 @app.get("/health")

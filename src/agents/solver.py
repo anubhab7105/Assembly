@@ -14,7 +14,7 @@ from src.research.sanitize import UNTRUSTED_SYSTEM_NOTE
 class SolverAgent(BaseAgent):
     """
     Solver: independently analyzes and solves the problem.
-    
+
     In the first round, works without seeing other agents' outputs
     to prevent groupthink (PRD Section 6.1).
     """
@@ -49,7 +49,9 @@ You MUST respond with a JSON object in this exact format (no extra keys):
 ```"""
         return prompt + "\n\n" + UNTRUSTED_SYSTEM_NOTE
 
-    def build_user_prompt(self, question: str, context: dict[str, Any] | None = None) -> str:
+    def build_user_prompt(
+        self, question: str, context: dict[str, Any] | None = None
+    ) -> str:
         if context and context.get("mode") == "critique":
             # Debate mode: review others' work
             other_outputs = context.get("other_outputs", [])
@@ -104,4 +106,6 @@ Update your own position based on this review. Respond with JSON only, no extra 
 
 Question: {question}
 
-Respond with the JSON format specified in your instructions.""" + add_attachment_context("", context)
+Respond with the JSON format specified in your instructions.""" + add_attachment_context(
+            "", context
+        )

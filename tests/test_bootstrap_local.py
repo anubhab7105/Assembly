@@ -39,9 +39,7 @@ def test_prerequisites_reject_old_node(monkeypatch):
         bootstrap.check_prerequisites()
 
 
-def test_python_dependencies_refresh_when_requirements_change(
-    monkeypatch, tmp_path
-):
+def test_python_dependencies_refresh_when_requirements_change(monkeypatch, tmp_path):
     requirements = tmp_path / "requirements.txt"
     requirements.write_text("fastapi==1.0\n", encoding="utf-8")
 
@@ -49,7 +47,9 @@ def test_python_dependencies_refresh_when_requirements_change(
     monkeypatch.setattr(bootstrap, "STATE_FILE", tmp_path / "state.json")
 
     calls = []
-    monkeypatch.setattr(bootstrap, "run", lambda command, **kwargs: calls.append(command))
+    monkeypatch.setattr(
+        bootstrap, "run", lambda command, **kwargs: calls.append(command)
+    )
 
     python = tmp_path / "python"
     bootstrap.install_python_dependencies(python)
@@ -63,9 +63,7 @@ def test_python_dependencies_refresh_when_requirements_change(
     assert len(calls) == 2
 
 
-def test_frontend_dependencies_refresh_when_lockfile_changes(
-    monkeypatch, tmp_path
-):
+def test_frontend_dependencies_refresh_when_lockfile_changes(monkeypatch, tmp_path):
     frontend = tmp_path / "frontend"
     frontend.mkdir()
 
@@ -103,6 +101,7 @@ def test_migration_failure_is_not_silently_ignored(monkeypatch):
 
     with pytest.raises(bootstrap.BootstrapError, match="migration failed"):
         bootstrap.run_migrations(Path("python"))
+
 
 def test_run_npm_excludes_provider_credentials(monkeypatch):
     credentials = (

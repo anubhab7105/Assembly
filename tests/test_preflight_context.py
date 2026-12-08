@@ -84,7 +84,9 @@ def test_builder_empty_keys_is_blocked() -> None:
 def test_builder_fake_keys_offline() -> None:
     from src.api.request_context import _diversity_is_blocked
 
-    ctx = _ctx(provider_keys={"groq": CANARY_PROV, "openrouter": "sk-CANARY-OPENROUTER"})
+    ctx = _ctx(
+        provider_keys={"groq": CANARY_PROV, "openrouter": "sk-CANARY-OPENROUTER"}
+    )
     assert _diversity_is_blocked(ctx.router, ctx.allowed) is False
     assert isinstance(ctx.quota_snapshot, list)
 
@@ -99,7 +101,6 @@ def test_builder_selection_and_search_flag() -> None:
     assert ctx.allowed == {"openai/gpt-oss-20b"}
     assert ctx.pins == {"solver": "openai/gpt-oss-20b"}
     assert ctx.has_search_key is True
-
 
 
 def test_unknown_selected_model_is_rejected() -> None:
@@ -117,6 +118,7 @@ def test_single_family_request_context_is_blocked() -> None:
 
     ctx = _ctx(provider_keys={"groq": CANARY_PROV})
     assert _diversity_is_blocked(ctx.router, ctx.allowed) is True
+
 
 def test_builder_empty_search_value_means_keyless() -> None:
     ctx = _ctx(search_keys={"tavily": ""})
@@ -365,21 +367,23 @@ async def test_run_verification_filters_each_key_to_its_own_readiness(
     path = make_models_yaml(
         tmp_path,
         {
-            "groq": [{
-                "id": "groq-model",
-                "family": "gpt-oss",
-                "roles": ["solver", "critic"],
-            }],
-            "openrouter": [{
-                "id": "openrouter-model",
-                "family": "gemma",
-                "roles": ["solver", "critic"],
-            }],
+            "groq": [
+                {
+                    "id": "groq-model",
+                    "family": "gpt-oss",
+                    "roles": ["solver", "critic"],
+                }
+            ],
+            "openrouter": [
+                {
+                    "id": "openrouter-model",
+                    "family": "gemma",
+                    "roles": ["solver", "critic"],
+                }
+            ],
         },
     )
-    monkeypatch.setattr(
-        "src.providers.config.default_catalog_path", lambda: path
-    )
+    monkeypatch.setattr("src.providers.config.default_catalog_path", lambda: path)
 
     async def fake_verify(provider_id, key, *, catalog=None):
         model_id = f"{provider_id}-model"
@@ -432,16 +436,16 @@ async def test_run_verification_rejects_selected_model_unavailable_for_key(
     path = make_models_yaml(
         tmp_path,
         {
-            "groq": [{
-                "id": "groq-model",
-                "family": "gpt-oss",
-                "roles": ["solver", "critic"],
-            }],
+            "groq": [
+                {
+                    "id": "groq-model",
+                    "family": "gpt-oss",
+                    "roles": ["solver", "critic"],
+                }
+            ],
         },
     )
-    monkeypatch.setattr(
-        "src.providers.config.default_catalog_path", lambda: path
-    )
+    monkeypatch.setattr("src.providers.config.default_catalog_path", lambda: path)
 
     async def fake_verify(provider_id, key, *, catalog=None):
         return KeyTestResponse(
@@ -462,7 +466,9 @@ async def test_run_verification_rejects_selected_model_unavailable_for_key(
         )
 
     monkeypatch.setattr(keys_mod, "verify_provider_key", fake_verify)
-    with pytest.raises(PinViolationError, match="did not confirm any configured model is available"):
+    with pytest.raises(
+        PinViolationError, match="did not confirm any configured model is available"
+    ):
         await verify_run_provider_keys(
             {"groq": "fake-groq-key"},
             ["groq-model"],
@@ -478,5 +484,3 @@ async def test_run_verification_reports_missing_keys() -> None:
     assert valid_keys == {}
     assert models == []
     assert issues == ["No API keys were supplied for this run."]
-
-

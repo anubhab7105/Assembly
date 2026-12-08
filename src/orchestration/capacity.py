@@ -485,7 +485,9 @@ def plan_capacity(
             f"about {full_seconds:.0f}s of estimated work over the "
             f"{requested_budget_seconds}s time budget"
         )
-    requested_detail = "; ".join(requested_reasons) or "its quota, token, or time limits"
+    requested_detail = (
+        "; ".join(requested_reasons) or "its quota, token, or time limits"
+    )
 
     for tier in sorted((t for t in VALID_TIERS if t <= requested_tier), reverse=True):
         tier_affordable = affordable_calls(key_list, tier, usage_snapshot)
@@ -551,9 +553,8 @@ def plan_capacity(
     cost = cost_of_plan(agents, rounds, searches)
     seconds = estimated_seconds(agents, rounds, searches, avg_call_seconds)
     if (
-        (minimum_affordable is None or cost <= minimum_affordable)
-        and seconds <= minimum_budget_seconds
-    ):
+        minimum_affordable is None or cost <= minimum_affordable
+    ) and seconds <= minimum_budget_seconds:
         warnings.append(
             f"Requested {requested_tier}-minute tier needs {requested_detail}; "
             f"using a trimmed {minimum_tier}-minute team instead."
@@ -569,7 +570,11 @@ def plan_capacity(
                 "it may hit the execution token budget if consensus never "
                 "lands early."
             )
-        if suggestion.needs_research and searches == 0 and minimum_affordable is not None:
+        if (
+            suggestion.needs_research
+            and searches == 0
+            and minimum_affordable is not None
+        ):
             warnings.append("Web research dropped: no search budget fits.")
         explanation = _explain(
             requested_tier,
@@ -637,6 +642,7 @@ def plan_capacity(
         synth_reserve_seconds=minimum_reserve,
         explanation=explanation,
     )
+
 
 def _explain(
     requested: int,

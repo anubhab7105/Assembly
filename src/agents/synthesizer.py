@@ -15,7 +15,7 @@ from src.research.sanitize import UNTRUSTED_SYSTEM_NOTE, sanitize_search_results
 class SynthesizerAgent(BaseAgent):
     """
     Synthesizer: produces the final user-facing answer from team consensus.
-    
+
     Takes all agents' positions, the debate history, and consensus data
     to create a clear, comprehensive, well-sourced final answer.
     """
@@ -62,7 +62,9 @@ You MUST respond with a JSON object in this exact format (no extra keys):
 ```"""
         return prompt + "\n\n" + UNTRUSTED_SYSTEM_NOTE
 
-    def build_user_prompt(self, question: str, context: dict[str, Any] | None = None) -> str:
+    def build_user_prompt(
+        self, question: str, context: dict[str, Any] | None = None
+    ) -> str:
         if not context:
             return question
 
@@ -161,7 +163,7 @@ Respond with the JSON format specified in your instructions."""
         from src.providers.errors import ProviderDown, RateLimited, ToolCallError
         from src.providers.quota import QuotaExhausted
         from src.core.logging_config import logger
-        
+
         RETRYABLE_ERRORS = (
             RateLimited,
             QuotaExhausted,
@@ -169,7 +171,7 @@ Respond with the JSON format specified in your instructions."""
             TimeoutError,
             ToolCallError,
         )
-        
+
         try:
             result = await self.run(question, context=context, temperature=0.3)
         except RETRYABLE_ERRORS as e:
@@ -179,7 +181,7 @@ Respond with the JSON format specified in your instructions."""
             fallback = self._fallback_decision(e)
             if fallback is None:
                 raise
-            
+
             logger.info(
                 f"Synthesizer │ retrying on {fallback.provider_name}/{fallback.model} "
                 f"after {type(e).__name__}"
@@ -188,7 +190,7 @@ Respond with the JSON format specified in your instructions."""
             self.model = fallback.model
             self._routing = fallback
             self.family = getattr(fallback, "family", "")
-            
+
             result = await self.run(question, context=context, temperature=0.3)
 
         # Append attribution footer (shared format with the final composer,

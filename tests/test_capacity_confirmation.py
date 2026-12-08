@@ -31,13 +31,15 @@ class _RequestContext:
         self.router = _Router()
         self.allowed = set()
         self.pins = {}
-        self.quota_snapshot = [{
-            "provider": "mock",
-            "rpm_limit": 60,
-            "rpd_remaining": 1000,
-            "tpm_limit": 10000,
-            "tpd_remaining": 100000,
-        }]
+        self.quota_snapshot = [
+            {
+                "provider": "mock",
+                "rpm_limit": 60,
+                "rpd_remaining": 1000,
+                "tpm_limit": 10000,
+                "tpd_remaining": 100000,
+            }
+        ]
         self.quota_snapshot_token = None
         self.provider_issues = []
 
@@ -90,9 +92,13 @@ def test_confirmed_downgrade_runs_at_the_revalidated_tier(run_api, monkeypatch):
     monkeypatch.setattr(run_mod, "plan_capacity", lambda *args, **kwargs: _plan(tier=3))
     captured = {}
 
-    async def fake_execute(run_id, question, tier, provider_keys, allowed, pins, usage, entry, **kwargs):
+    async def fake_execute(
+        run_id, question, tier, provider_keys, allowed, pins, usage, entry, **kwargs
+    ):
         captured["tier"] = tier
-        await entry.queue.put({"event_type": "run.finished", "status": "completed", "usage": []})
+        await entry.queue.put(
+            {"event_type": "run.finished", "status": "completed", "usage": []}
+        )
         entry.done = True
         await entry.queue.put(None)
 
@@ -104,7 +110,9 @@ def test_confirmed_downgrade_runs_at_the_revalidated_tier(run_api, monkeypatch):
     assert '"time_budget_minutes": 3' in response.text
 
 
-def test_downgrade_without_confirmation_is_rejected_before_execution(run_api, monkeypatch):
+def test_downgrade_without_confirmation_is_rejected_before_execution(
+    run_api, monkeypatch
+):
     client, run_mod = run_api
     monkeypatch.setattr(run_mod, "plan_capacity", lambda *args, **kwargs: _plan(tier=3))
     runs_before = set(run_mod._runs)
@@ -138,7 +146,9 @@ def test_manipulated_confirmation_is_rejected(run_api, monkeypatch):
 
 def test_infeasible_capacity_is_rejected_before_execution(run_api, monkeypatch):
     client, run_mod = run_api
-    monkeypatch.setattr(run_mod, "plan_capacity", lambda *args, **kwargs: _plan(feasible=False, tier=0))
+    monkeypatch.setattr(
+        run_mod, "plan_capacity", lambda *args, **kwargs: _plan(feasible=False, tier=0)
+    )
     runs_before = set(run_mod._runs)
 
     async def forbidden_execute(*args, **kwargs):
@@ -157,9 +167,13 @@ def test_existing_full_tier_request_remains_implicitly_confirmed(run_api, monkey
     monkeypatch.setattr(run_mod, "plan_capacity", lambda *args, **kwargs: _plan(tier=5))
     captured = {}
 
-    async def fake_execute(run_id, question, tier, provider_keys, allowed, pins, usage, entry, **kwargs):
+    async def fake_execute(
+        run_id, question, tier, provider_keys, allowed, pins, usage, entry, **kwargs
+    ):
         captured["tier"] = tier
-        await entry.queue.put({"event_type": "run.finished", "status": "completed", "usage": []})
+        await entry.queue.put(
+            {"event_type": "run.finished", "status": "completed", "usage": []}
+        )
         entry.done = True
         await entry.queue.put(None)
 

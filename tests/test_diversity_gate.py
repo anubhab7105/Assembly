@@ -57,7 +57,9 @@ def test_two_providers_serving_one_family_are_blocked(tmp_path) -> None:
     gate = router.diversity_gate()
     assert gate.level == "BLOCKED"
     assert gate.families_ready == ["llama"]
-    assert gate.providers_count == 2  # provider count never substitutes for family count
+    assert (
+        gate.providers_count == 2
+    )  # provider count never substitutes for family count
     assert any("at least 2 distinct usable model families" in r for r in gate.reasons)
 
 
@@ -83,7 +85,6 @@ def test_zero_families_is_blocked(tmp_path) -> None:
     assert gate.families_count == 0
 
 
-
 def test_models_without_solver_or_critic_roles_do_not_count(tmp_path) -> None:
     providers = {
         "pa": [{"id": "research-model", "family": "llama", "roles": ["researcher"]}],
@@ -105,6 +106,7 @@ def test_two_families_covering_solver_and_critic_warn(tmp_path) -> None:
     gate = router.diversity_gate()
     assert gate.level == "WARN"
     assert set(gate.families_ready) == {"llama", "qwen"}
+
 
 def test_selection_narrowing_to_two_families_is_warn(tmp_path) -> None:
     router, _, _ = _router(

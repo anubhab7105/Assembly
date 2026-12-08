@@ -64,7 +64,10 @@ async def main() -> None:
             )
         if settings.has_provider("cerebras"):
             await openai_compatible_models(
-                client, "cerebras", "https://api.cerebras.ai/v1", settings.cerebras_api_key
+                client,
+                "cerebras",
+                "https://api.cerebras.ai/v1",
+                settings.cerebras_api_key,
             )
         if settings.has_provider("mistral"):
             await openai_compatible_models(
@@ -72,7 +75,10 @@ async def main() -> None:
             )
         if settings.has_provider("nvidia"):
             await openai_compatible_models(
-                client, "nvidia", "https://integrate.api.nvidia.com/v1", settings.nvidia_api_key
+                client,
+                "nvidia",
+                "https://integrate.api.nvidia.com/v1",
+                settings.nvidia_api_key,
             )
 
         # OpenRouter's model catalogue is public (no key needed).

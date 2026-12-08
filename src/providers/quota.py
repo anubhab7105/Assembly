@@ -374,9 +374,7 @@ class QuotaLimiter:
         memory+snapshot for the requested UTC day.
         """
         counter_day = day or today_str()
-        mem = self._day_counts.get(
-            (provider, key_id, bucket, counter_day), [0, 0]
-        )
+        mem = self._day_counts.get((provider, key_id, bucket, counter_day), [0, 0])
         mem_c, mem_t = mem[0], mem[1]
         snap_c, snap_t = self._snapshot_for(provider, key_id, bucket)
         best_c, best_t = max(mem_c, snap_c), max(mem_t, snap_t)

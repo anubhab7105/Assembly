@@ -47,8 +47,7 @@ def run(
         )
     except subprocess.CalledProcessError as exc:
         raise BootstrapError(
-            f"Command failed with exit code {exc.returncode}: "
-            f"{' '.join(command)}"
+            f"Command failed with exit code {exc.returncode}: {' '.join(command)}"
         ) from exc
     except OSError as exc:
         raise BootstrapError(f"Could not run command: {exc}") from exc
@@ -71,9 +70,7 @@ def check_prerequisites() -> None:
         )
 
     if not npm:
-        raise BootstrapError(
-            "npm was not found. Install Node.js with npm included."
-        )
+        raise BootstrapError("npm was not found. Install Node.js with npm included.")
 
     try:
         node_result = subprocess.run(
@@ -90,8 +87,7 @@ def check_prerequisites() -> None:
 
     if node_version < (20, 9):
         raise BootstrapError(
-            "Node.js 20.9.0 or newer is required. "
-            f"Found: {node_result.stdout.strip()}"
+            f"Node.js 20.9.0 or newer is required. Found: {node_result.stdout.strip()}"
         )
 
     log(f"Python {platform.python_version()} detected.")
@@ -140,10 +136,7 @@ def read_state() -> dict[str, str]:
     try:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            return {
-                str(key): str(value)
-                for key, value in data.items()
-            }
+            return {str(key): str(value) for key, value in data.items()}
     except (OSError, json.JSONDecodeError):
         pass
 
@@ -160,9 +153,7 @@ def write_state(state: dict[str, str]) -> None:
         )
         temporary.replace(STATE_FILE)
     except OSError as exc:
-        raise BootstrapError(
-            f"Could not save dependency state: {exc}"
-        ) from exc
+        raise BootstrapError(f"Could not save dependency state: {exc}") from exc
 
 
 def install_python_dependencies(python: Path) -> None:

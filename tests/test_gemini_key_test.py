@@ -72,7 +72,9 @@ def test_list_200_is_valid(monkeypatch, fake_key: str) -> None:
         monkeypatch,
         200,
         ["gemini-3.8-flash"],
-        metadata={"gemini-3.8-flash": {"context_tokens": 1_000_000, "output_tokens": 64_000}},
+        metadata={
+            "gemini-3.8-flash": {"context_tokens": 1_000_000, "output_tokens": 64_000}
+        },
     )
     res = _client(monkeypatch).post(
         "/api/keys/test", json={"provider": "gemini", "key": fake_key}
@@ -180,7 +182,9 @@ def test_list_timeout_is_unreachable_never_invalid(monkeypatch, fake_key: str) -
     assert "reach" in (body["message"] or "")
 
 
-def test_trailing_newline_key_is_trimmed_before_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_trailing_newline_key_is_trimmed_before_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     seen: dict[str, str] = {}
 
     async def _capture(
@@ -228,7 +232,9 @@ def test_max_tokens_empty_generation_is_distinct_non_auth_error() -> None:
     assert not isinstance(err, AuthError)
 
 
-def test_canary_never_in_test_response_or_logs(monkeypatch: pytest.MonkeyPatch, caplog: LogCaptureFixture) -> None:
+def test_canary_never_in_test_response_or_logs(
+    monkeypatch: pytest.MonkeyPatch, caplog: LogCaptureFixture
+) -> None:
     _stub_list(monkeypatch, 401, [])
     with caplog.at_level(logging.INFO, logger="assembly"):
         res = _client(monkeypatch).post(
@@ -363,7 +369,8 @@ def test_openrouter_key_endpoint_controls_authentication_state(
         return_value=httpx.Response(
             key_status,
             json={"data": {"free_model_daily_requests": {"limit": 50}}}
-            if key_status == 200 else {"error": {"message": "diagnostic"}},
+            if key_status == 200
+            else {"error": {"message": "diagnostic"}},
         )
     )
 

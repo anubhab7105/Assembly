@@ -319,7 +319,6 @@ def validate_limits_filled(config: ModelsConfig) -> None:
         validate_provider_limits(provider_id, spec)
 
 
-
 def default_catalog_path() -> Path:
     """Repo-root models.yaml (or PyInstaller bundle root)."""
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):

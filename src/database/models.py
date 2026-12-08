@@ -80,7 +80,9 @@ class AgentRun(Base):
     __tablename__ = "agent_runs"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    execution_id = Column(String, ForeignKey("executions.id"), nullable=False, index=True)
+    execution_id = Column(
+        String, ForeignKey("executions.id"), nullable=False, index=True
+    )
     agent_type = Column(String, nullable=False)
     role_description = Column(String, nullable=True)
     model = Column(String, nullable=False)
@@ -105,7 +107,9 @@ class AgentMessage(Base):
     __tablename__ = "agent_messages"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    agent_run_id = Column(String, ForeignKey("agent_runs.id"), nullable=False, index=True)
+    agent_run_id = Column(
+        String, ForeignKey("agent_runs.id"), nullable=False, index=True
+    )
     round_number = Column(Integer, nullable=False)
     message_type = Column(String, nullable=False)
     content = Column(Text, nullable=False)
@@ -126,7 +130,9 @@ class DebateRound(Base):
     __tablename__ = "debate_rounds"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    execution_id = Column(String, ForeignKey("executions.id"), nullable=False, index=True)
+    execution_id = Column(
+        String, ForeignKey("executions.id"), nullable=False, index=True
+    )
     round_number = Column(Integer, nullable=False)
     round_type = Column(String, nullable=False)
     summary = Column(Text, nullable=True)
@@ -143,7 +149,9 @@ class ConsensusEvent(Base):
     __tablename__ = "consensus_events"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    execution_id = Column(String, ForeignKey("executions.id"), nullable=False, index=True)
+    execution_id = Column(
+        String, ForeignKey("executions.id"), nullable=False, index=True
+    )
     round_number = Column(Integer, nullable=False)
     consensus_score = Column(Float, nullable=False)
     agreement_count = Column(Integer, default=0)
@@ -162,7 +170,9 @@ class ExecutionEvent(Base):
     __tablename__ = "execution_events"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    execution_id = Column(String, ForeignKey("executions.id"), nullable=False, index=True)
+    execution_id = Column(
+        String, ForeignKey("executions.id"), nullable=False, index=True
+    )
     seq = Column(Integer, nullable=False)
     type = Column(String, nullable=False, index=True)
     payload = Column(JSON, nullable=True)
@@ -197,7 +207,9 @@ class Source(Base):
     __tablename__ = "sources"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    execution_id = Column(String, ForeignKey("executions.id"), nullable=False, index=True)
+    execution_id = Column(
+        String, ForeignKey("executions.id"), nullable=False, index=True
+    )
     url = Column(String, nullable=True)
     title = Column(String, nullable=True)
     snippet = Column(Text, nullable=True)

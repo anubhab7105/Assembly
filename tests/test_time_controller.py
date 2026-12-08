@@ -610,6 +610,7 @@ def test_api_cancel_unknown_is_404(monkeypatch) -> None:
     response = client.post("/api/executions/does-not-exist/cancel")
     assert response.status_code == 404
 
+
 # ── Orchestration phase deadline wiring ────────────────────────────────
 
 
@@ -654,9 +655,7 @@ def test_provider_facing_phases_are_bound_to_run_deadline() -> None:
         for node in walk_scope(function.body):
             if not isinstance(node, ast.AsyncWith):
                 continue
-            timeout_contexts = [
-                ast.unparse(item.context_expr) for item in node.items
-            ]
+            timeout_contexts = [ast.unparse(item.context_expr) for item in node.items]
             if timeout_expression not in timeout_contexts:
                 continue
             for child in walk_scope(node.body):
@@ -760,7 +759,7 @@ async def execute():
     # Tracked solve/debate tasks are drained, and run-level resources settle.
     assert "await own_tracker.drain()" in sources["manager"]
     assert "await own_tracker.drain()" in sources["debate"]
-    assert 'self._deadlines.pop(execution_id, None)' in sources["orchestrator"]
+    assert "self._deadlines.pop(execution_id, None)" in sources["orchestrator"]
     assert "ProgressEventType.EXECUTION_CANCELLED" in sources["orchestrator"]
     assert "ProgressEventType.EXECUTION_FAILED_PARTIAL" in sources["orchestrator"]
     assert sources["orchestrator"].count("key_store.clear()") >= 3

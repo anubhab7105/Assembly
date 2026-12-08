@@ -162,11 +162,17 @@ async def verify_provider_key(
     openrouter_key_info: dict[str, int] = {}
     openrouter_key_status: int | None = 200
     if spec.base == "google-genai":
-        list_status, listed, invalid_key_signal, model_metadata = await _list_gemini(key)
-    elif spec.base == "openai-compatible":
-        list_status, listed, invalid_key_signal, model_metadata, quota_headers = await _list_openai(
-            spec.url or "", key, dict(spec.headers)
+        list_status, listed, invalid_key_signal, model_metadata = await _list_gemini(
+            key
         )
+    elif spec.base == "openai-compatible":
+        (
+            list_status,
+            listed,
+            invalid_key_signal,
+            model_metadata,
+            quota_headers,
+        ) = await _list_openai(spec.url or "", key, dict(spec.headers))
         if provider_id == "openrouter" and list_status == 200:
             openrouter_key_status, openrouter_key_info = await _openrouter_key_info(key)
     elif spec.base == "huggingface":
@@ -176,14 +182,23 @@ async def verify_provider_key(
             for configured in spec.models[1:]:
                 probe = await _test_huggingface(provider_id, configured.id, key)
                 model_availability[configured.id] = (
-                    probe.model_available if probe.valid or probe.error_code == "model_not_found" else None
+                    probe.model_available
+                    if probe.valid or probe.error_code == "model_not_found"
+                    else None
                 )
             available_models = [
-                model_id for model_id, available in model_availability.items() if available is True
+                model_id
+                for model_id, available in model_availability.items()
+                if available is True
             ]
             result.available_models = available_models
             result.verification = _build_key_metadata_verification(
-                provider_id, spec, available_models, {}, {}, {},
+                provider_id,
+                spec,
+                available_models,
+                {},
+                {},
+                {},
                 model_availability=model_availability,
             )
         if not spec.enabled and result.valid:
@@ -235,11 +250,21 @@ async def verify_provider_key(
             )
         else:
             result.verification = _build_key_metadata_verification(
-                provider_id, spec, listed, model_metadata, quota_headers, openrouter_key_info
+                provider_id,
+                spec,
+                listed,
+                model_metadata,
+                quota_headers,
+                openrouter_key_info,
             )
     elif list_status == 200:
         result.verification = _build_key_metadata_verification(
-            provider_id, spec, listed, model_metadata, quota_headers, openrouter_key_info
+            provider_id,
+            spec,
+            listed,
+            model_metadata,
+            quota_headers,
+            openrouter_key_info,
         )
     if not spec.enabled and result.valid:
         result.message = (
@@ -325,9 +350,7 @@ def _provider_invalid_key_signal(response: httpx.Response) -> bool:
     details = error.get("details")
     if isinstance(details, list):
         candidates.extend(
-            detail.get("reason")
-            for detail in details
-            if isinstance(detail, dict)
+            detail.get("reason") for detail in details if isinstance(detail, dict)
         )
 
     for value in candidates:
@@ -353,7 +376,9 @@ async def _list_openai(
         return None, [], False, {}, {}
     if response.status_code != 200:
         invalid_key_signal = (
-            _provider_invalid_key_signal(response) if response.status_code == 400 else False
+            _provider_invalid_key_signal(response)
+            if response.status_code == 400
+            else False
         )
         return response.status_code, [], invalid_key_signal, {}, {}
     try:
@@ -458,7 +483,11 @@ def _build_key_metadata_verification(
     models = [
         VerifiedModelMetadata(
             id=model.id,
-            available=(model_availability.get(model.id) if model_availability is not None else ((model.id in listed_set) if listed is not None else None)),
+            available=(
+                model_availability.get(model.id)
+                if model_availability is not None
+                else ((model.id in listed_set) if listed is not None else None)
+            ),
             context_tokens=model_metadata.get(model.id, {}).get("context_tokens"),
             output_tokens=model_metadata.get(model.id, {}).get("output_tokens"),
         )
@@ -496,9 +525,11 @@ def _build_key_metadata_verification(
             )
 
     observed_fields = {item.field for item in observations}
-    context_verified = bool(models) and all(
-        model.context_tokens is not None for model in models if model.available
-    ) and all(model.available for model in models)
+    context_verified = (
+        bool(models)
+        and all(model.context_tokens is not None for model in models if model.available)
+        and all(model.available for model in models)
+    )
     unverified_fields: list[str] = []
     if provider_id == "gemini":
         unverified_fields.extend(["rpm", "rpd", "tpm"])
@@ -535,6 +566,7 @@ def _build_key_metadata_verification(
             "Review the provider dashboard before making a shared configuration change."
         ),
     )
+
 
 async def _test_huggingface(provider: str, model: str, key: str) -> KeyTestResponse:
     """HuggingFace has no key-scoped list endpoint: probe model existence."""

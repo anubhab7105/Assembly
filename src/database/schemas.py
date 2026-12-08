@@ -60,7 +60,9 @@ class RunRequest(BaseModel):
     # value (even empty) means keyless sources only unless it holds a key.
     search_keys: dict[str, str] | None = Field(default=None, max_length=20)
     model_selection: ModelSelection = Field(default_factory=ModelSelection)
-    usage_snapshot: list[UsageSnapshotEntry] = Field(default_factory=list, max_length=200)
+    usage_snapshot: list[UsageSnapshotEntry] = Field(
+        default_factory=list, max_length=200
+    )
 
 
 class UsageCounters(BaseModel):

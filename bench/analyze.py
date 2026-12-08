@@ -55,10 +55,12 @@ SYSTEMS = ["single", "vote", "assembly"]
 # ── Matplotlib (optional — graceful fallback text if missing) ─────────
 try:
     import matplotlib
+
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import matplotlib.ticker
     import numpy as np
+
     HAS_MPL = True
 except ImportError:
     HAS_MPL = False
@@ -73,6 +75,7 @@ Row = dict[str, Any]
 # ─────────────────────────────────────────────────────────────────────
 # CLI
 # ─────────────────────────────────────────────────────────────────────
+
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -102,13 +105,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 # CSV loading
 # ─────────────────────────────────────────────────────────────────────
 
+
 def discover_csvs(results_dir: Path) -> list[Path]:
     """Find graded_*.csv files (not spotcheck CSVs)."""
     if not results_dir.exists():
         return []
     return sorted(
-        p for p in results_dir.glob("graded_*.csv")
-        if "_spotcheck" not in p.name
+        p for p in results_dir.glob("graded_*.csv") if "_spotcheck" not in p.name
     )
 
 
@@ -121,8 +124,16 @@ def load_csv(path: Path) -> list[Row]:
                 row: Row = dict(raw)
                 row["score"] = float(row.get("score") or 0)
                 row["max_score"] = float(row.get("max_score") or 1)
-                row["correct"] = str(row.get("correct", "")).lower() in ("true", "1", "yes")
-                row["live"] = str(row.get("live", "true")).lower() in ("true", "1", "yes")
+                row["correct"] = str(row.get("correct", "")).lower() in (
+                    "true",
+                    "1",
+                    "yes",
+                )
+                row["live"] = str(row.get("live", "true")).lower() in (
+                    "true",
+                    "1",
+                    "yes",
+                )
                 row["verification_status"] = str(
                     row.get("verification_status", "unverified") or "unverified"
                 ).lower()
@@ -152,43 +163,48 @@ def load_run_jsonl(path: Path) -> list[dict[str, Any]]:
 # Demo data generator
 # ─────────────────────────────────────────────────────────────────────
 
+
 def _make_demo_rows(rng: random.Random) -> list[Row]:
     """Synthetic graded rows that mimic realistic Assembly win rates."""
     rows: list[Row] = []
     difficulties = ["easy", "medium", "hard"]
     # (system, base_accuracy)
     system_profiles = [
-        ("single",                   0.52),
-        ("vote",                     0.62),
-        ("assembly",                 0.76),
-        ("assembly_no_debate",       0.68),
-        ("assembly_no_critic",       0.65),
-        ("assembly_no_adversarial",  0.72),
-        ("assembly_same_family",     0.63),
+        ("single", 0.52),
+        ("vote", 0.62),
+        ("assembly", 0.76),
+        ("assembly_no_debate", 0.68),
+        ("assembly_no_critic", 0.65),
+        ("assembly_no_adversarial", 0.72),
+        ("assembly_same_family", 0.63),
     ]
     cat_mod = {
-        "math_science":   {"single": -0.05, "vote": -0.03, "assembly": +0.04},
+        "math_science": {"single": -0.05, "vote": -0.03, "assembly": +0.04},
         "logic_reasoning": {"single": +0.03, "vote": +0.02, "assembly": +0.06},
-        "coding":         {"single": +0.08, "vote": +0.05, "assembly": +0.08},
-        "research":       {"single": -0.12, "vote": -0.07, "assembly": +0.05},
+        "coding": {"single": +0.08, "vote": +0.05, "assembly": +0.08},
+        "research": {"single": -0.12, "vote": -0.07, "assembly": +0.05},
     }
     diff_mod = {"easy": 0.20, "medium": 0.0, "hard": -0.20}
-    calls_map   = {"single": 1,  "vote": 4,    "assembly": 10}
-    tokens_map  = {"single": 800, "vote": 2400, "assembly": 12000}
-    seconds_map = {"single": 3,  "vote": 12,   "assembly": 45}
+    calls_map = {"single": 1, "vote": 4, "assembly": 10}
+    tokens_map = {"single": 800, "vote": 2400, "assembly": 12000}
+    seconds_map = {"single": 3, "vote": 12, "assembly": 45}
 
     q_ids: list[tuple[str, str, str]] = []
     for cat in CATEGORIES:
-        prefix = {"math_science": "ms", "logic_reasoning": "logic",
-                  "coding": "code", "research": "res"}[cat]
+        prefix = {
+            "math_science": "ms",
+            "logic_reasoning": "logic",
+            "coding": "code",
+            "research": "res",
+        }[cat]
         for i in range(1, 11):
             diff = rng.choice(difficulties)
             q_ids.append((f"{prefix}-{i:02d}", cat, diff))
 
     for system, base_acc in system_profiles:
         base_sys = system.split("_no_")[0].split("_same")[0]
-        calls_b   = calls_map.get(base_sys, 10)
-        tokens_b  = tokens_map.get(base_sys, 12000)
+        calls_b = calls_map.get(base_sys, 10)
+        tokens_b = tokens_map.get(base_sys, 12000)
         seconds_b = seconds_map.get(base_sys, 45)
 
         for qid, cat, diff in q_ids:
@@ -199,34 +215,36 @@ def _make_demo_rows(rng: random.Random) -> list[Row]:
             score = 1.0 if correct else 0.0
             noise = rng.gauss(1.0, 0.15)
 
-            rows.append({
-                "run_id": f"{system}-demo",
-                "system": system,
-                "question_id": qid,
-                "category": cat,
-                "answer_type": "rubric" if cat == "research" else "exact",
-                "difficulty": diff,
-                "score": score,
-                "max_score": 1.0,
-                "correct": correct,
-                "judge_label": "",
-                "judge_provider": "demo",
-                "judge_model": "demo",
-                "judge_family": "demo",
-                "judge_warning": "",
-                "rationale": "" if correct else "wrong answer",
-                "criteria_json": "",
-                "manual_spot_check": False,
-                "answer_excerpt": "demo answer text",
-                "live": False,
-                "verification_status": "unverified",
-                "synthetic": True,
-                "_calls":   max(1, int(calls_b * noise)),
-                "_tokens":  max(100, int(tokens_b * noise)),
-                "_seconds": max(0.5, round(seconds_b * noise, 1)),
-                "_consensus": round(min(1.0, acc + rng.gauss(0.0, 0.05)), 3),
-                "_errors": [] if correct else ["wrong answer"],
-            })
+            rows.append(
+                {
+                    "run_id": f"{system}-demo",
+                    "system": system,
+                    "question_id": qid,
+                    "category": cat,
+                    "answer_type": "rubric" if cat == "research" else "exact",
+                    "difficulty": diff,
+                    "score": score,
+                    "max_score": 1.0,
+                    "correct": correct,
+                    "judge_label": "",
+                    "judge_provider": "demo",
+                    "judge_model": "demo",
+                    "judge_family": "demo",
+                    "judge_warning": "",
+                    "rationale": "" if correct else "wrong answer",
+                    "criteria_json": "",
+                    "manual_spot_check": False,
+                    "answer_excerpt": "demo answer text",
+                    "live": False,
+                    "verification_status": "unverified",
+                    "synthetic": True,
+                    "_calls": max(1, int(calls_b * noise)),
+                    "_tokens": max(100, int(tokens_b * noise)),
+                    "_seconds": max(0.5, round(seconds_b * noise, 1)),
+                    "_consensus": round(min(1.0, acc + rng.gauss(0.0, 0.05)), 3),
+                    "_errors": [] if correct else ["wrong answer"],
+                }
+            )
     return rows
 
 
@@ -236,18 +254,24 @@ def make_demo_data(seed: int) -> tuple[list[Row], list[dict[str, Any]]]:
     tiers = [3, 5, 10, 15]
     run_records: list[dict[str, Any]] = []
     for r in rows:
-        run_records.append({
-            "run_id": r["run_id"],
-            "mode": r["system"],
-            "question_id": r["question_id"],
-            "category": r["category"],
-            "calls":   r.get("_calls", 1),
-            "tokens":  r.get("_tokens", 500),
-            "seconds": r.get("_seconds", 5.0),
-            "consensus_score": r.get("_consensus", 0.5),
-            "errors": r.get("_errors", []),
-            "method": {"tier_minutes": rng.choice(tiers) if "assembly" in r["system"] else None},
-        })
+        run_records.append(
+            {
+                "run_id": r["run_id"],
+                "mode": r["system"],
+                "question_id": r["question_id"],
+                "category": r["category"],
+                "calls": r.get("_calls", 1),
+                "tokens": r.get("_tokens", 500),
+                "seconds": r.get("_seconds", 5.0),
+                "consensus_score": r.get("_consensus", 0.5),
+                "errors": r.get("_errors", []),
+                "method": {
+                    "tier_minutes": rng.choice(tiers)
+                    if "assembly" in r["system"]
+                    else None
+                },
+            }
+        )
     return rows, run_records
 
 
@@ -255,9 +279,14 @@ def make_demo_data(seed: int) -> tuple[list[Row], list[dict[str, Any]]]:
 # Data-status guards (D): DEMO / UNVERIFIED / LIVE, VERIFIED
 # ─────────────────────────────────────────────────────────────────────
 
-def data_status(rows: list[Row], run_records: list[dict[str, Any]], is_demo: bool) -> str:
+
+def data_status(
+    rows: list[Row], run_records: list[dict[str, Any]], is_demo: bool
+) -> str:
     """Header for the report: DEMO, UNVERIFIED, or LIVE, VERIFIED (n of N)."""
-    if is_demo or any(r.get("synthetic") or r.get("judge_provider") == "demo" for r in rows):
+    if is_demo or any(
+        r.get("synthetic") or r.get("judge_provider") == "demo" for r in rows
+    ):
         return "DATA STATUS: DEMO (synthetic) — do not publish"
     questions = sorted({str(r.get("question_id", "")) for r in rows})
     verified_qs = sorted(
@@ -267,16 +296,19 @@ def data_status(rows: list[Row], run_records: list[dict[str, Any]], is_demo: boo
             if str(r.get("verification_status", "unverified")).lower() == "verified"
         }
     )
-    if verified_qs and len(verified_qs) == len(questions) and all(
-        bool(r.get("live", True)) for r in rows
-    ) and all(
-        not rec or bool(rec.get("live", True)) for rec in (run_records or [])
+    if (
+        verified_qs
+        and len(verified_qs) == len(questions)
+        and all(bool(r.get("live", True)) for r in rows)
+        and all(not rec or bool(rec.get("live", True)) for rec in (run_records or []))
     ):
         return f"DATA STATUS: LIVE, VERIFIED ({len(verified_qs)} of {len(questions)} questions)"
     return "DATA STATUS: UNVERIFIED — do not publish"
 
 
-def is_final_ready(rows: list[Row], run_records: list[dict[str, Any]], is_demo: bool) -> bool:
+def is_final_ready(
+    rows: list[Row], run_records: list[dict[str, Any]], is_demo: bool
+) -> bool:
     """True only when every included question is verified and all runs are live."""
     if is_demo:
         return False
@@ -323,6 +355,7 @@ def _watermark(fig: Any) -> None:
 # Statistics
 # ─────────────────────────────────────────────────────────────────────
 
+
 def wilson_ci(n_correct: int, n_total: int, z: float = 1.96) -> tuple[float, float]:
     """Wilson score confidence interval for a proportion."""
     if n_total == 0:
@@ -346,13 +379,16 @@ def accuracy_stats(rows: list[Row]) -> dict[str, Any]:
 # Win-rate computation
 # ─────────────────────────────────────────────────────────────────────
 
+
 def compute_win_rates(rows: list[Row]) -> dict[str, Any]:
     by_q: dict[str, list[Row]] = defaultdict(list)
     for r in rows:
         by_q[r["question_id"]].append(r)
 
     systems = sorted({r["system"] for r in rows})
-    wtl: dict[str, dict[str, int]] = {s: {"win": 0, "tie": 0, "loss": 0} for s in systems}
+    wtl: dict[str, dict[str, int]] = {
+        s: {"win": 0, "tie": 0, "loss": 0} for s in systems
+    }
     acc_rows: dict[str, list[Row]] = defaultdict(list)
     cat_rows: dict[str, dict[str, list[Row]]] = defaultdict(lambda: defaultdict(list))
 
@@ -387,11 +423,13 @@ def compute_win_rates(rows: list[Row]) -> dict[str, Any]:
         common = set(asm_by_q) & set(rival_by_q)
         n = len(common)
         asm_wins = sum(
-            1 for qid in common
+            1
+            for qid in common
             if float(asm_by_q[qid]["score"]) > float(rival_by_q[qid]["score"])
         )
         ties = sum(
-            1 for qid in common
+            1
+            for qid in common
             if float(asm_by_q[qid]["score"]) == float(rival_by_q[qid]["score"])
         )
         pairwise[rival] = {
@@ -416,7 +454,10 @@ def compute_win_rates(rows: list[Row]) -> dict[str, Any]:
 # Cost view
 # ─────────────────────────────────────────────────────────────────────
 
-def compute_cost_view(rows: list[Row], run_records: list[dict[str, Any]]) -> dict[str, Any]:
+
+def compute_cost_view(
+    rows: list[Row], run_records: list[dict[str, Any]]
+) -> dict[str, Any]:
     cost_by_qid: dict[tuple[str, str], dict[str, Any]] = {}
     for rec in run_records:
         key = (str(rec.get("mode", "")), str(rec.get("question_id", "")))
@@ -426,14 +467,14 @@ def compute_cost_view(rows: list[Row], run_records: list[dict[str, Any]]) -> dic
         lambda: {"calls": [], "tokens": [], "seconds": []}
     )
     for r in rows:
-        sname   = r["system"]
-        calls   = r.get("_calls")
-        tokens  = r.get("_tokens")
+        sname = r["system"]
+        calls = r.get("_calls")
+        tokens = r.get("_tokens")
         seconds = r.get("_seconds")
         if calls is None:
             rec = cost_by_qid.get((sname.split("-")[0], r["question_id"]), {})
-            calls   = int(rec.get("calls", 0))
-            tokens  = int(rec.get("tokens", 0))
+            calls = int(rec.get("calls", 0))
+            tokens = int(rec.get("tokens", 0))
             seconds = float(rec.get("seconds", 0.0))
         tier_stats[sname]["calls"].append(calls)
         tier_stats[sname]["tokens"].append(tokens)
@@ -444,12 +485,12 @@ def compute_cost_view(rows: list[Row], run_records: list[dict[str, Any]]) -> dic
         n = len(data["calls"])
         summary[tier] = {
             "n_questions": n,
-            "total_calls":   sum(data["calls"]),
-            "avg_calls":     round(sum(data["calls"]) / n, 1) if n else 0,
-            "total_tokens":  sum(data["tokens"]),
-            "avg_tokens":    round(sum(data["tokens"]) / n) if n else 0,
+            "total_calls": sum(data["calls"]),
+            "avg_calls": round(sum(data["calls"]) / n, 1) if n else 0,
+            "total_tokens": sum(data["tokens"]),
+            "avg_tokens": round(sum(data["tokens"]) / n) if n else 0,
             "total_seconds": round(sum(data["seconds"]), 1),
-            "avg_seconds":   round(sum(data["seconds"]) / n, 1) if n else 0,
+            "avg_seconds": round(sum(data["seconds"]) / n, 1) if n else 0,
         }
     return summary
 
@@ -459,11 +500,11 @@ def compute_cost_view(rows: list[Row], run_records: list[dict[str, Any]]) -> dic
 # ─────────────────────────────────────────────────────────────────────
 
 ABLATION_SYSTEMS = [
-    ("assembly",                "Full Assembly"),
-    ("assembly_no_debate",      "No Debate"),
-    ("assembly_no_critic",      "No Critic"),
+    ("assembly", "Full Assembly"),
+    ("assembly_no_debate", "No Debate"),
+    ("assembly_no_critic", "No Critic"),
     ("assembly_no_adversarial", "No Adversarial Round"),
-    ("assembly_same_family",    "Same-Family Agents"),
+    ("assembly_same_family", "Same-Family Agents"),
 ]
 
 
@@ -495,23 +536,20 @@ def compute_ablations(rows: list[Row]) -> dict[str, Any]:
 # Failure analysis
 # ─────────────────────────────────────────────────────────────────────
 
+
 def infer_failure_reason(row: Row, run_records: list[dict[str, Any]]) -> str:
     rationale = str(row.get("rationale", "")).lower()
     errors: list[Any] = list(row.get("_errors", []))
 
     for rec in run_records:
-        if (
-            rec.get("question_id") == row.get("question_id")
-            and "assembly" in str(rec.get("mode", ""))
+        if rec.get("question_id") == row.get("question_id") and "assembly" in str(
+            rec.get("mode", "")
         ):
             errors = rec.get("errors", [])
             break
 
     if errors:
-        types = [
-            e.get("type", "") if isinstance(e, dict) else str(e)
-            for e in errors
-        ]
+        types = [e.get("type", "") if isinstance(e, dict) else str(e) for e in errors]
         if any("timeout" in t.lower() for t in types):
             return "Timeout — budget expired before synthesis"
         if any("quota" in t.lower() or "rate" in t.lower() for t in types):
@@ -558,16 +596,18 @@ def compute_failures(
         if float(asm["score"]) >= best_rival_score:
             continue
         best_rival_sys = max(rivals, key=lambda r: float(r["score"]))["system"]
-        failures.append({
-            "question_id": qid,
-            "category": asm["category"],
-            "difficulty": asm["difficulty"],
-            "asm_score": float(asm["score"]),
-            "best_rival_score": best_rival_score,
-            "best_rival_system": best_rival_sys,
-            "asm_answer": str(asm.get("answer_excerpt", ""))[:120],
-            "reason": infer_failure_reason(asm, run_records),
-        })
+        failures.append(
+            {
+                "question_id": qid,
+                "category": asm["category"],
+                "difficulty": asm["difficulty"],
+                "asm_score": float(asm["score"]),
+                "best_rival_score": best_rival_score,
+                "best_rival_system": best_rival_sys,
+                "asm_answer": str(asm.get("answer_excerpt", ""))[:120],
+                "reason": infer_failure_reason(asm, run_records),
+            }
+        )
 
     return sorted(failures, key=lambda f: f["category"])
 
@@ -704,13 +744,13 @@ def build_env_snippet(weights: dict[str, float]) -> str:
 # ─────────────────────────────────────────────────────────────────────
 
 _PALETTE = {
-    "single":   "#6c8ebf",
-    "vote":     "#82b366",
+    "single": "#6c8ebf",
+    "vote": "#82b366",
     "assembly": "#d6a740",
-    "assembly_no_debate":       "#c08080",
-    "assembly_no_critic":       "#c89040",
-    "assembly_no_adversarial":  "#7aa0c0",
-    "assembly_same_family":     "#a070c0",
+    "assembly_no_debate": "#c08080",
+    "assembly_no_critic": "#c89040",
+    "assembly_no_adversarial": "#7aa0c0",
+    "assembly_same_family": "#a070c0",
 }
 _FONT_TITLE = {"fontsize": 14, "fontweight": "bold", "color": "#1a1a2e"}
 _FONT_LABEL = {"fontsize": 11, "color": "#2d2d2d"}
@@ -741,27 +781,37 @@ def chart_win_rate(wr: dict[str, Any], out: Path, watermark: bool = False) -> No
     fig.suptitle("Assembly Win Rate — By Category & Overall", **_FONT_TITLE, y=1.02)
 
     for i, sys in enumerate(systems_in_chart):  # noqa: F402 — chart label, not import
-        accs    = [wr["by_category"][sys].get(cat, {}).get("accuracy", 0) for cat in cats]
-        ci_los  = [wr["by_category"][sys].get(cat, {}).get("ci_lo", 0) for cat in cats]
-        ci_his  = [wr["by_category"][sys].get(cat, {}).get("ci_hi", 0) for cat in cats]
+        accs = [wr["by_category"][sys].get(cat, {}).get("accuracy", 0) for cat in cats]
+        ci_los = [wr["by_category"][sys].get(cat, {}).get("ci_lo", 0) for cat in cats]
+        ci_his = [wr["by_category"][sys].get(cat, {}).get("ci_hi", 0) for cat in cats]
         errs = [
             [a - lo for a, lo in zip(accs, ci_los)],
-            [hi - a  for a, hi in zip(accs, ci_his)],
+            [hi - a for a, hi in zip(accs, ci_his)],
         ]
         offset = (i - n_sys / 2 + 0.5) * width
         ax_main.bar(
-            x + offset, accs, width * 0.9,
+            x + offset,
+            accs,
+            width * 0.9,
             color=_PALETTE.get(sys, "#999"),
             label=sys.capitalize(),
             zorder=3,
         )
         ax_main.errorbar(
-            x + offset, accs, yerr=errs,
-            fmt="none", color="#333", capsize=3, linewidth=1.2, zorder=4,
+            x + offset,
+            accs,
+            yerr=errs,
+            fmt="none",
+            color="#333",
+            capsize=3,
+            linewidth=1.2,
+            zorder=4,
         )
 
     ax_main.set_xticks(x)
-    ax_main.set_xticklabels([c.replace("_", "\n") for c in cats], fontsize=10, color="#333")
+    ax_main.set_xticklabels(
+        [c.replace("_", "\n") for c in cats], fontsize=10, color="#333"
+    )
     ax_main.set_ylim(0, 1.05)
     ax_main.set_ylabel("Accuracy", **_FONT_LABEL)
     ax_main.set_xlabel("Category", **_FONT_LABEL)
@@ -769,18 +819,28 @@ def chart_win_rate(wr: dict[str, Any], out: Path, watermark: bool = False) -> No
     ax_main.legend(loc="upper right", framealpha=0.9)
     _style_ax(ax_main)
 
-    overall_accs = [wr["overall"].get(s, {}).get("accuracy", 0) for s in systems_in_chart]
-    overall_lo   = [wr["overall"].get(s, {}).get("ci_lo", 0) for s in systems_in_chart]
-    overall_hi   = [wr["overall"].get(s, {}).get("ci_hi", 0) for s in systems_in_chart]
+    overall_accs = [
+        wr["overall"].get(s, {}).get("accuracy", 0) for s in systems_in_chart
+    ]
+    overall_lo = [wr["overall"].get(s, {}).get("ci_lo", 0) for s in systems_in_chart]
+    overall_hi = [wr["overall"].get(s, {}).get("ci_hi", 0) for s in systems_in_chart]
     errs_ov = [
         [a - lo for a, lo in zip(overall_accs, overall_lo)],
-        [hi - a  for a, hi in zip(overall_accs, overall_hi)],
+        [hi - a for a, hi in zip(overall_accs, overall_hi)],
     ]
     colors_ov = [_PALETTE.get(s, "#999") for s in systems_in_chart]
     xs = np.arange(n_sys)
     ax_overall.bar(xs, overall_accs, color=colors_ov, zorder=3, width=0.6)
-    ax_overall.errorbar(xs, overall_accs, yerr=errs_ov,
-                        fmt="none", color="#333", capsize=4, linewidth=1.2, zorder=4)
+    ax_overall.errorbar(
+        xs,
+        overall_accs,
+        yerr=errs_ov,
+        fmt="none",
+        color="#333",
+        capsize=4,
+        linewidth=1.2,
+        zorder=4,
+    )
     ax_overall.set_xticks(xs)
     ax_overall.set_xticklabels([s.capitalize() for s in systems_in_chart], fontsize=10)
     ax_overall.set_ylim(0, 1.05)
@@ -796,7 +856,9 @@ def chart_win_rate(wr: dict[str, Any], out: Path, watermark: bool = False) -> No
     plt.close(fig)
 
 
-def chart_ablation(ablations: dict[str, Any], out: Path, watermark: bool = False) -> None:
+def chart_ablation(
+    ablations: dict[str, Any], out: Path, watermark: bool = False
+) -> None:
     if not HAS_MPL:
         return
     ranked: list[tuple[str, str, float]] = ablations.get("_ranked", [])
@@ -823,8 +885,13 @@ def chart_ablation(ablations: dict[str, Any], out: Path, watermark: bool = False
         xpos = delta + (0.002 if delta >= 0 else -0.002)
         ha = "left" if delta >= 0 else "right"
         ax.text(
-            xpos, bar.get_y() + bar.get_height() / 2,
-            f"{delta:+.1%}", va="center", ha=ha, fontsize=9, color="#333",
+            xpos,
+            bar.get_y() + bar.get_height() / 2,
+            f"{delta:+.1%}",
+            va="center",
+            ha=ha,
+            fontsize=9,
+            color="#333",
         )
 
     ax.set_facecolor(_BG)
@@ -858,8 +925,8 @@ def chart_calls_vs_acc(
         sys_rows = by_system[sys]
         n = max(len(sys_rows), 1)
         avg_calls = sum(r.get("_calls", 1) for r in sys_rows) / n
-        acc       = wr["overall"].get(sys, {}).get("accuracy", 0)
-        avg_tok   = sum(r.get("_tokens", 500) for r in sys_rows) / n
+        acc = wr["overall"].get(sys, {}).get("accuracy", 0)
+        avg_tok = sum(r.get("_tokens", 500) for r in sys_rows) / n
         xs.append(avg_calls)
         ys.append(acc)
         sizes.append(max(100, avg_tok / 80))
@@ -870,14 +937,26 @@ def chart_calls_vs_acc(
     fig.patch.set_facecolor(_BG)
     fig.suptitle("API Calls vs Accuracy  (bubble size = avg tokens)", **_FONT_TITLE)
 
-    ax.scatter(xs, ys, s=sizes, c=colors, alpha=0.82,
-               zorder=3, edgecolors="#333", linewidths=0.8)
+    ax.scatter(
+        xs,
+        ys,
+        s=sizes,
+        c=colors,
+        alpha=0.82,
+        zorder=3,
+        edgecolors="#333",
+        linewidths=0.8,
+    )
 
     for x, y, label in zip(xs, ys, labels_list):
         ax.annotate(
-            label, (x, y),
-            textcoords="offset points", xytext=(10, 6),
-            fontsize=11, color="#1a1a2e", fontweight="bold",
+            label,
+            (x, y),
+            textcoords="offset points",
+            xytext=(10, 6),
+            fontsize=11,
+            color="#1a1a2e",
+            fontweight="bold",
         )
 
     ax.set_xlabel("Avg API Calls per Question", **_FONT_LABEL)
@@ -887,8 +966,16 @@ def chart_calls_vs_acc(
     _style_ax(ax)
 
     for tok, lbl in [(1000, "1k tok"), (5000, "5k tok"), (10000, "10k tok")]:
-        ax.scatter([], [], s=tok / 80, c="#aaa", alpha=0.6,
-                   label=lbl, edgecolors="#555", linewidths=0.5)
+        ax.scatter(
+            [],
+            [],
+            s=tok / 80,
+            c="#aaa",
+            alpha=0.6,
+            label=lbl,
+            edgecolors="#555",
+            linewidths=0.5,
+        )
     ax.legend(title="Avg tokens", loc="lower right", fontsize=9, title_fontsize=9)
 
     plt.tight_layout()
@@ -902,6 +989,7 @@ def chart_calls_vs_acc(
 # ─────────────────────────────────────────────────────────────────────
 # Report builder
 # ─────────────────────────────────────────────────────────────────────
+
 
 def pct(v: float) -> str:
     return f"{v:.1%}"
@@ -1056,8 +1144,12 @@ def build_report(
         p("✅ Assembly did not lose on any question in this run.")
     else:
         p(f"Assembly lost on **{len(failures)} question(s)**:\n")
-        f_hdr = "| Question ID | Category | Difficulty | Asm Score | Best Rival | Reason |"
-        f_sep = "|-------------|----------|------------|-----------|------------|--------|"
+        f_hdr = (
+            "| Question ID | Category | Difficulty | Asm Score | Best Rival | Reason |"
+        )
+        f_sep = (
+            "|-------------|----------|------------|-----------|------------|--------|"
+        )
         f_tbl = [f_hdr, f_sep]
         for f in failures:
             f_tbl.append(
@@ -1085,7 +1177,9 @@ def build_report(
         f"contradiction={cur['w_contradiction']}, stability={cur['w_stability']}, "
         f"finalize_threshold={cur['finalize_threshold']}\n"
     )
-    p(f"Simulated accuracy with current weights: **{pct(wt['current_sim_accuracy'])}**\n")
+    p(
+        f"Simulated accuracy with current weights: **{pct(wt['current_sim_accuracy'])}**\n"
+    )
 
     best = wt["best"]
     p("**Best candidate weights** (proxy grid-search on Assembly rows):\n")
@@ -1158,6 +1252,7 @@ def build_report(
 # Main
 # ─────────────────────────────────────────────────────────────────────
 
+
 def main(argv: list[str] | None = None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
@@ -1226,7 +1321,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[analyze] Generating charts → {charts_dir}")
         chart_win_rate(wr, charts_dir / "win_rate.png", watermark=watermark)
         chart_ablation(ablations, charts_dir / "ablation.png", watermark=watermark)
-        chart_calls_vs_acc(rows, wr, charts_dir / "calls_vs_acc.png", watermark=watermark)
+        chart_calls_vs_acc(
+            rows, wr, charts_dir / "calls_vs_acc.png", watermark=watermark
+        )
         print("[analyze] Charts: win_rate.png  ablation.png  calls_vs_acc.png")
     else:
         print("[analyze] WARNING: matplotlib unavailable — skipping charts.")
@@ -1243,7 +1340,9 @@ def main(argv: list[str] | None = None) -> int:
         preview_path.write_text(report, encoding="utf-8")
         print(f"\n[analyze] {status_header}")
         print(f"[analyze] Refusing final REPORT.md — wrote preview → {preview_path}")
-        print("[analyze] Final REPORT.md requires every question verified + all runs live.")
+        print(
+            "[analyze] Final REPORT.md requires every question verified + all runs live."
+        )
     else:
         report_path = out_dir / "REPORT.md"
         report_path.write_text(report, encoding="utf-8")
@@ -1252,7 +1351,9 @@ def main(argv: list[str] | None = None) -> int:
     # Console summary
     print("\n── Win Rates ──────────────────────────────────────")
     for sname, st in sorted(wr["overall"].items()):
-        print(f"  {sname:35s}: {pct(st['accuracy'])}  [{pct(st['ci_lo'])}, {pct(st['ci_hi'])}]")
+        print(
+            f"  {sname:35s}: {pct(st['accuracy'])}  [{pct(st['ci_lo'])}, {pct(st['ci_hi'])}]"
+        )
     print("\n── Assembly vs Single ─────────────────────────────")
     pw = wr["pairwise"].get("single", {})
     print(

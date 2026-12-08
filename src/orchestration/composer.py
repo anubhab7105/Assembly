@@ -100,7 +100,9 @@ def evidence_referenced_indices(evidence: list) -> list[int]:
     """Numeric evidence source_ids ("2" or "[2]") as 1-based indices."""
     indices: list[int] = []
     for item in evidence or []:
-        raw = item.source_id if hasattr(item, "source_id") else item.get("source_id", "")
+        raw = (
+            item.source_id if hasattr(item, "source_id") else item.get("source_id", "")
+        )
         match = EVIDENCE_REF_RE.match(str(raw or "").strip())
         if match:
             index = int(match.group(1))
@@ -163,7 +165,11 @@ def format_source_entry(number: int, source: SourceRef) -> str:
     # Titles are model-provided text too: escape Markdown link delimiters so
     # a hostile title cannot replace the destination or inject another link.
     slash = chr(92)
-    title = title_text.replace(slash, slash * 2).replace("[", slash + "[").replace("]", slash + "]")
+    title = (
+        title_text.replace(slash, slash * 2)
+        .replace("[", slash + "[")
+        .replace("]", slash + "]")
+    )
     url = safe_source_url(source.url)
     snippet = " ".join((source.snippet or "").split())
     if url:
@@ -203,9 +209,7 @@ def build_alternatives_note(agent_outputs: list[AgentOutput]) -> str:
         position = (output.position or "").strip()
         if not position:
             continue
-        entry = tallies.setdefault(
-            position, {"holders": [], "confidence": 0.0}
-        )
+        entry = tallies.setdefault(position, {"holders": [], "confidence": 0.0})
         entry["holders"].append(output.agent_id or "?")
         entry["confidence"] += output.confidence or 0.0
     if len(tallies) < 2:
@@ -385,9 +389,7 @@ def compose_final_answer(
     )
 
     sections = [rewritten_body] if rewritten_body else []
-    sections.append(
-        f"**Confidence: {label}** — team consensus {score:.0%}."
-    )
+    sections.append(f"**Confidence: {label}** — team consensus {score:.0%}.")
     if uncertainty_note:
         sections.append("### What is uncertain\n" + uncertainty_note)
     if alternatives_note:

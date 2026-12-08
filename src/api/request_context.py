@@ -22,7 +22,9 @@ def _resolve_selection(selected: list[str]) -> tuple[set[str], dict[str, str]]:
     raw = selected or []
     if len(raw) > 50:
         raise PinViolationError("Select no more than 50 models.")
-    wanted = list(dict.fromkeys(value.strip() for value in raw if value and value.strip()))
+    wanted = list(
+        dict.fromkeys(value.strip() for value in raw if value and value.strip())
+    )
     if not wanted:
         return set(), {}
 
@@ -57,8 +59,6 @@ def _resolve_selection(selected: list[str]) -> tuple[set[str], dict[str, str]]:
     return set(wanted), {model_id: known[model_id] for model_id in wanted}
 
 
-
-
 async def verify_run_provider_keys(
     provider_keys: dict[str, str] | None,
     selected: list[str] | None,
@@ -76,9 +76,11 @@ async def verify_run_provider_keys(
     from src.providers.router import PinViolationError
 
     catalog = load_models_config()
-    wanted = list(dict.fromkeys(
-        value.strip() for value in (selected or []) if value and value.strip()
-    ))
+    wanted = list(
+        dict.fromkeys(
+            value.strip() for value in (selected or []) if value and value.strip()
+        )
+    )
     if len(wanted) > 50:
         raise PinViolationError("Select no more than 50 models.")
     selected_providers: dict[str, str] = {}
@@ -123,14 +125,22 @@ async def verify_run_provider_keys(
         if spec is None:
             return provider_id, None, "Provider is not in the enabled model catalog."
         if not spec.enabled:
-            return provider_id, None, "Provider is not permitted in the current catalog."
+            return (
+                provider_id,
+                None,
+                "Provider is not permitted in the current catalog.",
+            )
         async with semaphore:
             result = await verify_provider_key(provider_id, key, catalog=catalog)
         if not result.valid:
             return provider_id, None, result.message or "The API key test failed."
         verification = result.verification
         if verification is None:
-            return provider_id, None, "The provider did not return verification metadata."
+            return (
+                provider_id,
+                None,
+                "The provider did not return verification metadata.",
+            )
         if not verification.quota_metadata_ready:
             return (
                 provider_id,
@@ -139,9 +149,7 @@ async def verify_run_provider_keys(
                 or "Quota metadata is missing or stale; update it from the provider dashboard.",
             )
         available = {
-            model.id
-            for model in verification.models
-            if model.available is True
+            model.id for model in verification.models if model.available is True
         }
         if not available:
             return (
@@ -191,11 +199,10 @@ async def verify_run_provider_keys(
         return valid_keys, wanted, issues
 
     eligible_models = sorted(
-        model_id
-        for available in models_by_provider.values()
-        for model_id in available
+        model_id for available in models_by_provider.values() for model_id in available
     )
     return valid_keys, eligible_models, issues
+
 
 def _diversity_is_blocked(router: object, allowed: set[str]) -> bool:
     """True when fewer than two usable solver/critic families are available.
@@ -310,7 +317,9 @@ def _filtered_router(
         role = str(role).strip()
         model_id = str(model_id).strip()
         if not role or not model_id or role not in valid_roles:
-            raise PinViolationError("A model pin contains an empty or unsupported role/model.")
+            raise PinViolationError(
+                "A model pin contains an empty or unsupported role/model."
+            )
         match = next(
             (
                 (pid, model)
@@ -416,9 +425,7 @@ def _filtered_router(
 
             # Routing's solver spread / critic isolation were computed before
             # role pins. Revalidate against the final assignments.
-            solver_families = {
-                d.family for d in decisions if d.role == "solver"
-            }
+            solver_families = {d.family for d in decisions if d.role == "solver"}
             critic = next((d for d in decisions if d.role == "critic"), None)
             pinned_critic = self._pins.get("critic")
             solver_was_pinned = "solver" in self._pins
@@ -452,12 +459,12 @@ def _filtered_router(
 
             warnings = list(routing.warnings)
             if len(solver_families_ordered) != len(set(solver_families_ordered)):
-                message = (
-                    "Solver family reused after role pins; those agents are not independent."
-                )
+                message = "Solver family reused after role pins; those agents are not independent."
                 if message not in warnings:
                     warnings.append(message)
-            families = [fam for fam in dict.fromkeys(d.family for d in decisions) if fam]
+            families = [
+                fam for fam in dict.fromkeys(d.family for d in decisions) if fam
+            ]
             if len(families) < len(routing.families):
                 raise PinViolationError(
                     "Role pins reduce the team's final model-family diversity. "
