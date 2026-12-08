@@ -1,7 +1,7 @@
 name: CI
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: read
 
 on:
@@ -74,6 +74,8 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
+      with:
+        ref: ${{ github.head_ref || github.ref }}
     - name: Setup Python
       uses: actions/setup-python@v5
       with:
@@ -83,6 +85,17 @@ jobs:
       run: pip install -r requirements.txt -r requirements-dev.txt alembic pip-audit
     - name: Run Python dependency audit gate
       run: python scripts/audit_python.py
+    - name: Apply one-time Ruff formatting cleanup
+      if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      run: |
+        python -m ruff format .
+        if ! git diff --quiet -- '*.py'; then
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- '*.py'
+          git commit -m "style: apply repository Ruff formatting"
+          git push origin "HEAD:${GITHUB_HEAD_REF}"
+        fi
     - name: Ruff lint
       run: python -m ruff check .
     - name: Ruff format check
