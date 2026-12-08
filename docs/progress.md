@@ -1238,4 +1238,4 @@
 - Standardized Ruff to version 0.14.10 for deterministic local and CI behavior.
 - Expanded `make lint` from a selected-file allowlist to `ruff check .` and `ruff format --check .`.
 - Added the same full-repository Ruff commands to backend CI after installing development dependencies.
-- Validation limitation: Ruff and pytest could not be executed from this GitHub-only editing environment. The new CI checks will report existing lint/format violations; this change does not claim the historical 66/51 baseline is cleared until those checks pass and file fixes are reviewed.
+- CI cleanup: The first run reported 65 lint diagnostics and 55 files needing formatting. The branch now resolves the reported lint findings, repairs duplicated/incomplete attachment tests, and contains Ruff 0.14.10 formatting for all 55 files. Ruff lint, Ruff format, schema validation, frontend type-check, production build, Vitest, and Playwright passed in run #48143359558. The combined SQLite migration/full pytest step was still active at the time of this entry; its result is not yet verified.
