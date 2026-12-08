@@ -111,6 +111,8 @@ export function useExecution(executionId: string | null) {
   const lastSeqRef = useRef<number>(0)
   const lastExecutionIdRef = useRef<string | null>(executionId)
   const reconnectAttemptsRef = useRef<number>(0)
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const activeConnectionRef = useRef(false)
 
   const processEvent = useCallback((event: ProgressEvent) => {
     if (event.seq <= lastSeqRef.current) return
@@ -306,8 +308,8 @@ export function useExecution(executionId: string | null) {
     })
   }, [setState])
 
-  const connectWs = useCallback(async function connectWebSocket() {
-    if (!executionId || executionId.startsWith("local-")) return
+  const connectWs = useCallback(function connectWebSocket() {
+    if (!executionId || executionId.startsWith("local-") || !activeConnectionRef.current) return
 
     setState((p) => ({ ...p, connectionState: reconnectAttemptsRef.current > 0 ? "reconnecting" : "connected" }))
 
@@ -320,7 +322,13 @@ export function useExecution(executionId: string | null) {
     const ws = new WebSocket(wsUrl.toString())
     wsRef.current = ws
 
+    const isCurrentSocket = () =>
+      activeConnectionRef.current &&
+      wsRef.current === ws &&
+      lastExecutionIdRef.current === executionId
+
     ws.onmessage = (event) => {
+      if (!isCurrentSocket()) return
       try {
         const payload = JSON.parse(event.data) as ProgressEvent
         processEvent(payload)
@@ -330,6 +338,10 @@ export function useExecution(executionId: string | null) {
     }
 
     ws.onopen = () => {
+      if (!isCurrentSocket()) {
+        ws.close()
+        return
+      }
       reconnectAttemptsRef.current = 0
       setState((p) => ({ ...p, connectionState: "connected" }))
       // Desktop authenticates with a first-message token (never in the URL).
@@ -339,10 +351,15 @@ export function useExecution(executionId: string | null) {
     }
 
     ws.onclose = () => {
+      if (!isCurrentSocket()) return
+      wsRef.current = null
       if (reconnectAttemptsRef.current < WS_RECONNECT_MAX_ATTEMPTS) {
         reconnectAttemptsRef.current++
         setState((p) => ({ ...p, connectionState: "reconnecting" }))
-        setTimeout(connectWebSocket, WS_RECONNECT_DELAY_MS * reconnectAttemptsRef.current)
+        reconnectTimerRef.current = setTimeout(() => {
+          reconnectTimerRef.current = null
+          connectWebSocket()
+        }, WS_RECONNECT_DELAY_MS * reconnectAttemptsRef.current)
       } else {
         setState((p) => ({ ...p, connectionState: "polling" }))
       }
@@ -350,11 +367,16 @@ export function useExecution(executionId: string | null) {
   }, [executionId, processEvent, setState])
 
   useEffect(() => {
+    activeConnectionRef.current = true
     if (lastExecutionIdRef.current !== executionId) {
       lastExecutionIdRef.current = executionId
       lastSeqRef.current = 0
     }
     reconnectAttemptsRef.current = 0
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current)
+      reconnectTimerRef.current = null
+    }
 
     if (!executionId) return
     // Stateless web runs are owned by the browser while active. The execution
@@ -472,7 +494,20 @@ export function useExecution(executionId: string | null) {
     connectWs()
 
     return () => {
-      wsRef.current?.close()
+      activeConnectionRef.current = false
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current)
+        reconnectTimerRef.current = null
+      }
+      const socket = wsRef.current
+      wsRef.current = null
+      // Detach handlers before closing so cleanup cannot trigger retries.
+      if (socket) {
+        socket.onclose = null
+        socket.onmessage = null
+        socket.onopen = null
+        socket.close()
+      }
     }
   }, [executionId, connectWs, processEvent, setState])
 
