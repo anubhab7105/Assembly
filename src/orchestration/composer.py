@@ -5,10 +5,10 @@ Deterministic post-processing of the synthesizer output. No LLM calls:
 everything here is a pure function of the team outputs, the consensus
 score, and the cited sources, so it is cheap to unit-test.
 
-- Confidence bands follow WORKFLOW section 6 exactly:
-  score >= 0.85 → High (state the answer normally),
-  0.60–0.85 → Moderate (answer + main remaining uncertainty),
-  below 0.60 → Low (leading answer + main alternative + no-consensus note).
+- Confidence bands (WORKFLOW section 6, recalibrated 2026-12-10):
+  score >= 0.80 → High (state the answer normally),
+  0.50–0.79 → Moderate (answer + main remaining uncertainty),
+  below 0.50 → Low (leading answer + main alternative + no-consensus note).
 - The numbered Sources list contains ONLY sources referenced by evidence
   in the final answer ([n] markers in the text or numeric evidence
   source_ids). Every [n] marker left in the text is guaranteed to map to

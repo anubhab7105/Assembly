@@ -137,6 +137,46 @@ def test_effective_consensus_score_tracks_model_confidence() -> None:
         )
         == 0.72
     )
+    # Unanimous agreement must not lift a low-confidence team into Moderate.
+    low_but_unanimous = effective_consensus_score(
+        _report(0.67, 0.40, agree=1.0, contra=0.0),
+        needs_research=False,
+        has_sources=False,
+    )
+    assert low_but_unanimous < 0.50
+
+
+def test_low_complexity_math_agreement_compares_answers_not_trailing_numbers() -> None:
+    from src.agents.base_agent import AgentOutput
+    from src.orchestration.orchestrator import (
+        _extract_math_answer,
+        _low_complexity_positions_agree,
+    )
+
+    def _out(position: str) -> AgentOutput:
+        return AgentOutput(position=position, confidence=0.9)
+
+    # Equivalent phrasings of the same answer still count as agreement.
+    assert _low_complexity_positions_agree(
+        [_out("1 + 2 + 567 = 570"), _out("The sum is 570.")], "math", 0.5
+    )
+    assert _low_complexity_positions_agree(
+        [_out("462"), _out("The sum is 462.")], "math", 0.5
+    )
+    # Differing answers that merely restate the same operands must NOT be
+    # treated as agreement (Codex: "Answer: 9; the prompt was 4+5" vs 8).
+    assert not _low_complexity_positions_agree(
+        [
+            _out("Answer: 9; the prompt was 4+5"),
+            _out("Answer: 8; the prompt was 4+5"),
+        ],
+        "math",
+        0.5,
+    )
+    assert _extract_math_answer("Answer: 9; the prompt was 4+5") == "9"
+    assert _extract_math_answer("1 + 2 + 567 = 570") == "570"
+    assert _extract_math_answer("The sum is 570.") == "570"
+    assert _extract_math_answer("no numbers here") is None
 
 
 def test_plan_adjusted_event_contract() -> None:

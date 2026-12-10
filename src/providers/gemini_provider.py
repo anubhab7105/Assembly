@@ -137,9 +137,21 @@ class GeminiProvider(AIProvider):
                 model_name,
                 est_tokens=max_tokens + reserve,
             ) as lease:
-                result = await self._generate_inner(
-                    messages, model_name, temperature, max_tokens
-                )
+                try:
+                    result = await self._generate_inner(
+                        messages, model_name, temperature, max_tokens
+                    )
+                except TruncatedResponse as exc:
+                    # An empty/truncated turn can still have consumed tokens
+                    # (usage metadata was read before the raise). Settle the
+                    # measured usage so the reservation is not zeroed by the
+                    # lease's failure path — otherwise later calls could slip
+                    # past the free-tier TPM limit.
+                    used = int(getattr(exc, "tokens_used", 0) or 0)
+                    settle = getattr(lease, "settle", None)
+                    if callable(settle) and used > 0:
+                        settle(used)
+                    raise
                 settle = getattr(lease, "settle", None)
                 if callable(settle):
                     settle(result.total_tokens + result.reasoning_tokens)
@@ -210,10 +222,14 @@ class GeminiProvider(AIProvider):
             if not content.strip():
                 # Key worked, turn produced nothing usable: distinct type,
                 # never an auth error (the key Test reports this as valid).
-                raise TruncatedResponse(
+                # Attach the measured usage so generate() can settle it
+                # before this exception unwinds the quota lease.
+                error = TruncatedResponse(
                     self.provider_name,
                     f"empty generation (finish={finish_reason or 'unknown'})",
                 )
+                error.tokens_used = input_tokens + output_tokens + reasoning_tokens
+                raise error
             return ProviderResponse(
                 content=content,
                 model=model_name,

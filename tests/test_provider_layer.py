@@ -687,3 +687,61 @@ async def test_gemini_provider_acquires_quota_once_per_generate(monkeypatch) -> 
     resp = await provider.generate([ChatMessage(role="user", content="Hello")])
     assert resp.content == "Single lease response"
     assert acquire_calls == 1
+
+
+async def test_gemini_empty_generation_preserves_measured_usage(monkeypatch) -> None:
+    """An empty Gemini turn must settle its measured tokens, not zero them.
+
+    Usage metadata is read before the empty-content raise, so the quota
+    lease must settle that usage instead of the failure path zeroing the
+    reservation (which would let later calls exceed the free-tier TPM limit).
+    """
+    from types import SimpleNamespace
+
+    import src.providers.gemini_provider as gemini_module
+    from src.providers.errors import TruncatedResponse
+
+    settled: list[int] = []
+
+    class Lease:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, *args):
+            if exc_type is not None and not settled:
+                settled.append(0)  # mirrors QuotaLease's exception path
+
+        def settle(self, actual_tokens: int) -> None:
+            settled.append(int(actual_tokens))
+
+    class FakeLimiter:
+        async def acquire(self, provider, fingerprint, model_id, est_tokens=0):
+            return Lease()
+
+        def report_429(self, *args, **kwargs):
+            return None
+
+    class EmptyAsyncModels:
+        async def generate_content(self, **kwargs):
+            return SimpleNamespace(
+                candidates=[
+                    SimpleNamespace(
+                        finish_reason="MAX_TOKENS",
+                        content=SimpleNamespace(parts=[]),
+                    )
+                ],
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=5, candidates_token_count=7
+                ),
+            )
+
+    client = SimpleNamespace(aio=SimpleNamespace(models=EmptyAsyncModels()))
+    monkeypatch.setattr(gemini_module.genai, "Client", lambda api_key: client)
+    monkeypatch.setattr("src.providers.quota.get_limiter", lambda: FakeLimiter())
+
+    provider = GeminiProvider(api_key="test-key", default_model="gemini-3.8-flash")
+    with pytest.raises(TruncatedResponse):
+        await provider.generate([ChatMessage(role="user", content="Hello")])
+
+    # Measured usage (5 + 7) is settled; the failure path must not add a 0.
+    assert settled == [12]

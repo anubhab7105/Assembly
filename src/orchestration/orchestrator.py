@@ -34,7 +34,11 @@ from src.orchestration.capacity import (
     plan_capacity,
 )
 from src.orchestration.circuit_breaker import cross_run_health
-from src.orchestration.composer import attribution_footer, compose_final_answer
+from src.orchestration.composer import (
+    MODERATE_BAND,
+    attribution_footer,
+    compose_final_answer,
+)
 from src.orchestration.consensus import ConsensusEngine, ConsensusReport
 from src.orchestration.debate import DebateManager
 from src.orchestration.planner import Planner
@@ -94,8 +98,12 @@ def effective_consensus_score(
     agree = float(factors.get("agreement", 0.0) or 0.0)
     contra_free = 1.0 - float(factors.get("contradiction_ratio", 0.0) or 0.0)
     blended = 0.55 * conf + 0.30 * agree + 0.15 * contra_free
-    if conf < 0.50:
-        blended = min(blended, conf + 0.15)
+    if conf < MODERATE_BAND:
+        # A team that is itself uncertain (model confidence below the
+        # Moderate band) must never be reweighted up into Moderate just
+        # because it happens to agree; keep it in Low. The ``- 0.01``
+        # keeps the rounded score strictly below MODERATE_BAND.
+        blended = min(blended, conf + 0.15, MODERATE_BAND - 0.01)
     return round(min(1.0, max(0.0, blended)), 4)
 
 
@@ -170,6 +178,38 @@ def _research_degraded(agents: list, call_log: list[dict]) -> bool:
 
 _NUM_TOKEN_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
+#: Explicit "answer: 42" / "answer is 42" / "answer = 42" markers. When a
+#: position states its answer this way, the claimed value is the number
+#: right after the marker — not the last number in the text, which may be
+#: a restated operand ("Answer: 9; the prompt was 4+5").
+_ANSWER_MARKER_RE = re.compile(
+    r"\banswer\s*(?:is|are|:|equals|=)?\s*(-?\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+#: The value after an ``=`` (e.g. "1 + 2 + 567 = 570").
+_EQUALS_RESULT_RE = re.compile(r"=\s*(-?\d+(?:\.\d+)?)")
+
+
+def _extract_math_answer(text: str) -> str | None:
+    """Best-effort claimed numeric result from an agent position.
+
+    Precedence: explicit ``answer ...`` marker, then the value after the
+    last ``=``, then the final number. Returns ``None`` when no number is
+    present. Comparing this claimed result (rather than the last numeric
+    token) prevents two disagreeing answers that merely restate the same
+    operands from being treated as agreement.
+    """
+    marker = _ANSWER_MARKER_RE.search(text)
+    if marker:
+        return marker.group(1)
+    equals = _EQUALS_RESULT_RE.findall(text)
+    if equals:
+        return equals[-1]
+    numbers = _NUM_TOKEN_RE.findall(text)
+    if numbers:
+        return numbers[-1]
+    return None
+
 
 def _low_complexity_positions_agree(
     valid_outputs: list[AgentOutput],
@@ -194,13 +234,13 @@ def _low_complexity_positions_agree(
     if len(normalized) == 1:
         return True
     if problem_type == "math":
-        last_numbers: list[str] = []
+        answers: list[str] = []
         for out in valid_outputs:
-            nums = _NUM_TOKEN_RE.findall(str(out.position or ""))
-            if not nums:
+            claimed = _extract_math_answer(str(out.position or ""))
+            if claimed is None:
                 return False
-            last_numbers.append(nums[-1])
-        return len(set(last_numbers)) == 1
+            answers.append(claimed)
+        return len(set(answers)) == 1
     return False
 
 
