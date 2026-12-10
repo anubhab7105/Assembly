@@ -296,6 +296,8 @@ async def test_reroute_open_circuit_swaps_model_same_id() -> None:
     agent = _researcher_agent(
         MockProvider(provider_name="mock-a"), model="mock-model", family="fam-a"
     )
+    # A high-complexity agent's larger output cap must survive the rebuild.
+    agent.max_tokens = 3072
     good = MockProvider(provider_name="mock-b", model="mock-model-b")
     router = _ChainRouter([_StubDecision(good, "mock-model-b", "mock-b", "fam-b")])
     manager = AgentManager(router, "exec-reroute")
@@ -309,6 +311,7 @@ async def test_reroute_open_circuit_swaps_model_same_id() -> None:
     assert label == "mock-b/mock-model-b"
     assert manager.agents["agent_02"].model == "mock-model-b"
     assert manager.agents["agent_02"].agent_id == "agent_02"
+    assert manager.agents["agent_02"].max_tokens == 3072
 
 
 async def test_reroute_without_fallback_returns_none() -> None:

@@ -176,18 +176,21 @@ def _research_degraded(agents: list, call_log: list[dict]) -> bool:
     return True
 
 
-_NUM_TOKEN_RE = re.compile(r"-?\d+(?:\.\d+)?")
+_NUMERIC_ANSWER = r"-?\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?"
+_NUM_TOKEN_RE = re.compile(_NUMERIC_ANSWER)
 
 #: Explicit "answer: 42" / "answer is 42" / "answer = 42" markers. When a
 #: position states its answer this way, the claimed value is the number
 #: right after the marker — not the last number in the text, which may be
-#: a restated operand ("Answer: 9; the prompt was 4+5").
+#: a restated operand ("Answer: 9; the prompt was 4+5"). The numeric
+#: pattern keeps whole fractions ("1/2") so 1/2 and 1/3 do not collapse
+#: to the same "1".
 _ANSWER_MARKER_RE = re.compile(
-    r"\banswer\s*(?:is|are|:|equals|=)?\s*(-?\d+(?:\.\d+)?)",
+    rf"\banswer\s*(?:is|are|:|equals|=)?\s*({_NUMERIC_ANSWER})",
     re.IGNORECASE,
 )
 #: The value after an ``=`` (e.g. "1 + 2 + 567 = 570").
-_EQUALS_RESULT_RE = re.compile(r"=\s*(-?\d+(?:\.\d+)?)")
+_EQUALS_RESULT_RE = re.compile(rf"=\s*({_NUMERIC_ANSWER})")
 
 
 def _extract_math_answer(text: str) -> str | None:

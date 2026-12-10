@@ -479,7 +479,12 @@ class AgentManager:
         pending_results = (
             agent.search_results if hasattr(agent, "search_results") else []
         )
-        fresh = self._instantiate(spec, fallback, agent_id=agent.agent_id)
+        fresh = self._instantiate(
+            spec,
+            fallback,
+            agent_id=agent.agent_id,
+            max_tokens=getattr(agent, "max_tokens", 2048),
+        )
         if pending_results:
             fresh.search_results = pending_results
         label = f"{fallback.provider_name}/{fallback.model}"

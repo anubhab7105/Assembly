@@ -1265,4 +1265,6 @@
 - `src/orchestration/orchestrator.py`: `_low_complexity_positions_agree` now compares the *claimed* math answer (`_extract_math_answer`: `answer …` marker → value after `=` → final number) instead of only the last numeric token, so differing answers that restate the same operands (`Answer: 9; …4+5` vs `Answer: 8; …4+5`) no longer suppress debate.
 - `src/orchestration/orchestrator.py`: low-confidence (`<0.50`) source-free blends are capped strictly below the Moderate band, so an uncertain-but-agreeing team stays in Low.
 - `src/providers/gemini_provider.py`: an empty/truncated Gemini turn settles its measured usage instead of letting the quota lease failure path zero the reservation.
-- Added regressions in `tests/test_core_roles.py` and `tests/test_provider_layer.py`. Verified: full backend `pytest` (`800 passed, 1 skipped`), `ruff check` / `ruff format` clean.
+- `src/orchestration/orchestrator.py`: `_extract_math_answer` now parses whole fractions (`1/2`, `-3/4`) so `Answer: 1/2` and `Answer: 1/3` are not collapsed to the same numerator.
+- `src/orchestration/agent_manager.py`: `reroute_open_circuit()` passes the original agent's `max_tokens` to `_instantiate`, so a high-complexity (3072) agent keeps its cap when rebuilt on an open-circuit fallback.
+- Added regressions in `tests/test_core_roles.py`, `tests/test_provider_layer.py`, and `tests/test_circuit_breaker.py`. Verified: full backend `pytest` (`800 passed, 1 skipped`), `ruff check` / `ruff format` clean.

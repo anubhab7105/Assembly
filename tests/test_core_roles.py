@@ -177,6 +177,12 @@ def test_low_complexity_math_agreement_compares_answers_not_trailing_numbers() -
     assert _extract_math_answer("1 + 2 + 567 = 570") == "570"
     assert _extract_math_answer("The sum is 570.") == "570"
     assert _extract_math_answer("no numbers here") is None
+    # Whole fractions must be parsed, not truncated to the numerator.
+    assert _extract_math_answer("Answer: 1/2") == "1/2"
+    assert _extract_math_answer("Answer: -3/4") == "-3/4"
+    assert not _low_complexity_positions_agree(
+        [_out("Answer: 1/2"), _out("Answer: 1/3")], "math", 0.5
+    )
 
 
 def test_plan_adjusted_event_contract() -> None:
