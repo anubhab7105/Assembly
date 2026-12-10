@@ -1258,3 +1258,11 @@
   - `src/orchestration/agent_manager.py`: Bounded `_run_with_retry`'s initial attempt (`10s` for `max_tokens <= 1536`, `18s` otherwise, when a fallback exists and `timeout_s > 20s`) so a slow/hanging provider fails over cleanly instead of stalling Round 1 up to 120s.
   - `src/orchestration/orchestrator.py`: Added `_low_complexity_positions_agree(...)` so differently phrased but equivalent low-complexity answers (e.g., `"1 + 456 + 5 = 462"` vs `"The sum is 462."`) finish in Round 1 instead of running extra debate rounds.
 - Added unit/E2E regression tests in `tests/test_quota.py`, `tests/test_routing.py`, `tests/test_planner.py`, and `tests/test_orchestrator_e2e.py`. Verified offline: `./.venv/bin/pytest -m "not live" -q` (`797 passed, 1 skipped` in `25.35s`), plus `ruff check` and `ruff format --check` on all 12 modified files.
+
+## 2026-12-10 — Codex review fixes on backend PR #164
+
+- Synced `docs/WORKFLOW.md` §6 confidence wording to the recalibrated `0.80` / `0.50` bands and recorded the rationale in `docs/decisions.md` (Codex P1: label contract was out of sync with the shipped bands).
+- `src/orchestration/orchestrator.py`: `_low_complexity_positions_agree` now compares the *claimed* math answer (`_extract_math_answer`: `answer …` marker → value after `=` → final number) instead of only the last numeric token, so differing answers that restate the same operands (`Answer: 9; …4+5` vs `Answer: 8; …4+5`) no longer suppress debate.
+- `src/orchestration/orchestrator.py`: low-confidence (`<0.50`) source-free blends are capped strictly below the Moderate band, so an uncertain-but-agreeing team stays in Low.
+- `src/providers/gemini_provider.py`: an empty/truncated Gemini turn settles its measured usage instead of letting the quota lease failure path zero the reservation.
+- Added regressions in `tests/test_core_roles.py` and `tests/test_provider_layer.py`. Verified: full backend `pytest` (`800 passed, 1 skipped`), `ruff check` / `ruff format` clean.
