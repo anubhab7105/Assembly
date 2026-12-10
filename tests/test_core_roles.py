@@ -183,6 +183,15 @@ def test_low_complexity_math_agreement_compares_answers_not_trailing_numbers() -
     assert not _low_complexity_positions_agree(
         [_out("Answer: 1/2"), _out("Answer: 1/3")], "math", 0.5
     )
+    # A perfect `reported_agreement` (computed over family representatives)
+    # must not bypass the math comparison when an extra valid position
+    # claims a different answer.
+    assert not _low_complexity_positions_agree(
+        [_out("Answer: 42"), _out("Answer: 42"), _out("Answer: 7")], "math", 1.0
+    )
+    assert _low_complexity_positions_agree(
+        [_out("Answer: 42"), _out("42"), _out("The answer is 42.")], "math", 1.0
+    )
 
 
 def test_plan_adjusted_event_contract() -> None:

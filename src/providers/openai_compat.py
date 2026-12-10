@@ -228,6 +228,12 @@ class OpenAICompatibleProvider(AIProvider):
                     last_error = ProviderDown(
                         self.provider_name, f"{type(exc).__name__}: {exc}"
                     )
+                    if isinstance(
+                        exc,
+                        (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout),
+                    ):
+                        # Never left the machine: no tokens consumed.
+                        last_error.dispatched = False
                     if attempt < self._max_retries:
                         await asyncio.sleep(min(2.0**attempt, MAX_BACKOFF_SECONDS))
                         continue

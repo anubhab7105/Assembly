@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from src.core.logging_config import logger
+from src.providers.errors import AuthError, RateLimited
 
 DAY_SECONDS = 24 * 3600
 DEFAULT_COOLDOWN_SECONDS = 60.0
@@ -209,7 +210,19 @@ class QuotaLease:
         return self
 
     async def __aexit__(self, exc_type: object, *args: object) -> None:
-        if exc_type is not None and not self._settled:
+        # Free the reservation only when the call is known NOT to have spent
+        # tokens: the provider rejected it (bad key, rate limited) or it never
+        # left the machine (connect/DNS failure, ``dispatched is False``).
+        # Any other failure is unknown usage — an upstream timeout after the
+        # prompt was accepted, or an error after usage metadata was read — so
+        # keep the upfront ``est_tokens`` reservation; otherwise later calls
+        # could slip past the free-tier TPM/TPD limits. Callers that know the
+        # real usage settle explicitly with ``lease.settle(...)``.
+        exc = args[0] if args else None
+        if not self._settled and (
+            isinstance(exc, (AuthError, RateLimited))
+            or getattr(exc, "dispatched", None) is False
+        ):
             self.settle(0)
         self.release()
 

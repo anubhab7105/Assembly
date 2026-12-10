@@ -409,9 +409,11 @@ async def test_connection_error_raises_provider_down() -> None:
     respx.post("https://api.test/v1/chat/completions").mock(
         side_effect=httpx.ConnectError("boom")
     )
-    with pytest.raises(ProviderDown):
+    with pytest.raises(ProviderDown) as excinfo:
         await _provider(max_retries=1).generate(_messages())
     assert len(respx.calls) == 2
+    # Never left the machine: quota may free the reservation.
+    assert excinfo.value.dispatched is False
 
 
 @respx.mock
@@ -422,9 +424,11 @@ async def test_timeout_retries_only_within_configured_bound() -> None:
             httpx.ReadTimeout("upstream timed out"),
         ]
     )
-    with pytest.raises(ProviderDown, match="timed out"):
+    with pytest.raises(ProviderDown, match="timed out") as excinfo:
         await _provider(max_retries=1).generate(_messages())
     assert route.call_count == 2
+    # A read timeout happens after dispatch, so usage is unknown: None.
+    assert excinfo.value.dispatched is None
 
 
 @respx.mock
@@ -708,8 +712,8 @@ async def test_gemini_empty_generation_preserves_measured_usage(monkeypatch) -> 
             return self
 
         async def __aexit__(self, exc_type, *args):
-            if exc_type is not None and not settled:
-                settled.append(0)  # mirrors QuotaLease's exception path
+            # Mirrors QuotaLease.__aexit__: never auto-settle on failure.
+            return None
 
         def settle(self, actual_tokens: int) -> None:
             settled.append(int(actual_tokens))

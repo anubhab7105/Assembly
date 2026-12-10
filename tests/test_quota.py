@@ -671,10 +671,16 @@ async def test_lease_settle_replaces_estimated_tokens_and_avoids_sleep(
     assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 78
 
 
-async def test_lease_exception_auto_settles_reserved_tokens_to_zero(
+async def test_lease_exception_retains_reserved_tokens_when_usage_unknown(
     tmp_path,
 ) -> None:
-    """Failed calls inside async with auto-settle reserved tokens to 0."""
+    """A failed call with unknown usage keeps its reservation.
+
+    The provider may have consumed tokens before the error (timeout after
+    accepting the prompt, or an error after usage metadata was read), so
+    zeroing the reservation would admit later calls past the free-tier
+    TPM/TPD limits. Only an explicit ``settle`` may free headroom.
+    """
     limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
     fingerprint = fingerprint_key("k1")
     with pytest.raises(RuntimeError, match="provider blew up"):
@@ -682,5 +688,64 @@ async def test_lease_exception_auto_settles_reserved_tokens_to_zero(
             "alpha", fingerprint, "solo-tpm", est_tokens=90
         ):
             raise RuntimeError("provider blew up")
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 10
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 90)
+
+
+async def test_lease_rejected_auth_error_frees_reservation(tmp_path) -> None:
+    """An auth-rejected call consumed no tokens, so its reservation frees."""
+    from src.providers.errors import AuthError
+
+    limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
+    fingerprint = fingerprint_key("k1")
+    with pytest.raises(AuthError):
+        async with await limiter.acquire(
+            "alpha", fingerprint, "solo-tpm", est_tokens=90
+        ):
+            raise AuthError("alpha", "invalid key")
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 100
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 0)
+
+
+async def test_lease_never_dispatched_failure_frees_reservation(tmp_path) -> None:
+    """A call that never reached the provider spent no tokens: free it."""
+    from src.providers.errors import ProviderDown
+
+    limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
+    fingerprint = fingerprint_key("k1")
+    with pytest.raises(ProviderDown):
+        async with await limiter.acquire(
+            "alpha", fingerprint, "solo-tpm", est_tokens=90
+        ):
+            never_sent = ProviderDown("alpha", "ConnectError")
+            never_sent.dispatched = False
+            raise never_sent
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 100
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 0)
+
+
+async def test_lease_dispatched_timeout_retains_reservation(tmp_path) -> None:
+    """A timeout after dispatch has unknown usage: keep the reservation."""
+    from src.providers.errors import ProviderDown
+
+    limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
+    fingerprint = fingerprint_key("k1")
+    with pytest.raises(ProviderDown):
+        async with await limiter.acquire(
+            "alpha", fingerprint, "solo-tpm", est_tokens=90
+        ):
+            raise ProviderDown("alpha", "ReadTimeout")
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 10
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 90)
+
+
+async def test_lease_explicit_zero_settle_frees_reservation(tmp_path) -> None:
+    """A caller that knows a call used no tokens can still settle to zero."""
+    limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
+    fingerprint = fingerprint_key("k1")
+    async with await limiter.acquire(
+        "alpha", fingerprint, "solo-tpm", est_tokens=90
+    ) as lease:
+        lease.settle(0)
     assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 100
     assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 0)

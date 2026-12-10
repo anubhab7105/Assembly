@@ -203,18 +203,25 @@ def _block_network(monkeypatch) -> None:
 
     real_connect = socket.socket.connect
 
+    def _never_dispatched(message: str) -> RuntimeError:
+        # The call never left the machine, so providers consumed no tokens.
+        # Quota accounting reads this flag to free the reservation.
+        error = RuntimeError(message)
+        error.dispatched = False
+        return error
+
     def _guarded(
         self: socket.socket, address: object, *args: object, **kwargs: object
     ) -> object:
         host = address[0] if isinstance(address, tuple) else address
         if host in ("127.0.0.1", "::1", "localhost"):
             return real_connect(self, address, *args, **kwargs)
-        raise RuntimeError(f"Network access is blocked in tests (tried {host})")
+        raise _never_dispatched(f"Network access is blocked in tests (tried {host})")
 
     def _blocked_dns(host, *args: object, **kwargs: object) -> object:
         if host in ("127.0.0.1", "::1", "localhost"):
             return socket._real_getaddrinfo(host, *args, **kwargs)
-        raise RuntimeError(f"DNS is blocked in tests (tried {host})")
+        raise _never_dispatched(f"DNS is blocked in tests (tried {host})")
 
     monkeypatch.setattr(socket.socket, "connect", _guarded)
     socket._real_getaddrinfo = socket.getaddrinfo

@@ -228,15 +228,13 @@ def _low_complexity_positions_agree(
     """
     if len(valid_outputs) < 2:
         return False
-    if reported_agreement >= 1.0:
-        return True
-    normalized = {
-        " ".join(str(o.position or "").strip().lower().strip(".!?").split())
-        for o in valid_outputs
-    }
-    if len(normalized) == 1:
-        return True
     if problem_type == "math":
+        # Check the claimed numeric answers BEFORE honoring
+        # `reported_agreement`: agreement is computed over family
+        # representatives, so on a two-agent family plus one other agent it
+        # can read 1.0 while the extra valid position claims a different
+        # answer. Decline the shortcut when any position has no parseable
+        # answer rather than assuming agreement.
         answers: list[str] = []
         for out in valid_outputs:
             claimed = _extract_math_answer(str(out.position or ""))
@@ -244,7 +242,13 @@ def _low_complexity_positions_agree(
                 return False
             answers.append(claimed)
         return len(set(answers)) == 1
-    return False
+    if reported_agreement >= 1.0:
+        return True
+    normalized = {
+        " ".join(str(o.position or "").strip().lower().strip(".!?").split())
+        for o in valid_outputs
+    }
+    return len(normalized) == 1
 
 
 class Orchestrator:
