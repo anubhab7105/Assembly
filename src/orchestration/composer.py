@@ -23,9 +23,10 @@ from urllib.parse import urlsplit
 
 from src.agents.base_agent import AgentOutput, SourceRef
 
-# Score bands from WORKFLOW section 6 ("Final answer wording").
-HIGH_BAND = 0.85
-MODERATE_BAND = 0.60
+# Score bands for confidence labeling:
+#   score >= 0.80 → High, 0.50–0.79 → Moderate, < 0.50 → Low.
+HIGH_BAND = 0.80
+MODERATE_BAND = 0.50
 
 LABEL_HIGH = "High"
 LABEL_MODERATE = "Moderate"

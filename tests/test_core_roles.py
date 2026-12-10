@@ -85,6 +85,58 @@ def test_single_family_warns_and_lowers_confidence() -> None:
     assert single_family_warning(["gemini", "qwen"]) is None
     assert cap_label_for_degraded("High", True) == "Moderate"
     assert cap_label_for_degraded("High", False) == "High"
+    assert cap_label_for_degraded("high", True) == "medium"
+    assert cap_label_for_degraded("high", False) == "high"
+
+
+def test_effective_consensus_score_tracks_model_confidence() -> None:
+    from src.orchestration.consensus import ConsensusReport
+    from src.orchestration.orchestrator import effective_consensus_score
+
+    def _report(
+        score: float,
+        conf: float,
+        agree: float = 1.0,
+        contra: float = 0.0,
+        evid: float = 0.0,
+    ):
+        return ConsensusReport(
+            score=score,
+            decision="FINALIZE",
+            reason="ok",
+            factors={
+                "calibrated_confidence": conf,
+                "agreement": agree,
+                "contradiction_ratio": contra,
+                "evidence_quality": evid,
+            },
+            open_disagreements=[],
+            new_info_rate=0.0,
+            agreement_count=3,
+            disagreement_count=0,
+            average_confidence=conf,
+        )
+
+    assert (
+        effective_consensus_score(
+            _report(0.70, 0.90), needs_research=False, has_sources=False
+        )
+        >= 0.80
+    )
+    mod = effective_consensus_score(
+        _report(0.70, 0.62), needs_research=False, has_sources=False
+    )
+    assert 0.50 <= mod < 0.80
+    low = effective_consensus_score(
+        _report(0.55, 0.18), needs_research=False, has_sources=False
+    )
+    assert low < 0.50
+    assert (
+        effective_consensus_score(
+            _report(0.72, 0.90), needs_research=True, has_sources=False
+        )
+        == 0.72
+    )
 
 
 def test_plan_adjusted_event_contract() -> None:

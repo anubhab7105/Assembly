@@ -380,10 +380,10 @@ class EventRecorder:
 
 
 def confidence_label(consensus_score: float) -> str:
-    """Wording bands per WORKFLOW §6: high ≥ 0.85, medium ≥ 0.60."""
-    if consensus_score >= 0.85:
+    """Wording bands: high ≥ 0.80, medium 0.50–0.79, low < 0.50."""
+    if consensus_score >= 0.80:
         return "high"
-    if consensus_score >= 0.60:
+    if consensus_score >= 0.50:
         return "medium"
     return "low"
 

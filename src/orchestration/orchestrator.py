@@ -35,7 +35,7 @@ from src.orchestration.capacity import (
 )
 from src.orchestration.circuit_breaker import cross_run_health
 from src.orchestration.composer import attribution_footer, compose_final_answer
-from src.orchestration.consensus import ConsensusEngine
+from src.orchestration.consensus import ConsensusEngine, ConsensusReport
 from src.orchestration.debate import DebateManager
 from src.orchestration.planner import Planner
 from src.orchestration.time_controller import (
@@ -59,11 +59,44 @@ from src.research.sanitize import sanitize_search_results, summarize_flags
 def cap_label_for_degraded(label: str, degraded: bool) -> str:
     """One band down when the team had a single family (WORKFLOW).
 
-    DEGRADED teams cannot claim High confidence: High becomes Moderate.
+    DEGRADED teams cannot claim High confidence: High becomes Moderate
+    (and wire lowercase ``"high"`` becomes ``"medium"``).
     """
-    if degraded and label == "High":
+    if not degraded:
+        return label
+    if label == "High":
         return "Moderate"
+    if label == "high":
+        return "medium"
     return label
+
+
+def effective_consensus_score(
+    report: ConsensusReport,
+    *,
+    needs_research: bool,
+    has_sources: bool,
+) -> float:
+    """Normalize final score when no external sources are required or retrieved.
+
+    On direct reasoning/coding/math queries where external web research wasn't
+    requested and ``evidence_quality`` is 0, the standard 0.25 evidence weight
+    would otherwise cap unanimous, high-confidence agreement around 0.70
+    (Moderate). Blend confidence, agreement, and contradiction-freedom instead,
+    while capping low-confidence runs so uncertain teams stay in Low.
+    """
+    factors = report.factors or {}
+    evidence_quality = float(factors.get("evidence_quality", 0.0) or 0.0)
+    if needs_research or has_sources or evidence_quality > 0.0:
+        return report.score
+
+    conf = float(factors.get("calibrated_confidence", report.average_confidence) or 0.0)
+    agree = float(factors.get("agreement", 0.0) or 0.0)
+    contra_free = 1.0 - float(factors.get("contradiction_ratio", 0.0) or 0.0)
+    blended = 0.55 * conf + 0.30 * agree + 0.15 * contra_free
+    if conf < 0.50:
+        blended = min(blended, conf + 0.15)
+    return round(min(1.0, max(0.0, blended)), 4)
 
 
 class ExecutionResult:
@@ -1116,6 +1149,24 @@ class Orchestrator:
             # ════════════════════════════════════════════════════════════
             # PHASE 6: FINAL SYNTHESIS — Produce the answer
             # ════════════════════════════════════════════════════════════
+            has_team_sources = any(bool(o.sources) for o in outputs)
+            final_consensus_score = effective_consensus_score(
+                consensus_result,
+                needs_research=bool(plan.needs_research),
+                has_sources=has_team_sources,
+            )
+            if abs(final_consensus_score - consensus_result.score) >= 1e-4:
+                await emit_event(
+                    ProgressEventType.CONSENSUS_UPDATED,
+                    {
+                        "score": final_consensus_score,
+                        "new_info_rate": consensus_result.new_info_rate,
+                        "decision": consensus_result.decision,
+                        "reason": consensus_result.reason,
+                        "round": round_number,
+                    },
+                )
+
             deadline.raise_if_cancelled()
             state_machine.transition(ExecState.SYNTHESIZING)
             await emit_event(ProgressEventType.SYNTHESIS_STARTED, {})
@@ -1143,7 +1194,7 @@ class Orchestrator:
                     final_output = await synthesizer.synthesize(
                         question=question + attachment_context,
                         agent_outputs=outputs,
-                        consensus_score=consensus_result.score,
+                        consensus_score=final_consensus_score,
                         debate_rounds=round_number,
                         providers_used=providers_used,
                         attempt_timeout_s=attempt_timeout,
@@ -1215,7 +1266,7 @@ class Orchestrator:
 
             composed = compose_final_answer(
                 agent_outputs=outputs,
-                consensus_score=consensus_result.score,
+                consensus_score=final_consensus_score,
                 open_disagreements=consensus_result.open_disagreements,
                 sources_pool=candidate_sources,
                 debate_rounds=round_number,
@@ -1238,7 +1289,7 @@ class Orchestrator:
             result = ExecutionResult(
                 answer=composed.answer_markdown,
                 sources=sources,
-                consensus_score=consensus_result.score,
+                consensus_score=final_consensus_score,
                 problem_type=plan.problem_type,
                 complexity=plan.complexity,
                 agent_count=len(agents),
@@ -1267,9 +1318,12 @@ class Orchestrator:
                 )
             # DEGRADED (single-family) teams cannot claim High confidence:
             # one band down per WORKFLOW, with an explicit warning.
-            raw_label = confidence_label(consensus_result.score)
+            raw_label = confidence_label(final_consensus_score)
             completed_label = cap_label_for_degraded(raw_label, bool(result.degraded))
-            if raw_label == "High" and completed_label == "Moderate":
+            if raw_label.lower() == "high" and completed_label.lower() in {
+                "moderate",
+                "medium",
+            }:
                 result.warnings.append(
                     "Single model family: no independent verification; "
                     "confidence reduced from High to Moderate."
@@ -1303,7 +1357,7 @@ class Orchestrator:
 
             logger.info(
                 f"═══ EXECUTION COMPLETE: {execution_id} ═══\n"
-                f"    Consensus: {consensus_result.score:.0%}\n"
+                f"    Consensus: {final_consensus_score:.0%}\n"
                 f"    Agents: {len(agents)}\n"
                 f"    Debate rounds: {round_number}\n"
                 f"    Time: {budget.state.elapsed_seconds:.1f}s"
