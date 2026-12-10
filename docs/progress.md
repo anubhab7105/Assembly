@@ -1245,4 +1245,4 @@
 
 - Added reporting-only backend coverage collection for `src/`, with terminal missing-line details and a repository-relative Cobertura XML report. CI validates the XML and uploads it as a retained workflow artifact; no minimum coverage threshold is enforced.
 - Validation on `4064e01`: backend CI passed with **789 passed, 1 skipped**, and **88% statement coverage** across 59 source files. Cobertura XML validation and artifact upload passed. The frontend CI job also passed, including the production build, Vitest suites, and Playwright.
-- Dependency approval: the `pytest-cov` addition still requires explicit approval under `AGENTS.md` §6 before merge.
+- Dependency approval: repository-owner approval for adding `pytest-cov` was explicitly received on 2026-12-10; the dependency addition is approved under `AGENTS.md` §6.
