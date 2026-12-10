@@ -2,14 +2,13 @@
 
 import React, { useState } from "react"
 import type { Element, Root } from "hast"
-import Link from "next/link"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import remarkMath from "remark-math"
 import rehypeKatex from "rehype-katex"
 import rehypeHighlight from "rehype-highlight"
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize"
-import { Copy, Download, Layers, ShieldAlert, Sparkles, Info, CheckCircle2, ArrowRight, Link2 } from "lucide-react"
+import { Copy, Layers, ShieldAlert, Info, CheckCircle2, Link2 } from "lucide-react"
 import { useToast } from "@/components/ui/toast"
 import { useComfort } from "@/components/cinematic/comfort"
 import { ExecutionState } from "@/hooks/use-execution"
@@ -144,6 +143,42 @@ function hostFor(url: string): string {
   }
 }
 
+function stripEmptySourcesSection(markdown: string): string {
+  return markdown
+    .replace(/\n*(?:#{1,6}\s+Sources|\*\*Sources\*\*)\s*\n+\s*No external sources were used\.?\s*(?=\n|$)/gi, "\n")
+    .trim()
+}
+
+function splitAnswerContent(markdown: string): { body: string; attribution: string | null } {
+  const cleaned = stripEmptySourcesSection(markdown)
+  if (!cleaned) return { body: "", attribution: null }
+
+  const lines = cleaned.split(/\r?\n/)
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
+    lines.pop()
+  }
+  if (lines.length === 0) return { body: "", attribution: null }
+
+  const candidate = lines[lines.length - 1].trim().replace(/^\*+|\*+$/g, "").trim()
+  const normalizedCheck = candidate.replace(/^🤖\s*/, "")
+  if (!/^This answer was assembled by /i.test(normalizedCheck)) {
+    return { body: cleaned, attribution: null }
+  }
+
+  lines.pop()
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
+    lines.pop()
+  }
+  if (lines.length > 0 && /^---+$/.test(lines[lines.length - 1].trim())) {
+    lines.pop()
+  }
+
+  return {
+    body: lines.join("\n").trimEnd(),
+    attribution: candidate,
+  }
+}
+
 export function FinalAnswer({ state }: FinalAnswerProps) {
   const { toast } = useToast()
   const { settings } = useComfort()
@@ -157,26 +192,7 @@ export function FinalAnswer({ state }: FinalAnswerProps) {
     } catch {
       toast({
         title: "Clipboard unavailable",
-        description: "Your browser blocked clipboard access. Use Export Markdown to download the answer instead.",
-        variant: "warning",
-      })
-    }
-  }
-
-  const handleExport = () => {
-    if (!state.finalAnswer) return
-    try {
-      const blob = new Blob([state.finalAnswer], { type: "text/markdown;charset=utf-8" })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement("a")
-      a.href = url
-      a.download = `assembly-answer-${Date.now()}.md`
-      a.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    } catch {
-      toast({
-        title: "Download unavailable",
-        description: "The browser could not create the Markdown download.",
+        description: "Your browser blocked clipboard access.",
         variant: "warning",
       })
     }
@@ -211,6 +227,7 @@ export function FinalAnswer({ state }: FinalAnswerProps) {
     : resolvedCount
 
   const sourcesFirst = settings.sourcesFirst && state.sources.length > 0
+  const { body: answerBody, attribution } = splitAnswerContent(state.finalAnswer || "")
   const sourceStrip = state.sources.length > 0 ? (
     <div className="cin-answer-sources" aria-label="Sources cited in this answer">
       {state.sources.map((source, index) => (
@@ -225,19 +242,12 @@ export function FinalAnswer({ state }: FinalAnswerProps) {
         </a>
       ))}
     </div>
-  ) : (
-    <span className="text-xs text-muted-foreground">No external sources were cited in this run.</span>
-  )
+  ) : null
 
   return (
     <article id="final-answer" className="cin-window cin-answer-card assembly-answer-card">
       <header className="cin-answer-head">
-        <div>
-          <h2>
-            <Sparkles className="size-6" aria-hidden />
-            Final synthesis
-          </h2>
-          <div className="mt-3 flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               data-testid="confidence-label"
@@ -257,26 +267,16 @@ export function FinalAnswer({ state }: FinalAnswerProps) {
                 ? "verification unavailable"
                 : `${resolvedDisagreementCount} point${resolvedDisagreementCount === 1 ? "" : "s"} resolved`}
             </span>
-          </div>
         </div>
-        <div className="cin-answer-head-actions">
+        <div className="cin-answer-head-actions ml-auto">
           <button
             type="button"
-            className="cin-btn cin-btn-sm cin-btn-outline"
+            className="inline-flex size-7 items-center justify-center rounded-md text-foreground/65 transition-colors hover:bg-white/[0.06] hover:text-foreground"
             onClick={() => void handleCopy()}
-            title="Copy Markdown"
+            aria-label="Copy answer"
+            title="Copy answer"
           >
-            <Copy className="size-4" aria-hidden />
-            Copy answer
-          </button>
-          <button
-            type="button"
-            className="cin-btn cin-btn-sm cin-btn-outline"
-            onClick={handleExport}
-            title="Export Markdown"
-          >
-            <Download className="size-4" aria-hidden />
-            Export
+            <Copy className="size-3.5" aria-hidden />
           </button>
         </div>
       </header>
@@ -357,18 +357,18 @@ export function FinalAnswer({ state }: FinalAnswerProps) {
               },
             }}
           >
-            {state.finalAnswer || ""}
+            {answerBody}
           </ReactMarkdown>
         </div>
+
+        {attribution && <p className="cin-answer-attribution">{attribution}</p>}
       </div>
 
-      <footer className="cin-answer-foot">
-        {!sourcesFirst ? sourceStrip : <span className="text-xs text-muted-foreground">Answer cited above.</span>}
-        <Link href="/chat" className="cin-btn cin-btn-sm cin-btn-primary">
-          Ask another
-          <ArrowRight className="size-4" aria-hidden />
-        </Link>
-      </footer>
+      {!sourcesFirst && sourceStrip && (
+        <footer className="cin-answer-foot">
+          {sourceStrip}
+        </footer>
+      )}
     </article>
   )
 }

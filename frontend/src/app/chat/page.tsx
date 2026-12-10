@@ -1,13 +1,22 @@
 "use client"
 
-import React, { useState, useEffect, useRef } from "react"
+import React, { Suspense, useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { useRouter } from "next/navigation"
+import { useSearchParams } from "next/navigation"
 import { globalVault } from "@/lib/key-vault"
 import { ApiClient, type Catalog, type UsageEntry, type RunStreamEvent } from "@/lib/api-client"
-import { normalizeConfidenceLabel, normalizeDisagreement, resolveDisagreements, type SourceData } from "@/lib/events"
+import {
+  normalizeAgentState,
+  normalizeConfidenceLabel,
+  normalizeDisagreement,
+  normalizeTeamMembers,
+  resolveDisagreements,
+  type ActivityFeedEntry,
+  type AgentStatusData,
+  type SourceData,
+} from "@/lib/events"
 import { requiresCapacityConfirmation } from "@/lib/capacity-confirmation"
-import { storage } from "@/lib/storage"
+import { storage, type HistoryRecord, type HistoryTeamMember } from "@/lib/storage"
 import { liveRun } from "@/lib/live-run"
 import { env } from "@/lib/env"
 import { ServerStatusBanner } from "@/components/server-status-banner"
@@ -18,8 +27,29 @@ import { ModelPicker, type ModelSelection } from "@/components/model-picker"
 import { Button } from "@/components/ui/button"
 import { ChatStatusMessage } from "@/components/chat-status-message"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Send, Clock, SlidersHorizontal, X, FileText, Plus, Paperclip, Globe, Sparkles, Check } from "lucide-react"
+import {
+  Send,
+  Clock,
+  SlidersHorizontal,
+  X,
+  FileText,
+  Plus,
+  Paperclip,
+  Globe,
+  Sparkles,
+  Check,
+  Square,
+  AlertTriangle,
+} from "lucide-react"
 import { ChatIntroScene } from "@/components/chat-intro-scene"
+import {
+  buildLiveRunExecutionState,
+  executionStateFromHistory,
+  initialState as initialExecutionState,
+  type ExecutionState,
+} from "@/hooks/use-execution"
+import { FinalAnswer } from "@/components/final-answer"
+import { ProcessSidebar, type ProcessRunEntry } from "@/components/process-sidebar"
 
 const TIME_BUDGETS = [3, 5, 10, 15]
 const MAX_ATTACHMENTS = 5
@@ -30,6 +60,15 @@ const SUPPORTED_EXTENSIONS = new Set([
   "html", "css", "yml", "yaml", "toml", "ini", "cfg", "conf", "xml",
   "sql", "sh", "ps1", "bat", "env.example",
 ])
+const STAGES = ["Plan", "Solve", "Compare", "Synthesize"]
+const TERMINAL_RUN_STATUSES = new Set([
+  "completed",
+  "cancelled",
+  "failed",
+  "failed_partial",
+  "interrupted",
+  "unknown",
+])
 
 type DraftAttachment = {
   id: string
@@ -39,6 +78,27 @@ type DraftAttachment = {
   size: number
 }
 
+interface SessionTurnRecord {
+  runId: string
+  question: string
+  minutes: number
+  createdAt: string
+  attachments: Array<{ filename: string; media_type: string; size_bytes: number }>
+  persistedState: ExecutionState
+}
+
+function makeSessionId(): string {
+  return `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function formatTurnClock(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "—:—"
+  const safe = Math.max(0, Math.round(seconds))
+  const m = Math.floor(safe / 60)
+  const s = safe % 60
+  return `${m}:${s.toString().padStart(2, "0")}`
+}
+
 let chatIntroHasPlayedInCurrentSession = false
 
 function ChatGreetingHeadline({ isRevealed }: { isRevealed: boolean }) {
@@ -46,22 +106,20 @@ function ChatGreetingHeadline({ isRevealed }: { isRevealed: boolean }) {
 
   useEffect(() => {
     if (!isRevealed) return
-    const dissolveTimer = setTimeout(() => {
+    const t1 = setTimeout(() => {
       setPhase("dissolving")
-    }, 2200)
-
-    const assembledTimer = setTimeout(() => {
+    }, 900)
+    const t2 = setTimeout(() => {
       setPhase("assembled")
-    }, 3000)
-
+    }, 1500)
     return () => {
-      clearTimeout(dissolveTimer)
-      clearTimeout(assembledTimer)
+      clearTimeout(t1)
+      clearTimeout(t2)
     }
   }, [isRevealed])
 
   return (
-    <div className="assembly-chat-greeting-stage select-none" aria-live="polite">
+    <div className="assembly-chat-greeting-stage">
       <h1
         className={`assembly-greeting-welcome ${
           phase === "welcome"
@@ -91,15 +149,30 @@ function ChatGreetingHeadline({ isRevealed }: { isRevealed: boolean }) {
   )
 }
 
-export default function Home() {
-  const router = useRouter()
+function ChatWorkspaceContent() {
+  const searchParams = useSearchParams()
+  const urlRunId = searchParams?.get("id") || null
 
-  const [isIntroComplete, setIsIntroComplete] = useState(() => chatIntroHasPlayedInCurrentSession)
+  const [isIntroComplete, setIsIntroComplete] = useState(() => chatIntroHasPlayedInCurrentSession || Boolean(urlRunId))
+  const [sessionId, setSessionId] = useState<string>(() => makeSessionId())
+  const [sessionTurns, setSessionTurns] = useState<SessionTurnRecord[]>([])
+  const [liveStates, setLiveStates] = useState<Record<string, ExecutionState>>({})
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(urlRunId)
+  const sessionTurnsRef = useRef<SessionTurnRecord[]>(sessionTurns)
+  useEffect(() => {
+    sessionTurnsRef.current = sessionTurns
+  }, [sessionTurns])
+
   const [question, setQuestion] = useState("")
   const [attachments, setAttachments] = useState<DraftAttachment[]>([])
   const [minutes, setMinutes] = useState(5)
-  const [pendingTierConfirmation, setPendingTierConfirmation] = useState<{ tier: number; requested: number; explanation: string } | null>(null)
+  const [pendingTierConfirmation, setPendingTierConfirmation] = useState<{
+    tier: number
+    requested: number
+    explanation: string
+  } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const threadEndRef = useRef<HTMLDivElement>(null)
   const [loading, setLoading] = useState(false)
   const [status, setStatus] = useState<ChatStatus | null>(null)
   const [selection, setSelection] = useState<ModelSelection>({ selected: [], pins: {} })
@@ -116,17 +189,116 @@ export default function Home() {
   const budgetMenuRef = useRef<HTMLDivElement>(null)
   const [webSourcesActive, setWebSourcesActive] = useState(false)
 
+  // Reset completely on "+ New chat" — clears center thread and removes any right sidebar.
   useEffect(() => {
     const handleNewChat = () => {
+      setSessionId(makeSessionId())
+      setSessionTurns([])
+      setLiveStates({})
+      setSelectedRunId(null)
       setQuestion("")
       setAttachments([])
       setStatus(null)
       setPreflightGate(null)
       setPendingTierConfirmation(null)
+      setLoading(false)
     }
     window.addEventListener("assembly:new-chat", handleNewChat)
     return () => window.removeEventListener("assembly:new-chat", handleNewChat)
   }, [])
+
+  // Load saved or live session when navigating to `/chat?id=<runId>` (e.g. clicking History).
+  useEffect(() => {
+    if (!urlRunId) return
+    let cancelled = false
+
+    if (sessionTurnsRef.current.some((turn) => turn.runId === urlRunId)) {
+      queueMicrotask(() => {
+        if (!cancelled) setSelectedRunId(urlRunId)
+      })
+      return () => {
+        cancelled = true
+      }
+    }
+
+    const liveSnap = liveRun.get(urlRunId)
+    if (liveSnap) {
+      const liveState = buildLiveRunExecutionState(liveSnap)
+      queueMicrotask(() => {
+        if (cancelled) return
+        setSessionId(urlRunId)
+        setSessionTurns([{
+          runId: urlRunId,
+          question: liveSnap.question,
+          minutes: liveSnap.minutes,
+          createdAt: new Date(liveSnap.startedAt).toISOString(),
+          attachments: liveSnap.attachments,
+          persistedState: liveState,
+        }])
+        setLiveStates({ [urlRunId]: liveState })
+        setSelectedRunId(urlRunId)
+        setIsIntroComplete(true)
+      })
+      return () => {
+        cancelled = true
+      }
+    }
+
+    storage.listHistory().then((allHistory) => {
+      if (cancelled) return
+      const target = allHistory.find((entry) => entry.id === urlRunId)
+      if (!target) return
+      const related: HistoryRecord[] = target.sessionId
+        ? allHistory
+          .filter((entry) => entry.sessionId === target.sessionId)
+          .sort((a, b) => a.created_at.localeCompare(b.created_at))
+        : [target]
+      const hydratedTurns: SessionTurnRecord[] = related.map((record) => {
+        const wasActive = ["starting", "created", "running", "planning", "synthesizing", "debating", "researching"].includes(record.status)
+        if (wasActive) {
+          void storage.saveHistory({ ...record, status: "interrupted" }).catch(() => {})
+        }
+        return {
+          runId: record.id,
+          question: record.question,
+          minutes: record.minutes,
+          createdAt: record.created_at,
+          attachments: Array.isArray(record.attachments) ? record.attachments : [],
+          persistedState: executionStateFromHistory(record, [], wasActive),
+        }
+      })
+      setSessionId(target.sessionId ?? target.id)
+      setSessionTurns(hydratedTurns)
+      setSelectedRunId(target.id)
+      setStatus(null)
+      setIsIntroComplete(true)
+    }).catch(() => {})
+
+    return () => {
+      cancelled = true
+    }
+  }, [urlRunId])
+
+  // Subscribe to any active `liveRun` entries in the current session.
+  const activeRunIdsKey = sessionTurns.map((t) => t.runId).join("|")
+  useEffect(() => {
+    const unsubscribers: Array<() => void> = []
+    sessionTurnsRef.current.forEach((turn) => {
+      const syncFromLive = () => {
+        const snap = liveRun.get(turn.runId)
+        if (!snap) return
+        const nextState = buildLiveRunExecutionState(snap)
+        setLiveStates((prev) => ({ ...prev, [turn.runId]: nextState }))
+      }
+      if (liveRun.get(turn.runId)) {
+        syncFromLive()
+        unsubscribers.push(liveRun.subscribe(turn.runId, syncFromLive))
+      }
+    })
+    return () => {
+      unsubscribers.forEach((unsub) => unsub())
+    }
+  }, [activeRunIdsKey])
 
   useEffect(() => {
     if (!showContextPopover && !showBudgetDropdown) return
@@ -179,9 +351,6 @@ export default function Home() {
     pins: selection.pins,
   })
   const preflightGateIsCurrent = preflightGate?.signature === gateSignature
-  // The backend gate also includes live provider cooldowns, which the
-  // browser-side catalog mirror cannot observe. Let the user clear a cached
-  // backend BLOCKED verdict when the local key/model configuration is runnable.
   const canRetryCachedPreflight =
     preflightGateIsCurrent &&
     preflightGate?.gate.level === "BLOCKED" &&
@@ -191,7 +360,6 @@ export default function Home() {
   useEffect(() => {
     const refreshKeys = () => {
       globalVault.allKeys().then((k) => {
-        // Tavily is an optional search credential, not a runnable model provider.
         const modelProviderIds = Object.keys(k).filter((id) => id !== "tavily")
         setEnabledIds(modelProviderIds)
         if (!k.tavily?.trim()) {
@@ -200,8 +368,6 @@ export default function Home() {
       }).catch(() => {})
     }
     refreshKeys()
-    // The vault is persistent: re-read when the tab regains focus so the
-    // picker gate and the execution request always agree on readiness.
     window.addEventListener("focus", refreshKeys)
     document.addEventListener("visibilitychange", refreshKeys)
     return () => {
@@ -330,8 +496,7 @@ export default function Home() {
     }
     setLoading(true)
     setStatus(makeChatStatus("Checking capacity…", "progress"))
-    // Run state hoisted above try: the catch block persists a cancelled
-    // record on mid-stream failure, so it must see these bindings.
+
     let finalAnswer = ""
     let consensus: number | null = null
     let confidence: "High" | "Moderate" | "Low" | null = null
@@ -349,13 +514,31 @@ export default function Home() {
     } | null = null
     let disagreements: Array<{ id: string; agent_id: string; issue: string; resolved?: boolean }> = []
     let sources: SourceData[] = []
+    let retrievedSources: SourceData[] = []
+    let team: HistoryTeamMember[] = []
+    let feed: ActivityFeedEntry[] = []
+    let feedSeq = 0
+    const pushStreamFeed = (message: string, type: ActivityFeedEntry["type"] = "info", ts?: unknown) => {
+      feedSeq += 1
+      feed = [{
+        id: `${feedSeq}`,
+        timestamp: typeof ts === "string" ? ts : new Date().toISOString(),
+        message,
+        type,
+      }, ...feed].slice(0, 50)
+    }
     let streamStarted = false
     let actualTier = minutes
+    let runStartedAt = Date.now()
     const runId = `local-${Date.now()}`
-    const questionForRun = question.trim() || "Analyze the attached files and summarize their key contents, important claims, and uncertainties."
+    const activeSessionId = sessionId
+    const questionForRun =
+      question.trim() ||
+      "Analyze the attached files and summarize their key contents, important claims, and uncertainties."
+    const draftAttachments = attachments
+
     try {
       const keys = await globalVault.allKeys()
-      // The Tavily search key travels separately; it is never a model key.
       const { tavily, ...providerKeys } = keys
       const searchKeys = (webSourcesActive && tavily) ? { tavily } : undefined
       const usage: UsageEntry[] = await storage.getUsage()
@@ -392,21 +575,25 @@ export default function Home() {
         setLoading(false)
         return
       }
+
       const effectiveTier = feasibleTier
       actualTier = effectiveTier
       setMinutes(effectiveTier)
       setPendingTierConfirmation(null)
-      setStatus(makeChatStatus("Running team… (streaming)", "progress"))
-      const historyAttachments = attachments.map(({ filename, media_type, size }) => ({
+      setQuestion("")
+      setAttachments([])
+      setStatus(null)
+
+      const historyAttachments = draftAttachments.map(({ filename, media_type, size }) => ({
         filename,
         media_type: media_type && media_type.length <= 100 ? media_type : "text/plain",
         size_bytes: size,
       }))
-      // History is best-effort: blocked or full browser storage must not
-      // prevent the in-memory investigation and its SSE stream from starting.
+
       try {
         await storage.saveHistory({
           id: runId,
+          sessionId: activeSessionId,
           question: questionForRun,
           answer: "",
           status: "running",
@@ -416,9 +603,37 @@ export default function Home() {
           sources: [],
         })
       } catch {
-        // The live run can still proceed without a reload-recovery marker.
+        // The live run proceeds without reload recovery if storage is unavailable.
       }
+
+      runStartedAt = Date.now()
       const signal = liveRun.begin(runId, questionForRun, effectiveTier, historyAttachments)
+
+      // Append this turn inline to the chat session and show the right-hand process timeline.
+      setSessionTurns((prev) => [
+        ...prev,
+        {
+          runId,
+          question: questionForRun,
+          minutes: effectiveTier,
+          createdAt: new Date(runStartedAt).toISOString(),
+          attachments: historyAttachments,
+          persistedState: {
+            ...initialExecutionState,
+            question: questionForRun,
+            status: "starting",
+            attachments: historyAttachments,
+          },
+        },
+      ])
+      setSelectedRunId(runId)
+      if (typeof window !== "undefined") {
+        window.history.replaceState(null, "", `/chat?id=${runId}`)
+      }
+      window.setTimeout(() => {
+        threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" })
+      }, 60)
+
       const runPromise = ApiClient.startRunStream(
         {
           question: questionForRun,
@@ -426,7 +641,11 @@ export default function Home() {
           confirmedTier: effectiveTier,
           providerKeys,
           searchKeys,
-          attachments: attachments.map(({ filename, media_type, content }) => ({ filename, media_type, content })),
+          attachments: draftAttachments.map(({ filename, media_type, content }) => ({
+            filename,
+            media_type,
+            content,
+          })),
           selection: { selected: selection.selected, pins: selection.pins },
           usage,
           signal,
@@ -451,37 +670,81 @@ export default function Home() {
               sources_verified?: number
             }
           } | undefined
-          // The backend emits run.started only after accepting and registering
-          // the request; validation/capacity rejections never reach this point.
-          if (event.event_type === "run.started") streamStarted = true
-          liveRun.append(runId, event)
           const eventRecord = event.data && typeof event.data === "object"
             ? event.data as Record<string, unknown>
             : null
-          if (event.event_type === "source.found" && eventRecord &&
-              typeof eventRecord.url === "string") {
-            sources = [...sources, {
+          if (event.event_type === "run.started") {
+            streamStarted = true
+            pushStreamFeed("Investigation started. Planning the work.", "success", event.timestamp)
+          }
+          if (event.event_type === "plan.ready") {
+            pushStreamFeed("Investigation plan ready. Assembling the team.", "info", event.timestamp)
+          }
+          if (event.event_type === "team.ready") {
+            team = normalizeTeamMembers(event.data).map((member) => ({
+              ...member,
+              state: "idle" as const,
+              activity: "Awaiting instructions",
+            }))
+            pushStreamFeed(`Team assembled with ${team.length} agents.`, "success", event.timestamp)
+          }
+          if (event.event_type === "agent.status" && eventRecord) {
+            const agentData = eventRecord as unknown as AgentStatusData
+            const nextState = normalizeAgentState(agentData.state)
+            const nextActivity = typeof agentData.activity === "string" ? agentData.activity : "Working"
+            const targetId = typeof agentData.agent_id === "string" ? agentData.agent_id : ""
+            const targetRole = typeof agentData.role === "string" ? agentData.role.toLowerCase() : ""
+            team = team.map((member) => {
+              const matches = targetId
+                ? member.id === targetId
+                : targetRole
+                  ? member.role.toLowerCase() === targetRole
+                  : false
+              return matches ? { ...member, state: nextState, activity: nextActivity } : member
+            })
+            if (nextActivity.includes("no external sources")) {
+              pushStreamFeed(nextActivity, "warning", event.timestamp)
+            }
+          }
+          if (event.event_type === "synthesis.started") {
+            pushStreamFeed("Synthesis started. Combining the team's findings.", "info", event.timestamp)
+          }
+          liveRun.append(runId, event)
+          if (event.event_type === "source.found" && eventRecord && typeof eventRecord.url === "string") {
+            const nextSource: SourceData = {
               ...(typeof eventRecord.id === "string" ? { id: eventRecord.id } : {}),
               url: eventRecord.url,
               ...(typeof eventRecord.title === "string" ? { title: eventRecord.title } : {}),
               ...(typeof eventRecord.snippet === "string" ? { snippet: eventRecord.snippet } : {}),
-            }].slice(-100)
+            }
+            sources = [...sources, nextSource].slice(-100)
+            if (!retrievedSources.some((item) => item.url === nextSource.url)) {
+              retrievedSources = [...retrievedSources, nextSource].slice(-100)
+            }
+            pushStreamFeed(`Searching: ${eventRecord.url}`, "info", event.timestamp)
           }
-          if (event.event_type === "source.verified" && eventRecord &&
-              typeof eventRecord.url === "string") {
-            sources = sources.map((source) =>
-              source.url === eventRecord.url ||
-              (typeof eventRecord.id === "string" && source.id === eventRecord.id)
-                ? { ...source, verified: true }
-                : source,
-            )
+          if (event.event_type === "source.verified" && eventRecord && typeof eventRecord.url === "string") {
+            const markVerified = (list: SourceData[]) =>
+              list.map((source) =>
+                source.url === eventRecord.url ||
+                (typeof eventRecord.id === "string" && source.id === eventRecord.id)
+                  ? { ...source, verified: true }
+                  : source,
+              )
+            sources = markVerified(sources)
+            retrievedSources = markVerified(retrievedSources)
+            pushStreamFeed(`Verified source: ${eventRecord.url}`, "success", event.timestamp)
           }
           if (event.event_type === "disagreement.opened" && eventRecord) {
             const item = normalizeDisagreement(eventRecord)
-            if (item) disagreements = [...disagreements, item]
+            if (item) {
+              disagreements = [...disagreements, item]
+              pushStreamFeed(`Disagreement logged: ${item.issue}`, "warning", event.timestamp)
+            }
           }
           if (event.event_type === "disagreement.resolved" && eventRecord) {
             disagreements = resolveDisagreements(disagreements, eventRecord)
+            pushStreamFeed("A disagreement was resolved.", "success", event.timestamp)
           }
           if (event.event_type === "execution.completed") {
             finalAnswer = eventData?.answer ?? ""
@@ -493,6 +756,12 @@ export default function Home() {
             debateRounds = eventData?.debate_rounds ?? eventData?.verification?.rounds ?? null
             tokens = eventData?.tokens_used ?? null
             elapsedSeconds = eventData?.elapsed_seconds ?? null
+            team = team.map((member) =>
+              member.state === "idle" || member.state === "working"
+                ? { ...member, state: "done", activity: "Completed" }
+                : member,
+            )
+            pushStreamFeed("Execution completed. Final answer synthesised.", "success", event.timestamp)
             if (Array.isArray(eventData?.sources)) {
               const previousSourcesByUrl = new Map(sources.map((source) => [source.url, source]))
               sources = eventData.sources.map((source, index) => {
@@ -505,6 +774,16 @@ export default function Home() {
                     : {}),
                 }
               })
+              const citedByUrl = new Map(sources.map((source) => [source.url, source]))
+              retrievedSources = retrievedSources.map((source) => {
+                const cited = citedByUrl.get(source.url)
+                return cited ? { ...source, ...cited, verified: cited.verified ?? true } : source
+              })
+              sources.forEach((cited) => {
+                if (!retrievedSources.some((item) => item.url === cited.url)) {
+                  retrievedSources = [...retrievedSources, cited].slice(-100)
+                }
+              })
             }
           }
           if (event.event_type === "run.finished" && Array.isArray(event.usage)) {
@@ -512,13 +791,19 @@ export default function Home() {
           }
         },
       )
-      // The request now owns the live SSE stream. Navigate without waiting for
-      // completion; the execution view subscribes to this same browser-owned run.
-      router.push(`/executions?id=${runId}`)
+
       const result = await runPromise
-      // Explicit terminal handling: only a completed run with a non-empty
-      // final answer is presentable. Failed/incomplete runs keep their
-      // failure history but never navigate to the active-run screen.
+
+      const persistFinalRecord = async (record: HistoryRecord) => {
+        const finalSnapshot = executionStateFromHistory(record)
+        setSessionTurns((prev) =>
+          prev.map((turn) =>
+            turn.runId === runId ? { ...turn, persistedState: finalSnapshot } : turn,
+          ),
+        )
+        await storage.saveHistory(record)
+      }
+
       if (!isPresentableRun({ status: result.status, finalAnswer })) {
         const failedStatus = result.status === "completed" ? "failed" : result.status
         const outcomeMessage = failureMessage({
@@ -526,9 +811,12 @@ export default function Home() {
           stage: result.stage,
           errorCode: result.errorCode,
         })
+        const resolvedElapsed =
+          elapsedSeconds ?? Math.max(0, Math.round((Date.now() - runStartedAt) / 1000))
         if (failedStatus === "failed") liveRun.failOutcome(runId, outcomeMessage)
-        await storage.saveHistory({
+        await persistFinalRecord({
           id: runId,
+          sessionId: activeSessionId,
           question: questionForRun,
           answer: finalAnswer,
           status: failedStatus,
@@ -540,22 +828,23 @@ export default function Home() {
           providers,
           debateRounds,
           tokens,
-          elapsedSeconds,
+          elapsedSeconds: resolvedElapsed,
           disagreements,
           sources,
-          attachments: attachments.map(({ filename, media_type, size }) => ({
-            filename,
-            media_type: media_type && media_type.length <= 100 ? media_type : "text/plain",
-            size_bytes: size,
-          })),
+          retrievedSources,
+          team,
+          feed,
+          attachments: historyAttachments,
         })
         liveRun.clear(runId)
         setStatus(makeChatStatus(outcomeMessage, "error"))
         setLoading(false)
         return
       }
-      await storage.saveHistory({
+
+      await persistFinalRecord({
         id: runId,
+        sessionId: activeSessionId,
         question: questionForRun,
         answer: finalAnswer,
         status: result.status,
@@ -571,30 +860,30 @@ export default function Home() {
         verification: verification ?? undefined,
         disagreements,
         sources,
-        attachments: attachments.map(({ filename, media_type, size }) => ({
-          filename,
-          media_type: media_type && media_type.length <= 100 ? media_type : "text/plain",
-          size_bytes: size,
-        })),
+        retrievedSources,
+        team,
+        feed,
+        attachments: historyAttachments,
       })
       liveRun.clear(runId)
+      setLoading(false)
     } catch (err) {
-      // Mid-stream failures (abort vs. broken stream) keep distinct states:
-      // a user abort is cancelled; a stream that dies without run.finished
-      // is a failure, never a silent empty run. Pre-stream rejections (no
-      // run started) only show the error.
       const message = err instanceof Error ? err.message : "Run failed"
       const aborted =
         (err instanceof DOMException && err.name === "AbortError") ||
         /abort/i.test(message)
       liveRun.fail(runId, message)
       if (streamStarted) {
+        const resolvedElapsed =
+          elapsedSeconds ?? Math.max(0, Math.round((Date.now() - runStartedAt) / 1000))
+        const failedStatus = aborted ? "cancelled" : "failed"
         try {
-          await storage.saveHistory({
+          const failedRecord: HistoryRecord = {
             id: runId,
+            sessionId: activeSessionId,
             question: questionForRun,
             answer: finalAnswer,
-            status: aborted ? "cancelled" : "failed",
+            status: failedStatus,
             created_at: new Date().toISOString(),
             minutes: actualTier,
             consensus,
@@ -603,15 +892,25 @@ export default function Home() {
             providers,
             debateRounds,
             tokens,
-            elapsedSeconds,
+            elapsedSeconds: resolvedElapsed,
             disagreements,
             sources,
-            attachments: attachments.map(({ filename, media_type, size }) => ({
+            retrievedSources,
+            team,
+            feed,
+            attachments: draftAttachments.map(({ filename, media_type, size }) => ({
               filename,
               media_type: media_type && media_type.length <= 100 ? media_type : "text/plain",
               size_bytes: size,
             })),
-          })
+          }
+          const finalSnapshot = executionStateFromHistory(failedRecord)
+          setSessionTurns((prev) =>
+            prev.map((turn) =>
+              turn.runId === runId ? { ...turn, persistedState: finalSnapshot } : turn,
+            ),
+          )
+          await storage.saveHistory(failedRecord)
         } catch {
           // Storage failure must not hide the original error.
         }
@@ -623,8 +922,6 @@ export default function Home() {
     }
   }
 
-  // Warn before a refresh/tab-close kills a running team (the server
-  // cancels the run on disconnect; there is no resume for web runs).
   useEffect(() => {
     if (!loading) return
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -634,301 +931,437 @@ export default function Home() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload)
   }, [loading])
 
-  return (
-    <div className="assembly-chat-page flex min-h-screen flex-col bg-background">
-      <main id="main-content" tabIndex={-1} className="assembly-chat-main flex w-full flex-1 flex-col justify-center">
-        {/* Phase 1: Dedicated Loading Screen with ThreeUI Intro Pop Animation */}
-        {!isIntroComplete && (
-          <div
-            className="assembly-chat-loading-overlay is-active"
-            onClick={() => {
-              chatIntroHasPlayedInCurrentSession = true
-              setIsIntroComplete(true)
-            }}
+  const hasSession = sessionTurns.length > 0
+  const renderedRuns: ProcessRunEntry[] = sessionTurns.map((turn) => ({
+    runId: turn.runId,
+    question: turn.question,
+    createdAt: turn.createdAt,
+    state: liveStates[turn.runId] ?? turn.persistedState,
+  }))
+
+  const composerSection = (
+    <div className={`assembly-chat-form-stack space-y-3 ${hasSession ? "ag-composer-docked" : ""}`}>
+      {attachments.length > 0 && (
+        <div className="assembly-attachment-list flex flex-wrap gap-2" aria-label="Selected attachments">
+          {attachments.map((attachment) => (
+            <div key={attachment.id} className="flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs">
+              <FileText className="size-4 shrink-0 text-brand" aria-hidden />
+              <span className="max-w-48 truncate font-medium" title={attachment.filename}>{attachment.filename}</span>
+              <span className="shrink-0 text-muted-foreground">{attachment.filename.toLowerCase().endsWith(".env.example") ? "ENV.EXAMPLE" : (attachment.filename.split(".").pop() || "TEXT").toUpperCase()}</span>
+              <span className="shrink-0 text-muted-foreground">{Math.max(1, Math.ceil(attachment.size / 1024))} KB</span>
+              <button
+                type="button"
+                aria-label={`Remove ${attachment.filename}`}
+                disabled={loading}
+                onClick={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))}
+                className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+              >
+                <X className="size-3.5" aria-hidden />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="assembly-chat-composer-pill-bar">
+        <div className="relative shrink-0" ref={contextMenuRef}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            aria-label="Choose investigation attachments"
+            accept={[...SUPPORTED_EXTENSIONS].map((ext) => `.${ext}`).join(",")}
+            className="sr-only"
+            disabled={loading}
+            onChange={(event) => void handleFilesSelected(event.currentTarget.files)}
+          />
+          <button
+            type="button"
+            className={`assembly-composer-plus-btn shrink-0 ${showContextPopover ? "is-open" : ""}`}
+            disabled={loading}
+            onClick={() => setShowContextPopover((prev) => !prev)}
+            aria-label={showContextPopover ? "Close context menu" : "Add context"}
+            aria-expanded={showContextPopover}
+            title="Add context"
           >
-            <ChatIntroScene
-              onAssembled={() => {
-                chatIntroHasPlayedInCurrentSession = true
-                setIsIntroComplete(true)
-              }}
-            />
+            <Plus className={`size-5 transition-transform duration-200 ${showContextPopover ? "rotate-45" : ""}`} />
+            {attachments.length > 0 && !showContextPopover && (
+              <span className="assembly-composer-attach-badge">{attachments.length}</span>
+            )}
+          </button>
+
+          {showContextPopover && (
+            <div className="assembly-context-popover" role="menu" aria-label="Add context options">
+              <div className="assembly-context-popover-header">Add Context</div>
+
+              <button
+                type="button"
+                role="menuitem"
+                className="assembly-context-popover-item"
+                onClick={() => {
+                  setShowContextPopover(false)
+                  fileInputRef.current?.click()
+                }}
+              >
+                <Paperclip className="size-4" />
+                <span>Files</span>
+                {attachments.length > 0 && (
+                  <span className="assembly-context-popover-item-badge">{attachments.length}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                className="assembly-context-popover-item"
+                onClick={() => {
+                  setShowContextPopover(false)
+                  setMinutes(15)
+                  setStatus(makeChatStatus("Deep research mode enabled (15m budget with adversarial debate).", "info"))
+                }}
+              >
+                <Sparkles className="size-4" />
+                <span>Deep Research</span>
+                <span className="assembly-context-popover-item-badge">15m</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                className="assembly-context-popover-item"
+                onClick={async () => {
+                  setShowContextPopover(false)
+                  try {
+                    const keys = await globalVault.allKeys()
+                    const hasTavily = Boolean(keys.tavily?.trim())
+                    if (!hasTavily) {
+                      setWebSourcesActive(false)
+                      setStatus(makeChatStatus("Add a Tavily key in Settings to activate web sources.", "error"))
+                    } else {
+                      const nextState = !webSourcesActive
+                      setWebSourcesActive(nextState)
+                      if (nextState) {
+                        setStatus(makeChatStatus("Web sources active: Assembly will query live web evidence during debate rounds.", "info"))
+                      } else {
+                        setStatus(makeChatStatus("Web sources deactivated.", "info"))
+                      }
+                    }
+                  } catch {
+                    setWebSourcesActive(false)
+                    setStatus(makeChatStatus("Add a Tavily key in Settings to activate web sources.", "error"))
+                  }
+                }}
+              >
+                <Globe className="size-4" />
+                <span>Web Sources</span>
+                <span className="assembly-context-popover-item-badge">
+                  {webSourcesActive ? "Active" : "Live"}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        <label htmlFor="research-question" className="sr-only">Research question</label>
+        <textarea
+          id="research-question"
+          ref={textareaRef}
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              if (!loading && (question.trim() || attachments.length > 0) && shownGate.level !== "BLOCKED") {
+                void handleLaunch()
+              }
+            }
+          }}
+          placeholder={hasSession ? "Ask a follow-up question..." : "Ask anything..."}
+          aria-describedby="question-status"
+          className="assembly-composer-input resize-none"
+          rows={1}
+          maxLength={2000}
+          required
+        />
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowModelSettings(true)}
+            className="assembly-composer-budget-btn"
+            aria-label="Open model and role settings"
+            aria-haspopup="dialog"
+            title="Open model and role settings"
+          >
+            <SlidersHorizontal className="size-5 transition-colors" />
+          </button>
+
+          <div className="relative" ref={budgetMenuRef}>
+            <button
+              type="button"
+              onClick={() => setShowBudgetDropdown((prev) => !prev)}
+              className={`assembly-composer-budget-btn ${showBudgetDropdown ? "is-open" : ""}`}
+              aria-label="Select investigation time budget"
+              aria-expanded={showBudgetDropdown}
+              title={`Time budget: ${minutes} mins`}
+            >
+              <Clock className="size-5 transition-colors" />
+            </button>
+
+            {showBudgetDropdown && (
+              <div className="assembly-budget-dropdown" role="menu" aria-label="Choose time budget">
+                <div className="assembly-budget-dropdown-header">Time Budget</div>
+                {TIME_BUDGETS.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    role="menuitem"
+                    className={`assembly-budget-dropdown-item ${minutes === m ? "is-active" : ""}`}
+                    onClick={() => {
+                      setMinutes(m)
+                      setShowBudgetDropdown(false)
+                    }}
+                  >
+                    <Clock className="size-3.5 text-muted-foreground" />
+                    <span>{m} mins</span>
+                    {minutes === m && <Check className="size-3.5 ml-auto text-amber-400" />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleLaunch()}
+            disabled={loading || (!question.trim() && attachments.length === 0) || shownGate.level === "BLOCKED"}
+            className="assembly-composer-run-pill shrink-0"
+            aria-label={loading ? "Running" : "Start run"}
+          >
+            {loading ? (
+              <span className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+            ) : (
+              <span className="flex items-center gap-1.5">
+                <Send className="size-3.5" />
+                <span className="font-semibold text-xs tracking-wide uppercase">Run</span>
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      <div className="assembly-chat-banners-stack space-y-3">
+        {shownGate.level === "BLOCKED" && (
+          <div className="assembly-chat-warning-banner rounded-xl border px-3.5 py-2.5">
+            {canRetryCachedPreflight ? (
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs font-medium text-warning leading-relaxed">
+                  Current provider capacity is below the two-family minimum. Quota cooldowns may recover, so you can check availability again.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="retry-preflight"
+                  onClick={() => {
+                    setPreflightGate(null)
+                    setStatus(makeChatStatus(
+                      "The previous capacity verdict was cleared. Start the run again to check current availability.",
+                      "info",
+                    ))
+                  }}
+                >
+                  Recheck availability
+                </Button>
+              </div>
+            ) : (
+              <p className="text-xs font-medium text-warning leading-relaxed">
+                Set up your provider keys in{" "}
+                <Link href="/settings" className="underline underline-offset-2 font-semibold hover:opacity-80">
+                  Settings
+                </Link>{" "}
+                to start an investigation. At least two distinct usable families with solver and critic coverage are required; three are recommended.
+              </p>
+            )}
           </div>
         )}
 
-        <div className={`assembly-chat-box-revealer ${isIntroComplete ? "is-revealed" : "is-hidden"}`}>
-          <ChatGreetingHeadline isRevealed={isIntroComplete} />
-
-          <div className="assembly-chat-form-stack space-y-3">
-          {attachments.length > 0 && (
-            <div className="assembly-attachment-list flex flex-wrap gap-2" aria-label="Selected attachments">
-              {attachments.map((attachment) => (
-                <div key={attachment.id} className="flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs">
-                  <FileText className="size-4 shrink-0 text-brand" aria-hidden />
-                  <span className="max-w-48 truncate font-medium" title={attachment.filename}>{attachment.filename}</span>
-                  <span className="shrink-0 text-muted-foreground">{attachment.filename.toLowerCase().endsWith(".env.example") ? "ENV.EXAMPLE" : (attachment.filename.split(".").pop() || "TEXT").toUpperCase()}</span>
-                  <span className="shrink-0 text-muted-foreground">{Math.max(1, Math.ceil(attachment.size / 1024))} KB</span>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${attachment.filename}`}
-                    disabled={loading}
-                    onClick={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))}
-                    className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-                  >
-                    <X className="size-3.5" aria-hidden />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="assembly-chat-composer-pill-bar">
-            {/* Left: Plus context button with Cursor-style "Add Context" menu */}
-            <div className="relative shrink-0" ref={contextMenuRef}>
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                aria-label="Choose investigation attachments"
-                accept={[...SUPPORTED_EXTENSIONS].map((ext) => `.${ext}`).join(",")}
-                className="sr-only"
-                disabled={loading}
-                onChange={(event) => void handleFilesSelected(event.currentTarget.files)}
-              />
-              <button
-                type="button"
-                className={`assembly-composer-plus-btn shrink-0 ${showContextPopover ? "is-open" : ""}`}
-                disabled={loading}
-                onClick={() => setShowContextPopover((prev) => !prev)}
-                aria-label={showContextPopover ? "Close context menu" : "Add context"}
-                aria-expanded={showContextPopover}
-                title="Add context"
-              >
-                <Plus className={`size-5 transition-transform duration-200 ${showContextPopover ? "rotate-45" : ""}`} />
-                {attachments.length > 0 && !showContextPopover && (
-                  <span className="assembly-composer-attach-badge">{attachments.length}</span>
-                )}
-              </button>
-
-              {showContextPopover && (
-                <div className="assembly-context-popover" role="menu" aria-label="Add context options">
-                  <div className="assembly-context-popover-header">Add Context</div>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="assembly-context-popover-item"
-                    onClick={() => {
-                      setShowContextPopover(false)
-                      fileInputRef.current?.click()
-                    }}
-                  >
-                    <Paperclip className="size-4" />
-                    <span>Files</span>
-                    {attachments.length > 0 && (
-                      <span className="assembly-context-popover-item-badge">{attachments.length}</span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="assembly-context-popover-item"
-                    onClick={() => {
-                      setShowContextPopover(false)
-                      setMinutes(15)
-                      setStatus(makeChatStatus("Deep research mode enabled (15m budget with adversarial debate).", "info"))
-                    }}
-                  >
-                    <Sparkles className="size-4" />
-                    <span>Deep Research</span>
-                    <span className="assembly-context-popover-item-badge">15m</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="assembly-context-popover-item"
-                    onClick={async () => {
-                      setShowContextPopover(false)
-                      try {
-                        const keys = await globalVault.allKeys()
-                        const hasTavily = Boolean(keys.tavily?.trim())
-                        if (!hasTavily) {
-                          setWebSourcesActive(false)
-                          setStatus(makeChatStatus("Add a Tavily key in Settings to activate web sources.", "error"))
-                        } else {
-                          const nextState = !webSourcesActive
-                          setWebSourcesActive(nextState)
-                          if (nextState) {
-                            setStatus(makeChatStatus("Web sources active: Assembly will query live web evidence during debate rounds.", "info"))
-                          } else {
-                            setStatus(makeChatStatus("Web sources deactivated.", "info"))
-                          }
-                        }
-                      } catch {
-                        setWebSourcesActive(false)
-                        setStatus(makeChatStatus("Add a Tavily key in Settings to activate web sources.", "error"))
-                      }
-                    }}
-                  >
-                    <Globe className="size-4" />
-                    <span>Web Sources</span>
-                    <span className="assembly-context-popover-item-badge">
-                      {webSourcesActive ? "Active" : "Live"}
-                    </span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Middle: Seamless input field matching Image 2 */}
-            <label htmlFor="research-question" className="sr-only">Research question</label>
-            <textarea
-              id="research-question"
-              ref={textareaRef}
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  if (!loading && (question.trim() || attachments.length > 0) && shownGate.level !== "BLOCKED") {
-                    handleLaunch()
-                  }
-                }
-              }}
-              placeholder="Ask anything..."
-              aria-describedby="question-status"
-              className="assembly-composer-input resize-none"
-              rows={1}
-              maxLength={2000}
-              required
-            />
-
-            {/* Right: Actions group (Model settings + Time Budget Dropdown button + Run pill button) */}
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowModelSettings(true)}
-                className="assembly-composer-budget-btn"
-                aria-label="Open model and role settings"
-                aria-haspopup="dialog"
-                title="Open model and role settings"
-              >
-                <SlidersHorizontal className="size-5 transition-colors" />
-              </button>
-
-              <div className="relative" ref={budgetMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setShowBudgetDropdown((prev) => !prev)}
-                  className={`assembly-composer-budget-btn ${showBudgetDropdown ? "is-open" : ""}`}
-                  aria-label="Select investigation time budget"
-                  aria-expanded={showBudgetDropdown}
-                  title={`Time budget: ${minutes} mins`}
-                >
-                  <Clock className="size-5 transition-colors" />
-                </button>
-
-                {showBudgetDropdown && (
-                  <div className="assembly-budget-dropdown" role="menu" aria-label="Choose time budget">
-                    <div className="assembly-budget-dropdown-header">Time Budget</div>
-                    {TIME_BUDGETS.map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        role="menuitem"
-                        className={`assembly-budget-dropdown-item ${minutes === m ? "is-active" : ""}`}
-                        onClick={() => {
-                          setMinutes(m)
-                          setShowBudgetDropdown(false)
-                        }}
-                      >
-                        <Clock className="size-3.5 text-muted-foreground" />
-                        <span>{m} mins</span>
-                        {minutes === m && <Check className="size-3.5 ml-auto text-amber-400" />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => handleLaunch()}
-                disabled={loading || (!question.trim() && attachments.length === 0) || shownGate.level === "BLOCKED"}
-                className="assembly-composer-run-pill shrink-0"
-                aria-label={loading ? "Running" : "Start run"}
-              >
-                {loading ? (
-                  <span className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                ) : (
-                  <span className="flex items-center gap-1.5">
-                    <Send className="size-3.5" />
-                    <span className="font-semibold text-xs tracking-wide uppercase">Run</span>
-                  </span>
-                )}
-              </button>
-            </div>
+        {(!hasSession || shownGate.level !== "OK") && (
+          <div
+            data-testid="diversity-chip"
+            className={`assembly-readiness-chip flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+              shownGate.level === "OK" ? "border-success/30 bg-success-subtle/40" : shownGate.level === "WARN" ? "border-warning/30 bg-warning-subtle" : "border-danger/30 bg-danger/10"
+            }`}
+          >
+            <span className="font-medium">{gateChipText(shownGate)}</span>
+            {shownGate.level !== "OK" && <span className="text-muted-foreground">{shownGate.reasons[0]}</span>}
           </div>
+        )}
 
-          <div className="assembly-chat-banners-stack space-y-3">
-            {shownGate.level === "BLOCKED" && (
-              <div className="assembly-chat-warning-banner rounded-xl border px-3.5 py-2.5">
-                {canRetryCachedPreflight ? (
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <p className="text-xs font-medium text-warning leading-relaxed">
-                      Current provider capacity is below the two-family minimum. Quota cooldowns may recover, so you can check availability again.
-                    </p>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="retry-preflight"
-                      onClick={() => {
-                        setPreflightGate(null)
-                        setStatus(makeChatStatus(
-                          "The previous capacity verdict was cleared. Start the run again to check current availability.",
-                          "info",
-                        ))
-                      }}
-                    >
-                      Recheck availability
-                    </Button>
-                  </div>
-                ) : (
-                  <p className="text-xs font-medium text-warning leading-relaxed">
-                    Set up your provider keys in{" "}
-                    <Link href="/settings" className="underline underline-offset-2 font-semibold hover:opacity-80">
-                      Settings
-                    </Link>{" "}
-                    to start an investigation. At least two distinct usable families with solver and critic coverage are required; three are recommended.
-                  </p>
-                )}
-              </div>
-            )}
-
-            <div
-              data-testid="diversity-chip"
-              className={`assembly-readiness-chip flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
-                shownGate.level === "OK" ? "border-success/30 bg-success-subtle/40" : shownGate.level === "WARN" ? "border-warning/30 bg-warning-subtle" : "border-danger/30 bg-danger/10"
-              }`}
-            >
-              <span className="font-medium">{gateChipText(shownGate)}</span>
-              {shownGate.level !== "OK" && <span className="text-muted-foreground">{shownGate.reasons[0]}</span>}
-            </div>
-
-            {catalogFailed && (
-              <div>
-                <ServerStatusBanner url={env.apiUrl} onRetry={() => setCatalogTick((t) => t + 1)} />
-              </div>
-            )}
+        {catalogFailed && (
+          <div>
+            <ServerStatusBanner url={env.apiUrl} onRetry={() => setCatalogTick((t) => t + 1)} />
           </div>
-
-          {status && (
-            <ChatStatusMessage status={status} />
-          )}
-        </div>
+        )}
       </div>
-      </main>
+
+      {status && <ChatStatusMessage status={status} />}
+    </div>
+  )
+
+  return (
+    <div className={`assembly-chat-page flex min-h-full flex-col bg-background ${hasSession ? "ag-chat-active" : ""}`}>
+      {!isIntroComplete && !hasSession && (
+        <div
+          className="assembly-chat-loading-overlay is-active"
+          onClick={() => {
+            chatIntroHasPlayedInCurrentSession = true
+            setIsIntroComplete(true)
+          }}
+        >
+          <ChatIntroScene
+            onAssembled={() => {
+              chatIntroHasPlayedInCurrentSession = true
+              setIsIntroComplete(true)
+            }}
+          />
+        </div>
+      )}
+
+      {!hasSession ? (
+        <main id="main-content" tabIndex={-1} className="assembly-chat-main flex w-full flex-1 flex-col justify-center">
+          <div className={`assembly-chat-box-revealer ${isIntroComplete ? "is-revealed" : "is-hidden"}`}>
+            <ChatGreetingHeadline isRevealed={isIntroComplete} />
+            {composerSection}
+          </div>
+        </main>
+      ) : (
+        <div className="ag-workspace">
+          <main id="main-content" tabIndex={-1} className="ag-chat-main">
+            <div className="ag-chat-thread-scroll">
+              <div className="ag-chat-thread-inner">
+                <div className="ag-thread-session-bar">
+                  <span>Investigation session · {renderedRuns.length} {renderedRuns.length === 1 ? "turn" : "turns"}</span>
+                  <Link href="/history" className="ag-thread-history-link">
+                    All runs
+                  </Link>
+                </div>
+
+                {renderedRuns.map((entry, idx) => {
+                  const turn = sessionTurns[idx]
+                  const turnState = entry.state
+                  const isTerminal = TERMINAL_RUN_STATUSES.has(turnState.status)
+                  const isFailed = ["failed", "failed_partial", "interrupted", "unknown", "cancelled"].includes(turnState.status)
+                  const stageIndex = turnState.finalAnswer
+                    ? 3
+                    : turnState.round > 0 || turnState.disagreements.length > 0
+                      ? 2
+                      : turnState.team.length > 0
+                        ? 1
+                        : 0
+                  const activeStage = STAGES[Math.min(stageIndex, STAGES.length - 1)]
+                  const isSelected = selectedRunId === entry.runId
+
+                  return (
+                    <section
+                      key={entry.runId}
+                      className={`ag-turn ${isSelected ? "is-selected" : ""}`}
+                      onClick={() => setSelectedRunId(entry.runId)}
+                      aria-label={`Turn ${idx + 1}: ${entry.question}`}
+                    >
+                      {/* User Question */}
+                      <div className="ag-user-turn">
+                        <div className="ag-user-bubble">
+                          <p className="whitespace-pre-wrap break-words">{entry.question}</p>
+                          <div className="ag-user-meta">
+                            <span className="inline-flex items-center gap-1" title={`${turn.minutes}m time budget`}>
+                              {turn.minutes}m
+                              <Clock className="size-3 shrink-0" aria-hidden />
+                            </span>
+                            {turn.attachments.length > 0 && (
+                              <span>· {turn.attachments.length} {turn.attachments.length === 1 ? "file" : "files"}</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Assistant / Assembly Turn */}
+                      <div className="ag-assistant-turn">
+                        {!isTerminal && !turnState.finalAnswer && (
+                          <div className="ag-live-card" data-testid="chat-live-progress">
+                            <div className="ag-live-card-head">
+                              <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
+                                <span className="ag-pulse-dot" aria-hidden />
+                                {turnState.team.length > 0
+                                  ? `Assembling with ${turnState.team.length} agents · ${activeStage}`
+                                  : `Preparing team · ${activeStage}`}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                {turnState.timerSeconds !== null && (
+                                  <span className="font-mono text-[11px] text-muted-foreground">
+                                    {formatTurnClock(turnState.timerSeconds)} left
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    liveRun.cancel(entry.runId)
+                                  }}
+                                  className="ag-stop-btn"
+                                >
+                                  <Square className="size-3" aria-hidden />
+                                  Stop
+                                </button>
+                              </div>
+                            </div>
+                            <div className="ag-live-stages" aria-label="Pipeline stage progress">
+                              {STAGES.map((stage, sIdx) => (
+                                <span
+                                  key={stage}
+                                  className="ag-live-stage"
+                                  data-state={sIdx < stageIndex ? "done" : sIdx === stageIndex ? "active" : "todo"}
+                                >
+                                  {sIdx < stageIndex ? "✓ " : ""}{stage}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {isFailed && !turnState.finalAnswer && (
+                          <div className="ag-turn-error" role="alert">
+                            <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden />
+                            <span>
+                              {turnState.status === "cancelled"
+                                ? "This run was stopped before synthesis completed."
+                                : "This run stopped before producing a final answer. Check keys or process trace on the right."}
+                            </span>
+                          </div>
+                        )}
+
+                        {turnState.finalAnswer && <FinalAnswer state={turnState} />}
+                      </div>
+                    </section>
+                  )
+                })}
+                <div ref={threadEndRef} />
+              </div>
+            </div>
+
+            <div className="ag-composer-footer-wrap">
+              <div className="ag-composer-footer-inner">
+                {composerSection}
+              </div>
+            </div>
+          </main>
+
+          <ProcessSidebar
+            sessionKey={sessionId}
+            activeRunId={selectedRunId}
+            runs={renderedRuns}
+          />
+        </div>
+      )}
 
       <Dialog open={Boolean(pendingTierConfirmation)} onOpenChange={(open) => { if (!open) setPendingTierConfirmation(null) }}>
         <DialogContent>
@@ -977,7 +1410,14 @@ export default function Home() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
     </div>
+  )
+}
+
+export default function Home() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-muted-foreground">Loading…</div>}>
+      <ChatWorkspaceContent />
+    </Suspense>
   )
 }

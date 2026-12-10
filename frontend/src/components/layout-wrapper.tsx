@@ -54,7 +54,9 @@ export function SidebarContent({ onClose }: { onClose?: () => void }) {
   // A newer history read (including Retry) supersedes every older pending read.
   const historyRequestGeneration = React.useRef(0)
   const [search, setSearch] = useState("")
-  const [showHistory, setShowHistory] = useState(pathname === "/executions")
+  const [showHistory, setShowHistory] = useState(
+    pathname === "/executions" || Boolean(searchParams?.get("id")),
+  )
   const importInputRef = React.useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
 
@@ -122,7 +124,7 @@ export function SidebarContent({ onClose }: { onClose?: () => void }) {
     toast({ title: "Deleted", description: "Execution removed from history." })
     const currentPath = typeof window !== "undefined" ? window.location.pathname : pathname
     const currentSearch = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : searchParams
-    if (currentPath === `/executions` && currentSearch?.get("id") === id) {
+    if ((currentPath === `/chat` || currentPath === `/executions`) && currentSearch?.get("id") === id) {
       router.push("/chat")
       if (onClose) onClose()
     }
@@ -272,11 +274,13 @@ export function SidebarContent({ onClose }: { onClose?: () => void }) {
               </p>
             ) : (
               filtered.map((ex) => {
-                const isActive = pathname === `/executions` && searchParams?.get("id") === ex.id
+                const isActive =
+                  (pathname === `/chat` || pathname === `/executions`) &&
+                  searchParams?.get("id") === ex.id
                 return (
                   <div key={ex.id} className="relative group px-1">
                     <Link
-                      href={`/executions?id=${ex.id}`}
+                      href={`/chat?id=${ex.id}`}
                       prefetch={false}
                       onClick={onClose}
                       className={`assembly-new-investigation w-full justify-start flex items-center px-4 pr-10 ${

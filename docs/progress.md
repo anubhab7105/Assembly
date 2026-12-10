@@ -1239,3 +1239,14 @@
 - Expanded `make lint` from a selected-file allowlist to `ruff check .` and `ruff format --check .`.
 - Added the same full-repository Ruff commands to backend CI after installing development dependencies.
 - CI cleanup: The first run reported 65 lint diagnostics and 55 files needing formatting. The branch now resolves the reported lint findings, repairs duplicated/incomplete attachment tests, and contains Ruff 0.14.10 formatting for all 55 files. Ruff lint, Ruff format, schema validation, frontend type-check, production build, Vitest, and Playwright passed in run #48143359558. The combined SQLite migration/full pytest step was still active at the time of this entry; its result is not yet verified.
+
+## 2026-12-10 — Single-page Chat + Antigravity Process Sidebar (`feat/chat-workspace-ui`)
+
+- Built an Assembly-styled ChatGPT + Antigravity single-page workspace in `frontend/src/app/chat/page.tsx` and `frontend/src/app/cinematic.css`:
+  - Starting a new chat (`+ New chat`) keeps the centered greeting/prompt bar with **no** right sidebar (`zero` cross-run bleed).
+  - Asking questions runs investigations directly inline inside `/chat` (`?id=local-...`) with the prompt bar docked at the bottom so follow-up questions continue cleanly in the same session thread.
+- Created `frontend/src/components/process-sidebar.tsx` and refactored `frontend/src/hooks/use-execution.ts` (`applyProgressEvent`, `executionStateFromHistory`, `buildLiveRunExecutionState`) plus `frontend/src/app/executions/page.tsx`:
+  - Temporary right sidebar appears only once a chat session has runs (or when viewing a saved run), stacking per-question Antigravity process blocks chronologically (`Worked for …`, highlighted confidence/evidence/tokens/providers, slim consensus bars, agent roles/families, Cited + Retrieved Phase 3 sources, cross-examinations, and collapsible process trace).
+  - Replaced the `"Hide details"` pill with an IDE-style draggable resize/collapse edge handle (`◀|▶`, `280px`–`620px`, double-click or click grip to collapse/reopen).
+- Updated `frontend/src/lib/storage.ts` (`sessionId`, `retrievedSources`, `team`, `feed`) and `frontend/src/components/layout-wrapper.tsx` so clicking saved runs in left History restores each session's exact center thread and isolated right sidebar inside `/chat`.
+- Verification: `npx tsc --noEmit`, `npm run lint`, static `next build` (`16/16` routes), `vitest.storage.config.mts` (`70 passed`), hook/UI Vitest (`51 passed`), `npm run security:csp:test` (`6/6`), and `npm run audit:high` (`PASS`).

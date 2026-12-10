@@ -1,4 +1,4 @@
-import type { SourceData } from "./events"
+import type { SourceData, ActivityFeedEntry } from "./events"
 import {
   MAX_ATTACHMENT_FILE_BYTES,
   MAX_ATTACHMENT_TOTAL_BYTES,
@@ -36,8 +36,17 @@ function notifyHistoryChange() {
  *   OS keyring. Do not treat SQLite as this service's source of truth.
  */
 
+export interface HistoryTeamMember {
+  id: string
+  role: string
+  model_family: string
+  state: "idle" | "working" | "done" | "failed-replaced"
+  activity: string
+}
+
 export interface HistoryRecord {
   id: string
+  sessionId?: string
   question: string
   answer: string
   status: string
@@ -64,6 +73,12 @@ export interface HistoryRecord {
   disagreements?: Array<{ id: string; agent_id: string; issue: string; resolved?: boolean }>
   /** Final cited sources, retained for reopening a completed investigation. */
   sources?: SourceData[]
+  /** All search sources retrieved during research (including uncited ones). */
+  retrievedSources?: SourceData[]
+  /** Team snapshot captured for this run's details inspector. */
+  team?: HistoryTeamMember[]
+  /** Event log entries captured during this run (capped at 50). */
+  feed?: ActivityFeedEntry[]
   /** Display-only metadata; file content is deliberately never persisted. */
   attachments?: Array<{ filename: string; media_type: string; size_bytes: number }>
 }
@@ -295,6 +310,65 @@ interface NormalizeHistoryOptions {
   isIncoming?: boolean
 }
 
+function normalizeSourcesList(raw: unknown): SourceData[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((item): SourceData[] => {
+    if (!isRecord(item) || !isNonEmptyString(item.url) || item.url.length > 2048) return []
+
+    let parsedUrl: URL
+    try {
+      parsedUrl = new URL(item.url)
+    } catch {
+      return []
+    }
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return []
+
+    const source: SourceData = { url: item.url }
+    if (typeof item.id === "string" && item.id.length > 0) source.id = item.id.slice(0, 120)
+    if (typeof item.title === "string") source.title = item.title.slice(0, 1000)
+    if (typeof item.snippet === "string") source.snippet = item.snippet.slice(0, 2000)
+    if (typeof item.verified === "boolean") source.verified = item.verified
+    return [source]
+  })
+}
+
+function normalizeTeamList(raw: unknown): HistoryTeamMember[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((item): HistoryTeamMember[] => {
+    if (!isRecord(item) || !isNonEmptyString(item.id) || !isNonEmptyString(item.role)) return []
+    const validStates = ["idle", "working", "done", "failed-replaced"] as const
+    const rawState = typeof item.state === "string" ? item.state : "done"
+    const state = (validStates as readonly string[]).includes(rawState)
+      ? (rawState as HistoryTeamMember["state"])
+      : "done"
+    return [{
+      id: item.id.slice(0, 120),
+      role: item.role.slice(0, 80),
+      model_family: typeof item.model_family === "string" ? item.model_family.slice(0, 80) : "",
+      state,
+      activity: typeof item.activity === "string" ? item.activity.slice(0, 200) : "Completed",
+    }]
+  })
+}
+
+function normalizeFeedList(raw: unknown): ActivityFeedEntry[] {
+  if (!Array.isArray(raw)) return []
+  const validTypes = ["info", "success", "warning", "error"] as const
+  return raw.slice(0, 50).flatMap((item): ActivityFeedEntry[] => {
+    if (!isRecord(item) || !isNonEmptyString(item.id) || typeof item.message !== "string") return []
+    const rawType = typeof item.type === "string" ? item.type : "info"
+    const type = (validTypes as readonly string[]).includes(rawType)
+      ? (rawType as ActivityFeedEntry["type"])
+      : "info"
+    return [{
+      id: item.id.slice(0, 80),
+      timestamp: typeof item.timestamp === "string" ? item.timestamp.slice(0, 64) : new Date().toISOString(),
+      message: item.message.slice(0, 500),
+      type,
+    }]
+  })
+}
+
 function normalizeHistory(
   value: unknown,
   options?: NormalizeHistoryOptions,
@@ -330,6 +404,7 @@ function normalizeHistory(
     created_at: value.created_at,
     minutes: value.minutes,
   }
+  if (isNonEmptyString(value.sessionId)) record.sessionId = value.sessionId.slice(0, 120)
   if (typeof value.consensus === "number" && Number.isFinite(value.consensus)) record.consensus = value.consensus
   else if (value.consensus === null) record.consensus = null
   if (value.confidence === "High" || value.confidence === "Moderate" || value.confidence === "Low") record.confidence = value.confidence
@@ -383,27 +458,14 @@ function normalizeHistory(
       ...(typeof item.resolved === "boolean" ? { resolved: item.resolved } : {}),
     }))
   }
-  if (Array.isArray(value.sources)) {
-    const normalizedSources = value.sources.flatMap((item): SourceData[] => {
-      if (!isRecord(item) || !isNonEmptyString(item.url) || item.url.length > 2048) return []
-
-      let parsedUrl: URL
-      try {
-        parsedUrl = new URL(item.url)
-      } catch {
-        return []
-      }
-      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return []
-
-      const source: SourceData = { url: item.url }
-      if (typeof item.id === "string" && item.id.length > 0) source.id = item.id.slice(0, 120)
-      if (typeof item.title === "string") source.title = item.title.slice(0, 1000)
-      if (typeof item.snippet === "string") source.snippet = item.snippet.slice(0, 2000)
-      if (typeof item.verified === "boolean") source.verified = item.verified
-      return [source]
-    })
-    if (normalizedSources.length > 0) record.sources = normalizedSources
-  }
+  const normalizedSources = normalizeSourcesList(value.sources)
+  if (normalizedSources.length > 0) record.sources = normalizedSources
+  const normalizedRetrieved = normalizeSourcesList(value.retrievedSources)
+  if (normalizedRetrieved.length > 0) record.retrievedSources = normalizedRetrieved
+  const normalizedTeam = normalizeTeamList(value.team)
+  if (normalizedTeam.length > 0) record.team = normalizedTeam
+  const normalizedFeed = normalizeFeedList(value.feed)
+  if (normalizedFeed.length > 0) record.feed = normalizedFeed
   if (Array.isArray(value.attachments)) {
     let totalAttachmentBytes = 0
     const normalizedAttachments: NonNullable<HistoryRecord["attachments"]> = []

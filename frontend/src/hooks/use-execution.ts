@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, type SetStateAction } from "react"
 import { env } from "@/lib/env"
-import { storage } from "@/lib/storage"
-import { liveRun } from "@/lib/live-run"
+import { storage, type HistoryRecord } from "@/lib/storage"
+import { liveRun, type LiveRunSnapshot } from "@/lib/live-run"
 import {
   normalizeAgentState,
   normalizeConfidenceLabel,
@@ -37,6 +37,7 @@ export interface ExecutionState {
   consensusHistory: number[]
   disagreements: DisagreementData[]
   sources: SourceData[]
+  retrievedSources?: SourceData[]
   timerSeconds: number | null
   finalAnswer: string | null
   confidence: "High" | "Moderate" | "Low" | null
@@ -67,10 +68,24 @@ export interface ExecutionState {
   } | null
 }
 
+function withElapsedSummary(state: ExecutionState, elapsedSeconds: number): ExecutionState["summary"] {
+  return {
+    agentCount: state.summary?.agentCount ?? (state.team.length || null),
+    providers: state.summary?.providers ?? null,
+    debateRounds: state.summary?.debateRounds ?? (state.round || null),
+    tokens: state.summary?.tokens ?? null,
+    elapsedSeconds,
+    modelFamilies: state.summary?.modelFamilies ?? null,
+    familyCount: state.summary?.familyCount ?? null,
+    resolvedDisagreementCount: state.summary?.resolvedDisagreementCount ?? null,
+    verification: state.summary?.verification ?? null,
+  }
+}
+
 const WS_RECONNECT_MAX_ATTEMPTS = 5
 const WS_RECONNECT_DELAY_MS = 2000
 
-const initialState: ExecutionState = {
+export const initialState: ExecutionState = {
   status: "idle",
   connectionState: "connected",
   team: [],
@@ -78,6 +93,7 @@ const initialState: ExecutionState = {
   consensusHistory: [],
   disagreements: [],
   sources: [],
+  retrievedSources: [],
   timerSeconds: null,
   finalAnswer: null,
   confidence: null,
@@ -89,6 +105,309 @@ const initialState: ExecutionState = {
   quotaWarning: null,
   feed: [],
   summary: null,
+}
+
+export function executionStateFromHistory(
+  h: HistoryRecord,
+  fallbackFeed: ActivityFeedEntry[] = [],
+  wasActive = false,
+): ExecutionState {
+  return {
+    ...initialState,
+    status: wasActive ? "interrupted" : h.status,
+    feed: wasActive
+      ? [{
+          id: "reload-unavailable",
+          timestamp: new Date().toISOString(),
+          message: "This web run was interrupted by a page reload. Stateless streams cannot resume.",
+          type: "warning" as const,
+        }]
+      : Array.isArray(h.feed) && h.feed.length > 0
+        ? h.feed
+        : fallbackFeed,
+    team: Array.isArray(h.team) ? h.team : [],
+    finalAnswer: h.answer || null,
+    question: h.question,
+    attachments: Array.isArray(h.attachments) ? h.attachments : [],
+    consensusScore: h.consensus ?? null,
+    confidence: normalizeConfidenceLabel(h.confidence),
+    disagreements: Array.isArray(h.disagreements) ? h.disagreements : [],
+    sources: Array.isArray(h.sources) ? h.sources : [],
+    retrievedSources: Array.isArray(h.retrievedSources)
+      ? h.retrievedSources
+      : Array.isArray(h.sources)
+        ? h.sources
+        : [],
+    summary: {
+      agentCount: h.verification?.agents ?? h.agentCount ?? null,
+      providers: h.providers ?? null,
+      debateRounds: h.verification?.rounds ?? h.debateRounds ?? null,
+      tokens: h.tokens ?? null,
+      elapsedSeconds: h.elapsedSeconds ?? null,
+      modelFamilies: h.modelFamilies ?? null,
+      familyCount: h.verification?.families ?? h.modelFamilies?.length ?? null,
+      resolvedDisagreementCount:
+        h.verification?.disagreements_resolved ??
+        (h.disagreements
+          ? h.disagreements.filter((disagreement) => disagreement.resolved).length
+          : null),
+      verification: h.verification ?? null,
+    },
+  }
+}
+
+export function applyProgressEvent(
+  prev: ExecutionState,
+  event: ProgressEvent,
+  startedAt: number | null = null,
+): ExecutionState {
+  const next = { ...prev }
+  if (event.state) next.status = event.state
+
+  const pushFeed = (msg: string, type: ActivityFeedEntry["type"] = "info") => {
+    next.feed = [{ id: `${event.seq}`, timestamp: event.timestamp, message: msg, type }, ...next.feed].slice(0, 50)
+  }
+
+  switch (event.event_type) {
+    case "run.started":
+      next.status = "running"
+      pushFeed("Investigation started. Planning the work.", "success")
+      break
+    case "plan.ready":
+      next.status = "planning"
+      pushFeed("Investigation plan ready. Assembling the team.", "info")
+      break
+    case "synthesis.started":
+      next.status = "synthesizing"
+      pushFeed("Synthesis started. Combining the team's findings.", "info")
+      break
+    case "round.finished":
+      pushFeed("Debate round finished.", "info")
+      break
+    case "execution.started":
+      if (!event.state) next.status = "created"
+      break
+    case "team.ready":
+      next.team = normalizeTeamMembers(event.data).map((a) => ({
+        ...a,
+        state: "idle" as const,
+        activity: "Awaiting instructions",
+      }))
+      pushFeed(`Team assembled with ${next.team.length} agents.`, "success")
+      break
+    case "agent.status": {
+      const agentData = (event.data ?? {}) as AgentStatusData
+      const nextState = normalizeAgentState(agentData.state)
+      const nextActivity = typeof agentData.activity === "string" ? agentData.activity : "Working"
+      const targetId = typeof agentData.agent_id === "string" ? agentData.agent_id : ""
+      const targetRole = typeof agentData.role === "string" ? agentData.role.toLowerCase() : ""
+      next.team = prev.team.map((a) => {
+        const matches = targetId
+          ? a.id === targetId
+          : targetRole
+            ? a.role.toLowerCase() === targetRole
+            : false
+        return matches ? { ...a, state: nextState, activity: nextActivity } : a
+      })
+      if (nextActivity.includes("no external sources")) {
+        pushFeed(nextActivity, "warning")
+      }
+      break
+    }
+    case "round.started":
+      next.round = (event.data as RoundData).round
+      pushFeed(`Debate Round ${next.round} started.`, "info")
+      break
+    case "consensus.updated": {
+      const score = (event.data as ConsensusData).score
+      if (typeof score === "number" && Number.isFinite(score)) {
+        next.consensusScore = score
+        next.consensusHistory = [...prev.consensusHistory, score]
+        pushFeed(`Consensus score updated to ${score.toFixed(2)}.`, "info")
+      }
+      break
+    }
+    case "disagreement.opened": {
+      const item = normalizeDisagreement(event.data)
+      if (item) {
+        next.disagreements = [...prev.disagreements, item]
+        pushFeed(`Disagreement logged: ${item.issue}`, "warning")
+      }
+      break
+    }
+    case "disagreement.resolved": {
+      next.disagreements = resolveDisagreements(prev.disagreements, event.data)
+      pushFeed("A disagreement was resolved.", "success")
+      break
+    }
+    case "source.found": {
+      const source = event.data as SourceData
+      const nextEntry = { ...source, id: source.id || `search-${event.seq}` }
+      next.sources = [...prev.sources, nextEntry]
+      const prevRetrieved = prev.retrievedSources ?? prev.sources
+      next.retrievedSources = prevRetrieved.some((item) => item.url === nextEntry.url)
+        ? prevRetrieved
+        : [...prevRetrieved, nextEntry]
+      pushFeed(`Searching: ${source.url}`, "info")
+      break
+    }
+    case "source.verified": {
+      const verifiedData = event.data as SourceData
+      const markVerified = (list: SourceData[]) =>
+        list.map((source) =>
+          (verifiedData.id && source.id === verifiedData.id) ||
+          (verifiedData.url && source.url === verifiedData.url)
+            ? { ...source, verified: true }
+            : source,
+        )
+      next.sources = markVerified(prev.sources)
+      if (prev.retrievedSources) {
+        next.retrievedSources = markVerified(prev.retrievedSources)
+      }
+      pushFeed(`Verified source: ${(event.data as SourceData).url}`, "success")
+      break
+    }
+    case "quota.warning": {
+      const qw = (event.data ?? {}) as QuotaWarningData
+      const message =
+        qw.message ||
+        qw.detail ||
+        (qw.provider ? `${qw.provider} quota remaining: ${qw.remaining ?? "low"}` : "Quota warning")
+      next.quotaWarning = message
+      if (qw.degraded) {
+        next.degradedMode = true
+        pushFeed(`Running in degraded mode: ${message}`, "warning")
+      } else {
+        pushFeed(`Quota warning: ${message}`, "warning")
+      }
+      break
+    }
+    case "timer.tick":
+      if (!event.state && !["completed", "cancelled", "failed", "failed_partial"].includes(prev.status)) {
+        next.status = "running"
+      }
+      next.timerSeconds = (event.data as TimerData).seconds_remaining
+      break
+    case "execution.completed": {
+      next.status = "completed"
+      const compData = event.data as ExecutionCompletedData
+      next.finalAnswer = compData.answer ?? compData.final_answer ?? null
+      next.consensusScore = compData.consensus_score ?? prev.consensusScore
+      if (Array.isArray(compData.sources)) {
+        const previousSourcesByUrl = new Map(
+          prev.sources.map((source) => [source.url, source]),
+        )
+        next.sources = compData.sources.map((source, index) => {
+          const previous = previousSourcesByUrl.get(source.url)
+          return {
+            ...source,
+            id: source.id || previous?.id || `source-${index + 1}`,
+            ...(source.verified === undefined && previous?.verified !== undefined
+              ? { verified: previous.verified }
+              : {}),
+          }
+        })
+        const existingRetrieved = prev.retrievedSources ?? prev.sources
+        const citedByUrl = new Map(next.sources.map((source) => [source.url, source]))
+        const mergedRetrieved = existingRetrieved.map((source) => {
+          const cited = citedByUrl.get(source.url)
+          return cited
+            ? { ...source, ...cited, verified: cited.verified ?? true }
+            : source
+        })
+        next.sources.forEach((cited) => {
+          if (!mergedRetrieved.some((item) => item.url === cited.url)) {
+            mergedRetrieved.push(cited)
+          }
+        })
+        next.retrievedSources = mergedRetrieved
+      }
+      next.confidence = normalizeConfidenceLabel(compData.confidence_label ?? compData.confidence)
+      next.uncertaintyNote = compData.uncertainty_note || null
+      next.question = compData.question || null
+      next.summary = {
+        agentCount: compData.agent_count ?? null,
+        providers: compData.providers_used ?? null,
+        debateRounds: compData.debate_rounds ?? null,
+        tokens: compData.tokens_used ?? null,
+        elapsedSeconds: compData.elapsed_seconds ?? null,
+        modelFamilies: null,
+        familyCount: compData.verification?.families ?? null,
+        resolvedDisagreementCount:
+          compData.resolved_disagreement_count ??
+          compData.verification?.disagreements_resolved ??
+          null,
+        verification: compData.verification ?? null,
+      }
+      pushFeed("Execution completed. Final answer synthesised.", "success")
+      break
+    }
+    case "execution.failed_partial": {
+      const failureData = event.data as ExecutionFailedPartialData
+      const isPartialFailure = failureData.status === "failed_partial"
+      next.status = isPartialFailure ? "failed_partial" : "failed"
+      if (startedAt !== null && (next.summary?.elapsedSeconds ?? null) === null) {
+        const elapsedSeconds = Math.max(0, Math.round((Date.now() - startedAt) / 1000))
+        next.summary = withElapsedSummary(next, elapsedSeconds)
+      }
+      pushFeed(
+        isPartialFailure
+          ? "Execution ended with partial failures."
+          : "Execution failed before producing an answer.",
+        "error",
+      )
+      break
+    }
+    case "execution.cancelled":
+      next.status = "cancelled"
+      if (startedAt !== null && (next.summary?.elapsedSeconds ?? null) === null) {
+        const elapsedSeconds = Math.max(0, Math.round((Date.now() - startedAt) / 1000))
+        next.summary = withElapsedSummary(next, elapsedSeconds)
+      }
+      pushFeed("Execution was cancelled.", "error")
+      break
+  }
+  return next
+}
+
+export function buildLiveRunExecutionState(current: LiveRunSnapshot): ExecutionState {
+  let next: ExecutionState = {
+    ...initialState,
+    question: current.question,
+    attachments: Array.isArray(current.attachments) ? current.attachments : [],
+  }
+  let cursor = 0
+  current.events.forEach((event) => {
+    cursor += 1
+    if (event.event_type === "run.finished") return
+    const timestamp = typeof event.timestamp === "string" ? event.timestamp : new Date().toISOString()
+    const progress = {
+      ...event,
+      execution_id: current.id,
+      seq: cursor,
+      timestamp,
+      state: typeof event.state === "string" ? event.state : null,
+      data: event.data && typeof event.data === "object" ? event.data : {},
+    } as unknown as ProgressEvent
+    next = applyProgressEvent(next, progress, current.startedAt)
+  })
+  if (current.terminal) {
+    next.status = current.status
+    if (current.elapsedSeconds !== undefined && (next.summary?.elapsedSeconds ?? null) === null) {
+      next.summary = withElapsedSummary(next, current.elapsedSeconds)
+    }
+    if (current.error && !next.feed.some((item) => item.id === "live-run-error")) {
+      next.feed = [{
+        id: "live-run-error",
+        timestamp: new Date().toISOString(),
+        message: current.error,
+        type: "error" as const,
+      }, ...next.feed].slice(0, 50)
+    }
+  } else if (next.status === "idle") {
+    next.status = current.status === "starting" ? "created" : "running"
+  }
+  return next
 }
 
 export function useExecution(executionId: string | null) {
@@ -113,199 +432,16 @@ export function useExecution(executionId: string | null) {
   const reconnectAttemptsRef = useRef<number>(0)
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activeConnectionRef = useRef(false)
+  const startedAtRef = useRef<number | null>(null)
 
   const processEvent = useCallback((event: ProgressEvent) => {
     if (event.seq <= lastSeqRef.current) return
     lastSeqRef.current = event.seq
 
-    setState((prev) => {
-      const next = { ...prev }
-      if (event.state) next.status = event.state
-
-      const pushFeed = (msg: string, type: ActivityFeedEntry["type"] = "info") => {
-        next.feed = [{ id: `${event.seq}`, timestamp: event.timestamp, message: msg, type }, ...next.feed].slice(0, 50)
-      }
-
-      switch (event.event_type) {
-        case "run.started":
-          next.status = "running"
-          pushFeed("Investigation started. Planning the work.", "success")
-          break
-        case "plan.ready":
-          next.status = "planning"
-          pushFeed("Investigation plan ready. Assembling the team.", "info")
-          break
-        case "synthesis.started":
-          next.status = "synthesizing"
-          pushFeed("Synthesis started. Combining the team's findings.", "info")
-          break
-        case "round.finished":
-          pushFeed("Debate round finished.", "info")
-          break
-        case "execution.started":
-          if (!event.state) next.status = "created"
-          break
-        case "team.ready":
-          next.team = normalizeTeamMembers(event.data).map((a) => ({
-            ...a,
-            state: "idle" as const,
-            activity: "Awaiting instructions",
-          }))
-          pushFeed(`Team assembled with ${next.team.length} agents.`, "success")
-          break
-        case "agent.status": {
-          const agentData = (event.data ?? {}) as AgentStatusData
-          const nextState = normalizeAgentState(agentData.state)
-          const nextActivity = typeof agentData.activity === "string" ? agentData.activity : "Working"
-          const targetId = typeof agentData.agent_id === "string" ? agentData.agent_id : ""
-          const targetRole = typeof agentData.role === "string" ? agentData.role.toLowerCase() : ""
-          next.team = prev.team.map((a) => {
-            const matches = targetId
-              ? a.id === targetId
-              : targetRole
-                ? a.role.toLowerCase() === targetRole
-                : false
-            return matches ? { ...a, state: nextState, activity: nextActivity } : a
-          })
-          // Item 5: a "no external sources" outcome must also stay visible
-          // in the Event Log (the team panel resets after the run).
-          if (nextActivity.includes("no external sources")) {
-            pushFeed(nextActivity, "warning")
-          }
-          break
-        }
-        case "round.started":
-          next.round = (event.data as RoundData).round
-          pushFeed(`Debate Round ${next.round} started.`, "info")
-          break
-        case "consensus.updated": {
-          const score = (event.data as ConsensusData).score
-          if (typeof score === "number" && Number.isFinite(score)) {
-            next.consensusScore = score
-            next.consensusHistory = [...prev.consensusHistory, score]
-            pushFeed(`Consensus score updated to ${score.toFixed(2)}.`, "info")
-          }
-          break
-        }
-        case "disagreement.opened": {
-          const item = normalizeDisagreement(event.data)
-          if (item) {
-            next.disagreements = [...prev.disagreements, item]
-            pushFeed(`Disagreement logged: ${item.issue}`, "warning")
-          }
-          break
-        }
-        case "disagreement.resolved": {
-          next.disagreements = resolveDisagreements(prev.disagreements, event.data)
-          pushFeed("A disagreement was resolved.", "success")
-          break
-        }
-        case "source.found": {
-          const source = event.data as SourceData
-          next.sources = [...prev.sources, { ...source, id: source.id || `search-${event.seq}` }]
-          pushFeed(`Searching: ${source.url}`, "info")
-          break
-        }
-        case "source.verified": {
-          const verifiedData = event.data as SourceData
-          next.sources = prev.sources.map((source) =>
-            (verifiedData.id && source.id === verifiedData.id) ||
-            (verifiedData.url && source.url === verifiedData.url)
-              ? { ...source, verified: true }
-              : source,
-          )
-          pushFeed(`Verified source: ${(event.data as SourceData).url}`, "success")
-          break
-        }
-        case "quota.warning": {
-          const qw = (event.data ?? {}) as QuotaWarningData
-          const message =
-            qw.message ||
-            qw.detail ||
-            (qw.provider ? `${qw.provider} quota remaining: ${qw.remaining ?? "low"}` : "Quota warning")
-          next.quotaWarning = message
-          if (qw.degraded) {
-            next.degradedMode = true
-            pushFeed(`Running in degraded mode: ${message}`, "warning")
-          } else {
-            pushFeed(`Quota warning: ${message}`, "warning")
-          }
-          break
-        }
-        case "timer.tick":
-          if (!event.state && !["completed", "cancelled", "failed", "failed_partial"].includes(prev.status)) {
-            next.status = "running"
-          }
-          next.timerSeconds = (event.data as TimerData).seconds_remaining
-          break
-        case "execution.completed": {
-          next.status = "completed"
-          const compData = event.data as ExecutionCompletedData
-          // Backend wire names first (answer/confidence_label), legacy
-          // aliases tolerated. The label is already capped server-side
-          // (e.g. single-family High→Moderate), so the chip always matches
-          // the "Confidence:" line the composer writes into the answer.
-          next.finalAnswer = compData.answer ?? compData.final_answer ?? null
-          next.consensusScore = compData.consensus_score ?? prev.consensusScore
-          // Incremental search events are provisional. The completion payload
-          // carries the composer-filtered list of sources actually cited.
-          if (Array.isArray(compData.sources)) {
-            const previousSourcesByUrl = new Map(
-              prev.sources.map((source) => [source.url, source]),
-            )
-            next.sources = compData.sources.map((source, index) => {
-              const previous = previousSourcesByUrl.get(source.url)
-              return {
-                ...source,
-                // Keep the provisional ID where possible so list items retain
-                // identity, and carry forward verification emitted before
-                // execution.completed (the backend verified event has no ID).
-                id: source.id || previous?.id || `source-${index + 1}`,
-                ...(source.verified === undefined && previous?.verified !== undefined
-                  ? { verified: previous.verified }
-                  : {}),
-              }
-            })
-          }
-          next.confidence = normalizeConfidenceLabel(compData.confidence_label ?? compData.confidence)
-          next.uncertaintyNote = compData.uncertainty_note || null
-          next.question = compData.question || null
-          next.summary = {
-            agentCount: compData.agent_count ?? null,
-            providers: compData.providers_used ?? null,
-            debateRounds: compData.debate_rounds ?? null,
-            tokens: compData.tokens_used ?? null,
-            elapsedSeconds: compData.elapsed_seconds ?? null,
-            modelFamilies: null,
-            familyCount: compData.verification?.families ?? null,
-            resolvedDisagreementCount:
-              compData.resolved_disagreement_count ??
-              compData.verification?.disagreements_resolved ??
-              null,
-            verification: compData.verification ?? null,
-          }
-          pushFeed("Execution completed. Final answer synthesised.", "success")
-          break
-        }
-        case "execution.failed_partial": {
-          const failureData = event.data as ExecutionFailedPartialData
-          const isPartialFailure = failureData.status === "failed_partial"
-          next.status = isPartialFailure ? "failed_partial" : "failed"
-          pushFeed(
-            isPartialFailure
-              ? "Execution ended with partial failures."
-              : "Execution failed before producing an answer.",
-            "error",
-          )
-          break
-        }
-        case "execution.cancelled":
-          next.status = "cancelled"
-          pushFeed("Execution was cancelled.", "error")
-          break
-      }
-      return next
-    })
+    if (startedAtRef.current === null && (event.event_type === "run.started" || event.event_type === "execution.started")) {
+      startedAtRef.current = Date.now()
+    }
+    setState((prev) => applyProgressEvent(prev, event, startedAtRef.current))
   }, [setState])
 
   const connectWs = useCallback(function connectWebSocket() {
@@ -371,6 +507,7 @@ export function useExecution(executionId: string | null) {
     if (lastExecutionIdRef.current !== executionId) {
       lastExecutionIdRef.current = executionId
       lastSeqRef.current = 0
+      startedAtRef.current = null
     }
     reconnectAttemptsRef.current = 0
     if (reconnectTimerRef.current) {
@@ -411,6 +548,9 @@ export function useExecution(executionId: string | null) {
             }
             if (current.terminal) {
               next.status = current.status
+              if (current.elapsedSeconds !== undefined && (next.summary?.elapsedSeconds ?? null) === null) {
+                next.summary = withElapsedSummary(next, current.elapsedSeconds)
+              }
               if (current.error && !next.feed.some((item) => item.id === "live-run-error")) {
                 next.feed = [{
                   id: "live-run-error",
@@ -442,38 +582,7 @@ export function useExecution(executionId: string | null) {
             // the last durable marker into an explicit terminal history state.
             void storage.saveHistory({ ...h, status: "interrupted" }).catch(() => {})
           }
-          setState((p) => ({
-            ...p,
-            status: wasActive ? "interrupted" : h.status,
-            feed: wasActive ? [{
-              id: "reload-unavailable",
-              timestamp: new Date().toISOString(),
-              message: "This web run was interrupted by a page reload. Stateless streams cannot resume.",
-              type: "warning" as const,
-            }] : p.feed,
-            finalAnswer: h.answer || null,
-            question: h.question,
-            attachments: Array.isArray(h.attachments) ? h.attachments : [],
-            consensusScore: h.consensus ?? null,
-            confidence: normalizeConfidenceLabel(h.confidence),
-            disagreements: Array.isArray(h.disagreements) ? h.disagreements : [],
-            sources: Array.isArray(h.sources) ? h.sources : [],
-            summary: {
-              agentCount: h.verification?.agents ?? h.agentCount ?? null,
-              providers: h.providers ?? null,
-              debateRounds: h.verification?.rounds ?? h.debateRounds ?? null,
-              tokens: h.tokens ?? null,
-              elapsedSeconds: h.elapsedSeconds ?? null,
-              modelFamilies: h.modelFamilies ?? null,
-              familyCount: h.verification?.families ?? h.modelFamilies?.length ?? null,
-              resolvedDisagreementCount:
-                h.verification?.disagreements_resolved ??
-                (h.disagreements
-                  ? h.disagreements.filter((disagreement) => disagreement.resolved).length
-                  : null),
-              verification: h.verification ?? null,
-            },
-          }))
+          setState((p) => executionStateFromHistory(h, p.feed, wasActive))
         } else {
           setState((p) => ({
             ...p,

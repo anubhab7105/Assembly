@@ -72,4 +72,16 @@ describe("liveRun browser lifecycle", () => {
     expect(liveRun.get("local-test")).toBeNull()
     expect(liveRun.isActive("local-test")).toBe(false)
   })
+
+  it("records elapsedSeconds when a stream fails or finishes", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-12-09T12:00:00Z"))
+    liveRun.begin("local-test", "Question", 5, [])
+    vi.advanceTimersByTime(12_000)
+    liveRun.failOutcome("local-test", "Run timed out")
+    const snap = liveRun.get("local-test")
+    expect(snap?.status).toBe("failed")
+    expect(snap?.elapsedSeconds).toBe(12)
+    vi.useRealTimers()
+  })
 })

@@ -236,4 +236,39 @@ describe("FinalAnswer Markdown sanitization", () => {
     expect(ids.every((id) => id.startsWith("user-content-"))).toBe(true)
   })
 
+  it("hides the empty 'No external sources were used.' block while keeping real cited sources", () => {
+    const emptyState = makeState("Moderate")
+    emptyState.finalAnswer = [
+      "The sum is 462.",
+      "",
+      "### Sources",
+      "No external sources were used.",
+      "",
+      "---",
+      "*This answer was assembled by 2 AI agents.*",
+    ].join("\n")
+
+    const { rerender, container } = render(<FinalAnswer state={emptyState} />)
+    expect(screen.queryByText(/No external sources were used/i)).toBeNull()
+    expect(screen.queryByText(/No external sources were cited/i)).toBeNull()
+    expect(screen.getByText(/The sum is 462\./)).toBeDefined()
+    expect(container.querySelector(".cin-answer-attribution")?.textContent).toBe(
+      "This answer was assembled by 2 AI agents.",
+    )
+
+    const citedState = makeState("High")
+    citedState.finalAnswer = "Answer.\n\n### Sources\n[1] Example (https://example.com)"
+    rerender(<FinalAnswer state={citedState} />)
+    expect(screen.getByRole("heading", { name: "Sources" })).toBeDefined()
+  })
+
+  it("keeps an icon-only copy button while omitting Final synthesis, Export, and Ask another", () => {
+    render(<FinalAnswer state={makeState("High")} />)
+    expect(screen.getByRole("button", { name: /Copy answer/i })).toBeDefined()
+    expect(screen.queryByText("Copy answer")).toBeNull()
+    expect(screen.queryByText(/Final synthesis/i)).toBeNull()
+    expect(screen.queryByRole("button", { name: /Export/i })).toBeNull()
+    expect(screen.queryByRole("link", { name: /Ask another/i })).toBeNull()
+  })
+
 })
