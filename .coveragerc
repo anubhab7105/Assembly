@@ -1,0 +1,14 @@
+[run]
+# Measure the backend package only; use paths relative to the repository root.
+source = src
+relative_files = True
+omit =
+    */tests/*
+    */__pycache__/*
+    */vendor/*
+    */generated/*
+    */build/*
+    */dist/*
+
+[report]
+show_missing = True

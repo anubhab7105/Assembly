@@ -1239,3 +1239,10 @@
 - Expanded `make lint` from a selected-file allowlist to `ruff check .` and `ruff format --check .`.
 - Added the same full-repository Ruff commands to backend CI after installing development dependencies.
 - CI cleanup: The first run reported 65 lint diagnostics and 55 files needing formatting. The branch now resolves the reported lint findings, repairs duplicated/incomplete attachment tests, and contains Ruff 0.14.10 formatting for all 55 files. Ruff lint, Ruff format, schema validation, frontend type-check, production build, Vitest, and Playwright passed in run #48143359558. The combined SQLite migration/full pytest step was still active at the time of this entry; its result is not yet verified.
+
+
+## 2026-12-10 — Issue #95: backend coverage reporting
+
+- Added reporting-only backend coverage collection for `src/`, with terminal missing-line details and a repository-relative Cobertura XML report. CI validates the XML and uploads it as a retained workflow artifact; no minimum coverage threshold is enforced.
+- Validation on `4064e01`: backend CI passed with **789 passed, 1 skipped**, and **88% statement coverage** across 59 source files. Cobertura XML validation and artifact upload passed. The frontend CI job also passed, including the production build, Vitest suites, and Playwright.
+- Dependency approval: repository-owner approval for adding `pytest-cov` was explicitly received on 2026-12-10; the dependency addition is approved under `AGENTS.md` §6.
