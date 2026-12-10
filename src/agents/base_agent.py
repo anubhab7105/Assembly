@@ -164,6 +164,7 @@ class BaseAgent:
         routing: Any = None,
         family: str = "",
         allowed_families: list[str] | tuple[str, ...] | set[str] | None = None,
+        max_tokens: int | None = None,
     ):
         self.agent_id = agent_id
         self.provider = provider
@@ -174,6 +175,9 @@ class BaseAgent:
         self._router = router
         self._routing = routing
         self.family = family
+        self.max_tokens: int = (
+            max_tokens if (max_tokens is not None and max_tokens > 0) else 2048
+        )
         # Bench family pins: validation-error retries never leave these
         # families (None = unconstrained). Kept local (not imported from
         # the router module) so this leaf module stays import-cycle free.
@@ -230,6 +234,7 @@ class BaseAgent:
             messages=messages,
             model=model,
             temperature=temperature,
+            max_tokens=self.max_tokens,
         )
         latency_ms = (time.perf_counter() - started) * 1000.0
 
@@ -258,6 +263,7 @@ class BaseAgent:
                 messages=retry_messages,
                 model=model,
                 temperature=temperature,
+                max_tokens=self.max_tokens,
             )
             latency_ms = (time.perf_counter() - started) * 1000.0
             try:
@@ -316,6 +322,7 @@ class BaseAgent:
             messages=messages,  # original messages: no error text leaks across families
             model=fallback.model,
             temperature=temperature,
+            max_tokens=self.max_tokens,
         )
         latency_ms = (time.perf_counter() - started) * 1000.0
         output = self._parse_and_validate(response.content, valid_ids=valid_ids)

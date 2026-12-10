@@ -1,3 +1,10 @@
+## 2026-12-09 — Fix Gemini double quota lease, synthesizer timeout fallback, fast-provider routing, and latency (Issue #161)
+
+- **Gemini double quota acquisition (`src/providers/gemini_provider.py`)**: Removed the duplicate `limiter.acquire()` call inside `_generate_inner()` so `GeminiProvider.generate()` consumes 1 quota lease (RPM/RPD/TPM) per call instead of 2; added regression test `test_gemini_provider_acquires_quota_once_per_generate` in `tests/test_provider_layer.py`.
+- **Synthesizer timeout fallback & partial-answer rescue (`src/agents/synthesizer.py`, `src/orchestration/orchestrator.py`)**: Added bounded `attempt_timeout_s` on the primary `SynthesizerAgent.synthesize()` attempt when a fallback decision exists so stalls trigger `router.fallback_for()` before the remaining synthesis deadline expires, and added an orchestrator rescue fallback to the highest-confidence completed team output (with explicit warning/uncertainty note) if every synthesizer attempt fails or times out. Added mock e2e tests in `tests/test_orchestrator_e2e.py`.
+- **Fast-provider routing & live agent status (`models.yaml`, `src/orchestration/orchestrator.py`)**: Ordered `groq` (30 RPM) ahead of `gemini` (5 RPM) in `models.yaml` for single-agent `planner`/`synthesizer` routing, and emitted per-agent `agent.status` updates during independent solving.
+- **Verification**: Ran `./.venv/bin/pytest -m "not live" -q` (`797 passed, 1 skipped` in `25.35s`), `./.venv/bin/ruff check` / `ruff format --check` on modified Python files, and `./.venv/bin/python scripts/audit_python.py` (`PASS`).
+
 ## 2026-11-29 — PR #141 review follow-ups
 
 - Revalidate accepted capacity proposals against the latest preflight result; stale proposals reopen the confirmation dialog without changing the original requested tier.
@@ -1239,3 +1246,15 @@
 - Expanded `make lint` from a selected-file allowlist to `ruff check .` and `ruff format --check .`.
 - Added the same full-repository Ruff commands to backend CI after installing development dependencies.
 - CI cleanup: The first run reported 65 lint diagnostics and 55 files needing formatting. The branch now resolves the reported lint findings, repairs duplicated/incomplete attachment tests, and contains Ruff 0.14.10 formatting for all 55 files. Ruff lint, Ruff format, schema validation, frontend type-check, production build, Vitest, and Playwright passed in run #48143359558. The combined SQLite migration/full pytest step was still active at the time of this entry; its result is not yet verified.
+
+## 2026-12-09 — Run latency & quota settlement fixes (`fix/quota-latency-failover`)
+
+- Settled quota leases with actual measured token usage (`QuotaLease.settle(...)` + exception auto-settle to `0`) in `src/providers/quota.py`, `src/providers/openai_compat.py`, and `src/providers/gemini_provider.py` instead of keeping full upfront `max_tokens + reserve` reservations locked for 60s across tight free-tier TPM buckets.
+- Scaled `BaseAgent` `max_tokens` (`src/agents/base_agent.py`, `src/orchestration/agent_manager.py`) by planner complexity (`low: 1536`, `medium: 2048`, `high: 3072`, preserved on retries/fallbacks) instead of unconditionally reserving `4096 + 700` per agent call.
+- Updated `ModelRouter.fallback_for()` (`src/providers/router.py`) to sort candidates stably by `QuotaLimiter.bucket_load(...)` so failover spreads across idle model buckets instead of piling onto an already-loaded model.
+- Added a low-complexity non-research fast-finish check in `src/orchestration/orchestrator.py` when ≥2 valid agents achieve unanimous zero-disagreement agreement (`confidence >= 0.75`), skipping redundant debate/adversarial rounds.
+- Follow-up latency improvements (`3–6s` target for simple queries):
+  - `src/orchestration/planner.py`: Raised Planner `max_tokens` (`512 → 1024`) so reasoning models (`gpt-oss-20b`) do not truncate JSON and fall back to slow models; added a deterministic zero-LLM fast path for pure arithmetic expressions (`_is_arithmetic_expression`).
+  - `src/orchestration/agent_manager.py`: Bounded `_run_with_retry`'s initial attempt (`10s` for `max_tokens <= 1536`, `18s` otherwise, when a fallback exists and `timeout_s > 20s`) so a slow/hanging provider fails over cleanly instead of stalling Round 1 up to 120s.
+  - `src/orchestration/orchestrator.py`: Added `_low_complexity_positions_agree(...)` so differently phrased but equivalent low-complexity answers (e.g., `"1 + 456 + 5 = 462"` vs `"The sum is 462."`) finish in Round 1 instead of running extra debate rounds.
+- Added unit/E2E regression tests in `tests/test_quota.py`, `tests/test_routing.py`, `tests/test_planner.py`, and `tests/test_orchestrator_e2e.py`. Verified offline: `./.venv/bin/pytest -m "not live" -q` (`797 passed, 1 skipped` in `25.35s`), plus `ruff check` and `ruff format --check` on all 12 modified files.

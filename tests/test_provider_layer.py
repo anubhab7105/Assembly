@@ -637,3 +637,53 @@ def test_repo_router_uses_catalog_ids() -> None:
         except RuntimeError:
             pytest.skip("fewer than 3 live providers in this environment")
         assert assignment.model in known
+
+
+async def test_gemini_provider_acquires_quota_once_per_generate(monkeypatch) -> None:
+    """GeminiProvider.generate must acquire exactly one quota lease per call."""
+    from types import SimpleNamespace
+
+    import src.providers.gemini_provider as gemini_module
+
+    acquire_calls = 0
+
+    class Lease:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    class CountingLimiter:
+        async def acquire(self, provider, fingerprint, model_id, est_tokens=0):
+            nonlocal acquire_calls
+            acquire_calls += 1
+            return Lease()
+
+        def report_429(self, *args, **kwargs):
+            return None
+
+    class FakeAsyncModels:
+        async def generate_content(self, **kwargs):
+            return SimpleNamespace(
+                candidates=[
+                    SimpleNamespace(
+                        finish_reason="STOP",
+                        content=SimpleNamespace(
+                            parts=[SimpleNamespace(text="Single lease response")]
+                        ),
+                    )
+                ],
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=2, candidates_token_count=3
+                ),
+            )
+
+    client = SimpleNamespace(aio=SimpleNamespace(models=FakeAsyncModels()))
+    monkeypatch.setattr(gemini_module.genai, "Client", lambda api_key: client)
+    monkeypatch.setattr("src.providers.quota.get_limiter", lambda: CountingLimiter())
+
+    provider = GeminiProvider(api_key="test-key", default_model="gemini-3.8-flash")
+    resp = await provider.generate([ChatMessage(role="user", content="Hello")])
+    assert resp.content == "Single lease response"
+    assert acquire_calls == 1

@@ -730,6 +730,14 @@ class ModelRouter:
             reason="last resort: first live model",
         )
 
+    def _model_load(self, provider_id: str, model_id: str) -> tuple[int, int]:
+        """Current (tpm_used, rpm_used) for this model bucket, (0, 0) if unknown."""
+        bucket_load = getattr(self._limiter, "bucket_load", None)
+        if not callable(bucket_load):
+            return (0, 0)
+        key_id = self._fingerprints.get(provider_id, "")
+        return bucket_load(provider_id, key_id, model_id)
+
     def fallback_for(
         self, decision: RoutingDecision, error: Exception
     ) -> RoutingDecision | None:
@@ -741,12 +749,20 @@ class ModelRouter:
             if (pid, mid) != (decision.provider_name, decision.model)
             and self._usable_model(pid, mid)
         ]
-        different_family = [c for c in pool if c[2] != decision.family]
-        same_family = [
-            c
-            for c in pool
-            if c[2] == decision.family and c[0] != decision.provider_name
-        ]
+        # Prefer least-loaded buckets (stable sort preserves catalog priority on ties)
+        # so failover doesn't pile onto a model already near its TPM window.
+        different_family = sorted(
+            (c for c in pool if c[2] != decision.family),
+            key=lambda c: self._model_load(c[0], c[1]),
+        )
+        same_family = sorted(
+            (
+                c
+                for c in pool
+                if c[2] == decision.family and c[0] != decision.provider_name
+            ),
+            key=lambda c: self._model_load(c[0], c[1]),
+        )
         error_name = type(error).__name__
         if different_family:
             provider_id, model_id, family = different_family[0]

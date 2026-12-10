@@ -136,10 +136,14 @@ class GeminiProvider(AIProvider):
                 self._fingerprint,
                 model_name,
                 est_tokens=max_tokens + reserve,
-            ):
-                return await self._generate_inner(
+            ) as lease:
+                result = await self._generate_inner(
                     messages, model_name, temperature, max_tokens
                 )
+                settle = getattr(lease, "settle", None)
+                if callable(settle):
+                    settle(result.total_tokens + result.reasoning_tokens)
+                return result
         except RateLimited as exc:
             limiter.report_429(
                 self.provider_name, self._fingerprint, model_name, exc.retry_after
@@ -178,48 +182,14 @@ class GeminiProvider(AIProvider):
                 system_instruction=system_instruction,
             )
 
-            limiter = None
-            try:
-                from src.providers.quota import get_limiter
-
-                limiter = get_limiter()
-            except ImportError:
-                limiter = None
-            try:
-                reserve = max(0, int(settings.tokens_reasoning_reserve))
-            except (AttributeError, TypeError, ValueError):
-                reserve = 0
-            if limiter is None:
-                # Fail-open: no quota guard when the limiter is unavailable.
-                response = await asyncio.wait_for(
-                    self._client.aio.models.generate_content(
-                        model=model_name,
-                        contents=gemini_messages,
-                        config=generation_config,
-                    ),
-                    timeout=GENERATION_TIMEOUT_SECONDS,
-                )
-            else:
-                try:
-                    async with await limiter.acquire(
-                        "gemini",
-                        self._fingerprint,
-                        model_name,
-                        est_tokens=max_tokens + reserve,
-                    ):
-                        response = await asyncio.wait_for(
-                            self._client.aio.models.generate_content(
-                                model=model_name,
-                                contents=gemini_messages,
-                                config=generation_config,
-                            ),
-                            timeout=GENERATION_TIMEOUT_SECONDS,
-                        )
-                except RateLimited as exc:
-                    limiter.report_429(
-                        "gemini", self._fingerprint, model_name, exc.retry_after
-                    )
-                    raise
+            response = await asyncio.wait_for(
+                self._client.aio.models.generate_content(
+                    model=model_name,
+                    contents=gemini_messages,
+                    config=generation_config,
+                ),
+                timeout=GENERATION_TIMEOUT_SECONDS,
+            )
 
             # Estimate token counts (Gemini SDK provides usage metadata)
             input_tokens = 0

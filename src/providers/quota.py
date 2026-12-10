@@ -181,18 +181,53 @@ class QuotaLease:
     """Held concurrency slot + recorded usage. Release when the call ends."""
 
     def __init__(
-        self, limiter: "QuotaLimiter", provider: str, slot: asyncio.Semaphore
+        self,
+        limiter: "QuotaLimiter",
+        provider: str,
+        slot: asyncio.Semaphore,
+        *,
+        key_id: str = "",
+        bucket: str = "",
+        recorded_ts: float = 0.0,
+        est_tokens: int = 0,
+        track_day: bool = False,
+        day: str = "",
     ) -> None:
         self._limiter = limiter
         self._provider = provider
         self._slot = slot
+        self._key_id = key_id
+        self._bucket = bucket
+        self._recorded_ts = recorded_ts
+        self._est_tokens = max(0, int(est_tokens))
+        self._track_day = track_day
+        self._day = day
+        self._settled = False
         self._released = False
 
     async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *args: object) -> None:
+    async def __aexit__(self, exc_type: object, *args: object) -> None:
+        if exc_type is not None and not self._settled:
+            self.settle(0)
         self.release()
+
+    def settle(self, actual_tokens: int) -> None:
+        """Replace the upfront est_tokens reservation with actual measured usage."""
+        if self._settled or not self._bucket:
+            return
+        self._settled = True
+        self._limiter._adjust_tokens(
+            self._provider,
+            self._key_id,
+            self._bucket,
+            self._recorded_ts,
+            self._est_tokens,
+            max(0, int(actual_tokens)),
+            self._track_day,
+            self._day,
+        )
 
     def release(self) -> None:
         if not self._released:
@@ -417,7 +452,7 @@ class QuotaLimiter:
         track_day: bool,
         *,
         day: str | None = None,
-    ) -> None:
+    ) -> float:
         now = time.monotonic()
         self._minute_calls.setdefault((provider, key_id, bucket), deque()).append(now)
         if est_tokens > 0:
@@ -425,7 +460,7 @@ class QuotaLimiter:
                 (now, est_tokens)
             )
         if not track_day:
-            return
+            return now
         # Admission and debit share the same UTC date, even at midnight.
         counter_day = day or today_str()
         slot = self._day_counts.setdefault(
@@ -437,7 +472,7 @@ class QuotaLimiter:
             from src.core.config import settings
 
             if settings.is_web:
-                return
+                return now
             from src.database.models import QuotaUsage
 
             db = self._session()
@@ -471,6 +506,79 @@ class QuotaLimiter:
                 db.close()
         except Exception as exc:  # noqa: BLE001 — quota must never break runs
             logger.warning(f"Quota   │ day-counter write failed: {exc}")
+        return now
+
+    def _adjust_tokens(
+        self,
+        provider: str,
+        key_id: str,
+        bucket: str,
+        recorded_ts: float,
+        est_tokens: int,
+        actual_tokens: int,
+        track_day: bool,
+        day: str,
+    ) -> None:
+        """Replace an upfront token reservation with actual usage (or 0 on failure)."""
+        if est_tokens == actual_tokens:
+            return
+        tokens_q = self._minute_tokens.get((provider, key_id, bucket))
+        if tokens_q:
+            updated = deque()
+            replaced = False
+            for ts, val in tokens_q:
+                if not replaced and ts == recorded_ts and val == est_tokens:
+                    replaced = True
+                    if actual_tokens > 0:
+                        updated.append((ts, actual_tokens))
+                else:
+                    updated.append((ts, val))
+            self._minute_tokens[(provider, key_id, bucket)] = updated
+        if not track_day:
+            return
+        delta = actual_tokens - est_tokens
+        counter_day = day or today_str()
+        slot = self._day_counts.get((provider, key_id, bucket, counter_day))
+        if slot is not None:
+            slot[1] = max(0, slot[1] + delta)
+        try:
+            from src.core.config import settings
+
+            if settings.is_web:
+                return
+            from src.database.models import QuotaUsage
+
+            db = self._session()
+            try:
+                row = (
+                    db.query(QuotaUsage)
+                    .filter(
+                        QuotaUsage.provider == provider,
+                        QuotaUsage.key_fingerprint == key_id,
+                        QuotaUsage.day == counter_day,
+                        QuotaUsage.model_id == bucket,
+                    )
+                    .first()
+                )
+                if row is not None:
+                    row.tokens = max(0, (row.tokens or 0) + delta)
+                    db.commit()
+            finally:
+                db.close()
+        except Exception as exc:  # noqa: BLE001 — quota must never break runs
+            logger.warning(f"Quota   │ day-counter settle failed: {exc}")
+
+    def bucket_load(self, provider: str, key_id: str, model_id: str) -> tuple[int, int]:
+        """Current sliding-window (calls, tokens) load for routing load spread."""
+        if not key_id:
+            return (0, 0)
+        _limits, _scope, bucket = self._lookup(provider, model_id)
+        self._prune(provider, key_id, bucket, time.monotonic())
+        calls = len(self._minute_calls.get((provider, key_id, bucket), deque()))
+        tokens = sum(
+            t for _, t in self._minute_tokens.get((provider, key_id, bucket), deque())
+        )
+        return (calls, tokens)
 
     def _check_daily_quota(
         self,
@@ -624,12 +732,13 @@ class QuotaLimiter:
                 tpd=tpd,
                 day=reservation_day,
             )
-            self._record(
+            track_day = rpd is not None or tpd is not None
+            recorded_ts = self._record(
                 provider,
                 key_id,
                 bucket,
                 est_tokens,
-                rpd is not None or tpd is not None,
+                track_day,
                 day=reservation_day,
             )
         except BaseException:
@@ -639,7 +748,17 @@ class QuotaLimiter:
             self._in_flight[provider] = max(0, self._in_flight.get(provider, 1) - 1)
             slot.release()
             raise
-        return QuotaLease(self, provider, slot)
+        return QuotaLease(
+            self,
+            provider,
+            slot,
+            key_id=key_id,
+            bucket=bucket,
+            recorded_ts=recorded_ts,
+            est_tokens=est_tokens,
+            track_day=track_day,
+            day=reservation_day,
+        )
 
     def report_429(
         self,

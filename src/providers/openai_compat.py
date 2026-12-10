@@ -146,14 +146,18 @@ class OpenAICompatibleProvider(AIProvider):
                 self._fingerprint,
                 model_name,
                 est_tokens=max_tokens + _reasoning_reserve_tokens(),
-            ):
+            ) as lease:
                 data = await self._post_with_retry(payload)
+                result = self._to_response(data, model_name)
+                settle = getattr(lease, "settle", None)
+                if callable(settle):
+                    settle(result.total_tokens)
+                return result
         except RateLimited as exc:
             limiter.report_429(
                 self.provider_name, self._fingerprint, model_name, exc.retry_after
             )
             raise
-        return self._to_response(data, model_name)
 
     async def _post_with_retry(self, payload: dict[str, Any]) -> dict[str, Any]:
         """POST chat/completions, retrying only transient failures."""

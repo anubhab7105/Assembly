@@ -9,9 +9,11 @@ This is the core of Assembly (PRD Section 9.2).
 """
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
+from src.agents.base_agent import AgentOutput, AgentValidationError
 from src.agents.synthesizer import SynthesizerAgent
 from src.api.events import (
     EventRecorder,
@@ -32,7 +34,7 @@ from src.orchestration.capacity import (
     plan_capacity,
 )
 from src.orchestration.circuit_breaker import cross_run_health
-from src.orchestration.composer import compose_final_answer
+from src.orchestration.composer import attribution_footer, compose_final_answer
 from src.orchestration.consensus import ConsensusEngine
 from src.orchestration.debate import DebateManager
 from src.orchestration.planner import Planner
@@ -43,6 +45,7 @@ from src.orchestration.time_controller import (
     StateMachine,
 )
 from src.orchestration.workspace import workspace
+from src.providers.errors import ProviderError
 from src.providers.router import (
     ModelRouter,
     PinViolationError,
@@ -130,6 +133,42 @@ def _research_degraded(agents: list, call_log: list[dict]) -> bool:
         if total > 0:
             return False
     return True
+
+
+_NUM_TOKEN_RE = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _low_complexity_positions_agree(
+    valid_outputs: list[AgentOutput],
+    problem_type: str,
+    reported_agreement: float,
+) -> bool:
+    """True when >=2 valid low-complexity outputs reach the same answer.
+
+    In Round 1 independent solve, agents cannot see each other's outputs so
+    `ConsensusEngine._calculate_agreement` falls back to exact string equality.
+    Equivalently phrased answers (e.g. `"462"` vs `"The sum is 462."`) on
+    low-complexity math/simple prompts shouldn't trigger 3 extra debate rounds.
+    """
+    if len(valid_outputs) < 2:
+        return False
+    if reported_agreement >= 1.0:
+        return True
+    normalized = {
+        " ".join(str(o.position or "").strip().lower().strip(".!?").split())
+        for o in valid_outputs
+    }
+    if len(normalized) == 1:
+        return True
+    if problem_type == "math":
+        last_numbers: list[str] = []
+        for out in valid_outputs:
+            nums = _NUM_TOKEN_RE.findall(str(out.position or ""))
+            if not nums:
+                return False
+            last_numbers.append(nums[-1])
+        return len(set(last_numbers)) == 1
+    return False
 
 
 class Orchestrator:
@@ -728,6 +767,14 @@ class Orchestrator:
             for agent in agents:
                 if hasattr(agent, "search_results"):
                     agent.search_results = search_results
+                await emit_event(
+                    ProgressEventType.AGENT_STATUS,
+                    {
+                        "role": agent.agent_type,
+                        "activity": "Solving independently...",
+                        "state": "working",
+                    },
+                )
 
             deadline.raise_if_cancelled()
             outputs = await agent_manager.run_all_independent(
@@ -738,6 +785,21 @@ class Orchestrator:
 
             # Aggregate token usage from independent solving phase
             for o in outputs:
+                failed_agent = (
+                    o.position == "Unable to complete analysis due to an error."
+                )
+                await emit_event(
+                    ProgressEventType.AGENT_STATUS,
+                    {
+                        "role": o.agent_type or "solver",
+                        "activity": (
+                            "Position ready"
+                            if not failed_agent
+                            else "Fallback after error"
+                        ),
+                        "state": "done" if not failed_agent else "failed-replaced",
+                    },
+                )
                 total_tokens += o.tokens_used
                 _record_call(
                     "solve",
@@ -819,6 +881,29 @@ class Orchestrator:
                     logger.info(
                         "Exec    │ no open disagreement or missing evidence — "
                         "skipping further debate"
+                    )
+                    break
+                valid_outputs = [
+                    o
+                    for o in outputs
+                    if o.failed_round is None
+                    and o.position != "Unable to complete analysis due to an error."
+                ]
+                if (
+                    plan.complexity == "low"
+                    and not plan.needs_research
+                    and not consensus_result.open_disagreements
+                    and consensus_result.factors.get("contradiction_ratio", 1.0) == 0.0
+                    and consensus_result.average_confidence >= 0.75
+                    and _low_complexity_positions_agree(
+                        valid_outputs,
+                        plan.problem_type,
+                        consensus_result.factors.get("agreement", 0.0),
+                    )
+                ):
+                    logger.info(
+                        "Exec    │ low-complexity unanimous agreement — "
+                        "skipping redundant debate/adversarial rounds"
                     )
                     break
                 if (
@@ -1051,13 +1136,55 @@ class Orchestrator:
             # Bounded by whatever wall-clock remains (floored): synthesis
             # must finish even when the deadline already passed, because
             # there is nothing else left to produce an answer.
-            async with asyncio.timeout(deadline.synthesis_timeout()):
-                final_output = await synthesizer.synthesize(
-                    question=question + attachment_context,
-                    agent_outputs=outputs,
-                    consensus_score=consensus_result.score,
-                    debate_rounds=round_number,
-                    providers_used=providers_used,
+            synth_budget = deadline.synthesis_timeout()
+            attempt_timeout = max(12.0, min(35.0, synth_budget * 0.6))
+            try:
+                async with asyncio.timeout(deadline.synthesis_timeout()):
+                    final_output = await synthesizer.synthesize(
+                        question=question + attachment_context,
+                        agent_outputs=outputs,
+                        consensus_score=consensus_result.score,
+                        debate_rounds=round_number,
+                        providers_used=providers_used,
+                        attempt_timeout_s=attempt_timeout,
+                    )
+            except (TimeoutError, ProviderError, AgentValidationError) as synth_exc:
+                valid_outputs = [
+                    o
+                    for o in outputs
+                    if o.position
+                    and o.position != "Unable to complete analysis due to an error."
+                ]
+                if not valid_outputs:
+                    raise
+                logger.warning(
+                    "Synth   │ Synthesis failed (%s); falling back to strongest team output",
+                    type(synth_exc).__name__,
+                )
+                best = max(valid_outputs, key=lambda o: o.calibrated_confidence)
+                uncertainties = list(best.remaining_uncertainty)
+                uncertainties.append(
+                    "Final synthesis timed out or failed; showing the strongest verified team position."
+                )
+                final_output = AgentOutput(
+                    agent_id=synthesizer.agent_id,
+                    agent_type="synthesizer",
+                    position=best.position
+                    + attribution_footer(len(outputs), providers_used),
+                    reasoning_summary=(
+                        "Synthesizer fallback from strongest completed team output."
+                    ),
+                    confidence=best.confidence,
+                    confidence_raw=best.confidence_raw,
+                    evidence=list(best.evidence),
+                    sources=list(best.sources),
+                    remaining_uncertainty=uncertainties,
+                    provider=best.provider,
+                    model=best.model,
+                    family=best.family,
+                )
+                warnings.append(
+                    "Synthesis timed out; answer reflects the strongest completed team position."
                 )
 
             # Aggregate token usage from synthesis

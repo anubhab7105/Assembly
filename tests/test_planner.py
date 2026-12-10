@@ -390,3 +390,15 @@ async def test_fake_key_absent_from_plan_and_logs(fake_key: str, caplog: Any) ->
 
     assert fake_key not in json.dumps(plan.to_dict())
     assert fake_key not in caplog.text
+
+
+async def test_pure_arithmetic_fast_path_skips_planner_llm_call() -> None:
+    """Direct arithmetic expressions classify deterministically with 0 LLM calls."""
+    planner, provider, budget = _planner(VALID_PLAN)
+    plan = await planner.plan("1+456+5=?", budget)
+
+    assert len(provider.calls) == 0
+    assert plan.problem_type == "math"
+    assert plan.complexity == "low"
+    assert plan.needs_research is False
+    assert plan.fallback_used is False

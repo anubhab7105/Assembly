@@ -20,6 +20,7 @@ snapshot). The capacity planner still has the final say downstream.
 """
 
 import json
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -98,6 +99,18 @@ _MULTISTEP_HINTS: tuple[str, ...] = (
     "workflow",
     "project plan",
 )
+
+_PURE_ARITHMETIC_RE = re.compile(r"^[\d\s+\-*/().^%=?]+$")
+
+
+def _is_arithmetic_expression(question: str) -> bool:
+    """True only for short pure arithmetic/symbolic expressions with no prose."""
+    stripped = (question or "").strip()
+    if not stripped or len(stripped) > 64:
+        return False
+    if not _PURE_ARITHMETIC_RE.fullmatch(stripped):
+        return False
+    return bool(re.search(r"\d", stripped)) and any(op in stripped for op in "+-*/^%=")
 
 
 class PlanSchema(BaseModel):
@@ -264,6 +277,22 @@ Respond with JSON only:
         )
         self._allowed_families = normalize_allowed_families(allowed_families)
 
+        if _is_arithmetic_expression(question):
+            plan = self._heuristic_plan(
+                question, time_budget_minutes, "direct arithmetic expression"
+            )
+            plan.fallback_used = False
+            plan.reasoning = (
+                "Direct arithmetic expression classified deterministically "
+                "without an LLM call."
+            )
+            plan.capacity = self._read_capacity(time_budget_minutes)
+            logger.info(
+                f"Planner │ Fast-path arithmetic: Type={plan.problem_type}, "
+                f"Complexity={plan.complexity}, Team={len(plan.team_composition)} agents"
+            )
+            return plan
+
         try:
             if allowed_families is None:
                 assignment = self.router.route_for_planning()
@@ -301,7 +330,7 @@ Respond with JSON only:
                 messages=messages,
                 model=assignment.model,
                 temperature=0.1,
-                max_tokens=512,
+                max_tokens=1024,
             )
             planner_assignment = assignment
             planner_response = response
@@ -396,7 +425,7 @@ Respond with JSON only:
             messages=retry_messages,
             model=retry_assignment.model,
             temperature=0.1,
-            max_tokens=512,
+            max_tokens=1024,
         )
         return retry_response, retry_assignment
 
@@ -672,6 +701,8 @@ Respond with JSON only:
         """Keyword sniff for the fallback path (specific phrases first)."""
         from src.orchestration.capacity import RESEARCH_HINTS
 
+        if _is_arithmetic_expression(question):
+            return "math"
         text = (question or "").lower()
         if any(hint in text for hint in _MATH_HINTS):
             return "math"

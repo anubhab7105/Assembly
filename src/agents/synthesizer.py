@@ -5,6 +5,7 @@ Produces the final answer from the team's consensus.
 The user never sees the debate — only this agent's output.
 """
 
+import asyncio
 from typing import Any
 
 from src.agents.base_agent import AgentOutput, BaseAgent, add_attachment_context
@@ -131,7 +132,8 @@ Respond with the JSON format specified in your instructions."""
         agent_outputs: list[AgentOutput],
         consensus_score: float,
         debate_rounds: int,
-        providers_used: list[str] = None,
+        providers_used: list[str] | None = None,
+        attempt_timeout_s: float | None = None,
     ) -> AgentOutput:
         """
         Convenience method for final synthesis.
@@ -160,9 +162,9 @@ Respond with the JSON format specified in your instructions."""
             "all_sources": [s.model_dump() for s in unique_sources],
         }
 
+        from src.core.logging_config import logger
         from src.providers.errors import ProviderDown, RateLimited, ToolCallError
         from src.providers.quota import QuotaExhausted
-        from src.core.logging_config import logger
 
         RETRYABLE_ERRORS = (
             RateLimited,
@@ -173,7 +175,14 @@ Respond with the JSON format specified in your instructions."""
         )
 
         try:
-            result = await self.run(question, context=context, temperature=0.3)
+            if (
+                attempt_timeout_s is not None
+                and self._fallback_decision(TimeoutError()) is not None
+            ):
+                async with asyncio.timeout(attempt_timeout_s):
+                    result = await self.run(question, context=context, temperature=0.3)
+            else:
+                result = await self.run(question, context=context, temperature=0.3)
         except RETRYABLE_ERRORS as e:
             # Pin-aware fallback: outside-pin candidates are walked past
             # inside _fallback_decision, so the retry can only land in-pin

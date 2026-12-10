@@ -648,3 +648,39 @@ def test_account_scope_snapshot_sums_distinct_models_once(tmp_path) -> None:
     # Duplicate model entries reconcile with max(2, 3), then account scope sums 3 + 4.
     assert limiter._today_counters(provider, fp, "") == (7, 70)
     limiter.reset_usage_snapshot(token)
+
+
+async def test_lease_settle_replaces_estimated_tokens_and_avoids_sleep(
+    tmp_path,
+) -> None:
+    """Settling actual tokens returns unused reserved TPM/TPD headroom immediately."""
+    limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
+    fingerprint = fingerprint_key("k1")
+    async with await limiter.acquire(
+        "alpha", fingerprint, "solo-tpm", est_tokens=80
+    ) as lease:
+        lease.settle(12)
+    rem = limiter.remaining("alpha", fingerprint, "solo-tpm")
+    assert rem["tpm_remaining"] == 88
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 12)
+    # A second large reservation now fits in the 100 TPM window without raising QuotaExhausted.
+    async with await limiter.acquire(
+        "alpha", fingerprint, "solo-tpm", est_tokens=80
+    ) as lease:
+        lease.settle(10)
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 78
+
+
+async def test_lease_exception_auto_settles_reserved_tokens_to_zero(
+    tmp_path,
+) -> None:
+    """Failed calls inside async with auto-settle reserved tokens to 0."""
+    limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
+    fingerprint = fingerprint_key("k1")
+    with pytest.raises(RuntimeError, match="provider blew up"):
+        async with await limiter.acquire(
+            "alpha", fingerprint, "solo-tpm", est_tokens=90
+        ):
+            raise RuntimeError("provider blew up")
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 100
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 0)
