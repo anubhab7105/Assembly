@@ -73,14 +73,25 @@ For local UI work, run the backend from the repository root in one terminal and 
 Run the checks relevant to your change before opening a pull request. The GitHub Actions workflow is the final shared baseline. It has two jobs:
 
 - **`build-and-test`** (frontend): Gitleaks secret scan, `npm ci --legacy-peer-deps`, `npm run audit:high`, `npm run audit:test`, `npm run security:csp:test`, ESLint, `npx tsc --noEmit`, production build, targeted Vitest suites (confidence display, privacy dialog, theme toggle, sidebar history), `npm test`, and Playwright.
-- **`backend-test`**: installs `requirements.txt` + `requirements-dev.txt`, runs the Python dependency audit **gate** (`python scripts/audit_python.py`), checks the committed execution event schema (`python scripts/export_event_schema.py --check`), then `alembic upgrade head` and `pytest`.
+- **`backend-test`**: installs `requirements.txt` + `requirements-dev.txt`, runs the Python dependency audit **gate** (`python scripts/audit_python.py`), checks Ruff lint/format and the committed execution event schema, then applies SQLite migrations and runs the offline pytest suite with coverage. The Cobertura XML report is uploaded as a workflow artifact, including when tests fail.
 
 ### Backend (from the repository root)
 
+Install development dependencies before running the Python test suite.
+
 ```bash
+python -m pip install -r requirements-dev.txt
 alembic upgrade head
 pytest
 ```
+
+To generate the same reporting-only backend coverage baseline used in CI:
+
+```bash
+pytest --cov=src --cov-config=.coveragerc --cov-report=term-missing --cov-report=xml:coverage.xml
+```
+
+Coverage is limited to `src/`; tests, generated/vendor content, Python caches, and build output are excluded. The XML uses repository-relative paths. The command does not enforce a minimum percentage: the first report establishes a baseline only. The default suite remains offline and does not require provider credentials.
 
 For Python files you changed, format and lint those files:
 
