@@ -237,6 +237,10 @@ def _extract_math_answer(text: str) -> str | None:
         return equals[-1].group(1)
     numbers = list(_NUM_TOKEN_RE.finditer(text))
     if numbers:
+        # Parenthesized/unevaluated expression like "(4 + 5)": last token is an
+        # operand, not the result. Decline rather than guessing.
+        if re.search(r"\([^)]*\d[^)]*[+\-*/x×÷^][^)]*\d[^)]*\)", text):
+            return None
         tail = text[numbers[-1].end() :]
         if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
             return None
@@ -1009,6 +1013,8 @@ class Orchestrator:
                     and not consensus_result.open_disagreements
                     and consensus_result.factors.get("contradiction_ratio", 1.0) == 0.0
                     and consensus_result.average_confidence >= 0.75
+                    and consensus_result.decision != "ADVERSARIAL"
+                    and not (stagnant_seen and not adversarial_done)
                     and _low_complexity_positions_agree(
                         valid_outputs,
                         plan.problem_type,
@@ -1304,6 +1310,10 @@ class Orchestrator:
                     "Final synthesis timed out or failed; showing the strongest verified team position."
                 )
                 synth_usage = getattr(synthesizer, "last_usage", {}) or {}
+                synth_provider = (
+                    getattr(getattr(synthesizer, "provider", None), "provider_name", "")
+                    or ""
+                )
                 final_output = AgentOutput(
                     agent_id=synthesizer.agent_id,
                     agent_type="synthesizer",
@@ -1317,9 +1327,9 @@ class Orchestrator:
                     evidence=list(best.evidence),
                     sources=list(best.sources),
                     remaining_uncertainty=uncertainties,
-                    provider=best.provider,
-                    model=best.model,
-                    family=best.family,
+                    provider=synth_provider,
+                    model=str(getattr(synthesizer, "model", "") or ""),
+                    family=str(getattr(synthesizer, "family", "") or ""),
                     tokens_used=int(synth_usage.get("total_tokens", 0) or 0),
                     input_tokens=int(synth_usage.get("input_tokens", 0) or 0),
                     output_tokens=int(synth_usage.get("output_tokens", 0) or 0),
