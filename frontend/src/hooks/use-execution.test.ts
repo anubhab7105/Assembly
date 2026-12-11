@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { renderHook, act, waitFor } from "@testing-library/react"
-import { useExecution } from "./use-execution"
+import { useExecution, buildLiveRunExecutionState } from "./use-execution"
 import { liveRun } from "@/lib/live-run"
 import type { ProgressEvent } from "@/lib/events"
 
@@ -868,6 +868,29 @@ describe("useExecution hook", () => {
     unmount()
     liveRun.clear(firstId)
     liveRun.clear(secondId)
+  })
+
+  it("uses the frozen elapsedSeconds when replaying a cancelled local run later", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-12-09T12:00:00Z"))
+    const id = "local-frozen-cancel"
+    liveRun.begin(id, "Cancel test", 5, [])
+    vi.advanceTimersByTime(12_000)
+    liveRun.cancel(id)
+    vi.advanceTimersByTime(28_000)
+
+    const snap = liveRun.get(id)!
+    const built = buildLiveRunExecutionState(snap)
+    expect(built.status).toBe("cancelled")
+    expect(built.summary?.elapsedSeconds).toBe(12)
+
+    const { result, unmount } = renderHook(() => useExecution(id))
+    expect(result.current.status).toBe("cancelled")
+    expect(result.current.summary?.elapsedSeconds).toBe(12)
+
+    unmount()
+    liveRun.clear(id)
+    vi.useRealTimers()
   })
 
 })

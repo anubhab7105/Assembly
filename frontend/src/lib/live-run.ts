@@ -95,7 +95,9 @@ export const liveRun = {
     if (!record) return
     record.terminal = true
     record.status = "failed"
-    record.elapsedSeconds = Math.max(0, Math.round((Date.now() - record.startedAt) / 1000))
+    if (record.elapsedSeconds === undefined) {
+      record.elapsedSeconds = Math.max(0, Math.round((Date.now() - record.startedAt) / 1000))
+    }
     record.error = message
     notify(record)
   },

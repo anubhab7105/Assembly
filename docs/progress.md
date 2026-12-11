@@ -1250,3 +1250,14 @@
   - Replaced the `"Hide details"` pill with an IDE-style draggable resize/collapse edge handle (`◀|▶`, `280px`–`620px`, double-click or click grip to collapse/reopen).
 - Updated `frontend/src/lib/storage.ts` (`sessionId`, `retrievedSources`, `team`, `feed`) and `frontend/src/components/layout-wrapper.tsx` so clicking saved runs in left History restores each session's exact center thread and isolated right sidebar inside `/chat`.
 - Verification: `npx tsc --noEmit`, `npm run lint`, static `next build` (`16/16` routes), `vitest.storage.config.mts` (`70 passed`), hook/UI Vitest (`51 passed`), `npm run security:csp:test` (`6/6`), and `npm run audit:high` (`PASS`).
+
+## 2026-12-11 — PR #162 review fixes & Playwright CI alignment (`feat/chat-workspace-ui`)
+
+- Updated Playwright E2E specs (`frontend/tests/e2e.spec.ts`, `frontend/tests/keys-persist.spec.ts`) for inline `/chat?id=local-...` execution and the `ProcessSidebar` region/summary, plus end-to-end coverage for follow-up prompt context and deleting an open run from the sidebar.
+- Hardened `frontend/src/app/chat/page.tsx` and `frontend/src/lib/follow-up-context.ts`:
+  - Guarded async preflight, history save, and stream settlement with a launch generation invalidated synchronously on `+ New chat`, preventing stale launches from clearing new drafts, inserting turns, or resetting a newer run's composer state.
+  - Unified session hydration (`urlRunId`) to restore full multi-turn threads (including legacy root records without `sessionId` and live follow-ups), preserve live sibling states instead of marking them `interrupted`, and repair orphaned active records sequentially.
+  - Included bounded prior turn Q&A context in follow-up `/api/preflight` and `/api/run` prompts (`<= 2000` chars), saved terminal failure diagnostics to the run's feed, showed `Synthesize` while `synthesizing`/`completing`, and removed deleted runs from the active chat thread via `assembly:history-deleted`.
+- Updated `frontend/src/components/final-answer.tsx` and `frontend/src/components/process-sidebar.tsx` to scope citation anchor IDs per `runId`, auto-expand a collapsed sidebar/block when clicking a citation, preserve empty-`Sources` examples inside code fences, show cancelled unfinished agents as `Stopped`, and display terminal empty-team messages.
+- Updated `frontend/src/lib/live-run.ts`, `frontend/src/hooks/use-execution.ts`, and `frontend/src/lib/storage.ts` to preserve frozen `elapsedSeconds` on terminal local runs and outcome reclassifications, retain explicit `retrievedSources: []`, and serialize IndexedDB history mutations.
+- Verification: `npm run audit:high` (`PASS`), `npm run audit:test` (`12/12`), `npm run security:csp:test` (`6/6`), `npm run lint`, `npx tsc --noEmit`, `npm run build` (`16/16` static routes), targeted CI Vitest suites + new regression tests (`70` + `theme-toggle` + `6` + `27` + `72` storage tests), and `CI=true npx playwright test` (`31/31` passed).

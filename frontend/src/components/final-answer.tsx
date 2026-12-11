@@ -133,6 +133,22 @@ const markdownSanitizeSchema = {
 
 interface FinalAnswerProps {
   state: ExecutionState
+  runId?: string
+  onCitationClick?: (sourceNumber: number) => void
+}
+
+export function sourceAnchorId(sourceNumber: number, runId?: string): string {
+  if (!runId) return `source-${sourceNumber}`
+  const safeRunId = runId.replace(/[^a-zA-Z0-9_-]/g, "_")
+  return `source-${safeRunId}-${sourceNumber}`
+}
+
+function parseSourceHref(href?: string): number | null {
+  if (!href) return null
+  const match = href.match(/^#source-(?:.+-)?(\d+)$/)
+  if (!match) return null
+  const parsed = Number(match[1])
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null
 }
 
 function hostFor(url: string): string {
@@ -143,17 +159,23 @@ function hostFor(url: string): string {
   }
 }
 
-function stripEmptySourcesSection(markdown: string): string {
-  return markdown
-    .replace(/\n*(?:#{1,6}\s+Sources|\*\*Sources\*\*)\s*\n+\s*No external sources were used\.?\s*(?=\n|$)/gi, "\n")
-    .trim()
+function stripTrailingEmptySourcesSection(markdown: string): string {
+  const trimmed = markdown.trimEnd()
+  const match = trimmed.match(
+    /\n*(?:#{1,6}\s+Sources|\*\*Sources\*\*)\s*\n+\s*No external sources were used\.?\s*$/i,
+  )
+  if (!match || match.index === undefined) return trimmed.trim()
+  const before = trimmed.slice(0, match.index)
+  const fenceCount = (before.match(/^[ \t]*(?:```|~~~)/gm) ?? []).length
+  if (fenceCount % 2 === 1) return trimmed.trim()
+  return before.trim()
 }
 
 function splitAnswerContent(markdown: string): { body: string; attribution: string | null } {
-  const cleaned = stripEmptySourcesSection(markdown)
-  if (!cleaned) return { body: "", attribution: null }
+  const trimmed = markdown.trim()
+  if (!trimmed) return { body: "", attribution: null }
 
-  const lines = cleaned.split(/\r?\n/)
+  const lines = trimmed.split(/\r?\n/)
   while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
     lines.pop()
   }
@@ -162,7 +184,7 @@ function splitAnswerContent(markdown: string): { body: string; attribution: stri
   const candidate = lines[lines.length - 1].trim().replace(/^\*+|\*+$/g, "").trim()
   const normalizedCheck = candidate.replace(/^🤖\s*/, "")
   if (!/^This answer was assembled by /i.test(normalizedCheck)) {
-    return { body: cleaned, attribution: null }
+    return { body: stripTrailingEmptySourcesSection(trimmed), attribution: null }
   }
 
   lines.pop()
@@ -174,12 +196,12 @@ function splitAnswerContent(markdown: string): { body: string; attribution: stri
   }
 
   return {
-    body: lines.join("\n").trimEnd(),
+    body: stripTrailingEmptySourcesSection(lines.join("\n")),
     attribution: candidate,
   }
 }
 
-export function FinalAnswer({ state }: FinalAnswerProps) {
+export function FinalAnswer({ state, runId, onCitationClick }: FinalAnswerProps) {
   const { toast } = useToast()
   const { settings } = useComfort()
   const [verificationOpen, setVerificationOpen] = useState(false)
@@ -226,21 +248,38 @@ export function FinalAnswer({ state }: FinalAnswerProps) {
       null
     : resolvedCount
 
+  const handleCitationNavigation = (
+    event: React.MouseEvent<HTMLAnchorElement>,
+    sourceNumber: number,
+  ) => {
+    event.preventDefault()
+    if (onCitationClick) {
+      onCitationClick(sourceNumber)
+      return
+    }
+    const targetId = sourceAnchorId(sourceNumber, runId)
+    document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+  }
+
   const sourcesFirst = settings.sourcesFirst && state.sources.length > 0
   const { body: answerBody, attribution } = splitAnswerContent(state.finalAnswer || "")
   const sourceStrip = state.sources.length > 0 ? (
     <div className="cin-answer-sources" aria-label="Sources cited in this answer">
-      {state.sources.map((source, index) => (
-        <a
-          key={source.id}
-          href={`#source-${index + 1}`}
-          className="cin-answer-source"
-          title={source.title || source.url}
-        >
-          <Link2 className="size-3.5" aria-hidden />
-          [{index + 1}] {source.title || hostFor(source.url)}
-        </a>
-      ))}
+      {state.sources.map((source, index) => {
+        const sourceNumber = index + 1
+        return (
+          <a
+            key={source.id}
+            href={`#${sourceAnchorId(sourceNumber, runId)}`}
+            className="cin-answer-source"
+            title={source.title || source.url}
+            onClick={(e) => handleCitationNavigation(e, sourceNumber)}
+          >
+            <Link2 className="size-3.5" aria-hidden />
+            [{sourceNumber}] {source.title || hostFor(source.url)}
+          </a>
+        )
+      })}
     </div>
   ) : null
 
@@ -342,13 +381,22 @@ export function FinalAnswer({ state }: FinalAnswerProps) {
               a: ({ ...props }) => {
                 // Custom handler for inline citations like [1]
                 if (props.href?.startsWith("#source-")) {
+                  const sourceNumber = parseSourceHref(props.href)
+                  const scopedHref = sourceNumber !== null
+                    ? `#${sourceAnchorId(sourceNumber, runId)}`
+                    : props.href
                   return (
                     <a
                       {...props}
+                      href={scopedHref}
                       className="ml-1 inline-flex size-5 items-center justify-center rounded bg-brand/10 text-[10px] font-bold text-brand no-underline transition-colors hover:bg-brand hover:text-white"
                       onClick={(e) => {
+                        if (sourceNumber !== null) {
+                          handleCitationNavigation(e, sourceNumber)
+                          return
+                        }
                         e.preventDefault()
-                        document.querySelector(props.href!)?.scrollIntoView({ behavior: "smooth" })
+                        document.getElementById(props.href!.slice(1))?.scrollIntoView({ behavior: "smooth" })
                       }}
                     />
                   )

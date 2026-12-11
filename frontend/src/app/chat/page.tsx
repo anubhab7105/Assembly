@@ -49,7 +49,8 @@ import {
   type ExecutionState,
 } from "@/hooks/use-execution"
 import { FinalAnswer } from "@/components/final-answer"
-import { ProcessSidebar, type ProcessRunEntry } from "@/components/process-sidebar"
+import { ProcessSidebar, type CitationScrollRequest, type ProcessRunEntry } from "@/components/process-sidebar"
+import { buildFollowUpQuestion } from "@/lib/follow-up-context"
 
 const TIME_BUDGETS = [3, 5, 10, 15]
 const MAX_ATTACHMENTS = 5
@@ -68,6 +69,15 @@ const TERMINAL_RUN_STATUSES = new Set([
   "failed_partial",
   "interrupted",
   "unknown",
+])
+const ACTIVE_HISTORY_STATUSES = new Set([
+  "starting",
+  "created",
+  "running",
+  "planning",
+  "synthesizing",
+  "debating",
+  "researching",
 ])
 
 type DraftAttachment = {
@@ -162,6 +172,13 @@ function ChatWorkspaceContent() {
   useEffect(() => {
     sessionTurnsRef.current = sessionTurns
   }, [sessionTurns])
+  const liveStatesRef = useRef<Record<string, ExecutionState>>(liveStates)
+  useEffect(() => {
+    liveStatesRef.current = liveStates
+  }, [liveStates])
+  const launchGenerationRef = useRef(0)
+  const citationNonceRef = useRef(0)
+  const [citationRequest, setCitationRequest] = useState<CitationScrollRequest | null>(null)
 
   const [question, setQuestion] = useState("")
   const [attachments, setAttachments] = useState<DraftAttachment[]>([])
@@ -192,10 +209,12 @@ function ChatWorkspaceContent() {
   // Reset completely on "+ New chat" — clears center thread and removes any right sidebar.
   useEffect(() => {
     const handleNewChat = () => {
+      launchGenerationRef.current += 1
       setSessionId(makeSessionId())
       setSessionTurns([])
       setLiveStates({})
       setSelectedRunId(null)
+      setCitationRequest(null)
       setQuestion("")
       setAttachments([])
       setStatus(null)
@@ -205,6 +224,38 @@ function ChatWorkspaceContent() {
     }
     window.addEventListener("assembly:new-chat", handleNewChat)
     return () => window.removeEventListener("assembly:new-chat", handleNewChat)
+  }, [])
+
+  // Remove deleted runs from the active chat thread without wiping sibling turns.
+  useEffect(() => {
+    const handleHistoryDeleted = (event: Event) => {
+      const deletedId = (event as CustomEvent<{ id?: string }>).detail?.id
+      if (!deletedId) return
+      const remaining = sessionTurnsRef.current.filter((turn) => turn.runId !== deletedId)
+      if (remaining.length === sessionTurnsRef.current.length) return
+      sessionTurnsRef.current = remaining
+      setSessionTurns(remaining)
+      setLiveStates((prev) => {
+        if (!(deletedId in prev)) return prev
+        const next = { ...prev }
+        delete next[deletedId]
+        return next
+      })
+      if (remaining.length === 0) {
+        launchGenerationRef.current += 1
+        setSessionId(makeSessionId())
+        setSelectedRunId(null)
+        setCitationRequest(null)
+        setStatus(null)
+        setPendingTierConfirmation(null)
+      } else {
+        setSelectedRunId((currentSelected) =>
+          currentSelected === deletedId ? remaining[remaining.length - 1].runId : currentSelected,
+        )
+      }
+    }
+    window.addEventListener("assembly:history-deleted", handleHistoryDeleted)
+    return () => window.removeEventListener("assembly:history-deleted", handleHistoryDeleted)
   }, [])
 
   // Load saved or live session when navigating to `/chat?id=<runId>` (e.g. clicking History).
@@ -222,41 +273,55 @@ function ChatWorkspaceContent() {
     }
 
     const liveSnap = liveRun.get(urlRunId)
-    if (liveSnap) {
+    const applyLiveOnlyFallback = () => {
+      if (!liveSnap || cancelled) return
       const liveState = buildLiveRunExecutionState(liveSnap)
-      queueMicrotask(() => {
-        if (cancelled) return
-        setSessionId(urlRunId)
-        setSessionTurns([{
-          runId: urlRunId,
-          question: liveSnap.question,
-          minutes: liveSnap.minutes,
-          createdAt: new Date(liveSnap.startedAt).toISOString(),
-          attachments: liveSnap.attachments,
-          persistedState: liveState,
-        }])
-        setLiveStates({ [urlRunId]: liveState })
-        setSelectedRunId(urlRunId)
-        setIsIntroComplete(true)
-      })
-      return () => {
-        cancelled = true
-      }
+      setSessionId(urlRunId)
+      setSessionTurns([{
+        runId: urlRunId,
+        question: liveSnap.question,
+        minutes: liveSnap.minutes,
+        createdAt: new Date(liveSnap.startedAt).toISOString(),
+        attachments: liveSnap.attachments,
+        persistedState: liveState,
+      }])
+      setLiveStates({ [urlRunId]: liveState })
+      setSelectedRunId(urlRunId)
+      setStatus(null)
+      setIsIntroComplete(true)
     }
 
     storage.listHistory().then((allHistory) => {
       if (cancelled) return
       const target = allHistory.find((entry) => entry.id === urlRunId)
-      if (!target) return
-      const related: HistoryRecord[] = target.sessionId
-        ? allHistory
-          .filter((entry) => entry.sessionId === target.sessionId)
-          .sort((a, b) => a.created_at.localeCompare(b.created_at))
-        : [target]
+      if (!target) {
+        applyLiveOnlyFallback()
+        return
+      }
+      const effectiveSessionId = target.sessionId ?? target.id
+      const related = allHistory
+        .filter((entry) => (entry.sessionId ?? entry.id) === effectiveSessionId)
+        .sort((a, b) => a.created_at.localeCompare(b.created_at))
+
+      const nextLiveStates: Record<string, ExecutionState> = {}
+      const recordsToRepair: HistoryRecord[] = []
       const hydratedTurns: SessionTurnRecord[] = related.map((record) => {
-        const wasActive = ["starting", "created", "running", "planning", "synthesizing", "debating", "researching"].includes(record.status)
+        const siblingLive = liveRun.get(record.id)
+        if (siblingLive) {
+          const liveState = buildLiveRunExecutionState(siblingLive)
+          nextLiveStates[record.id] = liveState
+          return {
+            runId: record.id,
+            question: siblingLive.question,
+            minutes: siblingLive.minutes,
+            createdAt: record.created_at,
+            attachments: Array.isArray(siblingLive.attachments) ? siblingLive.attachments : [],
+            persistedState: liveState,
+          }
+        }
+        const wasActive = ACTIVE_HISTORY_STATUSES.has(record.status)
         if (wasActive) {
-          void storage.saveHistory({ ...record, status: "interrupted" }).catch(() => {})
+          recordsToRepair.push(record)
         }
         return {
           runId: record.id,
@@ -267,12 +332,28 @@ function ChatWorkspaceContent() {
           persistedState: executionStateFromHistory(record, [], wasActive),
         }
       })
-      setSessionId(target.sessionId ?? target.id)
+
+      if (recordsToRepair.length > 0) {
+        void (async () => {
+          for (const record of recordsToRepair) {
+            try {
+              await storage.saveHistory({ ...record, status: "interrupted" })
+            } catch {
+              // Storage repair errors must not prevent displaying the restored thread.
+            }
+          }
+        })()
+      }
+
+      setSessionId(effectiveSessionId)
       setSessionTurns(hydratedTurns)
+      setLiveStates(nextLiveStates)
       setSelectedRunId(target.id)
       setStatus(null)
       setIsIntroComplete(true)
-    }).catch(() => {})
+    }).catch(() => {
+      applyLiveOnlyFallback()
+    })
 
     return () => {
       cancelled = true
@@ -530,11 +611,18 @@ function ChatWorkspaceContent() {
     let streamStarted = false
     let actualTier = minutes
     let runStartedAt = Date.now()
+    const launchGeneration = launchGenerationRef.current
+    const isCurrentLaunch = () => launchGenerationRef.current === launchGeneration
     const runId = `local-${Date.now()}`
     const activeSessionId = sessionId
     const questionForRun =
       question.trim() ||
       "Analyze the attached files and summarize their key contents, important claims, and uncertainties."
+    const priorTurnsContext = sessionTurnsRef.current.map((turn) => ({
+      question: turn.question,
+      answer: (liveStatesRef.current[turn.runId] ?? turn.persistedState).finalAnswer,
+    }))
+    const requestQuestion = buildFollowUpQuestion(questionForRun, priorTurnsContext)
     const draftAttachments = attachments
 
     try {
@@ -544,12 +632,13 @@ function ChatWorkspaceContent() {
       const usage: UsageEntry[] = await storage.getUsage()
       const requestedTier = minutes
       const preflight = await ApiClient.preflight(
-        questionForRun,
+        requestQuestion,
         requestedTier,
         usage,
         providerKeys,
         { selected: selection.selected, pins: selection.pins },
       )
+      if (!isCurrentLaunch()) return
       if (preflight.diversity) {
         setPreflightGate({ signature: gateSignature, gate: preflight.diversity })
       }
@@ -605,6 +694,10 @@ function ChatWorkspaceContent() {
       } catch {
         // The live run proceeds without reload recovery if storage is unavailable.
       }
+      if (!isCurrentLaunch()) {
+        void storage.deleteHistory(runId).catch(() => {})
+        return
+      }
 
       runStartedAt = Date.now()
       const signal = liveRun.begin(runId, questionForRun, effectiveTier, historyAttachments)
@@ -636,7 +729,7 @@ function ChatWorkspaceContent() {
 
       const runPromise = ApiClient.startRunStream(
         {
-          question: questionForRun,
+          question: requestQuestion,
           minutes: requestedTier,
           confirmedTier: effectiveTier,
           providerKeys,
@@ -814,6 +907,7 @@ function ChatWorkspaceContent() {
         const resolvedElapsed =
           elapsedSeconds ?? Math.max(0, Math.round((Date.now() - runStartedAt) / 1000))
         if (failedStatus === "failed") liveRun.failOutcome(runId, outcomeMessage)
+        pushStreamFeed(outcomeMessage, "error")
         await persistFinalRecord({
           id: runId,
           sessionId: activeSessionId,
@@ -837,8 +931,10 @@ function ChatWorkspaceContent() {
           attachments: historyAttachments,
         })
         liveRun.clear(runId)
-        setStatus(makeChatStatus(outcomeMessage, "error"))
-        setLoading(false)
+        if (isCurrentLaunch()) {
+          setStatus(makeChatStatus(outcomeMessage, "error"))
+          setLoading(false)
+        }
         return
       }
 
@@ -866,7 +962,9 @@ function ChatWorkspaceContent() {
         attachments: historyAttachments,
       })
       liveRun.clear(runId)
-      setLoading(false)
+      if (isCurrentLaunch()) {
+        setLoading(false)
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : "Run failed"
       const aborted =
@@ -916,9 +1014,11 @@ function ChatWorkspaceContent() {
         }
       }
       liveRun.clear(runId)
-      setPendingTierConfirmation(null)
-      setStatus(makeChatStatus(message, "error"))
-      setLoading(false)
+      if (isCurrentLaunch()) {
+        setPendingTierConfirmation(null)
+        setStatus(makeChatStatus(message, "error"))
+        setLoading(false)
+      }
     }
   }
 
@@ -1251,13 +1351,16 @@ function ChatWorkspaceContent() {
                   const turnState = entry.state
                   const isTerminal = TERMINAL_RUN_STATUSES.has(turnState.status)
                   const isFailed = ["failed", "failed_partial", "interrupted", "unknown", "cancelled"].includes(turnState.status)
-                  const stageIndex = turnState.finalAnswer
-                    ? 3
-                    : turnState.round > 0 || turnState.disagreements.length > 0
-                      ? 2
-                      : turnState.team.length > 0
-                        ? 1
-                        : 0
+                  const stageIndex =
+                    turnState.finalAnswer ||
+                    turnState.status === "synthesizing" ||
+                    turnState.status === "completing"
+                      ? 3
+                      : turnState.round > 0 || turnState.disagreements.length > 0
+                        ? 2
+                        : turnState.team.length > 0
+                          ? 1
+                          : 0
                   const activeStage = STAGES[Math.min(stageIndex, STAGES.length - 1)]
                   const isSelected = selectedRunId === entry.runId
 
@@ -1339,7 +1442,21 @@ function ChatWorkspaceContent() {
                           </div>
                         )}
 
-                        {turnState.finalAnswer && <FinalAnswer state={turnState} />}
+                        {turnState.finalAnswer && (
+                          <FinalAnswer
+                            state={turnState}
+                            runId={entry.runId}
+                            onCitationClick={(sourceNumber) => {
+                              setSelectedRunId(entry.runId)
+                              citationNonceRef.current += 1
+                              setCitationRequest({
+                                runId: entry.runId,
+                                sourceNumber,
+                                nonce: citationNonceRef.current,
+                              })
+                            }}
+                          />
+                        )}
                       </div>
                     </section>
                   )
@@ -1359,6 +1476,7 @@ function ChatWorkspaceContent() {
             sessionKey={sessionId}
             activeRunId={selectedRunId}
             runs={renderedRuns}
+            citationRequest={citationRequest}
           />
         </div>
       )}

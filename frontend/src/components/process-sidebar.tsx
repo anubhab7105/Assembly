@@ -15,6 +15,7 @@ import {
   XCircle,
 } from "lucide-react"
 import type { ExecutionState } from "@/hooks/use-execution"
+import { sourceAnchorId } from "@/components/final-answer"
 
 export interface ProcessRunEntry {
   runId: string
@@ -23,10 +24,17 @@ export interface ProcessRunEntry {
   createdAt?: string
 }
 
+export interface CitationScrollRequest {
+  runId: string
+  sourceNumber: number
+  nonce: number
+}
+
 interface ProcessSidebarProps {
   runs: ProcessRunEntry[]
   activeRunId?: string | null
   sessionKey: string
+  citationRequest?: CitationScrollRequest | null
 }
 
 const MIN_SIDEBAR_WIDTH = 280
@@ -62,24 +70,25 @@ function ProcessRunBlock({
   entry,
   index,
   total,
-  isDefaultExpanded,
+  expanded,
+  onToggleExpanded,
 }: {
   entry: ProcessRunEntry
   index: number
   total: number
-  isDefaultExpanded: boolean
+  expanded: boolean
+  onToggleExpanded: () => void
 }) {
   const { state, question } = entry
   const terminal = TERMINAL_STATUSES.has(state.status)
   const active = !terminal
   const failed = ["failed", "failed_partial", "interrupted", "unknown"].includes(state.status)
+  const stopped = failed || state.status === "cancelled"
 
-  const [expanded, setExpanded] = useState(isDefaultExpanded)
   const [traceOpen, setTraceOpen] = useState(active)
   const [prevActive, setPrevActive] = useState(active)
   if (active && !prevActive) {
     setPrevActive(true)
-    setExpanded(true)
     setTraceOpen(true)
   } else if (!active && prevActive) {
     setPrevActive(false)
@@ -133,7 +142,7 @@ function ProcessRunBlock({
       <button
         type="button"
         className="ag-run-header"
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={onToggleExpanded}
         aria-expanded={expanded}
       >
         <div className="ag-run-header-top">
@@ -228,10 +237,10 @@ function ProcessRunBlock({
                   const isTerminalIdle =
                     terminal && (agent.state === "idle" || agent.state === "working")
                   const displayState = isTerminalIdle
-                    ? (failed ? "failed-replaced" : "done")
+                    ? (stopped ? "failed-replaced" : "done")
                     : agent.state
                   const displayActivity = isTerminalIdle
-                    ? (failed ? "Stopped" : "Completed")
+                    ? (stopped ? "Stopped" : "Completed")
                     : agent.activity
                   return (
                     <div key={agent.id} className="ag-agent-row" title={displayActivity}>
@@ -258,8 +267,12 @@ function ProcessRunBlock({
               </div>
             ) : (
               <p className="ag-empty-note">
-                {terminal && (state.summary?.agentCount ?? 0) > 0
-                  ? `${state.summary?.agentCount} agents served this run.`
+                {terminal
+                  ? (state.summary?.agentCount ?? 0) > 0
+                    ? `${state.summary?.agentCount} agents served this run.`
+                    : state.status === "cancelled"
+                      ? "Stopped before team formation."
+                      : "No agents were formed for this run."
                   : "Forming team…"}
               </p>
             )}
@@ -286,7 +299,7 @@ function ProcessRunBlock({
                 {state.sources.map((source, sIdx) => (
                   <div
                     key={source.id || `cited-${sIdx}`}
-                    id={`source-${sIdx + 1}`}
+                    id={sourceAnchorId(sIdx + 1, entry.runId)}
                     className="ag-source-row"
                   >
                     {source.verified ? (
@@ -405,18 +418,38 @@ export function ProcessSidebar({
   runs,
   activeRunId,
   sessionKey,
+  citationRequest = null,
 }: ProcessSidebarProps) {
   const [width, setWidth] = useState(DEFAULT_SIDEBAR_WIDTH)
   const [collapsed, setCollapsed] = useState(false)
   const [resizing, setResizing] = useState(false)
+  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({})
   const [prevSessionKey, setPrevSessionKey] = useState(sessionKey)
+  const [prevCitationNonce, setPrevCitationNonce] = useState<number | null>(
+    citationRequest?.nonce ?? null,
+  )
   const dragStartRef = useRef<{ x: number; width: number } | null>(null)
   const didDragRef = useRef(false)
 
   if (sessionKey !== prevSessionKey) {
     setPrevSessionKey(sessionKey)
     setCollapsed(false)
+    setExpandedMap({})
   }
+  if (citationRequest && citationRequest.nonce !== prevCitationNonce) {
+    setPrevCitationNonce(citationRequest.nonce)
+    if (collapsed) setCollapsed(false)
+    setExpandedMap((prev) => ({ ...prev, [citationRequest.runId]: true }))
+  }
+
+  useEffect(() => {
+    if (!citationRequest || collapsed) return
+    const targetId = sourceAnchorId(citationRequest.sourceNumber, citationRequest.runId)
+    const raf = requestAnimationFrame(() => {
+      document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [citationRequest, collapsed])
 
   useEffect(() => {
     if (!resizing) return
@@ -526,17 +559,26 @@ export function ProcessSidebar({
           </div>
 
           <div className="ag-sidebar-scroll">
-            {runs.map((entry, idx) => (
-              <ProcessRunBlock
-                key={entry.runId}
-                entry={entry}
-                index={idx}
-                total={runs.length}
-                isDefaultExpanded={
-                  activeRunId ? entry.runId === activeRunId : idx === runs.length - 1
-                }
-              />
-            ))}
+            {runs.map((entry, idx) => {
+              const isActive = !TERMINAL_STATUSES.has(entry.state.status)
+              const defaultExpanded = isActive || (activeRunId ? entry.runId === activeRunId : idx === runs.length - 1)
+              const isExpanded = expandedMap[entry.runId] ?? defaultExpanded
+              return (
+                <ProcessRunBlock
+                  key={entry.runId}
+                  entry={entry}
+                  index={idx}
+                  total={runs.length}
+                  expanded={isExpanded}
+                  onToggleExpanded={() =>
+                    setExpandedMap((prev) => ({
+                      ...prev,
+                      [entry.runId]: !(prev[entry.runId] ?? defaultExpanded),
+                    }))
+                  }
+                />
+              )
+            })}
           </div>
         </aside>
       )}

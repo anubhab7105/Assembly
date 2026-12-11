@@ -393,7 +393,10 @@ export function buildLiveRunExecutionState(current: LiveRunSnapshot): ExecutionS
   })
   if (current.terminal) {
     next.status = current.status
-    if (current.elapsedSeconds !== undefined && (next.summary?.elapsedSeconds ?? null) === null) {
+    if (
+      current.elapsedSeconds !== undefined &&
+      (current.status !== "completed" || (next.summary?.elapsedSeconds ?? null) === null)
+    ) {
       next.summary = withElapsedSummary(next, current.elapsedSeconds)
     }
     if (current.error && !next.feed.some((item) => item.id === "live-run-error")) {
@@ -548,7 +551,10 @@ export function useExecution(executionId: string | null) {
             }
             if (current.terminal) {
               next.status = current.status
-              if (current.elapsedSeconds !== undefined && (next.summary?.elapsedSeconds ?? null) === null) {
+              if (
+                current.elapsedSeconds !== undefined &&
+                (current.status !== "completed" || (next.summary?.elapsedSeconds ?? null) === null)
+              ) {
                 next.summary = withElapsedSummary(next, current.elapsedSeconds)
               }
               if (current.error && !next.feed.some((item) => item.id === "live-run-error")) {

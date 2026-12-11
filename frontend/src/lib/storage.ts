@@ -460,8 +460,12 @@ function normalizeHistory(
   }
   const normalizedSources = normalizeSourcesList(value.sources)
   if (normalizedSources.length > 0) record.sources = normalizedSources
-  const normalizedRetrieved = normalizeSourcesList(value.retrievedSources)
-  if (normalizedRetrieved.length > 0) record.retrievedSources = normalizedRetrieved
+  if (Array.isArray(value.retrievedSources)) {
+    const normalizedRetrieved = normalizeSourcesList(value.retrievedSources)
+    if (normalizedRetrieved.length > 0 || value.retrievedSources.length === 0) {
+      record.retrievedSources = normalizedRetrieved
+    }
+  }
   const normalizedTeam = normalizeTeamList(value.team)
   if (normalizedTeam.length > 0) record.team = normalizedTeam
   const normalizedFeed = normalizeFeedList(value.feed)
@@ -579,6 +583,17 @@ function parseImport(text: string): { history: HistoryRecord[]; usage: UsageReco
 }
 
 class BaseStorage implements StorageService {
+  private historyLock: Promise<void> = Promise.resolve()
+
+  private withHistoryLock<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.historyLock.then(operation, operation)
+    this.historyLock = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
   async listHistory(): Promise<HistoryRecord[]> {
     const items = (await idbGet<unknown>("history", true)) ?? []
     if (!Array.isArray(items)) return []
@@ -600,29 +615,35 @@ class BaseStorage implements StorageService {
     }
     const normalized = normalizeHistory(record, { isIncoming: true })
     if (!normalized) throw new Error("Invalid history record. Nothing was saved.")
-    const items = (await idbGet<unknown>("history")) ?? []
-    const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
-    const next = [normalized, ...existing.filter((h) => h.id !== normalized.id)].slice(0, MAX_HISTORY)
-    const usage = await this.getUsage()
-    const serializedBytes = calculateBackupSerializedBytes(next, usage)
-    if (serializedBytes > MAX_BACKUP_EXPORT_BYTES) {
-      throw new Error(
-        `History exceeds maximum backup storage limit of ${MAX_BACKUP_IMPORT_MIB} MiB. Nothing was saved.`
-      )
-    }
-    await idbSet("history", next)
+    await this.withHistoryLock(async () => {
+      const items = (await idbGet<unknown>("history")) ?? []
+      const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
+      const next = [normalized, ...existing.filter((h) => h.id !== normalized.id)].slice(0, MAX_HISTORY)
+      const usage = await this.getUsage()
+      const serializedBytes = calculateBackupSerializedBytes(next, usage)
+      if (serializedBytes > MAX_BACKUP_EXPORT_BYTES) {
+        throw new Error(
+          `History exceeds maximum backup storage limit of ${MAX_BACKUP_IMPORT_MIB} MiB. Nothing was saved.`
+        )
+      }
+      await idbSet("history", next)
+    })
     notifyHistoryChange()
   }
 
   async deleteHistory(id: string): Promise<void> {
-    const items = (await idbGet<unknown>("history")) ?? []
-    const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
-    await idbSet("history", existing.filter((h) => h.id !== id))
+    await this.withHistoryLock(async () => {
+      const items = (await idbGet<unknown>("history")) ?? []
+      const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
+      await idbSet("history", existing.filter((h) => h.id !== id))
+    })
     notifyHistoryChange()
   }
 
   async clearHistory(): Promise<void> {
-    await idbDel("history", [])
+    await this.withHistoryLock(async () => {
+      await idbDel("history", [])
+    })
     notifyHistoryChange()
   }
 
@@ -700,49 +721,51 @@ class BaseStorage implements StorageService {
       data = parseImport(text)
     }
 
-    const currentHistory = (await idbGet<unknown>("history")) ?? []
-    const currentUsage = (await idbGet<unknown>("usage")) ?? []
+    await this.withHistoryLock(async () => {
+      const currentHistory = (await idbGet<unknown>("history")) ?? []
+      const currentUsage = (await idbGet<unknown>("usage")) ?? []
 
-    const history = Array.isArray(currentHistory)
-      ? currentHistory.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
-      : []
+      const history = Array.isArray(currentHistory)
+        ? currentHistory.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
+        : []
 
-    const usage = Array.isArray(currentUsage)
-      ? currentUsage.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
-      : []
+      const usage = Array.isArray(currentUsage)
+        ? currentUsage.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
+        : []
 
-    const mergedHistory = new Map(history.map((item) => [item.id, item]))
+      const mergedHistory = new Map(history.map((item) => [item.id, item]))
 
-    for (const item of data.history) {
-      mergedHistory.set(item.id, item)
-    }
+      for (const item of data.history) {
+        mergedHistory.set(item.id, item)
+      }
 
-    const mergedUsage = new Map(
-      usage.map((item) => [`${item.provider}\u0000${item.model}`, item])
-    )
-
-    for (const item of data.usage) {
-      const key = `${item.provider}\u0000${item.model}`
-      const current = mergedUsage.get(key)
-
-      mergedUsage.set(key, current ? {
-        ...item,
-        count: Math.max(current.count, item.count),
-        tokens: Math.max(current.tokens, item.tokens),
-      } : item)
-    }
-
-    const nextHistory = [...mergedHistory.values()].slice(0, MAX_HISTORY)
-    const nextUsage = [...mergedUsage.values()].slice(0, MAX_USAGE)
-    const serializedBytes = calculateBackupSerializedBytes(nextHistory, nextUsage)
-    if (serializedBytes > MAX_BACKUP_EXPORT_BYTES) {
-      throw new Error(
-        `History backup is too large. Maximum allowed backup size is ${MAX_BACKUP_IMPORT_MIB} MiB. No saved data was changed.`
+      const mergedUsage = new Map(
+        usage.map((item) => [`${item.provider}\u0000${item.model}`, item])
       )
-    }
 
-    // Preserve unrelated local history and settings.
-    await idbSetImportState(nextHistory, nextUsage)
+      for (const item of data.usage) {
+        const key = `${item.provider}\u0000${item.model}`
+        const current = mergedUsage.get(key)
+
+        mergedUsage.set(key, current ? {
+          ...item,
+          count: Math.max(current.count, item.count),
+          tokens: Math.max(current.tokens, item.tokens),
+        } : item)
+      }
+
+      const nextHistory = [...mergedHistory.values()].slice(0, MAX_HISTORY)
+      const nextUsage = [...mergedUsage.values()].slice(0, MAX_USAGE)
+      const serializedBytes = calculateBackupSerializedBytes(nextHistory, nextUsage)
+      if (serializedBytes > MAX_BACKUP_EXPORT_BYTES) {
+        throw new Error(
+          `History backup is too large. Maximum allowed backup size is ${MAX_BACKUP_IMPORT_MIB} MiB. No saved data was changed.`
+        )
+      }
+
+      // Preserve unrelated local history and settings.
+      await idbSetImportState(nextHistory, nextUsage)
+    })
   }
 }
 

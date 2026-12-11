@@ -271,4 +271,45 @@ describe("FinalAnswer Markdown sanitization", () => {
     expect(screen.queryByRole("link", { name: /Ask another/i })).toBeNull()
   })
 
+  it("preserves empty-Sources examples inside code fences while stripping the trailing generated block", () => {
+    const state = makeState("High")
+    state.finalAnswer = [
+      "Example markdown:",
+      "",
+      "```markdown",
+      "### Sources",
+      "No external sources were used.",
+      "```",
+      "",
+      "### Sources",
+      "No external sources were used.",
+      "",
+      "---",
+      "*This answer was assembled by 2 AI agents.*",
+    ].join("\n")
+
+    const { container } = render(<FinalAnswer state={state} />)
+    expect(container.querySelector("pre code")?.textContent).toContain("No external sources were used.")
+  })
+
+  it("scopes source citation targets by runId and triggers onCitationClick", () => {
+    const state = makeState("High")
+    state.finalAnswer = "Claim backed by [1](#source-1)."
+    state.sources = [{ id: "s1", url: "https://example.com/a", title: "Alpha Source", verified: true }]
+    const clicks: number[] = []
+
+    const { container } = render(
+      <FinalAnswer
+        state={state}
+        runId="local-turn-2"
+        onCitationClick={(num) => clicks.push(num)}
+      />,
+    )
+
+    const inlineLink = container.querySelector(".assembly-answer-prose a")
+    expect(inlineLink?.getAttribute("href")).toBe("#source-local-turn-2-1")
+    inlineLink?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
+    expect(clicks).toEqual([1])
+  })
+
 })

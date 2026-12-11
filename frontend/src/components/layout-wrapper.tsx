@@ -121,6 +121,7 @@ export function SidebarContent({ onClose }: { onClose?: () => void }) {
     await storage.deleteHistory(id)
     setExecutions((prev) => prev.filter((x) => x.id !== id))
     window.dispatchEvent(new CustomEvent("assembly:history-change"))
+    window.dispatchEvent(new CustomEvent("assembly:history-deleted", { detail: { id } }))
     toast({ title: "Deleted", description: "Execution removed from history." })
     const currentPath = typeof window !== "undefined" ? window.location.pathname : pathname
     const currentSearch = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : searchParams
