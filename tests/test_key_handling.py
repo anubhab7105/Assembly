@@ -123,13 +123,15 @@ def test_env_store_reads_runtime_key_without_settings_refresh(
 def test_env_store_clear_preserves_unowned_environment_keys(
     monkeypatch, fake_key: str
 ) -> None:
+    import os
+
     monkeypatch.setenv("GEMINI_API_KEY", "pre-existing-env-key")
     monkeypatch.setenv("GROQ_API_KEY", "")
     store = EnvKeyStore()
     store.set_key("groq", fake_key)
     store.clear()
 
-    assert __import__("os").environ["GEMINI_API_KEY"] == "pre-existing-env-key"
+    assert os.environ["GEMINI_API_KEY"] == "pre-existing-env-key"
     assert not store.has("groq")
 
 
@@ -137,6 +139,7 @@ def test_env_store_rejects_unknown_provider() -> None:
     store = EnvKeyStore()
     with pytest.raises(ValueError, match="unknown provider"):
         store.set_key("unknown", "not-a-secret")
+
 
 def test_env_store_clear_keeps_mask_for_startup_credentials(monkeypatch) -> None:
     import os
