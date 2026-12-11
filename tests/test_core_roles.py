@@ -183,6 +183,12 @@ def test_low_complexity_math_agreement_compares_answers_not_trailing_numbers() -
     assert not _low_complexity_positions_agree(
         [_out("Answer: 1/2"), _out("Answer: 1/3")], "math", 0.5
     )
+    # An expression after the marker must not be confused with the result.
+    assert _extract_math_answer("Answer: 5 + 5 = 10") == "10"
+    assert _extract_math_answer("Answer: 5 + 6 = 11") == "11"
+    assert not _low_complexity_positions_agree(
+        [_out("Answer: 5 + 5 = 10"), _out("Answer: 5 + 6 = 11")], "math", 0.5
+    )
     # A perfect `reported_agreement` (computed over family representatives)
     # must not bypass the math comparison when an extra valid position
     # claims a different answer.

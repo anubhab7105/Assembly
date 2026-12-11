@@ -432,6 +432,22 @@ async def test_timeout_retries_only_within_configured_bound() -> None:
 
 
 @respx.mock
+async def test_retry_connect_error_after_read_timeout_keeps_reservation() -> None:
+    """A later connect error must not erase an earlier dispatched timeout."""
+    route = respx.post("https://api.test/v1/chat/completions").mock(
+        side_effect=[
+            httpx.ReadTimeout("upstream timed out"),
+            httpx.ConnectError("boom"),
+        ]
+    )
+    with pytest.raises(ProviderDown) as excinfo:
+        await _provider(max_retries=1).generate(_messages())
+    assert route.call_count == 2
+    # First attempt may have been dispatched; reservation must be retained.
+    assert excinfo.value.dispatched is None
+
+
+@respx.mock
 async def test_malformed_body_raises_bad_response() -> None:
     respx.post("https://api.test/v1/chat/completions").mock(
         return_value=httpx.Response(200, text="not json")

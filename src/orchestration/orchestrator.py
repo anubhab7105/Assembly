@@ -50,6 +50,7 @@ from src.orchestration.time_controller import (
 )
 from src.orchestration.workspace import workspace
 from src.providers.errors import ProviderError
+from src.providers.quota import QuotaExhausted
 from src.providers.router import (
     ModelRouter,
     PinViolationError,
@@ -204,6 +205,14 @@ def _extract_math_answer(text: str) -> str | None:
     """
     marker = _ANSWER_MARKER_RE.search(text)
     if marker:
+        # "Answer: 5 + 5 = 10" contains an expression after the marker; the
+        # first captured number would be the operand ("5"), not the result.
+        # Prefer the explicit '=' result when one appears after the marker.
+        after = text[marker.start() :]
+        if "=" in after:
+            eq = _EQUALS_RESULT_RE.findall(after)
+            if eq:
+                return eq[-1]
         return marker.group(1)
     equals = _EQUALS_RESULT_RE.findall(text)
     if equals:
@@ -872,6 +881,7 @@ class Orchestrator:
                     ProgressEventType.AGENT_STATUS,
                     {
                         "role": o.agent_type or "solver",
+                        "agent_id": o.agent_id,
                         "activity": (
                             "Position ready"
                             if not failed_agent
@@ -1246,7 +1256,12 @@ class Orchestrator:
                         providers_used=providers_used,
                         attempt_timeout_s=attempt_timeout,
                     )
-            except (TimeoutError, ProviderError, AgentValidationError) as synth_exc:
+            except (
+                TimeoutError,
+                ProviderError,
+                AgentValidationError,
+                QuotaExhausted,
+            ) as synth_exc:
                 valid_outputs = [
                     o
                     for o in outputs

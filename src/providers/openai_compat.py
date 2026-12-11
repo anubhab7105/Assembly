@@ -203,6 +203,13 @@ class OpenAICompatibleProvider(AIProvider):
                         response.status_code in RETRYABLE_STATUSES
                         and attempt < self._max_retries
                     ):
+                        # The provider received this request; keep the quota
+                        # reservation across any later "never dispatched" retry.
+                        last_error = classify_http_error(
+                            self.provider_name,
+                            response.status_code,
+                            self._error_message(response),
+                        )
                         await asyncio.sleep(min(2.0**attempt, MAX_BACKOFF_SECONDS))
                         continue
                     body: Any = None
@@ -225,15 +232,22 @@ class OpenAICompatibleProvider(AIProvider):
                         self._error_message(response),
                     )
                 except (httpx.TimeoutException, httpx.ConnectError) as exc:
-                    last_error = ProviderDown(
+                    err = ProviderDown(
                         self.provider_name, f"{type(exc).__name__}: {exc}"
                     )
                     if isinstance(
                         exc,
                         (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout),
                     ):
-                        # Never left the machine: no tokens consumed.
-                        last_error.dispatched = False
+                        # Never left the machine: no tokens consumed. But if an
+                        # earlier attempt may have been dispatched (e.g. a read
+                        # timeout or 5xx), keep the reservation for the call.
+                        err.dispatched = False
+                        if last_error is not None and getattr(
+                            last_error, "dispatched", None
+                        ) not in (False,):
+                            err.dispatched = None
+                    last_error = err
                     if attempt < self._max_retries:
                         await asyncio.sleep(min(2.0**attempt, MAX_BACKOFF_SECONDS))
                         continue
