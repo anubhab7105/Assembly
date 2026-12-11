@@ -213,6 +213,19 @@ class BaseAgent:
             getattr(response, "total_tokens", 0) or 0
         )
 
+    def _record_exception_usage(self, exc: Exception) -> None:
+        total = int(
+            getattr(exc, "total_tokens", 0) or getattr(exc, "tokens_used", 0) or 0
+        )
+        inp = int(getattr(exc, "input_tokens", 0) or 0)
+        out = int(getattr(exc, "output_tokens", 0) or 0)
+        reason = int(getattr(exc, "reasoning_tokens", 0) or 0)
+        if total or inp or out or reason:
+            self.last_usage["input_tokens"] += inp
+            self.last_usage["output_tokens"] += out
+            self.last_usage["reasoning_tokens"] += reason
+            self.last_usage["total_tokens"] += total
+
     def build_system_prompt(self) -> str:
         """Build the system prompt for this agent type. Override in subclasses."""
         return "You are a helpful AI assistant.\n\n" + UNTRUSTED_SYSTEM_NOTE
@@ -255,12 +268,16 @@ class BaseAgent:
         provider_obj, model, family = self.provider, self.model, self.family
         provider_name = provider_obj.provider_name
         started = time.perf_counter()
-        response = await provider_obj.generate(
-            messages=messages,
-            model=model,
-            temperature=temperature,
-            max_tokens=self.max_tokens,
-        )
+        try:
+            response = await provider_obj.generate(
+                messages=messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=self.max_tokens,
+            )
+        except Exception as exc:
+            self._record_exception_usage(exc)
+            raise
         latency_ms = (time.perf_counter() - started) * 1000.0
         self._record_usage(response)
 
@@ -285,12 +302,16 @@ class BaseAgent:
                 ),
             ]
             started = time.perf_counter()
-            response = await provider_obj.generate(
-                messages=retry_messages,
-                model=model,
-                temperature=temperature,
-                max_tokens=self.max_tokens,
-            )
+            try:
+                response = await provider_obj.generate(
+                    messages=retry_messages,
+                    model=model,
+                    temperature=temperature,
+                    max_tokens=self.max_tokens,
+                )
+            except Exception as exc:
+                self._record_exception_usage(exc)
+                raise
             latency_ms = (time.perf_counter() - started) * 1000.0
             self._record_usage(response)
             try:
@@ -345,12 +366,16 @@ class BaseAgent:
             f"({getattr(fallback, 'family', '')})"
         )
         started = time.perf_counter()
-        response = await fallback.provider.generate(
-            messages=messages,  # original messages: no error text leaks across families
-            model=fallback.model,
-            temperature=temperature,
-            max_tokens=self.max_tokens,
-        )
+        try:
+            response = await fallback.provider.generate(
+                messages=messages,  # original messages: no error text leaks across families
+                model=fallback.model,
+                temperature=temperature,
+                max_tokens=self.max_tokens,
+            )
+        except Exception as exc:
+            self._record_exception_usage(exc)
+            raise
         latency_ms = (time.perf_counter() - started) * 1000.0
         self._record_usage(response)
         output = self._parse_and_validate(response.content, valid_ids=valid_ids)
