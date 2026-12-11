@@ -210,8 +210,12 @@ def _extract_math_answer(text: str) -> str | None:
         # Prefer the explicit '=' result when one appears after the marker.
         # Only scan the immediate answer expression (before prose/semi-colon/
         # sentence boundary) so we don't pick up a restated prompt's "=".
-        after = text[marker.start() :]
-        after_expr = re.split(r"[;\n]|(?<=\d)\.(?:\s+[A-Za-z]|$)", after, maxsplit=1)[0]
+        # Search after the captured number (marker.end()), not from marker.start(),
+        # so the marker's own "Answer = 5" separator is not misread as a result.
+        after_num = text[marker.end() :]
+        after_expr = re.split(
+            r"[;\n]|(?<=\d)\.(?:\s+[A-Za-z]|$)", after_num, maxsplit=1
+        )[0]
         if "=" in after_expr:
             eq = list(_EQUALS_RESULT_RE.finditer(after_expr))
             if eq:
@@ -238,8 +242,8 @@ def _extract_math_answer(text: str) -> str | None:
             return None
         return marker.group(1)
     # No explicit answer marker: only trust "=" / final number from the
-    # leading claim, not from restated prompt/prose after a semicolon.
-    claim_text = re.split(r"[;\n]", text, maxsplit=1)[0]
+    # leading claim, not from restated prompt/prose after clause/sentence breaks.
+    claim_text = re.split(r"[;\n]|\.(?=\s+[A-Z]|\s*$)", text, maxsplit=1)[0]
     equals = list(_EQUALS_RESULT_RE.finditer(claim_text))
     if equals:
         tail = claim_text[equals[-1].end() :]

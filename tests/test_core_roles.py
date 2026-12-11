@@ -242,6 +242,23 @@ def test_low_complexity_math_agreement_compares_answers_not_trailing_numbers() -
         "math",
         0.5,
     )
+    # Marker '=' separator must not be parsed as a result ("Answer = 5+5").
+    assert _extract_math_answer("Answer = 5+5") is None
+    assert _extract_math_answer("Answer = 5+6") is None
+    assert not _low_complexity_positions_agree(
+        [_out("Answer = 5+5"), _out("Answer = 5+6")], "math", 0.5
+    )
+    # Unmarked claim followed by restated prompt in a new sentence.
+    assert _extract_math_answer("The sum is 8. The prompt was 4+5=9") == "8"
+    assert _extract_math_answer("The sum is 9. The prompt was 4+5=9") == "9"
+    assert not _low_complexity_positions_agree(
+        [
+            _out("The sum is 8. The prompt was 4+5=9"),
+            _out("The sum is 9. The prompt was 4+5=9"),
+        ],
+        "math",
+        0.5,
+    )
     # Non-math perfect representative agreement must not hide within-family conflict.
     from src.orchestration.orchestrator import _low_complexity_positions_agree as _agree
 
