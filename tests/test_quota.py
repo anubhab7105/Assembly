@@ -737,6 +737,58 @@ async def test_lease_never_dispatched_failure_frees_reservation(tmp_path) -> Non
     assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (0, 0)
 
 
+async def test_lease_never_dispatched_account_scope_refunds_call(tmp_path) -> None:
+    """Account-scope (empty bucket) never-dispatched failures must refund calls."""
+    from src.providers.errors import ProviderDown
+
+    providers = {
+        "or": [
+            {
+                "id": "free-a",
+                "family": "gemma",
+                "roles": ["solver"],
+                "scope": "account",
+                "limits": {"rpm": 20, "rpd": 50, "tpm": "unlimited"},
+            }
+        ]
+    }
+    limiter, _ = _limiter(tmp_path, providers=providers, max_wait_seconds=0.5)
+    fp = fingerprint_key("k1")
+    with pytest.raises(ProviderDown):
+        async with await limiter.acquire("or", fp, "free-a", est_tokens=10):
+            err = ProviderDown("or", "ConnectError")
+            err.dispatched = False
+            raise err
+    # account scope uses empty bucket key
+    assert limiter.bucket_load("or", fp, "") == (0, 0)
+    rem = limiter.remaining("or", fp, "free-a")
+    assert rem["rpm_remaining"] == 20
+    assert rem["rpd_remaining"] == 50
+
+
+async def test_lease_settle_account_scope_adjusts_tokens(tmp_path) -> None:
+    """Account-scope (empty bucket) leases must settle upfront est_tokens."""
+    providers = {
+        "or": [
+            {
+                "id": "free-a",
+                "family": "gemma",
+                "roles": ["solver"],
+                "scope": "account",
+                "limits": {"rpm": 20, "rpd": 50, "tpm": 100, "tpd": 1000},
+            }
+        ]
+    }
+    limiter, _ = _limiter(tmp_path, providers=providers, max_wait_seconds=0.5)
+    fp = fingerprint_key("k1")
+    async with await limiter.acquire("or", fp, "free-a", est_tokens=90) as lease:
+        lease.settle(10)
+    assert limiter.bucket_load("or", fp, "") == (1, 10)
+    rem = limiter.remaining("or", fp, "free-a")
+    assert rem["tpm_remaining"] == 90
+    assert rem["tpd_remaining"] == 990
+
+
 async def test_lease_dispatched_timeout_retains_reservation(tmp_path) -> None:
     """A timeout after dispatch has unknown usage: keep the reservation."""
     from src.providers.errors import ProviderDown

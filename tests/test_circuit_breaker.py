@@ -483,6 +483,14 @@ def test_research_degraded_helper() -> None:
         )
         is True
     )
+    # Successful output but provider omitted usage metadata.
+    assert (
+        _research_degraded(
+            agents,
+            [{"role": "researcher", "stage": "solve", "total_tokens": 0, "ok": True}],
+        )
+        is False
+    )
     assert _research_degraded([SimpleNamespace(agent_type="solver")], []) is False
 
 
@@ -585,6 +593,33 @@ async def test_run_with_failing_researcher_reports_reduced_research() -> None:
     )
 
 
+async def test_run_with_zero_token_researcher_not_degraded() -> None:
+    """A researcher returning valid output with 0 billed tokens is not degraded."""
+    from tests.conftest import MockRouter
+
+    providers = [
+        MockProvider(provider_name="mock-a", input_tokens=0, output_tokens=0),
+        MockProvider(provider_name="mock-b", input_tokens=0, output_tokens=0),
+        MockProvider(provider_name="mock-c", input_tokens=0, output_tokens=0),
+    ]
+    scripts = dict(MockProvider()._scripts)
+    scripts["plan"] = _plan_with_researcher()
+    for provider in providers:
+        provider._scripts = dict(scripts)
+
+    orch = Orchestrator()
+    orch.router = MockRouter(providers)
+    result = await orch.execute(
+        execution_id="test-exec-zero-tok-researcher",
+        question="What is the mock answer?",
+        time_budget_minutes=3,
+    )
+    assert result.status == "completed"
+    assert result.verification.get("research_degraded") is False
+    assert not any("Research degraded" in w for w in result.warnings)
+    assert "no usable research" not in result.answer.casefold()
+
+
 async def test_call_log_schema_carries_names_and_counts_only(
     fake_key: str,
 ) -> None:
@@ -616,6 +651,7 @@ async def test_call_log_schema_carries_names_and_counts_only(
         "output_tokens",
         "reasoning_tokens",
         "total_tokens",
+        "ok",
     }
     blob = ""
     for entry in result.call_log:

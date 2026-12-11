@@ -152,11 +152,20 @@ class ExecutionResult:
         self.call_log = call_log or []
 
 
+_FAILED_POSITION = "Unable to complete analysis due to an error."
+
+
+def _output_succeeded(output: AgentOutput) -> bool:
+    """True when an agent output carries a real, non-error position."""
+    pos = (getattr(output, "position", "") or "").strip()
+    return bool(pos) and pos != _FAILED_POSITION
+
+
 def _research_degraded(agents: list, call_log: list[dict]) -> bool:
     """True when the team has a researcher but none answered successfully.
 
-    A successful researcher call is a solve/debate/adversarial log entry
-    with role "researcher" and total_tokens > 0 (failed calls log 0).
+    Success is based on the returned output (ok flag), not token telemetry,
+    because providers may omit usage metadata (total_tokens == 0).
     Pure helper: easy to unit-test without running an execution.
     """
     if not any(getattr(a, "agent_type", "") == "researcher" for a in agents):
@@ -168,12 +177,16 @@ def _research_degraded(agents: list, call_log: list[dict]) -> bool:
             continue
         if entry.get("stage") not in ("solve", "debate", "adversarial"):
             continue
-        try:
-            total = int(entry.get("total_tokens", 0) or 0)
-        except (TypeError, ValueError):
-            total = 0
-        if total > 0:
+        if entry.get("ok") is True:
             return False
+        # Legacy entries without ok: fall back to token signal.
+        if "ok" not in entry:
+            try:
+                total = int(entry.get("total_tokens", 0) or 0)
+            except (TypeError, ValueError):
+                total = 0
+            if total > 0:
+                return False
     return True
 
 
@@ -455,6 +468,8 @@ class Orchestrator:
             reasoning_tokens: int,
             total: int,
             round_no: int = 0,
+            *,
+            ok: bool = True,
         ) -> None:
             """Append one LLM-call record (names + counts only, never keys)."""
             entry = {
@@ -469,6 +484,7 @@ class Orchestrator:
                 "output_tokens": int(output_tokens or 0),
                 "reasoning_tokens": int(reasoning_tokens or 0),
                 "total_tokens": int(total or 0),
+                "ok": bool(ok),
             }
             call_log.append(entry)
             logger.info(
@@ -925,9 +941,7 @@ class Orchestrator:
 
             # Aggregate token usage from independent solving phase
             for o in outputs:
-                failed_agent = (
-                    o.position == "Unable to complete analysis due to an error."
-                )
+                failed_agent = not _output_succeeded(o)
                 await emit_event(
                     ProgressEventType.AGENT_STATUS,
                     {
@@ -952,6 +966,7 @@ class Orchestrator:
                     o.reasoning_tokens,
                     o.tokens_used,
                     1,
+                    ok=not failed_agent,
                 )
             budget.record_tokens(sum(o.tokens_used for o in outputs))
             # Solve-phase transport failures were already counted by the
@@ -1025,8 +1040,7 @@ class Orchestrator:
                 valid_outputs = [
                     o
                     for o in outputs
-                    if o.failed_round is None
-                    and o.position != "Unable to complete analysis due to an error."
+                    if o.failed_round is None and _output_succeeded(o)
                 ]
                 if (
                     plan.complexity == "low"
@@ -1092,6 +1106,7 @@ class Orchestrator:
                                 challenge.reasoning_tokens,
                                 challenge.tokens_used,
                                 round_number,
+                                ok=_output_succeeded(challenge),
                             )
                         budget.record_debate_round()
                         state_machine.transition(ExecState.EVALUATING)
@@ -1194,6 +1209,7 @@ class Orchestrator:
                         o.reasoning_tokens,
                         o.tokens_used,
                         round_number,
+                        ok=_output_succeeded(o),
                     )
 
                 # Re-evaluate consensus
@@ -1313,12 +1329,7 @@ class Orchestrator:
                 AgentValidationError,
                 QuotaExhausted,
             ) as synth_exc:
-                valid_outputs = [
-                    o
-                    for o in outputs
-                    if o.position
-                    and o.position != "Unable to complete analysis due to an error."
-                ]
+                valid_outputs = [o for o in outputs if _output_succeeded(o)]
                 if not valid_outputs:
                     raise
                 logger.warning(

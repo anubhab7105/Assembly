@@ -232,7 +232,7 @@ class QuotaLease:
 
     def settle(self, actual_tokens: int) -> None:
         """Replace the upfront est_tokens reservation with actual measured usage."""
-        if self._settled or not self._bucket:
+        if self._settled:
             return
         self._settled = True
         self._limiter._adjust_tokens(
@@ -535,8 +535,6 @@ class QuotaLimiter:
         day: str,
     ) -> None:
         """Remove a call reservation that never reached the provider."""
-        if not bucket:
-            return
         q = self._minute_calls.get((provider, key_id, bucket))
         if q:
             updated = deque()
