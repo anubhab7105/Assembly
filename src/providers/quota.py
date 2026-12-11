@@ -573,7 +573,7 @@ class QuotaLimiter:
                     .first()
                 )
                 if row is not None:
-                    row.calls = max(0, (row.calls or 0) - 1)
+                    row.count = max(0, (row.count or 0) - 1)
                     db.commit()
             finally:
                 db.close()

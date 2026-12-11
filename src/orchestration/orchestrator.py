@@ -237,9 +237,12 @@ def _extract_math_answer(text: str) -> str | None:
         if re.match(r"\s*[A-Za-z°%μ]", tail):
             return None
         return marker.group(1)
-    equals = list(_EQUALS_RESULT_RE.finditer(text))
+    # No explicit answer marker: only trust "=" / final number from the
+    # leading claim, not from restated prompt/prose after a semicolon.
+    claim_text = re.split(r"[;\n]", text, maxsplit=1)[0]
+    equals = list(_EQUALS_RESULT_RE.finditer(claim_text))
     if equals:
-        tail = text[equals[-1].end() :]
+        tail = claim_text[equals[-1].end() :]
         if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
             return None
         if re.match(r"\s*,\s*\d", tail):
@@ -247,13 +250,13 @@ def _extract_math_answer(text: str) -> str | None:
         if re.match(r"\s*[A-Za-z°%μ]", tail):
             return None
         return equals[-1].group(1)
-    numbers = list(_NUM_TOKEN_RE.finditer(text))
+    numbers = list(_NUM_TOKEN_RE.finditer(claim_text))
     if numbers:
         # Parenthesized/unevaluated expression like "(4 + 5)": last token is an
         # operand, not the result. Decline rather than guessing.
-        if re.search(r"\([^)]*\d[^)]*[+\-*/x×÷^][^)]*\d[^)]*\)", text):
+        if re.search(r"\([^)]*\d[^)]*[+\-*/x×÷^][^)]*\d[^)]*\)", claim_text):
             return None
-        tail = text[numbers[-1].end() :]
+        tail = claim_text[numbers[-1].end() :]
         if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
             return None
         if re.match(r"\s*,\s*\d", tail):

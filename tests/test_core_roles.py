@@ -231,6 +231,17 @@ def test_low_complexity_math_agreement_compares_answers_not_trailing_numbers() -
         "math",
         0.5,
     )
+    # Same for unmarked positions with restated prompt after semicolon.
+    assert _extract_math_answer("The sum is 8; the prompt was 4 + 5 = 9") == "8"
+    assert _extract_math_answer("The sum is 9; the prompt was 4 + 5 = 9") == "9"
+    assert not _low_complexity_positions_agree(
+        [
+            _out("The sum is 8; the prompt was 4 + 5 = 9"),
+            _out("The sum is 9; the prompt was 4 + 5 = 9"),
+        ],
+        "math",
+        0.5,
+    )
     # Non-math perfect representative agreement must not hide within-family conflict.
     from src.orchestration.orchestrator import _low_complexity_positions_agree as _agree
 
