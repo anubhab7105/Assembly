@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     Runtime provider-key writes belong to EnvKeyStore, which reads the live
     process environment. Other Settings values remain startup snapshots.
     """
+    """Central configuration loaded from .env file."""
 
     # ── Application ──────────────────────────────────────────────────
     app_name: str = "Assembly"
