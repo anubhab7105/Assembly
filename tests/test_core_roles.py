@@ -196,6 +196,20 @@ def test_low_complexity_math_agreement_compares_answers_not_trailing_numbers() -
     assert not _low_complexity_positions_agree(
         [_out("Answer: 5+5"), _out("Answer: 5+6")], "math", 0.5
     )
+    # Unit/dimension suffix: decline fast-finish rather than dropping units.
+    assert _extract_math_answer("Answer: 5 m") is None
+    assert _extract_math_answer("Answer: 5 ft") is None
+    assert not _low_complexity_positions_agree(
+        [_out("Answer: 5 m"), _out("Answer: 5 ft")], "math", 0.5
+    )
+    # Non-math perfect representative agreement must not hide within-family conflict.
+    from src.orchestration.orchestrator import _low_complexity_positions_agree as _agree
+
+    assert not _agree(
+        [_out("Use Redis."), _out("Use PostgreSQL."), _out("Use Redis.")],
+        "reasoning",
+        1.0,
+    )
     # A perfect `reported_agreement` (computed over family representatives)
     # must not bypass the math comparison when an extra valid position
     # claims a different answer.

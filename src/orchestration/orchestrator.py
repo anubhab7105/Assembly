@@ -210,21 +210,32 @@ def _extract_math_answer(text: str) -> str | None:
         # Prefer the explicit '=' result when one appears after the marker.
         after = text[marker.start() :]
         if "=" in after:
-            eq = _EQUALS_RESULT_RE.findall(after)
+            eq = list(_EQUALS_RESULT_RE.finditer(after))
             if eq:
-                return eq[-1]
+                tail = after[eq[-1].end() :]
+                if re.match(r"\s*[A-Za-z°%μ]", tail):
+                    return None
+                return eq[-1].group(1)
         # "Answer: 5+5" is an unevaluated expression with no '=' result.
         # Decline the shortcut instead of reading the first operand as answer.
         tail = text[marker.end() :]
         if re.match(r"\s*[+\-*/x×÷^]\s*-?\d", tail):
             return None
+        if re.match(r"\s*[A-Za-z°%μ]", tail):
+            return None
         return marker.group(1)
-    equals = _EQUALS_RESULT_RE.findall(text)
+    equals = list(_EQUALS_RESULT_RE.finditer(text))
     if equals:
-        return equals[-1]
-    numbers = _NUM_TOKEN_RE.findall(text)
+        tail = text[equals[-1].end() :]
+        if re.match(r"\s*[A-Za-z°%μ]", tail):
+            return None
+        return equals[-1].group(1)
+    numbers = list(_NUM_TOKEN_RE.finditer(text))
     if numbers:
-        return numbers[-1]
+        tail = text[numbers[-1].end() :]
+        if re.match(r"\s*[A-Za-z°%μ]", tail):
+            return None
+        return numbers[-1].group(0)
     return None
 
 
@@ -256,13 +267,16 @@ def _low_complexity_positions_agree(
                 return False
             answers.append(claimed)
         return len(set(answers)) == 1
-    if reported_agreement >= 1.0:
-        return True
     normalized = {
         " ".join(str(o.position or "").strip().lower().strip(".!?").split())
         for o in valid_outputs
     }
-    return len(normalized) == 1
+    if len(normalized) == 1:
+        return True
+    # Representative agreement can hide within-family conflicts; don't skip.
+    if reported_agreement >= 1.0:
+        return False
+    return False
 
 
 class Orchestrator:
