@@ -213,6 +213,11 @@ def _extract_math_answer(text: str) -> str | None:
             eq = _EQUALS_RESULT_RE.findall(after)
             if eq:
                 return eq[-1]
+        # "Answer: 5+5" is an unevaluated expression with no '=' result.
+        # Decline the shortcut instead of reading the first operand as answer.
+        tail = text[marker.end() :]
+        if re.match(r"\s*[+\-*/x×÷^]\s*-?\d", tail):
+            return None
         return marker.group(1)
     equals = _EQUALS_RESULT_RE.findall(text)
     if equals:

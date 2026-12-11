@@ -731,12 +731,14 @@ class ModelRouter:
         )
 
     def _model_load(self, provider_id: str, model_id: str) -> tuple[int, int]:
-        """Current (tpm_used, rpm_used) for this model bucket, (0, 0) if unknown."""
+        """Current (tokens_used, calls_used) for this model bucket, (0, 0) if unknown."""
         bucket_load = getattr(self._limiter, "bucket_load", None)
         if not callable(bucket_load):
             return (0, 0)
         key_id = self._fingerprints.get(provider_id, "")
-        return bucket_load(provider_id, key_id, model_id)
+        calls, tokens = bucket_load(provider_id, key_id, model_id)
+        # Token pressure (TPM) matters more than request count for large retries.
+        return (tokens, calls)
 
     def fallback_for(
         self, decision: RoutingDecision, error: Exception

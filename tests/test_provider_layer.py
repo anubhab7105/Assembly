@@ -765,3 +765,21 @@ async def test_gemini_empty_generation_preserves_measured_usage(monkeypatch) -> 
 
     # Measured usage (5 + 7) is settled; the failure path must not add a 0.
     assert settled == [12]
+
+
+def test_router_model_load_prioritizes_token_pressure() -> None:
+    """Fallback sort should prefer lower TPM pressure over lower request count."""
+    from src.providers.router import ModelRouter
+
+    router = object.__new__(ModelRouter)
+
+    class _Limiter:
+        def bucket_load(self, provider, key_id, model_id):
+            return {("a", "a"): (1, 6500), ("b", "b"): (2, 100)}[(provider, model_id)]
+
+    router._limiter = _Limiter()
+    router._fingerprints = {"a": "k", "b": "k"}
+    # returns (tokens, calls) so token pressure sorts first
+    assert router._model_load("a", "a") == (6500, 1)
+    assert router._model_load("b", "b") == (100, 2)
+    assert sorted(["a", "b"], key=lambda x: router._model_load(x, x)) == ["b", "a"]

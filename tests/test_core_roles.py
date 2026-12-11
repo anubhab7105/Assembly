@@ -189,6 +189,13 @@ def test_low_complexity_math_agreement_compares_answers_not_trailing_numbers() -
     assert not _low_complexity_positions_agree(
         [_out("Answer: 5 + 5 = 10"), _out("Answer: 5 + 6 = 11")], "math", 0.5
     )
+    # Unevaluated expression with no '=' result: decline shortcut (don't
+    # treat the first operand as the answer).
+    assert _extract_math_answer("Answer: 5+5") is None
+    assert _extract_math_answer("Answer: 5+6") is None
+    assert not _low_complexity_positions_agree(
+        [_out("Answer: 5+5"), _out("Answer: 5+6")], "math", 0.5
+    )
     # A perfect `reported_agreement` (computed over family representatives)
     # must not bypass the math comparison when an extra valid position
     # claims a different answer.

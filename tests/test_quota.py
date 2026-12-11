@@ -692,9 +692,15 @@ async def test_lease_exception_retains_reserved_tokens_when_usage_unknown(
     assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 90)
 
 
-async def test_lease_rejected_auth_error_frees_reservation(tmp_path) -> None:
-    """An auth-rejected call consumed no tokens, so its reservation frees."""
-    from src.providers.errors import AuthError
+async def test_lease_dispatched_auth_or_rate_limit_retains_reservation(
+    tmp_path,
+) -> None:
+    """A terminal 401/429 can follow an ambiguous dispatched retry.
+
+    The lease only sees the final exception, so it must keep the
+    reservation unless the failure is known to have never been dispatched.
+    """
+    from src.providers.errors import AuthError, RateLimited
 
     limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
     fingerprint = fingerprint_key("k1")
@@ -703,8 +709,14 @@ async def test_lease_rejected_auth_error_frees_reservation(tmp_path) -> None:
             "alpha", fingerprint, "solo-tpm", est_tokens=90
         ):
             raise AuthError("alpha", "invalid key")
-    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 100
-    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 0)
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 10
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 90)
+
+    fp2 = fingerprint_key("k2")
+    with pytest.raises(RateLimited):
+        async with await limiter.acquire("alpha", fp2, "solo-tpm", est_tokens=90):
+            raise RateLimited("alpha", "429", retry_after=1.0)
+    assert limiter.remaining("alpha", fp2, "solo-tpm")["tpm_remaining"] == 10
 
 
 async def test_lease_never_dispatched_failure_frees_reservation(tmp_path) -> None:
