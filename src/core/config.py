@@ -17,7 +17,12 @@ DESKTOP_TOKEN = secrets.token_hex(32)
 
 
 class Settings(BaseSettings):
-    """Central configuration loaded from .env file."""
+    """Central configuration loaded from .env file at process startup.
+
+    Mutating the process environment later does not update this instance.
+    Runtime provider-key writes belong to EnvKeyStore, which reads the live
+    process environment. Other Settings values remain startup snapshots.
+    """
 
     # ── Application ──────────────────────────────────────────────────
     app_name: str = "Assembly"

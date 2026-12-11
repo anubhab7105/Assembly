@@ -6,7 +6,7 @@ backend: repr() and str() show '**********', never the value. The raw
 value is revealed only at the single call site that talks to a provider.
 
 Backends (selected by APP_MODE):
-- dev:     EnvKeyStore — process environment via settings (developer only;
+- dev:     EnvKeyStore — live process environment (developer only;
            refuses to even construct when app_env is production).
 - web:     RequestKeyStore — keys arrive per execution request, live in
            memory for that run only, and are wiped in a finally path.
@@ -16,11 +16,15 @@ Backends (selected by APP_MODE):
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from threading import Lock
 
 from pydantic import SecretStr
 
 KeyValue = str | SecretStr | None
 KeyMap = dict[str, SecretStr]
+
+# os.environ is shared process state across all EnvKeyStore instances.
+_ENV_KEYSTORE_LOCK = Lock()
 
 
 def reveal(value: KeyValue) -> str:
@@ -165,8 +169,11 @@ class KeyringKeyStore(KeyStore):
 
 
 class EnvKeyStore(KeyStore):
-    """Developer mode: keys from the process environment (via settings).
+    """Developer mode: keys from the live process environment.
 
+    Settings remains a startup snapshot; process environment entries override
+    its .env-loaded values and are read on each get_keys() call. An empty
+    environment value explicitly masks a startup key after runtime deletion.
     Refuses to construct when app_env is production — production must use
     per-request (web) or OS-keyring (desktop) keys, never env keys.
     """
@@ -195,23 +202,30 @@ class EnvKeyStore(KeyStore):
         }
 
     def get_keys(self) -> KeyMap:
+        import os
+
         from src.core.config import settings
 
         keys: KeyMap = {}
-        for provider, attr in self._key_attrs().items():
-            value = getattr(settings, attr, SecretStr(""))
-            if not isinstance(value, SecretStr):
-                value = SecretStr(reveal(value))
-            if reveal(value):
-                keys[provider] = value
+        with _ENV_KEYSTORE_LOCK:
+            for provider, attr in self._key_attrs().items():
+                env_name = f"{provider.upper()}_API_KEY"
+                raw = os.environ.get(env_name)
+                if raw is None:
+                    raw = getattr(settings, attr, SecretStr(""))
+                value = clean_key(raw)
+                if value:
+                    keys[provider] = SecretStr(value)
         return keys
 
     def set_key(self, provider: str, key: KeyValue) -> None:
         import os
 
-        value = reveal(key)
-        if value:
-            os.environ[f"{provider.upper()}_API_KEY"] = value
+        if provider not in self._key_attrs():
+            raise ValueError(f"unknown provider {provider!r}")
+        env_name = f"{provider.upper()}_API_KEY"
+        with _ENV_KEYSTORE_LOCK:
+            os.environ[env_name] = clean_key(key)
             self._owned.add(provider)
 
     def has(self, provider: str) -> bool:
@@ -220,9 +234,18 @@ class EnvKeyStore(KeyStore):
     def clear(self) -> None:
         import os
 
-        for provider in list(self._owned):
-            os.environ.pop(f"{provider.upper()}_API_KEY", None)
-        self._owned.clear()
+        from src.core.config import settings
+
+        key_attrs = self._key_attrs()
+        with _ENV_KEYSTORE_LOCK:
+            for provider in self._owned:
+                env_name = f"{provider.upper()}_API_KEY"
+                startup_key = getattr(settings, key_attrs[provider], SecretStr(""))
+                if clean_key(startup_key):
+                    os.environ[env_name] = ""
+                else:
+                    os.environ.pop(env_name, None)
+            self._owned.clear()
 
 
 def get_keystore(mode: str | None = None) -> KeyStore:
