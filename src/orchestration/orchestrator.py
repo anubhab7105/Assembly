@@ -213,6 +213,10 @@ def _extract_math_answer(text: str) -> str | None:
             eq = list(_EQUALS_RESULT_RE.finditer(after))
             if eq:
                 tail = after[eq[-1].end() :]
+                if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
+                    return None
+                if re.match(r"\s*,\s*\d", tail):
+                    return None
                 if re.match(r"\s*[A-Za-z°%μ]", tail):
                     return None
                 return eq[-1].group(1)
@@ -224,6 +228,9 @@ def _extract_math_answer(text: str) -> str | None:
         # Mixed number like "1 1/2": the first token is only the whole part.
         if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
             return None
+        # Unsupported thousands/grouped formatting (1,000 vs 1,001).
+        if re.match(r"\s*,\s*\d", tail):
+            return None
         if re.match(r"\s*[A-Za-z°%μ]", tail):
             return None
         return marker.group(1)
@@ -231,6 +238,8 @@ def _extract_math_answer(text: str) -> str | None:
     if equals:
         tail = text[equals[-1].end() :]
         if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
+            return None
+        if re.match(r"\s*,\s*\d", tail):
             return None
         if re.match(r"\s*[A-Za-z°%μ]", tail):
             return None
@@ -243,6 +252,8 @@ def _extract_math_answer(text: str) -> str | None:
             return None
         tail = text[numbers[-1].end() :]
         if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
+            return None
+        if re.match(r"\s*,\s*\d", tail):
             return None
         if re.match(r"\s*[A-Za-z°%μ]", tail):
             return None

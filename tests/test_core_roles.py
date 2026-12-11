@@ -214,6 +214,12 @@ def test_low_complexity_math_agreement_compares_answers_not_trailing_numbers() -
     assert not _low_complexity_positions_agree(
         [_out("Answer: (4 + 5)"), _out("Answer: (5 + 5)")], "math", 0.5
     )
+    # Comma-grouped numbers: don't compare only the leading digit group.
+    assert _extract_math_answer("Answer: 1,000") is None
+    assert _extract_math_answer("Answer: 1,001") is None
+    assert not _low_complexity_positions_agree(
+        [_out("Answer: 1,000"), _out("Answer: 1,001")], "math", 0.5
+    )
     # Non-math perfect representative agreement must not hide within-family conflict.
     from src.orchestration.orchestrator import _low_complexity_positions_agree as _agree
 
