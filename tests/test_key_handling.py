@@ -123,21 +123,83 @@ def test_env_store_reads_runtime_key_without_settings_refresh(
 def test_env_store_clear_preserves_unowned_environment_keys(
     monkeypatch, fake_key: str
 ) -> None:
-    import os
-
     monkeypatch.setenv("GEMINI_API_KEY", "pre-existing-env-key")
+    monkeypatch.setenv("GROQ_API_KEY", "")
     store = EnvKeyStore()
     store.set_key("groq", fake_key)
     store.clear()
 
-    assert os.environ["GEMINI_API_KEY"] == "pre-existing-env-key"
-    assert "GROQ_API_KEY" not in os.environ
+    assert __import__("os").environ["GEMINI_API_KEY"] == "pre-existing-env-key"
+    assert not store.has("groq")
 
 
 def test_env_store_rejects_unknown_provider() -> None:
     store = EnvKeyStore()
     with pytest.raises(ValueError, match="unknown provider"):
         store.set_key("unknown", "not-a-secret")
+
+def test_env_store_clear_keeps_mask_for_startup_credentials(monkeypatch) -> None:
+    import os
+
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setattr(settings, "groq_api_key", SecretStr("startup-key"))
+    store = EnvKeyStore()
+    store.set_key("groq", "runtime-key")
+
+    store.clear()
+
+    assert os.environ["GROQ_API_KEY"] == ""
+    assert not store.has("groq")
+
+
+def test_env_store_and_values_do_not_leak_in_repr_or_str(
+    monkeypatch, fake_key: str
+) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    store = EnvKeyStore()
+    store.set_key("groq", fake_key)
+    held = store.get_keys()
+
+    rendered = [repr(store), str(store), repr(held), str(held)]
+    for value in held.values():
+        rendered.extend((repr(value), str(value)))
+
+    assert all(fake_key not in value for value in rendered)
+
+
+def test_env_store_operations_are_thread_safe(monkeypatch) -> None:
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setattr(settings, "groq_api_key", SecretStr("startup-key"))
+    store = EnvKeyStore()
+    worker_count = 6
+    barrier = Barrier(worker_count)
+
+    def exercise(worker: int) -> None:
+        barrier.wait(timeout=5)
+        for iteration in range(100):
+            operation = (worker + iteration) % 3
+            if operation == 0:
+                store.set_key("groq", f"runtime-{worker}-{iteration}")
+            elif operation == 1:
+                held = store.get_keys()
+                assert all(isinstance(value, SecretStr) for value in held.values())
+            else:
+                store.clear()
+
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        futures = [executor.submit(exercise, worker) for worker in range(worker_count)]
+        for future in futures:
+            future.result()
+
+    store.set_key("groq", "final-runtime-key")
+    assert reveal(store.get_keys()["groq"]) == "final-runtime-key"
+    store.clear()
+    assert os.environ["GROQ_API_KEY"] == ""
+    assert not store.has("groq")
 
 
 def test_mode_switch_mapping() -> None:
