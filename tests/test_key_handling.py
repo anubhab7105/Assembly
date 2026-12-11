@@ -102,6 +102,7 @@ def test_env_store_returns_secretstr_map() -> None:
 
 def test_env_store_reads_runtime_key_without_settings_refresh(
     monkeypatch, fake_key: str
+) -> None:
     import os
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
@@ -121,6 +122,7 @@ def test_env_store_reads_runtime_key_without_settings_refresh(
 
 def test_env_store_clear_preserves_unowned_environment_keys(
     monkeypatch, fake_key: str
+) -> None:
     import os
 
     monkeypatch.setenv("GEMINI_API_KEY", "pre-existing-env-key")
