@@ -767,6 +767,53 @@ async def test_gemini_empty_generation_preserves_measured_usage(monkeypatch) -> 
     assert settled == [12]
 
 
+async def test_gemini_missing_usage_keeps_reservation(monkeypatch) -> None:
+    """Non-empty Gemini response with no usage metadata must keep reservation."""
+    from types import SimpleNamespace
+
+    import src.providers.gemini_provider as gemini_module
+
+    settled: list[int] = []
+
+    class Lease:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, *args):
+            return None
+
+        def settle(self, actual_tokens: int) -> None:
+            settled.append(int(actual_tokens))
+
+    class FakeLimiter:
+        async def acquire(self, provider, fingerprint, model_id, est_tokens=0):
+            return Lease()
+
+        def report_429(self, *args, **kwargs):
+            return None
+
+    class NoUsageModels:
+        async def generate_content(self, **kwargs):
+            return SimpleNamespace(
+                candidates=[
+                    SimpleNamespace(
+                        finish_reason="STOP",
+                        content=SimpleNamespace(parts=[SimpleNamespace(text="ok")]),
+                    )
+                ],
+                usage_metadata=None,
+            )
+
+    client = SimpleNamespace(aio=SimpleNamespace(models=NoUsageModels()))
+    monkeypatch.setattr(gemini_module.genai, "Client", lambda api_key: client)
+    monkeypatch.setattr("src.providers.quota.get_limiter", lambda: FakeLimiter())
+
+    provider = GeminiProvider(api_key="test-key", default_model="gemini-3.8-flash")
+    resp = await provider.generate([ChatMessage(role="user", content="Hello")])
+    assert resp.content == "ok"
+    assert settled == []
+
+
 def test_router_model_load_prioritizes_token_pressure() -> None:
     """Fallback sort should prefer lower TPM pressure over lower request count."""
     from src.providers.router import ModelRouter

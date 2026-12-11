@@ -208,11 +208,14 @@ def _extract_math_answer(text: str) -> str | None:
         # "Answer: 5 + 5 = 10" contains an expression after the marker; the
         # first captured number would be the operand ("5"), not the result.
         # Prefer the explicit '=' result when one appears after the marker.
+        # Only scan the immediate answer expression (before prose/semi-colon/
+        # sentence boundary) so we don't pick up a restated prompt's "=".
         after = text[marker.start() :]
-        if "=" in after:
-            eq = list(_EQUALS_RESULT_RE.finditer(after))
+        after_expr = re.split(r"[;\n]|(?<=\d)\.(?:\s+[A-Za-z]|$)", after, maxsplit=1)[0]
+        if "=" in after_expr:
+            eq = list(_EQUALS_RESULT_RE.finditer(after_expr))
             if eq:
-                tail = after[eq[-1].end() :]
+                tail = after_expr[eq[-1].end() :]
                 if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
                     return None
                 if re.match(r"\s*,\s*\d", tail):

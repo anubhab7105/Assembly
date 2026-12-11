@@ -154,7 +154,10 @@ class GeminiProvider(AIProvider):
                     raise
                 settle = getattr(lease, "settle", None)
                 if callable(settle):
-                    settle(result.total_tokens + result.reasoning_tokens)
+                    measured = result.total_tokens + result.reasoning_tokens
+                    if measured > 0:
+                        settle(measured)
+                    # no usage reported: keep original reservation
                 return result
         except RateLimited as exc:
             limiter.report_429(

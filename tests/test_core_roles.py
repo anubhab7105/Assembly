@@ -220,6 +220,17 @@ def test_low_complexity_math_agreement_compares_answers_not_trailing_numbers() -
     assert not _low_complexity_positions_agree(
         [_out("Answer: 1,000"), _out("Answer: 1,001")], "math", 0.5
     )
+    # Do not steal '=' result from later restated prompt/prose.
+    assert _extract_math_answer("Answer: 8; the prompt was 4 + 5 = 9") == "8"
+    assert _extract_math_answer("Answer: 9; the prompt was 4 + 5 = 9") == "9"
+    assert not _low_complexity_positions_agree(
+        [
+            _out("Answer: 8; the prompt was 4 + 5 = 9"),
+            _out("Answer: 9; the prompt was 4 + 5 = 9"),
+        ],
+        "math",
+        0.5,
+    )
     # Non-math perfect representative agreement must not hide within-family conflict.
     from src.orchestration.orchestrator import _low_complexity_positions_agree as _agree
 
