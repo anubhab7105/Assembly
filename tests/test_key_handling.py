@@ -106,18 +106,18 @@ def test_env_store_reads_runtime_key_without_settings_refresh(
     import os
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    monkeypatch.setattr(settings, "groq_api_key", SecretStr(""))
+    monkeypatch.setattr(settings, "groq_api_key", SecretStr("startup-key"))
     store = EnvKeyStore()
-    assert store.get_keys() == {}
+    assert reveal(store.get_keys()["groq"]) == "startup-key"
 
     store.set_key("groq", fake_key)
     assert reveal(store.get_keys()["groq"]) == fake_key
-    assert reveal(settings.groq_api_key) == ""
+    assert reveal(settings.groq_api_key) == "startup-key"
     assert store.has("groq")
 
     store.set_key("groq", None)
     assert not store.has("groq")
-    assert "GROQ_API_KEY" not in os.environ
+    assert os.environ["GROQ_API_KEY"] == ""
 
 
 def test_env_store_clear_preserves_unowned_environment_keys(

@@ -167,8 +167,9 @@ class KeyringKeyStore(KeyStore):
 class EnvKeyStore(KeyStore):
     """Developer mode: keys from the live process environment.
 
-    Settings remains a startup snapshot; this store reads os.environ on each
-    get_keys() call so runtime writes reach newly built consumers immediately.
+    Settings remains a startup snapshot; process environment entries override
+    its .env-loaded values and are read on each get_keys() call. An empty
+    environment value explicitly masks a startup key after runtime deletion.
     Refuses to construct when app_env is production — production must use
     per-request (web) or OS-keyring (desktop) keys, never env keys.
     """
@@ -199,9 +200,17 @@ class EnvKeyStore(KeyStore):
     def get_keys(self) -> KeyMap:
         import os
 
+        from src.core.config import settings
+
         keys: KeyMap = {}
-        for provider in self._key_attrs():
-            value = clean_key(os.environ.get(f"{provider.upper()}_API_KEY"))
+        for provider, attr in self._key_attrs().items():
+            env_name = f"{provider.upper()}_API_KEY"
+            raw = (
+                os.environ[env_name]
+                if env_name in os.environ
+                else getattr(settings, attr, SecretStr(""))
+            )
+            value = clean_key(raw)
             if value:
                 keys[provider] = SecretStr(value)
         return keys
@@ -211,14 +220,9 @@ class EnvKeyStore(KeyStore):
 
         if provider not in self._key_attrs():
             raise ValueError(f"unknown provider {provider!r}")
-        value = clean_key(key)
         env_name = f"{provider.upper()}_API_KEY"
-        if value:
-            os.environ[env_name] = value
-            self._owned.add(provider)
-        else:
-            os.environ.pop(env_name, None)
-            self._owned.discard(provider)
+        os.environ[env_name] = clean_key(key)
+        self._owned.add(provider)
 
     def has(self, provider: str) -> bool:
         return provider in self.get_keys()
