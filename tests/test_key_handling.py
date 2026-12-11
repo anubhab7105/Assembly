@@ -99,6 +99,42 @@ def test_env_store_returns_secretstr_map() -> None:
     for value in EnvKeyStore().get_keys().values():
         assert isinstance(value, SecretStr)
 
+def test_env_store_reads_runtime_key_without_settings_refresh(monkeypatch, fake_key: str) -> None:
+    import os
+
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(settings, "groq_api_key", SecretStr(""))
+    store = EnvKeyStore()
+    assert store.get_keys() == {}
+
+    store.set_key("groq", fake_key)
+    assert reveal(store.get_keys()["groq"]) == fake_key
+    assert reveal(settings.groq_api_key) == ""
+    assert store.has("groq")
+
+    store.set_key("groq", None)
+    assert not store.has("groq")
+    assert "GROQ_API_KEY" not in os.environ
+
+
+def test_env_store_clear_preserves_unowned_environment_keys(monkeypatch, fake_key: str) -> None:
+    import os
+
+    monkeypatch.setenv("GEMINI_API_KEY", "pre-existing-env-key")
+    store = EnvKeyStore()
+    store.set_key("groq", fake_key)
+    store.clear()
+
+    assert os.environ["GEMINI_API_KEY"] == "pre-existing-env-key"
+    assert "GROQ_API_KEY" not in os.environ
+
+
+def test_env_store_rejects_unknown_provider() -> None:
+    store = EnvKeyStore()
+    with pytest.raises(ValueError, match="unknown provider"):
+        store.set_key("unknown", "not-a-secret")
+
+
 
 def test_mode_switch_mapping() -> None:
     assert isinstance(get_keystore("web"), RequestKeyStore)

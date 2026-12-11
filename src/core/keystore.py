@@ -6,7 +6,7 @@ backend: repr() and str() show '**********', never the value. The raw
 value is revealed only at the single call site that talks to a provider.
 
 Backends (selected by APP_MODE):
-- dev:     EnvKeyStore — process environment via settings (developer only;
+- dev:     EnvKeyStore — live process environment (developer only;
            refuses to even construct when app_env is production).
 - web:     RequestKeyStore — keys arrive per execution request, live in
            memory for that run only, and are wiped in a finally path.
@@ -165,8 +165,10 @@ class KeyringKeyStore(KeyStore):
 
 
 class EnvKeyStore(KeyStore):
-    """Developer mode: keys from the process environment (via settings).
+    """Developer mode: keys from the live process environment.
 
+    Settings remains a startup snapshot; this store reads os.environ on each
+    get_keys() call so runtime writes reach newly built consumers immediately.
     Refuses to construct when app_env is production — production must use
     per-request (web) or OS-keyring (desktop) keys, never env keys.
     """
@@ -195,24 +197,28 @@ class EnvKeyStore(KeyStore):
         }
 
     def get_keys(self) -> KeyMap:
-        from src.core.config import settings
+        import os
 
         keys: KeyMap = {}
-        for provider, attr in self._key_attrs().items():
-            value = getattr(settings, attr, SecretStr(""))
-            if not isinstance(value, SecretStr):
-                value = SecretStr(reveal(value))
-            if reveal(value):
-                keys[provider] = value
+        for provider in self._key_attrs():
+            value = clean_key(os.environ.get(f"{provider.upper()}_API_KEY"))
+            if value:
+                keys[provider] = SecretStr(value)
         return keys
 
     def set_key(self, provider: str, key: KeyValue) -> None:
         import os
 
-        value = reveal(key)
+        if provider not in self._key_attrs():
+            raise ValueError(f"unknown provider {provider!r}")
+        value = clean_key(key)
+        env_name = f"{provider.upper()}_API_KEY"
         if value:
-            os.environ[f"{provider.upper()}_API_KEY"] = value
+            os.environ[env_name] = value
             self._owned.add(provider)
+        else:
+            os.environ.pop(env_name, None)
+            self._owned.discard(provider)
 
     def has(self, provider: str) -> bool:
         return provider in self.get_keys()
