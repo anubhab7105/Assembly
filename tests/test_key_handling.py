@@ -99,11 +99,8 @@ def test_env_store_returns_secretstr_map() -> None:
     for value in EnvKeyStore().get_keys().values():
         assert isinstance(value, SecretStr)
 
-
 def test_env_store_reads_runtime_key_without_settings_refresh(monkeypatch, fake_key: str) -> None:
     import os
-
-    from src.core.config import settings
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setattr(settings, "groq_api_key", SecretStr(""))
@@ -136,6 +133,7 @@ def test_env_store_rejects_unknown_provider() -> None:
     store = EnvKeyStore()
     with pytest.raises(ValueError, match="unknown provider"):
         store.set_key("unknown", "not-a-secret")
+
 
 
 def test_mode_switch_mapping() -> None:
