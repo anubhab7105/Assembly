@@ -45,6 +45,7 @@ function hostFor(url: string): string {
 function shortAgentStatus(agent: AgentInfo): string {
   if (agent.state === "done") return "Done"
   if (agent.state === "failed-replaced") return "Replaced"
+  if (agent.state === "failed") return "Failed"
   if (agent.state === "idle") return "Queued"
   const activity = (agent.activity || "").toLowerCase()
   if (activity.includes("review") || activity.includes("critic") || activity.includes("cross")) return "Reviewing"
@@ -75,7 +76,7 @@ function TeamGrid({
             </div>
             <div className="cin-team-state" title={agent.activity}>
               {agent.state === "done" && <CheckCircle2 className="size-3 text-success" aria-hidden />}
-              {agent.state === "failed-replaced" && <XCircle className="size-3 text-danger" aria-hidden />}
+              {(agent.state === "failed-replaced" || agent.state === "failed") && <XCircle className="size-3 text-danger" aria-hidden />}
               {agent.state === "working" && (
                 <span className="size-2.5 animate-pulse rounded-full bg-brand" aria-hidden />
               )}

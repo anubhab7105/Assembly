@@ -783,3 +783,43 @@ def test_router_model_load_prioritizes_token_pressure() -> None:
     assert router._model_load("a", "a") == (6500, 1)
     assert router._model_load("b", "b") == (100, 2)
     assert sorted(["a", "b"], key=lambda x: router._model_load(x, x)) == ["b", "a"]
+
+
+@respx.mock
+async def test_ambiguous_retry_then_success_without_usage_keeps_reservation(
+    monkeypatch,
+) -> None:
+    """A timeout then a 200 with no usage must not free the quota reservation."""
+
+    settled: list[int] = []
+
+    class Lease:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, *args):
+            return None
+
+        def settle(self, actual_tokens: int) -> None:
+            settled.append(int(actual_tokens))
+
+    class FakeLimiter:
+        async def acquire(self, provider, fingerprint, model_id, est_tokens=0):
+            return Lease()
+
+        def report_429(self, *args, **kwargs):
+            return None
+
+    route = respx.post("https://api.test/v1/chat/completions").mock(
+        side_effect=[
+            httpx.ReadTimeout("upstream timed out"),
+            httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}),
+        ]
+    )
+    monkeypatch.setattr("src.providers.quota.get_limiter", lambda: FakeLimiter())
+    provider = _provider(max_retries=1)
+    resp = await provider.generate(_messages())
+    assert resp.content == "ok"
+    assert route.call_count == 2
+    # No usage reported after an ambiguous prior attempt: keep reservation (no settle).
+    assert settled == []

@@ -720,7 +720,7 @@ async def test_lease_dispatched_auth_or_rate_limit_retains_reservation(
 
 
 async def test_lease_never_dispatched_failure_frees_reservation(tmp_path) -> None:
-    """A call that never reached the provider spent no tokens: free it."""
+    """A call that never reached the provider spent no tokens/calls: free it."""
     from src.providers.errors import ProviderDown
 
     limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
@@ -733,7 +733,8 @@ async def test_lease_never_dispatched_failure_frees_reservation(tmp_path) -> Non
             never_sent.dispatched = False
             raise never_sent
     assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 100
-    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 0)
+    # Both the token reservation and the call counter are refunded.
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (0, 0)
 
 
 async def test_lease_dispatched_timeout_retains_reservation(tmp_path) -> None:

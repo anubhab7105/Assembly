@@ -202,6 +202,12 @@ def test_low_complexity_math_agreement_compares_answers_not_trailing_numbers() -
     assert not _low_complexity_positions_agree(
         [_out("Answer: 5 m"), _out("Answer: 5 ft")], "math", 0.5
     )
+    # Mixed-number answer: don't compare only the whole-number prefix.
+    assert _extract_math_answer("Answer: 1 1/2") is None
+    assert _extract_math_answer("Answer: 1 1/3") is None
+    assert not _low_complexity_positions_agree(
+        [_out("Answer: 1 1/2"), _out("Answer: 1 1/3")], "math", 0.5
+    )
     # Non-math perfect representative agreement must not hide within-family conflict.
     from src.orchestration.orchestrator import _low_complexity_positions_agree as _agree
 

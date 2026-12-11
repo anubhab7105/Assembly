@@ -188,6 +188,30 @@ class BaseAgent:
                 {str(f).strip() for f in allowed_families if str(f).strip()}
             )
             self._allowed_families = cleaned or None
+        self.last_usage = self._zero_usage()
+
+    @staticmethod
+    def _zero_usage() -> dict[str, int]:
+        return {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+        }
+
+    def _record_usage(self, response: ProviderResponse) -> None:
+        self.last_usage["input_tokens"] += int(
+            getattr(response, "input_tokens", 0) or 0
+        )
+        self.last_usage["output_tokens"] += int(
+            getattr(response, "output_tokens", 0) or 0
+        )
+        self.last_usage["reasoning_tokens"] += int(
+            getattr(response, "reasoning_tokens", 0) or 0
+        )
+        self.last_usage["total_tokens"] += int(
+            getattr(response, "total_tokens", 0) or 0
+        )
 
     def build_system_prompt(self) -> str:
         """Build the system prompt for this agent type. Override in subclasses."""
@@ -227,6 +251,7 @@ class BaseAgent:
             f"Agent   │ {self.agent_id} ({self.agent_type}) → running on {self.model}"
         )
 
+        self.last_usage = self._zero_usage()
         provider_obj, model, family = self.provider, self.model, self.family
         provider_name = provider_obj.provider_name
         started = time.perf_counter()
@@ -237,6 +262,7 @@ class BaseAgent:
             max_tokens=self.max_tokens,
         )
         latency_ms = (time.perf_counter() - started) * 1000.0
+        self._record_usage(response)
 
         valid_ids = self._valid_ids_from_context(context)
         try:
@@ -266,6 +292,7 @@ class BaseAgent:
                 max_tokens=self.max_tokens,
             )
             latency_ms = (time.perf_counter() - started) * 1000.0
+            self._record_usage(response)
             try:
                 output = self._parse_and_validate(response.content, valid_ids=valid_ids)
             except AgentValidationError as second_error:
@@ -325,6 +352,7 @@ class BaseAgent:
             max_tokens=self.max_tokens,
         )
         latency_ms = (time.perf_counter() - started) * 1000.0
+        self._record_usage(response)
         output = self._parse_and_validate(response.content, valid_ids=valid_ids)
         output.provider = fallback.provider_name
         output.model = response.model or fallback.model

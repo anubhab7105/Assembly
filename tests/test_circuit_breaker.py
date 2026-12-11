@@ -367,14 +367,17 @@ async def test_est_tokens_include_reasoning_reserve(monkeypatch) -> None:
     monkeypatch.setattr("src.providers.quota.get_limiter", lambda **kwargs: limiter)
 
     async def _fake_post(self, payload):
-        return {
-            "choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}],
-            "usage": {
-                "prompt_tokens": 1,
-                "completion_tokens": 1,
-                "total_tokens": 2,
+        return (
+            {
+                "choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
             },
-        }
+            False,
+        )
 
     monkeypatch.setattr(OpenAICompatibleProvider, "_post_with_retry", _fake_post)
     provider = _compat_provider()

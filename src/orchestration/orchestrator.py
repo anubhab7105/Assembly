@@ -221,18 +221,25 @@ def _extract_math_answer(text: str) -> str | None:
         tail = text[marker.end() :]
         if re.match(r"\s*[+\-*/x×÷^]\s*-?\d", tail):
             return None
+        # Mixed number like "1 1/2": the first token is only the whole part.
+        if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
+            return None
         if re.match(r"\s*[A-Za-z°%μ]", tail):
             return None
         return marker.group(1)
     equals = list(_EQUALS_RESULT_RE.finditer(text))
     if equals:
         tail = text[equals[-1].end() :]
+        if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
+            return None
         if re.match(r"\s*[A-Za-z°%μ]", tail):
             return None
         return equals[-1].group(1)
     numbers = list(_NUM_TOKEN_RE.finditer(text))
     if numbers:
         tail = text[numbers[-1].end() :]
+        if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
+            return None
         if re.match(r"\s*[A-Za-z°%μ]", tail):
             return None
         return numbers[-1].group(0)
@@ -902,11 +909,9 @@ class Orchestrator:
                         "role": o.agent_type or "solver",
                         "agent_id": o.agent_id,
                         "activity": (
-                            "Position ready"
-                            if not failed_agent
-                            else "Fallback after error"
+                            "Position ready" if not failed_agent else "Failed"
                         ),
-                        "state": "done" if not failed_agent else "failed-replaced",
+                        "state": "done" if not failed_agent else "failed",
                     },
                 )
                 total_tokens += o.tokens_used
@@ -1298,6 +1303,7 @@ class Orchestrator:
                 uncertainties.append(
                     "Final synthesis timed out or failed; showing the strongest verified team position."
                 )
+                synth_usage = getattr(synthesizer, "last_usage", {}) or {}
                 final_output = AgentOutput(
                     agent_id=synthesizer.agent_id,
                     agent_type="synthesizer",
@@ -1314,6 +1320,10 @@ class Orchestrator:
                     provider=best.provider,
                     model=best.model,
                     family=best.family,
+                    tokens_used=int(synth_usage.get("total_tokens", 0) or 0),
+                    input_tokens=int(synth_usage.get("input_tokens", 0) or 0),
+                    output_tokens=int(synth_usage.get("output_tokens", 0) or 0),
+                    reasoning_tokens=int(synth_usage.get("reasoning_tokens", 0) or 0),
                 )
                 warnings.append(
                     "Synthesis timed out; answer reflects the strongest completed team position."

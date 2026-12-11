@@ -220,6 +220,14 @@ class QuotaLease:
         exc = args[0] if args else None
         if not self._settled and getattr(exc, "dispatched", None) is False:
             self.settle(0)
+            self._limiter._refund_call(
+                self._provider,
+                self._key_id,
+                self._bucket,
+                self._recorded_ts,
+                self._track_day,
+                self._day,
+            )
         self.release()
 
     def settle(self, actual_tokens: int) -> None:
@@ -516,6 +524,61 @@ class QuotaLimiter:
         except Exception as exc:  # noqa: BLE001 — quota must never break runs
             logger.warning(f"Quota   │ day-counter write failed: {exc}")
         return now
+
+    def _refund_call(
+        self,
+        provider: str,
+        key_id: str,
+        bucket: str,
+        recorded_ts: float,
+        track_day: bool,
+        day: str,
+    ) -> None:
+        """Remove a call reservation that never reached the provider."""
+        if not bucket:
+            return
+        q = self._minute_calls.get((provider, key_id, bucket))
+        if q:
+            updated = deque()
+            removed = False
+            for ts in q:
+                if not removed and ts == recorded_ts:
+                    removed = True
+                else:
+                    updated.append(ts)
+            self._minute_calls[(provider, key_id, bucket)] = updated
+        if not track_day:
+            return
+        counter_day = day or today_str()
+        slot = self._day_counts.get((provider, key_id, bucket, counter_day))
+        if slot is not None:
+            slot[0] = max(0, slot[0] - 1)
+        try:
+            from src.core.config import settings
+
+            if settings.is_web:
+                return
+            from src.database.models import QuotaUsage
+
+            db = self._session()
+            try:
+                row = (
+                    db.query(QuotaUsage)
+                    .filter(
+                        QuotaUsage.provider == provider,
+                        QuotaUsage.key_fingerprint == key_id,
+                        QuotaUsage.day == counter_day,
+                        QuotaUsage.model_id == bucket,
+                    )
+                    .first()
+                )
+                if row is not None:
+                    row.calls = max(0, (row.calls or 0) - 1)
+                    db.commit()
+            finally:
+                db.close()
+        except Exception as exc:  # noqa: BLE001 — quota must never break runs
+            logger.warning(f"Quota   │ day-counter call refund failed: {exc}")
 
     def _adjust_tokens(
         self,
