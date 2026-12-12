@@ -1315,3 +1315,12 @@
 - Recorded the runtime `EnvKeyStore` key-source precedence and deletion-mask contract in `docs/decisions.md`: live environment values override startup `Settings` snapshots; empty values suppress startup credentials; cleanup is limited to keys owned by the store.
 - Documented provider validation, `SecretStr` handling, and the process-wide lock that serializes store operations. No runtime code or dependency was changed for this documentation follow-up.
 - Validation: inspected the current PR implementation and the existing secret-representation and concurrent-access regression tests. Documentation-only edits were made through the GitHub contents API; local `pytest`, Ruff, and `git diff --check` were not run in this session. A fresh PR CI run is required to validate the latest commit. No real provider credentials or live provider calls were used.
+
+
+## 2026-12-12 — Add an automatically generated contributor directory
+
+- Added \`/contributors\`, populated from the authors of human pull requests merged into \`main\`. The page deduplicates GitHub accounts, counts merged pull requests, links to each profile, and includes a contribution guide CTA.
+- Added a server-only GitHub REST API reader that paginates closed pull requests and aggregates only entries with \`merged_at\` and \`base.ref === "main"\`. A transient GitHub API failure produces a visible unavailable state instead of failing the static-site build.
+- Added desktop/mobile navigation links, a footer link, sitemap discovery, and aggregation regression tests.
+- Static-export constraint: \`frontend/next.config.ts\` uses \`output: "export"\`, so contributor data is fetched by the Server Component during \`next build\` and embedded in the exported HTML. The production directory refreshes on the next Vercel build after a merge to \`main\`; there is no request-time API route, ISR, database, or browser-exposed token.
+- Validation: regression tests and the Vercel production build are delegated to the pull request CI. A local clone/build was unavailable in this session, so local execution is not claimed.

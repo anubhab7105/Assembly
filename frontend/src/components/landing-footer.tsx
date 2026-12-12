@@ -61,6 +61,11 @@ export function LandingFooter() {
                   FAQ &amp; Guide
                 </Link>
               </li>
+              <li>
+                <Link href="/contributors" className="assembly-rich-footer-link">
+                  Contributors
+                </Link>
+              </li>
             </ul>
           </div>
 
