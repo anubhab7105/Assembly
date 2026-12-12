@@ -1482,6 +1482,16 @@ class Orchestrator:
                 for o in outputs:
                     candidate_sources.extend(o.sources)
 
+            output_families = {
+                str(o.family).strip()
+                for o in outputs
+                if _output_succeeded(o) and str(getattr(o, "family", "") or "").strip()
+            }
+            family_degraded = (
+                bool(getattr(agent_manager.last_routing, "degraded", False))
+                or len(output_families) == 1
+            )
+
             composed = compose_final_answer(
                 agent_outputs=outputs,
                 consensus_score=final_consensus_score,
@@ -1500,6 +1510,7 @@ class Orchestrator:
                     f"{trip.get('model')} on {trip.get('role')}"
                     for trip in agent_manager.breaker.trips
                 ],
+                family_degraded=family_degraded,
             )
             warnings.extend(composed.warnings)
             sources = [s.model_dump() for s in composed.sources]
@@ -1516,7 +1527,7 @@ class Orchestrator:
                 providers_used=providers_used,
                 status="completed",
                 routing=agent_manager.get_agent_info(),
-                degraded=getattr(agent_manager.last_routing, "degraded", False),
+                degraded=bool(getattr(agent_manager.last_routing, "degraded", False)),
                 warnings=list(getattr(agent_manager.last_routing, "warnings", []) or [])
                 + warnings,
                 verification=composed.verification.to_dict(),
@@ -1537,7 +1548,7 @@ class Orchestrator:
             # DEGRADED (single-family) teams cannot claim High confidence:
             # one band down per WORKFLOW, with an explicit warning.
             raw_label = confidence_label(final_consensus_score)
-            completed_label = cap_label_for_degraded(raw_label, bool(result.degraded))
+            completed_label = cap_label_for_degraded(raw_label, family_degraded)
             if raw_label.lower() == "high" and completed_label.lower() in {
                 "moderate",
                 "medium",

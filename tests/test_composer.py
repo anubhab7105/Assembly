@@ -360,6 +360,16 @@ def test_split_footer_without_marker() -> None:
 
 async def test_orchestrator_answer_is_composed(orchestrator) -> None:
     events: list[dict] = []
+    orig_route_team = orchestrator.router.route_team
+
+    def _diverse_route_team(*args: object, **kwargs: object) -> object:
+        routing = orig_route_team(*args, **kwargs)
+        for idx, decision in enumerate(routing.decisions):
+            decision.family = f"mock-fam-{idx}"
+        routing.families = [d.family for d in routing.decisions]
+        return routing
+
+    orchestrator.router.route_team = _diverse_route_team
 
     async def on_progress(event: dict) -> None:
         events.append(event)

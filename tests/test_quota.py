@@ -8,6 +8,7 @@ never written.
 import asyncio
 import time
 from datetime import date, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -651,7 +652,7 @@ def test_account_scope_snapshot_sums_distinct_models_once(tmp_path) -> None:
 
 
 async def test_lease_settle_replaces_estimated_tokens_and_avoids_sleep(
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     """Settling actual tokens returns unused reserved TPM/TPD headroom immediately."""
     limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
@@ -672,7 +673,7 @@ async def test_lease_settle_replaces_estimated_tokens_and_avoids_sleep(
 
 
 async def test_lease_exception_retains_reserved_tokens_when_usage_unknown(
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     """A failed call with unknown usage keeps its reservation.
 
@@ -693,7 +694,7 @@ async def test_lease_exception_retains_reserved_tokens_when_usage_unknown(
 
 
 async def test_lease_dispatched_auth_or_rate_limit_retains_reservation(
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     """A terminal 401/429 can follow an ambiguous dispatched retry.
 
@@ -719,7 +720,9 @@ async def test_lease_dispatched_auth_or_rate_limit_retains_reservation(
     assert limiter.remaining("alpha", fp2, "solo-tpm")["tpm_remaining"] == 10
 
 
-async def test_lease_never_dispatched_failure_frees_reservation(tmp_path) -> None:
+async def test_lease_never_dispatched_failure_frees_reservation(
+    tmp_path: Path,
+) -> None:
     """A call that never reached the provider spent no tokens/calls: free it."""
     from src.providers.errors import ProviderDown
 
@@ -737,7 +740,9 @@ async def test_lease_never_dispatched_failure_frees_reservation(tmp_path) -> Non
     assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (0, 0)
 
 
-async def test_lease_never_dispatched_account_scope_refunds_call(tmp_path) -> None:
+async def test_lease_never_dispatched_account_scope_refunds_call(
+    tmp_path: Path,
+) -> None:
     """Account-scope (empty bucket) never-dispatched failures must refund calls."""
     from src.providers.errors import ProviderDown
 
@@ -766,7 +771,7 @@ async def test_lease_never_dispatched_account_scope_refunds_call(tmp_path) -> No
     assert rem["rpd_remaining"] == 50
 
 
-async def test_lease_settle_account_scope_adjusts_tokens(tmp_path) -> None:
+async def test_lease_settle_account_scope_adjusts_tokens(tmp_path: Path) -> None:
     """Account-scope (empty bucket) leases must settle upfront est_tokens."""
     providers = {
         "or": [
@@ -789,7 +794,7 @@ async def test_lease_settle_account_scope_adjusts_tokens(tmp_path) -> None:
     assert rem["tpd_remaining"] == 990
 
 
-async def test_lease_dispatched_timeout_retains_reservation(tmp_path) -> None:
+async def test_lease_dispatched_timeout_retains_reservation(tmp_path: Path) -> None:
     """A timeout after dispatch has unknown usage: keep the reservation."""
     from src.providers.errors import ProviderDown
 
@@ -804,7 +809,7 @@ async def test_lease_dispatched_timeout_retains_reservation(tmp_path) -> None:
     assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 90)
 
 
-async def test_lease_explicit_zero_settle_frees_reservation(tmp_path) -> None:
+async def test_lease_explicit_zero_settle_frees_reservation(tmp_path: Path) -> None:
     """A caller that knows a call used no tokens can still settle to zero."""
     limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
     fingerprint = fingerprint_key("k1")

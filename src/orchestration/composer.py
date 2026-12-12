@@ -293,6 +293,7 @@ def compose_final_answer(
     research_degraded: bool = False,
     research_failures: int = 0,
     circuit_breaker_trips: list[str] | tuple[str, ...] | None = None,
+    family_degraded: bool = False,
 ) -> ComposedAnswer:
     """Assemble the final Markdown answer with validated citations.
 
@@ -315,9 +316,13 @@ def compose_final_answer(
             the answer carries an explicit reduced-research caveat.
         research_failures: researcher-role call failures this run.
         circuit_breaker_trips: "model on role" labels that tripped.
+        family_degraded: true when the team's outputs lacked cross-family
+            diversity (single model family), capping High to Moderate.
     """
     score = min(1.0, max(0.0, consensus_score or 0.0))
     label = confidence_label_for_score(score)
+    if family_degraded and label == LABEL_HIGH:
+        label = "Moderate"
     pool = list(sources_pool or [])
 
     body, _old_footer = split_footer(synth_position or "")

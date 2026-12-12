@@ -349,3 +349,101 @@ async def test_low_complexity_mutual_support_stops_at_round_2(
     assert result.status == "completed"
     assert result.debate_rounds == 2
     assert result.answer != ""
+
+
+async def test_single_family_outputs_cap_high_confidence_in_answer_and_event(
+    orchestrator: Orchestrator,
+) -> None:
+    """Single-family outputs must cap High -> Moderate in both markdown and completion event."""
+    from types import SimpleNamespace
+
+    from src.providers.mock_provider import MockProvider
+
+    # Two distinct providers so routing diversity passes, both serving the same family.
+    orchestrator.router._providers = {
+        "pa": MockProvider(provider_name="pa"),
+        "pb": MockProvider(provider_name="pb"),
+    }
+    for prov in orchestrator.router._providers.values():
+        prov._scripts["solver"] = {
+            **prov._scripts["solver"],
+            "position": "3 + 4 = 7",
+            "confidence": 0.95,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+        prov._scripts["critic"] = {
+            **prov._scripts["critic"],
+            "position": "3 + 4 = 7",
+            "confidence": 0.95,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+
+    def _same_family_route(
+        team_spec: list[dict[str, str]],
+        problem_type: str = "general",
+        complexity: str = "medium",
+        time_budget_minutes: int | None = None,
+        allowed_families: list[str] | None = None,
+    ) -> SimpleNamespace:
+        decisions = [
+            SimpleNamespace(
+                provider=orchestrator.router._providers["pa"],
+                provider_name="pa",
+                model="solo-a",
+                family="gpt-oss",
+                role=spec.get("agent_type", "solver"),
+                reason="test single-family assignment",
+            )
+            if idx == 0
+            else SimpleNamespace(
+                provider=orchestrator.router._providers["pb"],
+                provider_name="pb",
+                model="solo-b",
+                family="gpt-oss",
+                role=spec.get("agent_type", "critic"),
+                reason="test single-family assignment",
+            )
+            for idx, spec in enumerate(team_spec)
+        ]
+        return SimpleNamespace(
+            decisions=decisions,
+            degraded=False,
+            warnings=[],
+            families=["gpt-oss"],
+        )
+
+    orchestrator.router.route_team = _same_family_route  # type: ignore[method-assign]
+    orchestrator.router.route_synthesizer = lambda *args, **kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        provider=orchestrator.router._providers["pa"],
+        provider_name="pa",
+        model="solo-a",
+        family="gpt-oss",
+        role="synthesizer",
+        reason="test synth",
+    )
+
+    events: list[dict] = []
+
+    async def _collect(event: dict) -> None:
+        events.append(event)
+
+    result = await orchestrator.execute(
+        execution_id="test-exec-single-family-cap",
+        question="3+4=?",
+        time_budget_minutes=5,
+        on_progress=_collect,
+    )
+    assert result.status == "completed"
+    assert result.consensus_score >= 0.80
+    assert "**Confidence: Moderate**" in result.answer
+    assert "**Confidence: High**" not in result.answer
+    completed = [e for e in events if e["event_type"] == "execution.completed"]
+    assert len(completed) == 1
+    assert completed[0]["data"]["confidence_label"] == "medium"
+    assert any("confidence reduced from High to Moderate" in w for w in result.warnings)
