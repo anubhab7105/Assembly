@@ -173,14 +173,15 @@ export function normalizeTeamMembers(
   return []
 }
 
-/** Map backend or UI agent states into display states used by TeamGrid. */
+/** Map backend or UI agent states into the four display states used by TeamGrid. */
 export function normalizeAgentState(
   state: unknown,
-): "idle" | "working" | "done" | "failed" | "failed-replaced" {
-  if (state === "idle" || state === "working" || state === "done" || state === "failed" || state === "failed-replaced") {
+): "idle" | "working" | "done" | "failed-replaced" {
+  if (state === "idle" || state === "working" || state === "done" || state === "failed-replaced") {
     return state
   }
   if (state === "completed") return "done"
+  if (state === "failed") return "failed-replaced"
   return "working"
 }
 

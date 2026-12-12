@@ -2100,8 +2100,7 @@ body:has(.cin-landing) {
     0 10px 26px -12px color-mix(in srgb, var(--success) 45%, transparent);
 }
 
-.cin-agent-node[data-state="failed-replaced"] .cin-agent-dot,
-.cin-agent-node[data-state="failed"] .cin-agent-dot {
+.cin-agent-node[data-state="failed-replaced"] .cin-agent-dot {
   border-color: var(--danger);
   color: var(--danger);
 }
@@ -2125,8 +2124,7 @@ body:has(.cin-landing) {
   color: var(--success);
 }
 
-.cin-agent-node[data-state="failed-replaced"] .cin-agent-copy span,
-.cin-agent-node[data-state="failed"] .cin-agent-copy span {
+.cin-agent-node[data-state="failed-replaced"] .cin-agent-copy span {
   color: var(--danger);
 }
 

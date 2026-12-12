@@ -248,11 +248,6 @@
           "title": "Role",
           "type": "string"
         },
-        "agent_id": {
-          "default": "",
-          "title": "Agent Id",
-          "type": "string"
-        },
         "activity": {
           "maxLength": 500,
           "minLength": 1,

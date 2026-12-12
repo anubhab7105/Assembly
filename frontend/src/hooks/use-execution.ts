@@ -25,7 +25,7 @@ export interface AgentInfo {
   id: string
   role: string
   model_family: string
-  state: "idle" | "working" | "done" | "failed" | "failed-replaced"
+  state: "idle" | "working" | "done" | "failed-replaced"
   activity: string
 }
 
