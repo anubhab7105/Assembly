@@ -697,3 +697,10 @@ Append-only log of significant technical and product decisions.
 - **Context:** The new `/contributors` route initially rendered the hosted local-workspace notice because `LayoutWrapper` only allows explicitly listed public pages outside the local-workspace gate.
 - **Decision:** Centralize the public-page path check in `isPublicSitePathname` and include `/contributors`. Add unit coverage for the new route, existing public routes, and private application routes.
 - **Consequences:** The contributor page renders through the public marketing layout instead of being replaced by the local-workspace notice. The remaining app routes continue to use the existing local-workspace gate.
+
+
+## 2026-12-12 — Separate maintainer attribution from contribution recognition
+
+- **Context:** The contributor directory is intended to recognize all human authors of pull requests merged into `main`. The project lead also has an ongoing maintenance role that is not represented by PR counts alone.
+- **Decision:** Keep the maintainer's GitHub account in the contributor directory when they qualify through merged PRs, and separately credit Anubhab Das as "Lead Developer & Maintainer" in the global footer. Link the name to the maintainer's public GitHub profile.
+- **Consequences:** Contributor recognition remains based on the same transparent eligibility rule for everyone, while the footer communicates project responsibility without creating a special exclusion or changing contribution counts.

@@ -1325,3 +1325,10 @@
 - Fixed the public-page allowlist in `LayoutWrapper` so `/contributors` renders outside the local-workspace gate; added route-classification regression tests.
 - Static-export constraint: \`frontend/next.config.ts\` uses \`output: "export"\`, so contributor data is fetched by the Server Component during \`next build\` and embedded in the exported HTML. The production directory refreshes on the next Vercel build after a merge to \`main\`; there is no request-time API route, ISR, database, or browser-exposed token.
 - Validation: regression tests and the Vercel production build are delegated to the pull request CI. A local clone/build was unavailable in this session, so local execution is not claimed.
+
+
+## 2026-12-12 — Credit the project maintainer in the public footer
+
+- Added a compact footer attribution identifying Anubhab Das as Assembly's Lead Developer & Maintainer, with the name linking to the public GitHub profile.
+- Kept the maintainer eligible for the contributor directory under the same merged-PR author rules as everyone else; the footer provides a separate project-role credit rather than replacing contribution recognition.
+- Kept the attribution responsive and keyboard-accessible, with a visible focus treatment.

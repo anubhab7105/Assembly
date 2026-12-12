@@ -129,6 +129,18 @@ export function LandingFooter() {
           <div className="assembly-rich-footer-bottom-copy">
             <span>© 2026 Assembly. All rights reserved.</span>
           </div>
+          <div className="assembly-rich-footer-maintainer">
+            <span>Lead Developer &amp; Maintainer</span>
+            <a
+              href="https://github.com/anubhab7105"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Anubhab Das on GitHub — Lead Developer and Maintainer of Assembly"
+            >
+              Anubhab Das
+              <ArrowUpRight className="size-3" aria-hidden="true" />
+            </a>
+          </div>
         </div>
       </div>
     </footer>

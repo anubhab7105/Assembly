@@ -1699,7 +1699,8 @@
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   padding-top: 32px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
   font-size: 0.76rem;
@@ -1712,6 +1713,37 @@
   align-items: center;
   justify-content: center;
   text-align: center;
+}
+
+.assembly-rich-footer-maintainer {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+.assembly-rich-footer-maintainer a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #eaa221;
+  font-weight: 600;
+  text-decoration: none;
+  transition: color 180ms ease, gap 180ms ease;
+}
+
+.assembly-rich-footer-maintainer a:hover {
+  gap: 6px;
+  color: #ffc45b;
+}
+
+.assembly-rich-footer-maintainer a:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid #eaa221;
+  outline-offset: 4px;
 }
 
 .assembly-rich-footer-bottom-divider {
@@ -1822,8 +1854,13 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 16px;
+    gap: 12px;
     text-align: center;
+  }
+
+  .assembly-rich-footer-maintainer {
+    flex-direction: column;
+    gap: 4px;
   }
 
   .assembly-rich-footer-back-to-top {
