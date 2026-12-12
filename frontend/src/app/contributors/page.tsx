@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Image from "next/image";
-import { ArrowUpRight, GitPullRequest, Github, Users } from "lucide-react";
+import { ArrowUpRight, GitPullRequest, Users } from "lucide-react";
 import { LandingHeader } from "@/components/landing-header";
 import { LandingFooter } from "@/components/landing-footer";
 import { getAssemblyContributors } from "@/lib/github-contributors";
@@ -86,7 +86,7 @@ export default async function ContributorsPage() {
 
           {unavailable ? (
             <div className="assembly-contributors-empty" role="status">
-              <Github aria-hidden="true" />
+              <Users aria-hidden="true" />
               <h3>Contributor data is temporarily unavailable.</h3>
               <p>
                 The contributor directory is generated during deployment. Please
@@ -136,7 +136,7 @@ export default async function ContributorsPage() {
             </div>
           ) : (
             <div className="assembly-contributors-empty">
-              <Github aria-hidden="true" />
+              <Users aria-hidden="true" />
               <h3>The first contribution is waiting to happen.</h3>
               <p>
                 Help shape Assembly by fixing a bug, improving the experience, or
@@ -166,7 +166,7 @@ export default async function ContributorsPage() {
               target="_blank"
               rel="noopener noreferrer"
             >
-              <Github aria-hidden="true" /> Explore the repository
+              <Users aria-hidden="true" /> Explore the repository
             </a>
           </div>
         </div>

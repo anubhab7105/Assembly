@@ -36,6 +36,7 @@ export function aggregateContributors(
     const mergedAt = pullRequest.merged_at;
 
     if (
+      !user ||
       !login ||
       !mergedAt ||
       pullRequest.base?.ref !== DEFAULT_BRANCH ||
