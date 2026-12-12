@@ -3,6 +3,13 @@
 Append-only log of significant technical and product decisions.
 
 
+## 2026-12-12 — Runtime EnvKeyStore key lifecycle contract (PR #166)
+
+- Context: Runtime provider-key writes must be visible to newly constructed consumers without mutating the shared `Settings` singleton. `Settings` is initialized from process/.env configuration and remains a startup snapshot, while `os.environ` is shared mutable process state.
+- Decision: In dev mode, `EnvKeyStore.get_keys()` reads the supported provider environment variables on every call and falls back to the matching `Settings` value only when the environment variable is absent. An explicitly empty environment value is a deletion mask and takes precedence over a startup key. `set_key()` validates the provider, normalizes the supplied value, writes even an empty value, and records that provider as owned by the store. `clear()` affects only owned providers: it retains an empty mask when a startup credential exists, otherwise removes the environment entry. A process-wide lock serializes `EnvKeyStore` reads, writes, and cleanup; `has()` uses the same synchronized read path. Returned keys remain `SecretStr` values and must not be logged or exposed in representations.
+- Consequences: Runtime key changes are visible to new consumers immediately without refreshing or mutating `Settings`. Passing `None` or an empty value deletes the runtime credential and continues to suppress a startup credential until the environment override is deliberately changed. Unknown provider IDs fail with `ValueError`. Cleanup preserves unowned environment variables. The lock coordinates operations through `EnvKeyStore`; direct external mutation of `os.environ` is outside that lock's coordination. No database schema, API contract, or dependency changes are introduced.
+
+
 ## 2026-12-06 — Remove new-key vault passphrase from local-first Settings
 
 - Context: The supported workflow is a single-user local browser workspace and local FastAPI backend. The passphrase-protected browser vault added a separate unlock/setup step for each local browser profile, while the Settings flow was not integrated with the Windows Credential Manager adapter.
