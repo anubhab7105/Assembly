@@ -236,4 +236,80 @@ describe("FinalAnswer Markdown sanitization", () => {
     expect(ids.every((id) => id.startsWith("user-content-"))).toBe(true)
   })
 
+  it("hides the empty 'No external sources were used.' block while keeping real cited sources", () => {
+    const emptyState = makeState("Moderate")
+    emptyState.finalAnswer = [
+      "The sum is 462.",
+      "",
+      "### Sources",
+      "No external sources were used.",
+      "",
+      "---",
+      "*This answer was assembled by 2 AI agents.*",
+    ].join("\n")
+
+    const { rerender, container } = render(<FinalAnswer state={emptyState} />)
+    expect(screen.queryByText(/No external sources were used/i)).toBeNull()
+    expect(screen.queryByText(/No external sources were cited/i)).toBeNull()
+    expect(screen.getByText(/The sum is 462\./)).toBeDefined()
+    expect(container.querySelector(".cin-answer-attribution")?.textContent).toBe(
+      "This answer was assembled by 2 AI agents.",
+    )
+
+    const citedState = makeState("High")
+    citedState.finalAnswer = "Answer.\n\n### Sources\n[1] Example (https://example.com)"
+    rerender(<FinalAnswer state={citedState} />)
+    expect(screen.getByRole("heading", { name: "Sources" })).toBeDefined()
+  })
+
+  it("keeps an icon-only copy button while omitting Final synthesis, Export, and Ask another", () => {
+    render(<FinalAnswer state={makeState("High")} />)
+    expect(screen.getByRole("button", { name: /Copy answer/i })).toBeDefined()
+    expect(screen.queryByText("Copy answer")).toBeNull()
+    expect(screen.queryByText(/Final synthesis/i)).toBeNull()
+    expect(screen.queryByRole("button", { name: /Export/i })).toBeNull()
+    expect(screen.queryByRole("link", { name: /Ask another/i })).toBeNull()
+  })
+
+  it("preserves empty-Sources examples inside code fences while stripping the trailing generated block", () => {
+    const state = makeState("High")
+    state.finalAnswer = [
+      "Example markdown:",
+      "",
+      "```markdown",
+      "### Sources",
+      "No external sources were used.",
+      "```",
+      "",
+      "### Sources",
+      "No external sources were used.",
+      "",
+      "---",
+      "*This answer was assembled by 2 AI agents.*",
+    ].join("\n")
+
+    const { container } = render(<FinalAnswer state={state} />)
+    expect(container.querySelector("pre code")?.textContent).toContain("No external sources were used.")
+  })
+
+  it("scopes source citation targets by runId and triggers onCitationClick", () => {
+    const state = makeState("High")
+    state.finalAnswer = "Claim backed by [1](#source-1)."
+    state.sources = [{ id: "s1", url: "https://example.com/a", title: "Alpha Source", verified: true }]
+    const clicks: number[] = []
+
+    const { container } = render(
+      <FinalAnswer
+        state={state}
+        runId="local-turn-2"
+        onCitationClick={(num) => clicks.push(num)}
+      />,
+    )
+
+    const inlineLink = container.querySelector(".assembly-answer-prose a")
+    expect(inlineLink?.getAttribute("href")).toBe("#source-local-turn-2-1")
+    inlineLink?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
+    expect(clicks).toEqual([1])
+  })
+
 })

@@ -2,7 +2,7 @@
 
 import React from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import ExecutionPage from "@/app/executions/page"
 
 const { mockUseExecution } = vi.hoisted(() => ({
@@ -97,5 +97,16 @@ describe("ExecutionContent external links", () => {
     expect(link.getAttribute("rel")?.split(/\s+/)).toEqual(
       expect.arrayContaining(["noopener", "noreferrer"]),
     )
+  })
+
+  it("toggles the investigation details sidebar open and closed", () => {
+    render(<ExecutionPage />)
+
+    expect(screen.getByTestId("execution-details-sidebar")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("toggle-details-sidebar"))
+    expect(screen.queryByTestId("execution-details-sidebar")).toBeNull()
+
+    fireEvent.click(screen.getByTestId("toggle-details-sidebar"))
+    expect(screen.getByTestId("execution-details-sidebar")).toBeTruthy()
   })
 })

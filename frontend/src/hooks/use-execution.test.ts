@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { renderHook, act, waitFor } from "@testing-library/react"
-import { useExecution } from "./use-execution"
+import { useExecution, buildLiveRunExecutionState } from "./use-execution"
 import { liveRun } from "@/lib/live-run"
 import type { ProgressEvent } from "@/lib/events"
 
@@ -825,6 +825,72 @@ describe("useExecution hook", () => {
     expect(result.current.team).toEqual([])
     unmount()
     liveRun.clear(id)
+  })
+
+  it("retains retrievedSources per run without bleeding across execution IDs", () => {
+    const firstId = "local-run-alpha"
+    const secondId = "local-run-beta"
+
+    liveRun.begin(firstId, "Question A", 5, [])
+    liveRun.append(firstId, {
+      event_type: "source.found",
+      data: { url: "https://arxiv.org/abs/2601.00001", title: "Alpha retrieved paper" },
+    })
+    liveRun.append(firstId, {
+      event_type: "execution.completed",
+      data: { answer: "Alpha answer", sources: [], agent_count: 2 },
+    })
+
+    liveRun.begin(secondId, "Question B", 3, [])
+    liveRun.append(secondId, {
+      event_type: "execution.completed",
+      data: { answer: "Beta answer", sources: [], agent_count: 2 },
+    })
+
+    const { result, rerender, unmount } = renderHook(
+      ({ id }: { id: string | null }) => useExecution(id),
+      { initialProps: { id: firstId as string | null } },
+    )
+
+    expect(result.current.sources).toEqual([])
+    expect(result.current.retrievedSources).toMatchObject([
+      { url: "https://arxiv.org/abs/2601.00001", title: "Alpha retrieved paper" },
+    ])
+
+    rerender({ id: secondId })
+    expect(result.current.question).toBe("Question B")
+    expect(result.current.retrievedSources).toEqual([])
+
+    rerender({ id: null })
+    expect(result.current.status).toBe("idle")
+    expect(result.current.retrievedSources).toEqual([])
+
+    unmount()
+    liveRun.clear(firstId)
+    liveRun.clear(secondId)
+  })
+
+  it("uses the frozen elapsedSeconds when replaying a cancelled local run later", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-12-09T12:00:00Z"))
+    const id = "local-frozen-cancel"
+    liveRun.begin(id, "Cancel test", 5, [])
+    vi.advanceTimersByTime(12_000)
+    liveRun.cancel(id)
+    vi.advanceTimersByTime(28_000)
+
+    const snap = liveRun.get(id)!
+    const built = buildLiveRunExecutionState(snap)
+    expect(built.status).toBe("cancelled")
+    expect(built.summary?.elapsedSeconds).toBe(12)
+
+    const { result, unmount } = renderHook(() => useExecution(id))
+    expect(result.current.status).toBe("cancelled")
+    expect(result.current.summary?.elapsedSeconds).toBe(12)
+
+    unmount()
+    liveRun.clear(id)
+    vi.useRealTimers()
   })
 
 })

@@ -2,14 +2,13 @@
 
 import React, { useState } from "react"
 import type { Element, Root } from "hast"
-import Link from "next/link"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import remarkMath from "remark-math"
 import rehypeKatex from "rehype-katex"
 import rehypeHighlight from "rehype-highlight"
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize"
-import { Copy, Download, Layers, ShieldAlert, Sparkles, Info, CheckCircle2, ArrowRight, Link2 } from "lucide-react"
+import { Copy, Layers, ShieldAlert, Info, CheckCircle2, Link2 } from "lucide-react"
 import { useToast } from "@/components/ui/toast"
 import { useComfort } from "@/components/cinematic/comfort"
 import { ExecutionState } from "@/hooks/use-execution"
@@ -134,6 +133,22 @@ const markdownSanitizeSchema = {
 
 interface FinalAnswerProps {
   state: ExecutionState
+  runId?: string
+  onCitationClick?: (sourceNumber: number) => void
+}
+
+export function sourceAnchorId(sourceNumber: number, runId?: string): string {
+  if (!runId) return `source-${sourceNumber}`
+  const safeRunId = runId.replace(/[^a-zA-Z0-9_-]/g, "_")
+  return `source-${safeRunId}-${sourceNumber}`
+}
+
+function parseSourceHref(href?: string): number | null {
+  if (!href) return null
+  const match = href.match(/^#source-(?:.+-)?(\d+)$/)
+  if (!match) return null
+  const parsed = Number(match[1])
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null
 }
 
 function hostFor(url: string): string {
@@ -144,7 +159,49 @@ function hostFor(url: string): string {
   }
 }
 
-export function FinalAnswer({ state }: FinalAnswerProps) {
+function stripTrailingEmptySourcesSection(markdown: string): string {
+  const trimmed = markdown.trimEnd()
+  const match = trimmed.match(
+    /\n*(?:#{1,6}\s+Sources|\*\*Sources\*\*)\s*\n+\s*No external sources were used\.?\s*$/i,
+  )
+  if (!match || match.index === undefined) return trimmed.trim()
+  const before = trimmed.slice(0, match.index)
+  const fenceCount = (before.match(/^[ \t]*(?:```|~~~)/gm) ?? []).length
+  if (fenceCount % 2 === 1) return trimmed.trim()
+  return before.trim()
+}
+
+function splitAnswerContent(markdown: string): { body: string; attribution: string | null } {
+  const trimmed = markdown.trim()
+  if (!trimmed) return { body: "", attribution: null }
+
+  const lines = trimmed.split(/\r?\n/)
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
+    lines.pop()
+  }
+  if (lines.length === 0) return { body: "", attribution: null }
+
+  const candidate = lines[lines.length - 1].trim().replace(/^\*+|\*+$/g, "").trim()
+  const normalizedCheck = candidate.replace(/^🤖\s*/, "")
+  if (!/^This answer was assembled by /i.test(normalizedCheck)) {
+    return { body: stripTrailingEmptySourcesSection(trimmed), attribution: null }
+  }
+
+  lines.pop()
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
+    lines.pop()
+  }
+  if (lines.length > 0 && /^---+$/.test(lines[lines.length - 1].trim())) {
+    lines.pop()
+  }
+
+  return {
+    body: stripTrailingEmptySourcesSection(lines.join("\n")),
+    attribution: candidate,
+  }
+}
+
+export function FinalAnswer({ state, runId, onCitationClick }: FinalAnswerProps) {
   const { toast } = useToast()
   const { settings } = useComfort()
   const [verificationOpen, setVerificationOpen] = useState(false)
@@ -157,26 +214,7 @@ export function FinalAnswer({ state }: FinalAnswerProps) {
     } catch {
       toast({
         title: "Clipboard unavailable",
-        description: "Your browser blocked clipboard access. Use Export Markdown to download the answer instead.",
-        variant: "warning",
-      })
-    }
-  }
-
-  const handleExport = () => {
-    if (!state.finalAnswer) return
-    try {
-      const blob = new Blob([state.finalAnswer], { type: "text/markdown;charset=utf-8" })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement("a")
-      a.href = url
-      a.download = `assembly-answer-${Date.now()}.md`
-      a.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    } catch {
-      toast({
-        title: "Download unavailable",
-        description: "The browser could not create the Markdown download.",
+        description: "Your browser blocked clipboard access.",
         variant: "warning",
       })
     }
@@ -210,34 +248,45 @@ export function FinalAnswer({ state }: FinalAnswerProps) {
       null
     : resolvedCount
 
+  const handleCitationNavigation = (
+    event: React.MouseEvent<HTMLAnchorElement>,
+    sourceNumber: number,
+  ) => {
+    event.preventDefault()
+    if (onCitationClick) {
+      onCitationClick(sourceNumber)
+      return
+    }
+    const targetId = sourceAnchorId(sourceNumber, runId)
+    document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+  }
+
   const sourcesFirst = settings.sourcesFirst && state.sources.length > 0
+  const { body: answerBody, attribution } = splitAnswerContent(state.finalAnswer || "")
   const sourceStrip = state.sources.length > 0 ? (
     <div className="cin-answer-sources" aria-label="Sources cited in this answer">
-      {state.sources.map((source, index) => (
-        <a
-          key={source.id}
-          href={`#source-${index + 1}`}
-          className="cin-answer-source"
-          title={source.title || source.url}
-        >
-          <Link2 className="size-3.5" aria-hidden />
-          [{index + 1}] {source.title || hostFor(source.url)}
-        </a>
-      ))}
+      {state.sources.map((source, index) => {
+        const sourceNumber = index + 1
+        return (
+          <a
+            key={source.id}
+            href={`#${sourceAnchorId(sourceNumber, runId)}`}
+            className="cin-answer-source"
+            title={source.title || source.url}
+            onClick={(e) => handleCitationNavigation(e, sourceNumber)}
+          >
+            <Link2 className="size-3.5" aria-hidden />
+            [{sourceNumber}] {source.title || hostFor(source.url)}
+          </a>
+        )
+      })}
     </div>
-  ) : (
-    <span className="text-xs text-muted-foreground">No external sources were cited in this run.</span>
-  )
+  ) : null
 
   return (
     <article id="final-answer" className="cin-window cin-answer-card assembly-answer-card">
       <header className="cin-answer-head">
-        <div>
-          <h2>
-            <Sparkles className="size-6" aria-hidden />
-            Final synthesis
-          </h2>
-          <div className="mt-3 flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               data-testid="confidence-label"
@@ -257,26 +306,16 @@ export function FinalAnswer({ state }: FinalAnswerProps) {
                 ? "verification unavailable"
                 : `${resolvedDisagreementCount} point${resolvedDisagreementCount === 1 ? "" : "s"} resolved`}
             </span>
-          </div>
         </div>
-        <div className="cin-answer-head-actions">
+        <div className="cin-answer-head-actions ml-auto">
           <button
             type="button"
-            className="cin-btn cin-btn-sm cin-btn-outline"
+            className="inline-flex size-7 items-center justify-center rounded-md text-foreground/65 transition-colors hover:bg-white/[0.06] hover:text-foreground"
             onClick={() => void handleCopy()}
-            title="Copy Markdown"
+            aria-label="Copy answer"
+            title="Copy answer"
           >
-            <Copy className="size-4" aria-hidden />
-            Copy answer
-          </button>
-          <button
-            type="button"
-            className="cin-btn cin-btn-sm cin-btn-outline"
-            onClick={handleExport}
-            title="Export Markdown"
-          >
-            <Download className="size-4" aria-hidden />
-            Export
+            <Copy className="size-3.5" aria-hidden />
           </button>
         </div>
       </header>
@@ -342,13 +381,22 @@ export function FinalAnswer({ state }: FinalAnswerProps) {
               a: ({ ...props }) => {
                 // Custom handler for inline citations like [1]
                 if (props.href?.startsWith("#source-")) {
+                  const sourceNumber = parseSourceHref(props.href)
+                  const scopedHref = sourceNumber !== null
+                    ? `#${sourceAnchorId(sourceNumber, runId)}`
+                    : props.href
                   return (
                     <a
                       {...props}
+                      href={scopedHref}
                       className="ml-1 inline-flex size-5 items-center justify-center rounded bg-brand/10 text-[10px] font-bold text-brand no-underline transition-colors hover:bg-brand hover:text-white"
                       onClick={(e) => {
+                        if (sourceNumber !== null) {
+                          handleCitationNavigation(e, sourceNumber)
+                          return
+                        }
                         e.preventDefault()
-                        document.querySelector(props.href!)?.scrollIntoView({ behavior: "smooth" })
+                        document.getElementById(props.href!.slice(1))?.scrollIntoView({ behavior: "smooth" })
                       }}
                     />
                   )
@@ -357,18 +405,18 @@ export function FinalAnswer({ state }: FinalAnswerProps) {
               },
             }}
           >
-            {state.finalAnswer || ""}
+            {answerBody}
           </ReactMarkdown>
         </div>
+
+        {attribution && <p className="cin-answer-attribution">{attribution}</p>}
       </div>
 
-      <footer className="cin-answer-foot">
-        {!sourcesFirst ? sourceStrip : <span className="text-xs text-muted-foreground">Answer cited above.</span>}
-        <Link href="/chat" className="cin-btn cin-btn-sm cin-btn-primary">
-          Ask another
-          <ArrowRight className="size-4" aria-hidden />
-        </Link>
-      </footer>
+      {!sourcesFirst && sourceStrip && (
+        <footer className="cin-answer-foot">
+          {sourceStrip}
+        </footer>
+      )}
     </article>
   )
 }
