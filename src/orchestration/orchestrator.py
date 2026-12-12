@@ -41,7 +41,7 @@ from src.orchestration.composer import (
 )
 from src.orchestration.consensus import ConsensusEngine, ConsensusReport
 from src.orchestration.debate import DebateManager
-from src.orchestration.planner import Planner
+from src.orchestration.planner import Planner, extract_current_question
 from src.orchestration.time_controller import (
     Deadline,
     ExecState,
@@ -1651,7 +1651,7 @@ class Orchestrator:
                 )
                 for entry in snapshot()
             ]
-            suggestion = heuristic_suggestion(question)
+            suggestion = heuristic_suggestion(extract_current_question(question))
             # Tier is unknown before planning; use the largest tier so the
             # review reflects total affordable capacity, not a tier cap.
             verdict = plan_capacity(keys, 15, suggestion)

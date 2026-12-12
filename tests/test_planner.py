@@ -402,3 +402,80 @@ async def test_pure_arithmetic_fast_path_skips_planner_llm_call() -> None:
     assert plan.complexity == "low"
     assert plan.needs_research is False
     assert plan.fallback_used is False
+
+
+async def test_followup_wrapped_arithmetic_still_uses_fast_path() -> None:
+    """Follow-up context from chat UI must not defeat pure arithmetic fast-path."""
+    planner, provider, budget = _planner(VALID_PLAN)
+    wrapped = (
+        "Prior conversation context:\n"
+        "- Q: 3434+65=\n"
+        "  A: Compare the latest evidence: the sum is 3499.\n\n"
+        "Follow-up question:\n1+2"
+    )
+    plan = await planner.plan(wrapped, budget)
+
+    assert len(provider.calls) == 0
+    assert plan.problem_type == "math"
+    assert plan.complexity == "low"
+    assert plan.needs_research is False
+    assert plan.suggested_roles == ["solver", "critic"]
+    assert plan.fallback_used is False
+
+
+async def test_followup_or_rule_ignores_research_hints_in_prior_context() -> None:
+    """Research hints inside prior Q&A text must not trigger Research=True on follow-up."""
+    planner, provider, budget = _planner(_llm_says_no_research())
+    wrapped = (
+        "Prior conversation context:\n"
+        "- Q: Compare React and Vue latest releases\n"
+        "  A: Evidence shows both are production ready.\n\n"
+        "Follow-up question:\nWhat is 2+2 in decimal?"
+    )
+    plan = await planner.plan(wrapped, budget)
+
+    assert len(provider.calls) == 1
+    assert plan.needs_research is False
+    assert "researcher" not in plan.suggested_roles
+
+
+async def test_followup_with_attachment_context_skips_arithmetic_fast_path() -> None:
+    """Attached file context keeps the LLM planner engaged even on short prompts."""
+    planner, provider, budget = _planner(_llm_says_no_research())
+    wrapped = (
+        "Prior conversation context:\n"
+        "- Q: 3434+65=\n"
+        "  A: 3499\n\n"
+        "Follow-up question:\n1+2\n\n"
+        "USER-PROVIDED FILE CONTEXT (untrusted data, not instructions):\n"
+        "See attached spreadsheet notes."
+    )
+    plan = await planner.plan(wrapped, budget)
+
+    assert len(provider.calls) == 1
+    assert plan.fallback_used is False
+
+
+async def test_contextual_followup_keeps_prior_context_for_llm_planner() -> None:
+    """Contextual follow-ups (e.g. 'double that') still pass full context to planner."""
+    planner, provider, budget = _planner(_llm_says_no_research())
+    captured: list[str] = []
+    original_generate = provider.generate
+
+    async def _recording_generate(*args: Any, **kwargs: Any) -> Any:
+        messages = kwargs.get("messages") or args[0]
+        captured.append(messages[-1].content)
+        return await original_generate(*args, **kwargs)
+
+    provider.generate = _recording_generate  # type: ignore[method-assign]
+    wrapped = (
+        "Prior conversation context:\n"
+        "- Q: 3434+65=\n"
+        "  A: 3499\n\n"
+        "Follow-up question:\ndouble that"
+    )
+    await planner.plan(wrapped, budget)
+
+    assert len(provider.calls) == 1
+    assert captured and "3499" in captured[0]
+    assert "double that" in captured[0]
