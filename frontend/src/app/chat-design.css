@@ -2162,10 +2162,10 @@
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12), inset 0 1px 1px rgba(255, 255, 255, 0.3);
 }
 
-/* Minimal "Add Context" Popover (Image 3 style) */
+/* Minimal "Add Context" Popover (opens upward) */
 .assembly-context-popover {
   position: absolute;
-  top: calc(100% + 14px);
+  bottom: calc(100% + 14px);
   left: 0;
   z-index: 80;
   width: 216px;
@@ -2177,13 +2177,13 @@
   border-radius: 14px;
   box-shadow: 0 20px 48px -6px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.05);
   animation: assembly-popover-in 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-  transform-origin: top left;
+  transform-origin: bottom left;
 }
 
 @keyframes assembly-popover-in {
   from {
     opacity: 0;
-    transform: translateY(-6px) scale(0.96);
+    transform: translateY(6px) scale(0.96);
   }
 
   to {
@@ -2319,7 +2319,7 @@
 /* Time Budget Dropdown Menu */
 .assembly-budget-dropdown {
   position: absolute;
-  top: calc(100% + 12px);
+  bottom: calc(100% + 12px);
   right: 0;
   z-index: 80;
   width: 154px;
@@ -2331,7 +2331,7 @@
   border-radius: 13px;
   box-shadow: 0 18px 48px -6px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.05);
   animation: assembly-popover-in 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-  transform-origin: top right;
+  transform-origin: bottom right;
 }
 
 .assembly-budget-dropdown-header {

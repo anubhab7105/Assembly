@@ -9,6 +9,8 @@ export interface LiveRunSnapshot {
   terminal: boolean
   status: string
   error?: string
+  startedAt: number
+  elapsedSeconds?: number
 }
 
 interface LiveRunRecord extends LiveRunSnapshot {
@@ -33,6 +35,8 @@ function snapshot(record: LiveRunRecord): LiveRunSnapshot {
     events: record.events.slice(),
     terminal: record.terminal,
     status: record.status,
+    startedAt: record.startedAt,
+    ...(record.elapsedSeconds !== undefined ? { elapsedSeconds: record.elapsedSeconds } : {}),
     ...(record.error ? { error: record.error } : {}),
   }
 }
@@ -44,6 +48,7 @@ export const liveRun = {
     if (existing) existing.controller.abort()
     const record: LiveRunRecord = {
       id, question, minutes, attachments, events: [], terminal: false, status: "starting",
+      startedAt: Date.now(),
       controller: new AbortController(), listeners: new Set(), seenEvents: new Set(),
     }
     records.set(id, record)
@@ -69,6 +74,7 @@ export const liveRun = {
     } else if (event.event_type === "run.finished") {
       record.terminal = true
       record.status = typeof event.status === "string" ? event.status : "unknown"
+      record.elapsedSeconds = Math.max(0, Math.round((Date.now() - record.startedAt) / 1000))
       if (typeof event.message === "string") record.error = event.message
     }
     notify(record)
@@ -79,6 +85,7 @@ export const liveRun = {
     if (!record || record.terminal) return
     record.terminal = true
     record.status = "failed"
+    record.elapsedSeconds = Math.max(0, Math.round((Date.now() - record.startedAt) / 1000))
     record.error = message
     notify(record)
   },
@@ -88,6 +95,9 @@ export const liveRun = {
     if (!record) return
     record.terminal = true
     record.status = "failed"
+    if (record.elapsedSeconds === undefined) {
+      record.elapsedSeconds = Math.max(0, Math.round((Date.now() - record.startedAt) / 1000))
+    }
     record.error = message
     notify(record)
   },
@@ -99,6 +109,7 @@ export const liveRun = {
     record.events.push({ event_type: "execution.cancelled", data: {} })
     record.terminal = true
     record.status = "cancelled"
+    record.elapsedSeconds = Math.max(0, Math.round((Date.now() - record.startedAt) / 1000))
     notify(record)
     return true
   },

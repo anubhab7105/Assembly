@@ -500,4 +500,50 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(await store.getHistory("rejected-incoming")).toBeNull()
     expect(await store.getHistory("legacy-oversized")).toEqual(legacyRecord)
   })
+
+  it("preserves an explicitly empty retrievedSources array while keeping legacy undefined absent", async () => {
+    const store = new BrowserStorage()
+    const baseRecord = {
+      question: "Citation check?",
+      answer: "Answer with source.",
+      status: "completed",
+      created_at: new Date().toISOString(),
+      minutes: 5,
+      sources: [{ id: "source-1", url: "https://example.com/1", title: "Example 1" }],
+    }
+
+    await store.saveHistory({ ...baseRecord, id: "explicit-empty", retrievedSources: [] })
+    await store.saveHistory({ ...baseRecord, id: "legacy-omitted" })
+
+    const explicit = await store.getHistory("explicit-empty")
+    const legacy = await store.getHistory("legacy-omitted")
+    expect(explicit?.retrievedSources).toEqual([])
+    expect(legacy?.retrievedSources).toBeUndefined()
+  })
+
+  it("serializes concurrent saveHistory mutations without dropping updates", async () => {
+    const store = new BrowserStorage()
+    const createdAt = new Date().toISOString()
+    await Promise.all([
+      store.saveHistory({
+        id: "concurrent-1",
+        question: "Q1",
+        answer: "",
+        status: "interrupted",
+        created_at: createdAt,
+        minutes: 3,
+      }),
+      store.saveHistory({
+        id: "concurrent-2",
+        question: "Q2",
+        answer: "",
+        status: "interrupted",
+        created_at: createdAt,
+        minutes: 3,
+      }),
+    ])
+
+    const all = await store.listHistory()
+    expect(all.map((item) => item.id).sort()).toEqual(["concurrent-1", "concurrent-2"])
+  })
 })

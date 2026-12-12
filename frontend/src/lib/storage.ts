@@ -1,4 +1,4 @@
-import type { SourceData } from "./events"
+import type { SourceData, ActivityFeedEntry } from "./events"
 import {
   MAX_ATTACHMENT_FILE_BYTES,
   MAX_ATTACHMENT_TOTAL_BYTES,
@@ -36,8 +36,17 @@ function notifyHistoryChange() {
  *   OS keyring. Do not treat SQLite as this service's source of truth.
  */
 
+export interface HistoryTeamMember {
+  id: string
+  role: string
+  model_family: string
+  state: "idle" | "working" | "done" | "failed-replaced"
+  activity: string
+}
+
 export interface HistoryRecord {
   id: string
+  sessionId?: string
   question: string
   answer: string
   status: string
@@ -64,6 +73,12 @@ export interface HistoryRecord {
   disagreements?: Array<{ id: string; agent_id: string; issue: string; resolved?: boolean }>
   /** Final cited sources, retained for reopening a completed investigation. */
   sources?: SourceData[]
+  /** All search sources retrieved during research (including uncited ones). */
+  retrievedSources?: SourceData[]
+  /** Team snapshot captured for this run's details inspector. */
+  team?: HistoryTeamMember[]
+  /** Event log entries captured during this run (capped at 50). */
+  feed?: ActivityFeedEntry[]
   /** Display-only metadata; file content is deliberately never persisted. */
   attachments?: Array<{ filename: string; media_type: string; size_bytes: number }>
 }
@@ -295,6 +310,65 @@ interface NormalizeHistoryOptions {
   isIncoming?: boolean
 }
 
+function normalizeSourcesList(raw: unknown): SourceData[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((item): SourceData[] => {
+    if (!isRecord(item) || !isNonEmptyString(item.url) || item.url.length > 2048) return []
+
+    let parsedUrl: URL
+    try {
+      parsedUrl = new URL(item.url)
+    } catch {
+      return []
+    }
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return []
+
+    const source: SourceData = { url: item.url }
+    if (typeof item.id === "string" && item.id.length > 0) source.id = item.id.slice(0, 120)
+    if (typeof item.title === "string") source.title = item.title.slice(0, 1000)
+    if (typeof item.snippet === "string") source.snippet = item.snippet.slice(0, 2000)
+    if (typeof item.verified === "boolean") source.verified = item.verified
+    return [source]
+  })
+}
+
+function normalizeTeamList(raw: unknown): HistoryTeamMember[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((item): HistoryTeamMember[] => {
+    if (!isRecord(item) || !isNonEmptyString(item.id) || !isNonEmptyString(item.role)) return []
+    const validStates = ["idle", "working", "done", "failed-replaced"] as const
+    const rawState = typeof item.state === "string" ? item.state : "done"
+    const state = (validStates as readonly string[]).includes(rawState)
+      ? (rawState as HistoryTeamMember["state"])
+      : "done"
+    return [{
+      id: item.id.slice(0, 120),
+      role: item.role.slice(0, 80),
+      model_family: typeof item.model_family === "string" ? item.model_family.slice(0, 80) : "",
+      state,
+      activity: typeof item.activity === "string" ? item.activity.slice(0, 200) : "Completed",
+    }]
+  })
+}
+
+function normalizeFeedList(raw: unknown): ActivityFeedEntry[] {
+  if (!Array.isArray(raw)) return []
+  const validTypes = ["info", "success", "warning", "error"] as const
+  return raw.slice(0, 50).flatMap((item): ActivityFeedEntry[] => {
+    if (!isRecord(item) || !isNonEmptyString(item.id) || typeof item.message !== "string") return []
+    const rawType = typeof item.type === "string" ? item.type : "info"
+    const type = (validTypes as readonly string[]).includes(rawType)
+      ? (rawType as ActivityFeedEntry["type"])
+      : "info"
+    return [{
+      id: item.id.slice(0, 80),
+      timestamp: typeof item.timestamp === "string" ? item.timestamp.slice(0, 64) : new Date().toISOString(),
+      message: item.message.slice(0, 500),
+      type,
+    }]
+  })
+}
+
 function normalizeHistory(
   value: unknown,
   options?: NormalizeHistoryOptions,
@@ -330,6 +404,7 @@ function normalizeHistory(
     created_at: value.created_at,
     minutes: value.minutes,
   }
+  if (isNonEmptyString(value.sessionId)) record.sessionId = value.sessionId.slice(0, 120)
   if (typeof value.consensus === "number" && Number.isFinite(value.consensus)) record.consensus = value.consensus
   else if (value.consensus === null) record.consensus = null
   if (value.confidence === "High" || value.confidence === "Moderate" || value.confidence === "Low") record.confidence = value.confidence
@@ -383,27 +458,18 @@ function normalizeHistory(
       ...(typeof item.resolved === "boolean" ? { resolved: item.resolved } : {}),
     }))
   }
-  if (Array.isArray(value.sources)) {
-    const normalizedSources = value.sources.flatMap((item): SourceData[] => {
-      if (!isRecord(item) || !isNonEmptyString(item.url) || item.url.length > 2048) return []
-
-      let parsedUrl: URL
-      try {
-        parsedUrl = new URL(item.url)
-      } catch {
-        return []
-      }
-      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return []
-
-      const source: SourceData = { url: item.url }
-      if (typeof item.id === "string" && item.id.length > 0) source.id = item.id.slice(0, 120)
-      if (typeof item.title === "string") source.title = item.title.slice(0, 1000)
-      if (typeof item.snippet === "string") source.snippet = item.snippet.slice(0, 2000)
-      if (typeof item.verified === "boolean") source.verified = item.verified
-      return [source]
-    })
-    if (normalizedSources.length > 0) record.sources = normalizedSources
+  const normalizedSources = normalizeSourcesList(value.sources)
+  if (normalizedSources.length > 0) record.sources = normalizedSources
+  if (Array.isArray(value.retrievedSources)) {
+    const normalizedRetrieved = normalizeSourcesList(value.retrievedSources)
+    if (normalizedRetrieved.length > 0 || value.retrievedSources.length === 0) {
+      record.retrievedSources = normalizedRetrieved
+    }
   }
+  const normalizedTeam = normalizeTeamList(value.team)
+  if (normalizedTeam.length > 0) record.team = normalizedTeam
+  const normalizedFeed = normalizeFeedList(value.feed)
+  if (normalizedFeed.length > 0) record.feed = normalizedFeed
   if (Array.isArray(value.attachments)) {
     let totalAttachmentBytes = 0
     const normalizedAttachments: NonNullable<HistoryRecord["attachments"]> = []
@@ -517,6 +583,17 @@ function parseImport(text: string): { history: HistoryRecord[]; usage: UsageReco
 }
 
 class BaseStorage implements StorageService {
+  private historyLock: Promise<void> = Promise.resolve()
+
+  private withHistoryLock<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.historyLock.then(operation, operation)
+    this.historyLock = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
   async listHistory(): Promise<HistoryRecord[]> {
     const items = (await idbGet<unknown>("history", true)) ?? []
     if (!Array.isArray(items)) return []
@@ -538,29 +615,35 @@ class BaseStorage implements StorageService {
     }
     const normalized = normalizeHistory(record, { isIncoming: true })
     if (!normalized) throw new Error("Invalid history record. Nothing was saved.")
-    const items = (await idbGet<unknown>("history")) ?? []
-    const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
-    const next = [normalized, ...existing.filter((h) => h.id !== normalized.id)].slice(0, MAX_HISTORY)
-    const usage = await this.getUsage()
-    const serializedBytes = calculateBackupSerializedBytes(next, usage)
-    if (serializedBytes > MAX_BACKUP_EXPORT_BYTES) {
-      throw new Error(
-        `History exceeds maximum backup storage limit of ${MAX_BACKUP_IMPORT_MIB} MiB. Nothing was saved.`
-      )
-    }
-    await idbSet("history", next)
+    await this.withHistoryLock(async () => {
+      const items = (await idbGet<unknown>("history")) ?? []
+      const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
+      const next = [normalized, ...existing.filter((h) => h.id !== normalized.id)].slice(0, MAX_HISTORY)
+      const usage = await this.getUsage()
+      const serializedBytes = calculateBackupSerializedBytes(next, usage)
+      if (serializedBytes > MAX_BACKUP_EXPORT_BYTES) {
+        throw new Error(
+          `History exceeds maximum backup storage limit of ${MAX_BACKUP_IMPORT_MIB} MiB. Nothing was saved.`
+        )
+      }
+      await idbSet("history", next)
+    })
     notifyHistoryChange()
   }
 
   async deleteHistory(id: string): Promise<void> {
-    const items = (await idbGet<unknown>("history")) ?? []
-    const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
-    await idbSet("history", existing.filter((h) => h.id !== id))
+    await this.withHistoryLock(async () => {
+      const items = (await idbGet<unknown>("history")) ?? []
+      const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
+      await idbSet("history", existing.filter((h) => h.id !== id))
+    })
     notifyHistoryChange()
   }
 
   async clearHistory(): Promise<void> {
-    await idbDel("history", [])
+    await this.withHistoryLock(async () => {
+      await idbDel("history", [])
+    })
     notifyHistoryChange()
   }
 
@@ -638,49 +721,51 @@ class BaseStorage implements StorageService {
       data = parseImport(text)
     }
 
-    const currentHistory = (await idbGet<unknown>("history")) ?? []
-    const currentUsage = (await idbGet<unknown>("usage")) ?? []
+    await this.withHistoryLock(async () => {
+      const currentHistory = (await idbGet<unknown>("history")) ?? []
+      const currentUsage = (await idbGet<unknown>("usage")) ?? []
 
-    const history = Array.isArray(currentHistory)
-      ? currentHistory.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
-      : []
+      const history = Array.isArray(currentHistory)
+        ? currentHistory.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
+        : []
 
-    const usage = Array.isArray(currentUsage)
-      ? currentUsage.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
-      : []
+      const usage = Array.isArray(currentUsage)
+        ? currentUsage.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
+        : []
 
-    const mergedHistory = new Map(history.map((item) => [item.id, item]))
+      const mergedHistory = new Map(history.map((item) => [item.id, item]))
 
-    for (const item of data.history) {
-      mergedHistory.set(item.id, item)
-    }
+      for (const item of data.history) {
+        mergedHistory.set(item.id, item)
+      }
 
-    const mergedUsage = new Map(
-      usage.map((item) => [`${item.provider}\u0000${item.model}`, item])
-    )
-
-    for (const item of data.usage) {
-      const key = `${item.provider}\u0000${item.model}`
-      const current = mergedUsage.get(key)
-
-      mergedUsage.set(key, current ? {
-        ...item,
-        count: Math.max(current.count, item.count),
-        tokens: Math.max(current.tokens, item.tokens),
-      } : item)
-    }
-
-    const nextHistory = [...mergedHistory.values()].slice(0, MAX_HISTORY)
-    const nextUsage = [...mergedUsage.values()].slice(0, MAX_USAGE)
-    const serializedBytes = calculateBackupSerializedBytes(nextHistory, nextUsage)
-    if (serializedBytes > MAX_BACKUP_EXPORT_BYTES) {
-      throw new Error(
-        `History backup is too large. Maximum allowed backup size is ${MAX_BACKUP_IMPORT_MIB} MiB. No saved data was changed.`
+      const mergedUsage = new Map(
+        usage.map((item) => [`${item.provider}\u0000${item.model}`, item])
       )
-    }
 
-    // Preserve unrelated local history and settings.
-    await idbSetImportState(nextHistory, nextUsage)
+      for (const item of data.usage) {
+        const key = `${item.provider}\u0000${item.model}`
+        const current = mergedUsage.get(key)
+
+        mergedUsage.set(key, current ? {
+          ...item,
+          count: Math.max(current.count, item.count),
+          tokens: Math.max(current.tokens, item.tokens),
+        } : item)
+      }
+
+      const nextHistory = [...mergedHistory.values()].slice(0, MAX_HISTORY)
+      const nextUsage = [...mergedUsage.values()].slice(0, MAX_USAGE)
+      const serializedBytes = calculateBackupSerializedBytes(nextHistory, nextUsage)
+      if (serializedBytes > MAX_BACKUP_EXPORT_BYTES) {
+        throw new Error(
+          `History backup is too large. Maximum allowed backup size is ${MAX_BACKUP_IMPORT_MIB} MiB. No saved data was changed.`
+        )
+      }
+
+      // Preserve unrelated local history and settings.
+      await idbSetImportState(nextHistory, nextUsage)
+    })
   }
 }
 
