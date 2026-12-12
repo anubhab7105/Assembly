@@ -1239,3 +1239,10 @@
 - Expanded `make lint` from a selected-file allowlist to `ruff check .` and `ruff format --check .`.
 - Added the same full-repository Ruff commands to backend CI after installing development dependencies.
 - CI cleanup: The first run reported 65 lint diagnostics and 55 files needing formatting. The branch now resolves the reported lint findings, repairs duplicated/incomplete attachment tests, and contains Ruff 0.14.10 formatting for all 55 files. Ruff lint, Ruff format, schema validation, frontend type-check, production build, Vitest, and Playwright passed in run #48143359558. The combined SQLite migration/full pytest step was still active at the time of this entry; its result is not yet verified.
+
+
+## 2026-12-12 — PR #166 Codex review follow-up
+
+- Recorded the runtime `EnvKeyStore` key-source precedence and deletion-mask contract in `docs/decisions.md`: live environment values override startup `Settings` snapshots; empty values suppress startup credentials; cleanup is limited to keys owned by the store.
+- Documented provider validation, `SecretStr` handling, and the process-wide lock that serializes store operations. No runtime code or dependency was changed for this documentation follow-up.
+- Validation: inspected the current PR implementation and the existing secret-representation and concurrent-access regression tests. Documentation-only edits were made through the GitHub contents API; local `pytest`, Ruff, and `git diff --check` were not run in this session. A fresh PR CI run is required to validate the latest commit. No real provider credentials or live provider calls were used.
