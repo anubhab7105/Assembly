@@ -1,5 +1,6 @@
 export type AssemblyContributor = {
   login: string;
+  name: string;
   avatarUrl: string;
   profileUrl: string;
   mergedPullRequests: number;
@@ -24,6 +25,15 @@ type GitHubPullRequest = {
 const REPOSITORY = "anubhab7105/Assembly";
 const DEFAULT_BRANCH = "main";
 const PAGE_SIZE = 100;
+
+export function resolveContributorName(login: string, profileName?: string | null): string {
+  const trimmedName = profileName?.trim();
+  return trimmedName || login;
+}
+
+type GitHubProfile = {
+  name?: string | null;
+};
 
 export function aggregateContributors(
   pullRequests: GitHubPullRequest[],
@@ -59,6 +69,7 @@ export function aggregateContributors(
 
     contributors.set(key, {
       login,
+      name: login,
       avatarUrl: user.avatar_url || ("https://github.com/" + encodeURIComponent(login) + ".png"),
       profileUrl: "https://github.com/" + encodeURIComponent(login),
       mergedPullRequests: 1,
@@ -115,8 +126,36 @@ export async function getAssemblyContributors(): Promise<ContributorResult> {
       }
     }
 
+    const contributors = aggregateContributors(pullRequests);
+
+    // Pull-request payloads expose usernames, not profile display names.
+    // Fetch each distinct contributor's public profile once during the static build.
+    const contributorsWithNames = await Promise.all(
+      contributors.map(async (contributor) => {
+        try {
+          const profileResponse = await fetch(
+            "https://api.github.com/users/" + encodeURIComponent(contributor.login),
+            { headers },
+          );
+
+          if (!profileResponse.ok) {
+            return contributor;
+          }
+
+          const profile = (await profileResponse.json()) as GitHubProfile;
+          return {
+            ...contributor,
+            name: resolveContributorName(contributor.login, profile.name),
+          };
+        } catch {
+          // A missing/unavailable public name should never hide a valid contributor.
+          return contributor;
+        }
+      }),
+    );
+
     return {
-      contributors: aggregateContributors(pullRequests),
+      contributors: contributorsWithNames,
       unavailable: false,
     };
   } catch {

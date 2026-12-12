@@ -105,12 +105,12 @@ export default async function ContributorsPage() {
                   href={contributor.profileUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  aria-label={"Visit " + contributor.login + " on GitHub"}
+                  aria-label={"Visit " + contributor.name + " (@" + contributor.login + ") on GitHub"}
                 >
                   <div className="assembly-contributor-avatar-wrap">
                     <Image
                       src={contributor.avatarUrl}
-                      alt={contributor.login + "'s GitHub avatar"}
+                      alt={contributor.name + "'s GitHub avatar"}
                       width={88}
                       height={88}
                       unoptimized
@@ -118,7 +118,7 @@ export default async function ContributorsPage() {
                     />
                   </div>
                   <div className="assembly-contributor-details">
-                    <h3>{contributor.login}</h3>
+                    <h3>{contributor.name}</h3>
                     <span>@{contributor.login}</span>
                     <p>
                       {contributor.mergedPullRequests}{" "}

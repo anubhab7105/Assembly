@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aggregateContributors } from "./github-contributors";
+import { aggregateContributors, resolveContributorName } from "./github-contributors";
 
 describe("aggregateContributors", () => {
   it("includes only human authors of PRs merged into main", () => {
@@ -93,5 +93,20 @@ describe("aggregateContributors", () => {
     ]);
 
     expect(contributors[0].avatarUrl).toBe("https://github.com/avatar-fallback.png");
+  });
+});
+
+describe("resolveContributorName", () => {
+  it("uses a contributor's public GitHub profile name", () => {
+    expect(resolveContributorName("anubhab7105", "Anubhab Das")).toBe("Anubhab Das");
+  });
+
+  it("trims whitespace around a public profile name", () => {
+    expect(resolveContributorName("developer123", "  Developer Name  ")).toBe("Developer Name");
+  });
+
+  it("falls back to the GitHub login when the public name is missing or blank", () => {
+    expect(resolveContributorName("developer123", null)).toBe("developer123");
+    expect(resolveContributorName("developer123", "   ")).toBe("developer123");
   });
 });

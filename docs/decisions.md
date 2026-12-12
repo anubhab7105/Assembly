@@ -718,3 +718,10 @@ Append-only log of significant technical and product decisions.
 - **Context:** The maintainer label in the copyright row made the bottom bar feel crowded and visually detached from the Assembly identity.
 - **Decision:** Place the Lead Developer & Maintainer label and portfolio-linked name directly below the brand description in the first footer grid column. Keep the copyright notice as a separate, centered, single-line bottom bar.
 - **Consequences:** Project leadership is visible alongside the project identity, while the copyright row stays simple and consistent across screen sizes.
+
+
+## 2026-12-12 — Use public GitHub profile names in contributor cards
+
+- **Context:** The pull-request listing provides the contributor's GitHub login and avatar, but the contributor cards should distinguish a person's public profile name from their account handle.
+- **Decision:** After aggregating merged PR authors, fetch each distinct account's public \`GET /users/{username}\` profile once during static generation. Display its non-empty \`name\` field as the card title and retain the GitHub login as \`@login\`. If the public name is unset, blank, or the profile request fails, fall back to the login.
+- **Consequences:** Contributors can be recognized by their public GitHub display names without losing the account handle. No profile data is manually maintained, and a profile lookup failure does not remove a contributor from the page.

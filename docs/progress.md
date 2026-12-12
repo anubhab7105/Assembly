@@ -1347,3 +1347,10 @@
 - Moved the Lead Developer & Maintainer attribution beneath the Assembly brand description in the main footer grid.
 - Linked the maintainer name to \`https://www.anubhab.xyz\` and retained a compact marigold role label.
 - Left the copyright notice by itself, centered on one line in the footer bottom bar. The maintainer attribution centers beneath the brand description on mobile.
+
+
+## 2026-12-12 — Display GitHub profile names in contributor cards
+
+- Contributor cards now show the public GitHub profile \`name\` as the primary label and retain \`@login\` beneath it.
+- During static generation, the contributor service fetches each unique contributor's public GitHub user profile once. Missing, blank, or temporarily unavailable profile names fall back to the GitHub login.
+- Added unit tests for profile-name selection, whitespace trimming, and username fallback.
