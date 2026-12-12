@@ -5,7 +5,9 @@ from typing import Any
 
 from src.orchestration.orchestrator import Orchestrator
 from src.orchestration.workspace import EventType, WorkspaceEvent, workspace
+from src.providers.base import ChatMessage, ProviderResponse
 from src.providers.mock_provider import MockProvider
+from src.providers.router import RoutingDecision
 
 
 async def test_full_execution_end_to_end(orchestrator: Orchestrator) -> None:
@@ -186,7 +188,9 @@ async def test_synthesizer_timeout_falls_back_to_second_provider(
     import json
 
     class _HangingSynth(MockProvider):
-        async def generate(self, messages, **kwargs):
+        async def generate(
+            self, messages: list[ChatMessage], **kwargs: Any
+        ) -> ProviderResponse:
             if self.select_script_key(messages) == "synthesize":
                 await asyncio.sleep(5)
             return await super().generate(messages, **kwargs)
@@ -202,7 +206,9 @@ async def test_synthesizer_timeout_falls_back_to_second_provider(
     from src.agents.synthesizer import SynthesizerAgent
     from tests.conftest import MockAssignment
 
-    def _fallback_for(decision, error):
+    def _fallback_for(
+        decision: RoutingDecision, error: Exception
+    ) -> MockAssignment | None:
         if decision.provider_name == second_provider.provider_name:
             return None
         return MockAssignment(
@@ -255,7 +261,9 @@ async def test_synthesizer_total_timeout_rescues_strongest_team_output(
     monkeypatch.setattr(tc_mod.Deadline, "synthesis_timeout", lambda self: 0.2)
 
     class _AllSynthHang(MockProvider):
-        async def generate(self, messages, **kwargs):
+        async def generate(
+            self, messages: list[ChatMessage], **kwargs: Any
+        ) -> ProviderResponse:
             if self.select_script_key(messages) == "synthesize":
                 await asyncio.sleep(5)
             return await super().generate(messages, **kwargs)

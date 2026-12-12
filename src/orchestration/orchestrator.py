@@ -193,6 +193,27 @@ def _research_degraded(agents: list, call_log: list[dict]) -> bool:
 _NUMERIC_ANSWER = r"-?\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?"
 _NUM_TOKEN_RE = re.compile(_NUMERIC_ANSWER)
 
+
+def _has_operator_in_parens(text: str) -> bool:
+    """True when an arithmetic operator appears inside parentheses.
+
+    Linear single pass: tracks paren depth and reports the first operator at
+    depth >= 1. Avoids the catastrophic backtracking of a nested
+    ``[^)]*`` regex on long inputs without a closing paren.
+    """
+    depth = 0
+    ops = set("+-*/x×÷^")
+    for ch in text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth > 0:
+                depth -= 1
+        elif depth > 0 and ch in ops:
+            return True
+    return False
+
+
 #: Explicit "answer: 42" / "answer is 42" / "answer = 42" markers. When a
 #: position states its answer this way, the claimed value is the number
 #: right after the marker — not the last number in the text, which may be
@@ -269,9 +290,14 @@ def _extract_math_answer(text: str) -> str | None:
         return equals[-1].group(1)
     numbers = list(_NUM_TOKEN_RE.finditer(claim_text))
     if numbers:
-        # Parenthesized/unevaluated expression like "(4 + 5)": last token is an
-        # operand, not the result. Decline rather than guessing.
-        if re.search(r"\([^)]*\d[^)]*[+\-*/x×÷^][^)]*\d[^)]*\)", claim_text):
+        # Reject unfinished expressions: an unmarked claim containing an
+        # operator (e.g. "4+5", "6+5", "5-3") is not a complete numeric claim,
+        # so its last token must not be mistaken for a result.
+        if (
+            _has_operator_in_parens(claim_text)
+            or re.search(r"[+*/x×÷^]", claim_text)
+            or re.search(r"\d\s*-", claim_text)
+        ):
             return None
         tail = claim_text[numbers[-1].end() :]
         if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):

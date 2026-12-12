@@ -99,7 +99,7 @@ def test_effective_consensus_score_tracks_model_confidence() -> None:
         agree: float = 1.0,
         contra: float = 0.0,
         evid: float = 0.0,
-    ):
+    ) -> ConsensusReport:
         return ConsensusReport(
             score=score,
             decision="FINALIZE",

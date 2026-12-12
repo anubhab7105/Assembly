@@ -730,15 +730,40 @@ class ModelRouter:
             reason="last resort: first live model",
         )
 
-    def _model_load(self, provider_id: str, model_id: str) -> tuple[int, int]:
-        """Current (tokens_used, calls_used) for this model bucket, (0, 0) if unknown."""
+    def _model_load(self, provider_id: str, model_id: str) -> float:
+        """Normalized utilization (0..1+) of this model bucket; lower is better.
+
+        Compares remaining capacity / normalized utilization rather than raw
+        token totals, so a model near its TPM window is not preferred over one
+        with headroom. Ties preserve catalog order via the stable sort.
+        """
         bucket_load = getattr(self._limiter, "bucket_load", None)
         if not callable(bucket_load):
-            return (0, 0)
+            return 0.0
         key_id = self._fingerprints.get(provider_id, "")
         calls, tokens = bucket_load(provider_id, key_id, model_id)
-        # Token pressure (TPM) matters more than request count for large retries.
-        return (tokens, calls)
+        config = getattr(self, "config", None)
+        limits = None
+        if config is not None:
+            try:
+                limits = config.limits_of(provider_id, model_id)
+            except (KeyError, AttributeError):
+                limits = None
+        if limits is None:
+            # No limits info: fall back to raw token pressure so ordering
+            # still prefers buckets with fewer consumed tokens.
+            return float(tokens)
+
+        def _to_int(value: Any) -> int | None:
+            if value is None or value == "unlimited":
+                return None
+            return int(value)
+
+        tpm = _to_int(getattr(limits, "tpm", None))
+        rpm = _to_int(getattr(limits, "rpm", None))
+        token_util = (tokens / tpm) if tpm else 0.0
+        call_util = (calls / rpm) if rpm else 0.0
+        return max(token_util, call_util)
 
     def fallback_for(
         self, decision: RoutingDecision, error: Exception

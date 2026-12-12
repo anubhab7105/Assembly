@@ -282,6 +282,13 @@ class QuotaLimiter:
         self._in_flight: dict[str, int] = {}
         self._warned_unknown_pairs: set[tuple[str, str]] = set()
         self._day_counts: dict[tuple[str, str, str, str], list[int]] = {}
+        # Events set when a bucket's capacity is freed (refund) so RPM
+        # waiters are promptly woken instead of sleeping to the window edge.
+        self._wake_events: dict[tuple[str, str, str], asyncio.Event] = {}
+        # Buckets whose initial debit was durably committed to the database.
+        # Settlement/refund only touches DB rows for committed debits, so a
+        # failed initial write preserves historical usage.
+        self._committed_debits: set[tuple[str, str, str, str]] = set()
         # Client usage is task-local rather than process-wide mutable state.
         self._snapshot: ContextVar[dict[tuple[str, str, str, str], tuple[int, int]]] = (
             ContextVar(
@@ -515,6 +522,10 @@ class QuotaLimiter:
                 row.count = (row.count or 0) + 1
                 row.tokens = (row.tokens or 0) + max(0, est_tokens)
                 db.commit()
+                # Mark this debit as durably committed so later settlement or
+                # refund may adjust this row. Distinguish from the cleanup
+                # commit below, which must not make a failed debit look committed.
+                self._committed_debits.add((provider, key_id, bucket, counter_day))
                 # Drop rows older than yesterday; fingerprints rotate anyway.
                 cutoff = (datetime.now(UTC).date() - timedelta(days=2)).isoformat()
                 db.query(QuotaUsage).filter(QuotaUsage.day < cutoff).delete()
@@ -535,7 +546,8 @@ class QuotaLimiter:
         day: str,
     ) -> None:
         """Remove a call reservation that never reached the provider."""
-        q = self._minute_calls.get((provider, key_id, bucket))
+        wake_key = (provider, key_id, bucket)
+        q = self._minute_calls.get(wake_key)
         if q:
             updated = deque()
             removed = False
@@ -544,13 +556,21 @@ class QuotaLimiter:
                     removed = True
                 else:
                     updated.append(ts)
-            self._minute_calls[(provider, key_id, bucket)] = updated
+            self._minute_calls[wake_key] = updated
+            # Wake any RPM waiter blocked on this bucket: capacity is free now.
+            event = self._wake_events.get(wake_key)
+            if event is not None:
+                event.set()
         if not track_day:
             return
         counter_day = day or today_str()
         slot = self._day_counts.get((provider, key_id, bucket, counter_day))
         if slot is not None:
             slot[0] = max(0, slot[0] - 1)
+        # Only refund a DB row whose initial debit was durably committed; a
+        # failed initial write must leave historical usage intact.
+        if (provider, key_id, bucket, counter_day) not in self._committed_debits:
+            return
         try:
             from src.core.config import settings
 
@@ -611,6 +631,10 @@ class QuotaLimiter:
         slot = self._day_counts.get((provider, key_id, bucket, counter_day))
         if slot is not None:
             slot[1] = max(0, slot[1] + delta)
+        # Only settle against a DB row whose initial debit committed; a failed
+        # initial write preserves historical usage instead of corrupting it.
+        if (provider, key_id, bucket, counter_day) not in self._committed_debits:
+            return
         try:
             from src.core.config import settings
 
@@ -702,14 +726,29 @@ class QuotaLimiter:
         deadline: float,
         what: str,
     ) -> None:
-        """Sleep until the sliding window frees a slot, or raise on timeout."""
+        """Sleep until the sliding window frees a slot, or raise on timeout.
+
+        A refund frees capacity before the oldest call's expiry; wake waiters
+        via a per-bucket event so refunded capacity is promptly available
+        instead of sleeping to the window edge. The deadline is always
+        rechecked on every iteration.
+        """
+        wake_key = (provider, key_id, bucket)
+        event = self._wake_events.setdefault(wake_key, asyncio.Event())
         while used >= limit:
             now = time.monotonic()
             if now >= deadline:
                 raise QuotaExhausted(provider, key_id, f"{what} window full")
             calls = self._minute_calls.get((provider, key_id, bucket), deque())
             wake_at = (calls[0] + self._window) if calls else now
-            await asyncio.sleep(max(0.0, min(wake_at - now, deadline - now) + 0.05))
+            sleep_for = max(0.0, min(wake_at - now, deadline - now) + 0.05)
+            woke = False
+            try:
+                woke = await asyncio.wait_for(event.wait(), timeout=sleep_for)
+            except TimeoutError:
+                woke = False
+            if woke:
+                event.clear()
             self._prune(provider, key_id, bucket, time.monotonic())
             calls = self._minute_calls.get((provider, key_id, bucket), deque())
             used = len(calls)

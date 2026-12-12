@@ -174,6 +174,23 @@ Respond with the JSON format specified in your instructions."""
             ToolCallError,
         )
 
+        # Accumulate measured usage across every synthesize() attempt (initial
+        # run plus any provider fallback). Each run() resets last_usage, so we
+        # fold each attempt's usage into a running total instead of keeping
+        # only the last attempt's. The per-run() reset is preserved so later
+        # independent calls do not inherit stale usage.
+        synth_usage_total = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+        }
+
+        def _accumulate_usage() -> None:
+            usage = getattr(self, "last_usage", None) or {}
+            for key in synth_usage_total:
+                synth_usage_total[key] += int(usage.get(key, 0) or 0)
+
         try:
             if (
                 attempt_timeout_s is not None
@@ -184,11 +201,15 @@ Respond with the JSON format specified in your instructions."""
             else:
                 result = await self.run(question, context=context, temperature=0.3)
         except RETRYABLE_ERRORS as e:
+            # Capture usage consumed by the failing attempt before fallback.
+            _accumulate_usage()
             # Pin-aware fallback: outside-pin candidates are walked past
             # inside _fallback_decision, so the retry can only land in-pin
             # (or not happen, re-raising the transport error to degrade).
             fallback = self._fallback_decision(e)
             if fallback is None:
+                _accumulate_usage()
+                self.last_usage = synth_usage_total
                 raise
 
             logger.info(
@@ -201,6 +222,9 @@ Respond with the JSON format specified in your instructions."""
             self.family = getattr(fallback, "family", "")
 
             result = await self.run(question, context=context, temperature=0.3)
+
+        _accumulate_usage()
+        self.last_usage = synth_usage_total
 
         # Append attribution footer (shared format with the final composer,
         # which lifts it off and re-attaches it after its own sections).

@@ -1,6 +1,9 @@
 """Tests for the config-driven provider layer (all offline via respx)."""
 
+import time
+from collections import deque
 from datetime import date
+from typing import Any, Self
 
 import httpx
 import pytest
@@ -668,19 +671,21 @@ async def test_gemini_provider_acquires_quota_once_per_generate(monkeypatch) -> 
     acquire_calls = 0
 
     class Lease:
-        async def __aenter__(self):
+        async def __aenter__(self) -> Self:
             return self
 
-        async def __aexit__(self, *args):
+        async def __aexit__(self, *args: object) -> None:
             return None
 
     class CountingLimiter:
-        async def acquire(self, provider, fingerprint, model_id, est_tokens=0):
+        async def acquire(
+            self, provider: str, fingerprint: str, model_id: str, est_tokens: int = 0
+        ) -> Lease:
             nonlocal acquire_calls
             acquire_calls += 1
             return Lease()
 
-        def report_429(self, *args, **kwargs):
+        def report_429(self, *args: object, **kwargs: object) -> None:
             return None
 
     class FakeAsyncModels:
@@ -724,10 +729,10 @@ async def test_gemini_empty_generation_preserves_measured_usage(monkeypatch) -> 
     settled: list[int] = []
 
     class Lease:
-        async def __aenter__(self):
+        async def __aenter__(self) -> Self:
             return self
 
-        async def __aexit__(self, exc_type, *args):
+        async def __aexit__(self, exc_type: object, *args: object) -> None:
             # Mirrors QuotaLease.__aexit__: never auto-settle on failure.
             return None
 
@@ -735,14 +740,16 @@ async def test_gemini_empty_generation_preserves_measured_usage(monkeypatch) -> 
             settled.append(int(actual_tokens))
 
     class FakeLimiter:
-        async def acquire(self, provider, fingerprint, model_id, est_tokens=0):
+        async def acquire(
+            self, provider: str, fingerprint: str, model_id: str, est_tokens: int = 0
+        ) -> Lease:
             return Lease()
 
-        def report_429(self, *args, **kwargs):
+        def report_429(self, *args: object, **kwargs: object) -> None:
             return None
 
     class EmptyAsyncModels:
-        async def generate_content(self, **kwargs):
+        async def generate_content(self, **kwargs: Any) -> Any:
             return SimpleNamespace(
                 candidates=[
                     SimpleNamespace(
@@ -767,7 +774,9 @@ async def test_gemini_empty_generation_preserves_measured_usage(monkeypatch) -> 
     assert settled == [12]
 
 
-async def test_gemini_missing_usage_keeps_reservation(monkeypatch) -> None:
+async def test_gemini_missing_usage_keeps_reservation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Non-empty Gemini response with no usage metadata must keep reservation."""
     from types import SimpleNamespace
 
@@ -776,24 +785,26 @@ async def test_gemini_missing_usage_keeps_reservation(monkeypatch) -> None:
     settled: list[int] = []
 
     class Lease:
-        async def __aenter__(self):
+        async def __aenter__(self) -> Self:
             return self
 
-        async def __aexit__(self, exc_type, *args):
+        async def __aexit__(self, exc_type: object, *args: object) -> None:
             return None
 
         def settle(self, actual_tokens: int) -> None:
             settled.append(int(actual_tokens))
 
     class FakeLimiter:
-        async def acquire(self, provider, fingerprint, model_id, est_tokens=0):
+        async def acquire(
+            self, provider: str, fingerprint: str, model_id: str, est_tokens: int = 0
+        ) -> Lease:
             return Lease()
 
-        def report_429(self, *args, **kwargs):
+        def report_429(self, *args: object, **kwargs: object) -> None:
             return None
 
     class NoUsageModels:
-        async def generate_content(self, **kwargs):
+        async def generate_content(self, **kwargs: Any) -> Any:
             return SimpleNamespace(
                 candidates=[
                     SimpleNamespace(
@@ -826,10 +837,52 @@ def test_router_model_load_prioritizes_token_pressure() -> None:
 
     router._limiter = _Limiter()
     router._fingerprints = {"a": "k", "b": "k"}
-    # returns (tokens, calls) so token pressure sorts first
-    assert router._model_load("a", "a") == (6500, 1)
-    assert router._model_load("b", "b") == (100, 2)
+    # No limits configured: falls back to raw token pressure, lower first.
+    assert router._model_load("a", "a") == 6500.0
+    assert router._model_load("b", "b") == 100.0
     assert sorted(["a", "b"], key=lambda x: router._model_load(x, x)) == ["b", "a"]
+
+
+def test_router_fallback_prefers_headroom_over_raw_tokens(tmp_path: Any) -> None:
+    """Fallback sort prefers normalized utilization (headroom), not raw tokens.
+
+    gpt-oss sits near a tiny TPM (high utilization); gemini has headroom
+    despite more raw tokens. Sort must prefer gemini.
+    """
+    from src.providers.config import load_models_config
+    from src.providers.quota import QuotaLimiter
+
+    providers = {
+        "groq": [
+            {
+                "id": "gpt-oss",
+                "family": "gpt-oss",
+                "roles": ["solver"],
+                "limits": {"rpm": 20, "tpm": 1000},
+            },
+            {
+                "id": "gemini",
+                "family": "gemini",
+                "roles": ["solver"],
+                "limits": {"rpm": 20, "tpm": 100000},
+            },
+        ],
+    }
+    path = make_models_yaml(tmp_path, providers)
+    config = load_models_config(path)
+    limiter = QuotaLimiter(config=config)
+    router = ModelRouter(config=config, keys={"groq": "k1"}, limiter=limiter)
+    router._fingerprints = {"groq": "k1"}
+
+    # Inject usage: gpt-oss at 900/1000 (0.9), gemini at 1000/100000 (0.01).
+    now = time.monotonic()
+    limiter._minute_tokens[("groq", "k1", "gpt-oss")] = deque([(now, 900)])
+    limiter._minute_tokens[("groq", "k1", "gemini")] = deque([(now, 1000)])
+
+    assert router._model_load("groq", "gemini") < router._model_load("groq", "gpt-oss")
+    assert sorted(
+        ["gpt-oss", "gemini"], key=lambda m: router._model_load("groq", m)
+    ) == ["gemini", "gpt-oss"]
 
 
 @respx.mock
