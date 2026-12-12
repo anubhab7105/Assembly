@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { aggregateContributors, resolveContributorName } from "./github-contributors";
+import {
+  aggregateContributors,
+  resolveContributorName,
+} from "./github-contributors";
 
 describe("aggregateContributors", () => {
   it("includes only human authors of PRs merged into main", () => {
