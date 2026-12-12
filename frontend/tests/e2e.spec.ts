@@ -181,12 +181,14 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
 
     await page.locator("#research-question").fill("Will quantum computing win?")
     await page.getByRole("button", { name: /Start run/i }).click()
-    await expect(page).toHaveURL(/\/executions\?id=local-.+/)
-    await expect(page.getByRole("heading", { name: /Research Team/i })).toBeVisible()
+    await expect(page).toHaveURL(/\/chat\?id=local-.+/)
+    const sidebar = page.getByTestId("execution-details-sidebar")
+    await expect(sidebar).toBeVisible()
+    await expect(sidebar.getByRole("region", { name: /Research team/i })).toBeVisible()
     // N-04: chip carries the capped server label, not a default.
     await expect(page.getByText("Confidence: Moderate")).toBeVisible()
     // N-07: frozen post-run summary instead of forming-state.
-    await expect(page.getByTestId("run-summary-strip")).toContainText("2 agents")
+    await expect(sidebar).toContainText("2 agents served this run.")
   })
 
   test("rechecks availability after a cached quota cooldown block", async ({ page }) => {
@@ -360,5 +362,61 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     const dialog = page.getByRole("dialog", { name: "Privacy notice" })
     await expect(dialog).toBeHidden()
     await expect(page.locator("#research-question")).toBeAttached()
+  })
+
+  test("follow-up run includes prior context and deleting the open run clears the workspace", async ({ page }) => {
+    const runQuestions: string[] = []
+    await page.route("**/api/run", async route => {
+      const payload = route.request().postDataJSON() as { question?: string } | null
+      runQuestions.push(payload?.question ?? "")
+      const turnNumber = runQuestions.length
+      const body = [
+        `data: ${JSON.stringify({ event_type: "team.ready", execution_id: `run-${turnNumber}`, seq: 1, data: { roles: [] }, timestamp: new Date().toISOString() })}`,
+        `data: ${JSON.stringify({ event_type: "execution.completed", execution_id: `run-${turnNumber}`, seq: 2, data: { status: "completed", answer: `Answer ${turnNumber}`, sources: [], confidence_label: "Moderate", consensus_score: 0.9, agent_count: 2, providers_used: ["groq"], tokens_used: 10, debate_rounds: 1, elapsed_seconds: 1 } })}`,
+        `data: ${JSON.stringify({ event_type: "run.finished", run_id: `run-${turnNumber}`, status: "completed", usage: [] })}`,
+      ].join("\n\n")
+      await route.fulfill({ contentType: "text/event-stream", body: body + "\n\n" })
+    })
+
+    await page.goto("/settings")
+    await unlockVault(page)
+    for (const provider of ["groq", "openrouter"]) {
+      const card = page.getByTestId(`provider-card-${provider}`)
+      await card.locator('input[type="password"]').fill(CANARY_KEY)
+      await card.getByRole("button", { name: /Test Saved Key|Save & Test/i }).click()
+      await expect(card.getByTestId(`test-result-${provider}`)).toContainText(/valid/i, { timeout: 10000 })
+    }
+
+    await page.getByRole("link", { name: /Back to investigation/i }).click()
+    await expect(page).toHaveURL(/\/chat$/)
+
+    await page.locator("#research-question").fill("First turn question")
+    await page.getByRole("button", { name: /Start run/i }).click()
+    await expect(page.getByText("Answer 1")).toBeVisible()
+
+    await page.locator("#research-question").fill("Follow-up turn question")
+    await page.getByRole("button", { name: /Start run/i }).click()
+    await expect(page.getByText("Answer 2")).toBeVisible()
+
+    expect(runQuestions).toHaveLength(2)
+    expect(runQuestions[0]).toBe("First turn question")
+    expect(runQuestions[1]).toContain("First turn question")
+    expect(runQuestions[1]).toContain("Answer 1")
+    expect(runQuestions[1]).toContain("Follow-up turn question")
+
+    // Dismiss the cookie notice if visible so it never blocks the sidebar delete/history controls.
+    const cookieNotice = page.getByRole("region", { name: /Cookie notice/i })
+    if (await cookieNotice.isVisible().catch(() => false)) {
+      await cookieNotice.getByRole("button", { name: /Dismiss/i }).click()
+    }
+
+    // Open History in the sidebar and delete the currently active second run.
+    await page.getByRole("button", { name: /^History/i }).click()
+    page.once("dialog", (dialog) => dialog.accept())
+    const deleteBtn = page.getByRole("button", { name: /Delete run: Follow-up turn question/i })
+    await deleteBtn.focus()
+    await deleteBtn.click()
+    await expect(page.getByText("Answer 2")).toHaveCount(0)
+    await expect(page.getByText("Answer 1")).toBeVisible()
   })
 })

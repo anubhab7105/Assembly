@@ -18,6 +18,12 @@ class ProviderError(Exception):
         super().__init__(f"{provider}: {message}")
         self.provider = provider
         self.message = message
+        # Whether the request reached the provider before it failed.
+        # ``None`` means unknown (the provider may have consumed tokens);
+        # ``False`` means the call never left the machine (DNS/connect
+        # failure), so no tokens were spent. Quota accounting uses this to
+        # decide whether a failed call keeps its reservation.
+        self.dispatched: bool | None = None
 
 
 class RateLimited(ProviderError):
@@ -118,6 +124,14 @@ def classify_exception(provider: str, exc: BaseException) -> ProviderError:
     try:
         import httpx  # Local import: errors.py must not require httpx at module load.
 
+        if isinstance(
+            exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+        ):
+            # DNS/connect/pool failures happen before the request is sent,
+            # so the provider cannot have consumed any tokens.
+            never_sent = ProviderDown(provider, str(exc))
+            never_sent.dispatched = False
+            return never_sent
         if isinstance(exc, httpx.TimeoutException):
             return ProviderDown(provider, f"timed out: {exc}")
         if isinstance(exc, httpx.HTTPStatusError):

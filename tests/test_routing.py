@@ -496,3 +496,33 @@ def test_last_resort_warning_survives_pin_edits(tmp_path) -> None:
     routing = router.route_team(_team("researcher"))
     assert len(routing.decisions) == 1
     assert any("No usable researcher model" in w for w in routing.warnings)
+
+
+async def test_fallback_for_prefers_least_loaded_model_bucket(tmp_path) -> None:
+    """fallback_for spreads retries onto an idle bucket instead of a busy one."""
+    providers = {
+        "pa": [
+            {"id": "pa-busy", "family": "gpt-oss", "roles": list(SOLVER_ROLES)},
+            {"id": "pa-idle", "family": "qwen", "roles": list(SOLVER_ROLES)},
+        ],
+        "pb": [
+            {"id": "pb-down", "family": "gemini", "roles": list(SOLVER_ROLES)},
+        ],
+    }
+    router, limiter = _router(tmp_path, providers, {"pa": "key-a", "pb": "key-b"})
+    fp_a = fingerprint_key("key-a")
+    async with await limiter.acquire("pa", fp_a, "pa-busy", est_tokens=500) as lease:
+        lease.settle(500)
+
+    failed_decision = RoutingDecision(
+        provider=router._providers["pb"],
+        model="pb-down",
+        provider_name="pb",
+        family="gemini",
+        role="solver",
+        reason="primary",
+    )
+    fallback = router.fallback_for(failed_decision, RateLimited("pb", 1.0))
+    assert fallback is not None
+    assert fallback.provider_name == "pa"
+    assert fallback.model == "pa-idle"

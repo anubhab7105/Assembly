@@ -5,7 +5,9 @@ from typing import Any
 
 from src.orchestration.orchestrator import Orchestrator
 from src.orchestration.workspace import EventType, WorkspaceEvent, workspace
+from src.providers.base import ChatMessage, ProviderResponse
 from src.providers.mock_provider import MockProvider
+from src.providers.router import RoutingDecision
 
 
 async def test_full_execution_end_to_end(orchestrator: Orchestrator) -> None:
@@ -177,3 +179,271 @@ async def test_hung_planner_falls_back_to_heuristic(
     # At most one planner attempt: the hung call is cancelled mid-flight
     # (it may never reach the mock's call log) and never retried.
     assert len(plan_calls) <= 1
+
+
+async def test_synthesizer_timeout_falls_back_to_second_provider(
+    orchestrator: Orchestrator,
+) -> None:
+    """If the primary synthesizer hangs, SynthesizerAgent falls back to another provider."""
+    import json
+
+    class _HangingSynth(MockProvider):
+        async def generate(
+            self, messages: list[ChatMessage], **kwargs: Any
+        ) -> ProviderResponse:
+            if self.select_script_key(messages) == "synthesize":
+                await asyncio.sleep(5)
+            return await super().generate(messages, **kwargs)
+
+    providers = list(orchestrator.router._providers.values())
+    first_name = providers[0].provider_name
+    second_provider = providers[1]
+    hanging = _HangingSynth(provider_name=first_name)
+    hanging._scripts = dict(providers[0]._scripts)
+    orchestrator.router._providers[first_name] = hanging
+
+    from src.agents.base_agent import AgentOutput
+    from src.agents.synthesizer import SynthesizerAgent
+    from tests.conftest import MockAssignment
+
+    def _fallback_for(
+        decision: RoutingDecision, error: Exception
+    ) -> MockAssignment | None:
+        if decision.provider_name == second_provider.provider_name:
+            return None
+        return MockAssignment(
+            provider=second_provider,
+            model=second_provider.get_available_models()[0],
+            provider_name=second_provider.provider_name,
+            role="synthesizer",
+            family="mock-alt",
+        )
+
+    orchestrator.router.fallback_for = _fallback_for  # type: ignore[attr-defined]
+    synth_decision = orchestrator.router.route("synthesizer")
+
+    synth = SynthesizerAgent(
+        agent_id="agent_synth",
+        provider=synth_decision.provider,
+        model=synth_decision.model,
+        router=orchestrator.router,
+        routing=synth_decision,
+        family=synth_decision.family,
+    )
+    sample_output = AgentOutput(
+        agent_id="agent_01",
+        agent_type="solver",
+        position=json.dumps({"position": "781"}),
+        reasoning_summary="Added the four integers.",
+        confidence=0.95,
+        confidence_raw=0.95,
+    )
+    res = await synth.synthesize(
+        question="1+5+768+7=?",
+        agent_outputs=[sample_output],
+        consensus_score=0.9,
+        debate_rounds=1,
+        providers_used=["mock-a", "mock-b"],
+        attempt_timeout_s=0.1,
+    )
+    assert "FINAL MOCK ANSWER" in res.position
+    assert res.provider != first_name
+
+
+async def test_synthesizer_total_timeout_rescues_strongest_team_output(
+    orchestrator: Orchestrator, monkeypatch: Any
+) -> None:
+    """When every synthesizer attempt times out, orchestrator returns the strongest team position."""
+    import src.orchestration.time_controller as tc_mod
+
+    monkeypatch.setattr(tc_mod, "SYNTH_TIMEOUT_FLOOR_S", 0.2)
+    # Force remaining() right around synthesis time by giving zero synthesis timeout floor
+    monkeypatch.setattr(tc_mod.Deadline, "synthesis_timeout", lambda self: 0.2)
+
+    class _AllSynthHang(MockProvider):
+        async def generate(
+            self, messages: list[ChatMessage], **kwargs: Any
+        ) -> ProviderResponse:
+            if self.select_script_key(messages) == "synthesize":
+                await asyncio.sleep(5)
+            return await super().generate(messages, **kwargs)
+
+    for pid, prov in list(orchestrator.router._providers.items()):
+        wrapped = _AllSynthHang(provider_name=prov.provider_name)
+        wrapped._scripts = dict(prov._scripts)
+        orchestrator.router._providers[pid] = wrapped
+
+    result = await orchestrator.execute(
+        execution_id="test-exec-synth-rescue",
+        question="What is the mock answer?",
+        time_budget_minutes=3,
+    )
+    assert result.status == "completed"
+    assert result.answer != ""
+    assert any("Synthesis timed out" in w for w in (result.warnings or []))
+
+
+async def test_low_complexity_unanimous_skips_redundant_debate(
+    orchestrator: Orchestrator,
+) -> None:
+    """Low-complexity arithmetic skips planner LLM call and redundant debate."""
+    for prov in orchestrator.router._providers.values():
+        prov._scripts["solver"] = {
+            **prov._scripts["solver"],
+            "position": "1 + 2 + 567 = 570",
+            "confidence": 0.9,
+            "evidence": [],
+            "sources": [],
+            "disagrees_with": [],
+        }
+        prov._scripts["critic"] = {
+            **prov._scripts["critic"],
+            "position": "The sum is 570.",
+            "confidence": 0.9,
+            "evidence": [],
+            "sources": [],
+            "disagrees_with": [],
+        }
+
+    result = await orchestrator.execute(
+        execution_id="test-exec-low-fast",
+        question="1+2+567=?",
+        time_budget_minutes=3,
+    )
+    assert result.status == "completed"
+    assert result.debate_rounds == 1
+    # 0 planner + 2 Round-1 agents + 1 synthesizer = 3 LLM calls total.
+    assert sum(len(p.calls) for p in orchestrator.router._providers.values()) == 3
+    assert result.answer != ""
+
+
+async def test_low_complexity_mutual_support_stops_at_round_2(
+    orchestrator: Orchestrator,
+) -> None:
+    """When Round 1 declines fast-finish (e.g. comma formatting), mutual support in Round 2 exits."""
+    for prov in orchestrator.router._providers.values():
+        prov._scripts["solver"] = {
+            **prov._scripts["solver"],
+            "position": "1635 + 76 = 1,711",
+            "confidence": 0.95,
+            "evidence": [],
+            "sources": [],
+            "supports": ["agent_02"],
+            "disagrees_with": [],
+        }
+        prov._scripts["critic"] = {
+            **prov._scripts["critic"],
+            "position": "1635 + 76 = 1711",
+            "confidence": 0.95,
+            "evidence": [],
+            "sources": [],
+            "supports": ["agent_01"],
+            "disagrees_with": [],
+        }
+
+    result = await orchestrator.execute(
+        execution_id="test-exec-low-r2-stop",
+        question="1635+76=?",
+        time_budget_minutes=5,
+    )
+    assert result.status == "completed"
+    assert result.debate_rounds == 2
+    assert result.answer != ""
+
+
+async def test_single_family_outputs_cap_high_confidence_in_answer_and_event(
+    orchestrator: Orchestrator,
+) -> None:
+    """Single-family outputs must cap High -> Moderate in both markdown and completion event."""
+    from types import SimpleNamespace
+
+    from src.providers.mock_provider import MockProvider
+
+    # Two distinct providers so routing diversity passes, both serving the same family.
+    orchestrator.router._providers = {
+        "pa": MockProvider(provider_name="pa"),
+        "pb": MockProvider(provider_name="pb"),
+    }
+    for prov in orchestrator.router._providers.values():
+        prov._scripts["solver"] = {
+            **prov._scripts["solver"],
+            "position": "3 + 4 = 7",
+            "confidence": 0.95,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+        prov._scripts["critic"] = {
+            **prov._scripts["critic"],
+            "position": "3 + 4 = 7",
+            "confidence": 0.95,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+
+    def _same_family_route(
+        team_spec: list[dict[str, str]],
+        problem_type: str = "general",
+        complexity: str = "medium",
+        time_budget_minutes: int | None = None,
+        allowed_families: list[str] | None = None,
+    ) -> SimpleNamespace:
+        decisions = [
+            SimpleNamespace(
+                provider=orchestrator.router._providers["pa"],
+                provider_name="pa",
+                model="solo-a",
+                family="gpt-oss",
+                role=spec.get("agent_type", "solver"),
+                reason="test single-family assignment",
+            )
+            if idx == 0
+            else SimpleNamespace(
+                provider=orchestrator.router._providers["pb"],
+                provider_name="pb",
+                model="solo-b",
+                family="gpt-oss",
+                role=spec.get("agent_type", "critic"),
+                reason="test single-family assignment",
+            )
+            for idx, spec in enumerate(team_spec)
+        ]
+        return SimpleNamespace(
+            decisions=decisions,
+            degraded=False,
+            warnings=[],
+            families=["gpt-oss"],
+        )
+
+    orchestrator.router.route_team = _same_family_route  # type: ignore[method-assign]
+    orchestrator.router.route_synthesizer = lambda *args, **kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        provider=orchestrator.router._providers["pa"],
+        provider_name="pa",
+        model="solo-a",
+        family="gpt-oss",
+        role="synthesizer",
+        reason="test synth",
+    )
+
+    events: list[dict] = []
+
+    async def _collect(event: dict) -> None:
+        events.append(event)
+
+    result = await orchestrator.execute(
+        execution_id="test-exec-single-family-cap",
+        question="3+4=?",
+        time_budget_minutes=5,
+        on_progress=_collect,
+    )
+    assert result.status == "completed"
+    assert result.consensus_score >= 0.80
+    assert "**Confidence: Moderate**" in result.answer
+    assert "**Confidence: High**" not in result.answer
+    completed = [e for e in events if e["event_type"] == "execution.completed"]
+    assert len(completed) == 1
+    assert completed[0]["data"]["confidence_label"] == "medium"
+    assert any("confidence reduced from High to Moderate" in w for w in result.warnings)

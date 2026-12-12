@@ -52,10 +52,10 @@ def _source(title="T", url="https://example.com/x", snippet="Excerpt."):
 
 def test_confidence_bands_exact_edges() -> None:
     assert confidence_label_for_score(1.0) == "High"
-    assert confidence_label_for_score(0.85) == "High"
-    assert confidence_label_for_score(0.849) == "Moderate"
-    assert confidence_label_for_score(0.60) == "Moderate"
-    assert confidence_label_for_score(0.599) == "Low"
+    assert confidence_label_for_score(0.80) == "High"
+    assert confidence_label_for_score(0.799) == "Moderate"
+    assert confidence_label_for_score(0.50) == "Moderate"
+    assert confidence_label_for_score(0.499) == "Low"
     assert confidence_label_for_score(0.0) == "Low"
     # Out-of-range inputs clamp instead of crashing.
     assert confidence_label_for_score(1.5) == "High"
@@ -104,7 +104,7 @@ def test_low_band_has_both_notes() -> None:
     ]
     composed = compose_final_answer(
         agent_outputs=team,
-        consensus_score=0.5,
+        consensus_score=0.45,
         open_disagreements=[
             {
                 "agent_id": "agent_03",
@@ -360,6 +360,16 @@ def test_split_footer_without_marker() -> None:
 
 async def test_orchestrator_answer_is_composed(orchestrator) -> None:
     events: list[dict] = []
+    orig_route_team = orchestrator.router.route_team
+
+    def _diverse_route_team(*args: object, **kwargs: object) -> object:
+        routing = orig_route_team(*args, **kwargs)
+        for idx, decision in enumerate(routing.decisions):
+            decision.family = f"mock-fam-{idx}"
+        routing.families = [d.family for d in routing.decisions]
+        return routing
+
+    orchestrator.router.route_team = _diverse_route_team
 
     async def on_progress(event: dict) -> None:
         events.append(event)

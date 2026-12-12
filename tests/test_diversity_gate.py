@@ -207,3 +207,57 @@ def test_one_family_team_is_rejected_before_routing(tmp_path) -> None:
     router, _, _ = _router(tmp_path, provider, {"pa": "k1"})
     with pytest.raises(RuntimeError, match="at least 2 distinct usable model families"):
         router.route_team([{"agent_type": "solver"}])
+
+
+def test_cooldown_hint_does_not_ask_to_add_already_configured_key(tmp_path) -> None:
+    providers = {
+        "groq": _groq_openrouter()["groq"],
+        "gemini": [{"id": "gemini-3.8-flash", "family": "gemini", "roles": list(ALL)}],
+        "mistral": [{"id": "mistral-small", "family": "mistral", "roles": list(ALL)}],
+    }
+    router, limiter, _ = _router(
+        tmp_path,
+        providers,
+        {"groq": "k1", "gemini": "k2"},
+    )
+    limiter.report_429(
+        "gemini", fingerprint_key("k2"), "gemini-3.8-flash", retry_after=60
+    )
+    gate = router.diversity_gate()
+    assert gate.level == "WARN"
+    assert "gemini is cooling down after a rate limit" in gate.reasons[0]
+    assert "Add a gemini key" not in gate.reasons[0]
+    assert "mistral" in gate.reasons[0]
+
+
+def test_exhausted_and_deselected_hints_do_not_ask_for_existing_key(tmp_path) -> None:
+    providers = {
+        **_groq_openrouter(),
+        "gemini": [{"id": "gemini-3.8-flash", "family": "gemini", "roles": list(ALL)}],
+    }
+    router, limiter, _ = _router(
+        tmp_path,
+        providers,
+        {"groq": "k1", "gemini": "k2"},
+    )
+    # Selection excludes openrouter (no key anyway) and gemini (has key, usable).
+    gate_deselected = router.diversity_gate({"gpt-20b", "qwen-27b"})
+    assert gate_deselected.level == "WARN"
+    assert "Re-enable gemini in model selection" in gate_deselected.reasons[0]
+
+    # Daily quota exhaustion on gemini: should report exhaustion, not missing key.
+    limiter.set_usage_snapshot(
+        [
+            {
+                "provider": "gemini",
+                "model": "gemini-3.8-flash",
+                "count": 1000,
+                "tokens": 0,
+            }
+        ],
+        owner_key_ids={"gemini": fingerprint_key("k2")},
+    )
+    gate_exhausted = router.diversity_gate()
+    assert gate_exhausted.level == "WARN"
+    assert "gemini daily quota is exhausted" in gate_exhausted.reasons[0]
+    assert "Add a gemini key" not in gate_exhausted.reasons[0]

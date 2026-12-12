@@ -5,10 +5,10 @@ Deterministic post-processing of the synthesizer output. No LLM calls:
 everything here is a pure function of the team outputs, the consensus
 score, and the cited sources, so it is cheap to unit-test.
 
-- Confidence bands follow WORKFLOW section 6 exactly:
-  score >= 0.85 → High (state the answer normally),
-  0.60–0.85 → Moderate (answer + main remaining uncertainty),
-  below 0.60 → Low (leading answer + main alternative + no-consensus note).
+- Confidence bands (WORKFLOW section 6, recalibrated 2026-12-10):
+  score >= 0.80 → High (state the answer normally),
+  0.50–0.79 → Moderate (answer + main remaining uncertainty),
+  below 0.50 → Low (leading answer + main alternative + no-consensus note).
 - The numbered Sources list contains ONLY sources referenced by evidence
   in the final answer ([n] markers in the text or numeric evidence
   source_ids). Every [n] marker left in the text is guaranteed to map to
@@ -23,9 +23,10 @@ from urllib.parse import urlsplit
 
 from src.agents.base_agent import AgentOutput, SourceRef
 
-# Score bands from WORKFLOW section 6 ("Final answer wording").
-HIGH_BAND = 0.85
-MODERATE_BAND = 0.60
+# Score bands for confidence labeling:
+#   score >= 0.80 → High, 0.50–0.79 → Moderate, < 0.50 → Low.
+HIGH_BAND = 0.80
+MODERATE_BAND = 0.50
 
 LABEL_HIGH = "High"
 LABEL_MODERATE = "Moderate"
@@ -292,6 +293,7 @@ def compose_final_answer(
     research_degraded: bool = False,
     research_failures: int = 0,
     circuit_breaker_trips: list[str] | tuple[str, ...] | None = None,
+    family_degraded: bool = False,
 ) -> ComposedAnswer:
     """Assemble the final Markdown answer with validated citations.
 
@@ -314,9 +316,13 @@ def compose_final_answer(
             the answer carries an explicit reduced-research caveat.
         research_failures: researcher-role call failures this run.
         circuit_breaker_trips: "model on role" labels that tripped.
+        family_degraded: true when the team's outputs lacked cross-family
+            diversity (single model family), capping High to Moderate.
     """
     score = min(1.0, max(0.0, consensus_score or 0.0))
     label = confidence_label_for_score(score)
+    if family_degraded and label == LABEL_HIGH:
+        label = "Moderate"
     pool = list(sources_pool or [])
 
     body, _old_footer = split_footer(synth_position or "")

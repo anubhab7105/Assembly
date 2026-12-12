@@ -353,7 +353,7 @@ test.describe("Keys survive refresh (P0)", () => {
     await page.getByRole("button", { name: /Done/i }).click()
     await page.locator("#research-question").fill("Does the picker agree with the run?")
     await page.getByRole("button", { name: /Start run/i }).click()
-    await expect(page).toHaveURL(/\/executions\?id=local-.+/, { timeout: 15000 })
+    await expect(page).toHaveURL(/\/chat\?id=local-.+/, { timeout: 15000 })
 
     expect(preflightBody).not.toBeNull()
     expect(runBody).not.toBeNull()

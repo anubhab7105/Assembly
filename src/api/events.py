@@ -23,7 +23,7 @@ this module imports only pydantic, the DB layer and logging — never
 orchestrator code, so there are no cycles.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
@@ -101,6 +101,7 @@ class TeamReadyPayload(_Strict):
 
 class AgentStatusPayload(_Strict):
     role: str = ""
+    agent_id: str = ""
     activity: str = Field(min_length=1, max_length=500)
     state: str = Field(min_length=1)
 
@@ -228,7 +229,7 @@ class ProgressEvent(BaseModel):
     seq: int = Field(ge=1)
     state: str | None = None
     data: dict[str, Any] = Field(default_factory=dict)
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -360,7 +361,7 @@ class EventRecorder:
             "seq": self._seq,
             "state": state,
             "data": data,
-            "timestamp": (timestamp or datetime.now(timezone.utc)).isoformat(),
+            "timestamp": (timestamp or datetime.now(UTC)).isoformat(),
         }
         self._events.append(wire)
         return wire
@@ -380,10 +381,10 @@ class EventRecorder:
 
 
 def confidence_label(consensus_score: float) -> str:
-    """Wording bands per WORKFLOW §6: high ≥ 0.85, medium ≥ 0.60."""
-    if consensus_score >= 0.85:
+    """Wording bands: high ≥ 0.80, medium 0.50–0.79, low < 0.50."""
+    if consensus_score >= 0.80:
         return "high"
-    if consensus_score >= 0.60:
+    if consensus_score >= 0.50:
         return "medium"
     return "low"
 
@@ -460,7 +461,7 @@ def persist_event(db: Session, execution_id: str, event: dict[str, Any]) -> bool
     except Exception:  # noqa: BLE001 — settings trouble means no-op
         return False
     try:
-        timestamp = datetime.now(timezone.utc)
+        timestamp = datetime.now(UTC)
         raw_timestamp = event.get("timestamp")
         if isinstance(raw_timestamp, str) and raw_timestamp:
             try:
@@ -521,7 +522,7 @@ def event_to_wire(row: ExecutionEvent) -> dict[str, Any]:
     if isinstance(created, datetime):
         timestamp = created.isoformat()
     else:
-        timestamp = datetime.now(timezone.utc).isoformat()
+        timestamp = datetime.now(UTC).isoformat()
     return {
         "event_type": row.type,
         "execution_id": row.execution_id,

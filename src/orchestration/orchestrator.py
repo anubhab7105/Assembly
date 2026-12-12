@@ -9,9 +9,11 @@ This is the core of Assembly (PRD Section 9.2).
 """
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
+from src.agents.base_agent import AgentOutput, AgentValidationError
 from src.agents.synthesizer import SynthesizerAgent
 from src.api.events import (
     EventRecorder,
@@ -32,10 +34,14 @@ from src.orchestration.capacity import (
     plan_capacity,
 )
 from src.orchestration.circuit_breaker import cross_run_health
-from src.orchestration.composer import compose_final_answer
-from src.orchestration.consensus import ConsensusEngine
+from src.orchestration.composer import (
+    MODERATE_BAND,
+    attribution_footer,
+    compose_final_answer,
+)
+from src.orchestration.consensus import ConsensusEngine, ConsensusReport
 from src.orchestration.debate import DebateManager
-from src.orchestration.planner import Planner
+from src.orchestration.planner import Planner, extract_current_question
 from src.orchestration.time_controller import (
     Deadline,
     ExecState,
@@ -43,6 +49,8 @@ from src.orchestration.time_controller import (
     StateMachine,
 )
 from src.orchestration.workspace import workspace
+from src.providers.errors import ProviderError
+from src.providers.quota import QuotaExhausted
 from src.providers.router import (
     ModelRouter,
     PinViolationError,
@@ -56,11 +64,48 @@ from src.research.sanitize import sanitize_search_results, summarize_flags
 def cap_label_for_degraded(label: str, degraded: bool) -> str:
     """One band down when the team had a single family (WORKFLOW).
 
-    DEGRADED teams cannot claim High confidence: High becomes Moderate.
+    DEGRADED teams cannot claim High confidence: High becomes Moderate
+    (and wire lowercase ``"high"`` becomes ``"medium"``).
     """
-    if degraded and label == "High":
+    if not degraded:
+        return label
+    if label == "High":
         return "Moderate"
+    if label == "high":
+        return "medium"
     return label
+
+
+def effective_consensus_score(
+    report: ConsensusReport,
+    *,
+    needs_research: bool,
+    has_sources: bool,
+) -> float:
+    """Normalize final score when no external sources are required or retrieved.
+
+    On direct reasoning/coding/math queries where external web research wasn't
+    requested and ``evidence_quality`` is 0, the standard 0.25 evidence weight
+    would otherwise cap unanimous, high-confidence agreement around 0.70
+    (Moderate). Blend confidence, agreement, and contradiction-freedom instead,
+    while capping low-confidence runs so uncertain teams stay in Low.
+    """
+    factors = report.factors or {}
+    evidence_quality = float(factors.get("evidence_quality", 0.0) or 0.0)
+    if needs_research or has_sources or evidence_quality > 0.0:
+        return report.score
+
+    conf = float(factors.get("calibrated_confidence", report.average_confidence) or 0.0)
+    agree = float(factors.get("agreement", 0.0) or 0.0)
+    contra_free = 1.0 - float(factors.get("contradiction_ratio", 0.0) or 0.0)
+    blended = 0.55 * conf + 0.30 * agree + 0.15 * contra_free
+    if conf < MODERATE_BAND:
+        # A team that is itself uncertain (model confidence below the
+        # Moderate band) must never be reweighted up into Moderate just
+        # because it happens to agree; keep it in Low. The ``- 0.01``
+        # keeps the rounded score strictly below MODERATE_BAND.
+        blended = min(blended, conf + 0.15, MODERATE_BAND - 0.01)
+    return round(min(1.0, max(0.0, blended)), 4)
 
 
 class ExecutionResult:
@@ -107,11 +152,20 @@ class ExecutionResult:
         self.call_log = call_log or []
 
 
+_FAILED_POSITION = "Unable to complete analysis due to an error."
+
+
+def _output_succeeded(output: AgentOutput) -> bool:
+    """True when an agent output carries a real, non-error position."""
+    pos = (getattr(output, "position", "") or "").strip()
+    return bool(pos) and pos != _FAILED_POSITION
+
+
 def _research_degraded(agents: list, call_log: list[dict]) -> bool:
     """True when the team has a researcher but none answered successfully.
 
-    A successful researcher call is a solve/debate/adversarial log entry
-    with role "researcher" and total_tokens > 0 (failed calls log 0).
+    Success is based on the returned output (ok flag), not token telemetry,
+    because providers may omit usage metadata (total_tokens == 0).
     Pure helper: easy to unit-test without running an execution.
     """
     if not any(getattr(a, "agent_type", "") == "researcher" for a in agents):
@@ -123,13 +177,224 @@ def _research_degraded(agents: list, call_log: list[dict]) -> bool:
             continue
         if entry.get("stage") not in ("solve", "debate", "adversarial"):
             continue
-        try:
-            total = int(entry.get("total_tokens", 0) or 0)
-        except (TypeError, ValueError):
-            total = 0
-        if total > 0:
+        if entry.get("ok") is True:
             return False
+        # Legacy entries without ok: fall back to token signal.
+        if "ok" not in entry:
+            try:
+                total = int(entry.get("total_tokens", 0) or 0)
+            except (TypeError, ValueError):
+                total = 0
+            if total > 0:
+                return False
     return True
+
+
+_NUMERIC_ANSWER = r"-?\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?"
+_NUM_TOKEN_RE = re.compile(_NUMERIC_ANSWER)
+
+
+def _has_operator_in_parens(text: str) -> bool:
+    """True when an arithmetic operator appears inside parentheses.
+
+    Linear single pass: tracks paren depth and reports the first operator at
+    depth >= 1. Avoids the catastrophic backtracking of a nested
+    ``[^)]*`` regex on long inputs without a closing paren.
+    """
+    depth = 0
+    ops = set("+-*/x×÷^")
+    for ch in text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth > 0:
+                depth -= 1
+        elif depth > 0 and ch in ops:
+            return True
+    return False
+
+
+#: Explicit "answer: 42" / "answer is 42" / "answer = 42" markers. When a
+#: position states its answer this way, the claimed value is the number
+#: right after the marker — not the last number in the text, which may be
+#: a restated operand ("Answer: 9; the prompt was 4+5"). The numeric
+#: pattern keeps whole fractions ("1/2") so 1/2 and 1/3 do not collapse
+#: to the same "1".
+_ANSWER_MARKER_RE = re.compile(
+    rf"\banswer\s*(?:is|are|:|equals|=)?\s*({_NUMERIC_ANSWER})",
+    re.IGNORECASE,
+)
+#: The value after an ``=`` (e.g. "1 + 2 + 567 = 570").
+_EQUALS_RESULT_RE = re.compile(rf"=\s*({_NUMERIC_ANSWER})")
+
+
+_PROSE_AFTER_NUMBER = frozenset(
+    {
+        "although",
+        "and",
+        "are",
+        "as",
+        "assumes",
+        "assuming",
+        "because",
+        "but",
+        "by",
+        "can",
+        "could",
+        "equals",
+        "for",
+        "from",
+        "given",
+        "holds",
+        "however",
+        "if",
+        "is",
+        "may",
+        "might",
+        "must",
+        "on",
+        "or",
+        "remains",
+        "should",
+        "since",
+        "that",
+        "though",
+        "to",
+        "under",
+        "unless",
+        "was",
+        "were",
+        "when",
+        "whereas",
+        "which",
+        "while",
+        "will",
+        "with",
+        "without",
+        "would",
+    }
+)
+
+
+def _has_disqualifying_tail(tail: str) -> bool:
+    """True when a parsed number is followed by a mixed fraction, grouping comma, or unit."""
+    if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
+        return True
+    if re.match(r"\s*,\s*\d", tail):
+        return True
+    if re.match(r"^(?:[A-Za-z]|\s*[°%μ])", tail):
+        return True
+    word_match = re.match(r"\s+([A-Za-z]+)(.*)", tail, re.DOTALL)
+    if word_match:
+        word = word_match.group(1).lower()
+        rest = word_match.group(2)
+        if word == "in":
+            # "5 in" / "5 in." is inches; "7 in decimal" / "7 in base-10" is prose.
+            return not bool(re.match(r"\s+[A-Za-z]+", rest))
+        if word not in _PROSE_AFTER_NUMBER:
+            return True
+    return False
+
+
+def _extract_math_answer(text: str) -> str | None:
+    """Best-effort claimed numeric result from an agent position.
+
+    Precedence: explicit ``answer ...`` marker, then the value after the
+    last ``=``, then the final number. Returns ``None`` when no number is
+    present. Comparing this claimed result (rather than the last numeric
+    token) prevents two disagreeing answers that merely restate the same
+    operands from being treated as agreement.
+    """
+    marker = _ANSWER_MARKER_RE.search(text)
+    if marker:
+        # "Answer: 5 + 5 = 10" contains an expression after the marker; the
+        # first captured number would be the operand ("5"), not the result.
+        # Prefer the explicit '=' result when one appears after the marker.
+        # Only scan the immediate answer expression (before prose/semi-colon/
+        # sentence boundary) so we don't pick up a restated prompt's "=".
+        # Search after the captured number (marker.end()), not from marker.start(),
+        # so the marker's own "Answer = 5" separator is not misread as a result.
+        after_num = text[marker.end() :]
+        after_expr = re.split(
+            r"[;\n]|(?<=\d)\.(?:\s+[A-Za-z]|$)", after_num, maxsplit=1
+        )[0]
+        if "=" in after_expr:
+            eq = list(_EQUALS_RESULT_RE.finditer(after_expr))
+            if eq:
+                if _has_disqualifying_tail(after_expr[eq[-1].end() :]):
+                    return None
+                return eq[-1].group(1)
+        # "Answer: 5+5" is an unevaluated expression with no '=' result.
+        # Decline the shortcut instead of reading the first operand as answer.
+        tail = text[marker.end() :]
+        if re.match(r"\s*[+\-*/x×÷^]\s*-?\d", tail):
+            return None
+        if _has_disqualifying_tail(tail):
+            return None
+        return marker.group(1)
+    # No explicit answer marker: only trust "=" / final number from the
+    # leading claim, not from restated prompt/prose after clause/sentence breaks.
+    claim_text = re.split(r"[;\n]|\.(?=\s+[A-Z]|\s*$)", text, maxsplit=1)[0]
+    equals = list(_EQUALS_RESULT_RE.finditer(claim_text))
+    if equals:
+        if _has_disqualifying_tail(claim_text[equals[-1].end() :]):
+            return None
+        return equals[-1].group(1)
+    numbers = list(_NUM_TOKEN_RE.finditer(claim_text))
+    if numbers:
+        # Reject unfinished expressions: an unmarked claim containing an
+        # operator (e.g. "4+5", "6+5", "5-3") is not a complete numeric claim,
+        # so its last token must not be mistaken for a result.
+        if (
+            _has_operator_in_parens(claim_text)
+            or re.search(r"[+*/x×÷^]", claim_text)
+            or re.search(r"\d\s*-", claim_text)
+        ):
+            return None
+        if _has_disqualifying_tail(claim_text[numbers[-1].end() :]):
+            return None
+        return numbers[-1].group(0)
+    return None
+
+
+def _low_complexity_positions_agree(
+    valid_outputs: list[AgentOutput],
+    problem_type: str,
+    reported_agreement: float,
+) -> bool:
+    """True when >=2 valid low-complexity outputs reach the same answer.
+
+    In Round 1 independent solve, agents cannot see each other's outputs so
+    `ConsensusEngine._calculate_agreement` falls back to exact string equality.
+    Equivalently phrased answers (e.g. `"462"` vs `"The sum is 462."`) on
+    low-complexity math/simple prompts shouldn't trigger 3 extra debate rounds.
+    """
+    if len(valid_outputs) < 2:
+        return False
+    if problem_type == "math":
+        # Check the claimed numeric answers BEFORE honoring
+        # `reported_agreement`: agreement is computed over family
+        # representatives, so on a two-agent family plus one other agent it
+        # can read 1.0 while the extra valid position claims a different
+        # answer. Decline the shortcut when any position has no parseable
+        # answer rather than assuming agreement.
+        answers: list[str] = []
+        for out in valid_outputs:
+            claimed = _extract_math_answer(str(out.position or ""))
+            if claimed is None:
+                return False
+            answers.append(claimed)
+        return len(set(answers)) == 1
+    normalized = {
+        " ".join(str(o.position or "").strip().lower().strip(".!?").split())
+        for o in valid_outputs
+    }
+    if len(normalized) == 1:
+        return True
+    # Representative agreement can hide within-family conflicts; don't skip.
+    if reported_agreement >= 1.0:
+        return False
+    return False
 
 
 class Orchestrator:
@@ -276,6 +541,8 @@ class Orchestrator:
             reasoning_tokens: int,
             total: int,
             round_no: int = 0,
+            *,
+            ok: bool = True,
         ) -> None:
             """Append one LLM-call record (names + counts only, never keys)."""
             entry = {
@@ -290,6 +557,7 @@ class Orchestrator:
                 "output_tokens": int(output_tokens or 0),
                 "reasoning_tokens": int(reasoning_tokens or 0),
                 "total_tokens": int(total or 0),
+                "ok": bool(ok),
             }
             call_log.append(entry)
             logger.info(
@@ -728,6 +996,14 @@ class Orchestrator:
             for agent in agents:
                 if hasattr(agent, "search_results"):
                     agent.search_results = search_results
+                await emit_event(
+                    ProgressEventType.AGENT_STATUS,
+                    {
+                        "role": agent.agent_type,
+                        "activity": "Solving independently...",
+                        "state": "working",
+                    },
+                )
 
             deadline.raise_if_cancelled()
             outputs = await agent_manager.run_all_independent(
@@ -738,6 +1014,18 @@ class Orchestrator:
 
             # Aggregate token usage from independent solving phase
             for o in outputs:
+                failed_agent = not _output_succeeded(o)
+                await emit_event(
+                    ProgressEventType.AGENT_STATUS,
+                    {
+                        "role": o.agent_type or "solver",
+                        "agent_id": o.agent_id,
+                        "activity": (
+                            "Position ready" if not failed_agent else "Failed"
+                        ),
+                        "state": "done" if not failed_agent else "failed",
+                    },
+                )
                 total_tokens += o.tokens_used
                 _record_call(
                     "solve",
@@ -751,6 +1039,7 @@ class Orchestrator:
                     o.reasoning_tokens,
                     o.tokens_used,
                     1,
+                    ok=not failed_agent,
                 )
             budget.record_tokens(sum(o.tokens_used for o in outputs))
             # Solve-phase transport failures were already counted by the
@@ -821,6 +1110,42 @@ class Orchestrator:
                         "skipping further debate"
                     )
                     break
+                valid_outputs = [
+                    o
+                    for o in outputs
+                    if o.failed_round is None and _output_succeeded(o)
+                ]
+                all_mutually_supporting = (
+                    round_number >= 2
+                    and len(valid_outputs) >= 2
+                    and all(
+                        bool(getattr(o, "supports", None))
+                        and not getattr(o, "disagrees_with", None)
+                        for o in valid_outputs
+                    )
+                )
+                if (
+                    plan.complexity == "low"
+                    and not plan.needs_research
+                    and not consensus_result.open_disagreements
+                    and consensus_result.factors.get("contradiction_ratio", 1.0) == 0.0
+                    and consensus_result.average_confidence >= 0.75
+                    and consensus_result.decision != "ADVERSARIAL"
+                    and not (stagnant_seen and not adversarial_done)
+                    and (
+                        all_mutually_supporting
+                        or _low_complexity_positions_agree(
+                            valid_outputs,
+                            plan.problem_type,
+                            consensus_result.factors.get("agreement", 0.0),
+                        )
+                    )
+                ):
+                    logger.info(
+                        "Exec    │ low-complexity unanimous agreement — "
+                        "skipping redundant debate/adversarial rounds"
+                    )
+                    break
                 if (
                     consensus_result.decision == "ADVERSARIAL"
                     or (stagnant_seen and not adversarial_done)
@@ -866,6 +1191,7 @@ class Orchestrator:
                                 challenge.reasoning_tokens,
                                 challenge.tokens_used,
                                 round_number,
+                                ok=_output_succeeded(challenge),
                             )
                         budget.record_debate_round()
                         state_machine.transition(ExecState.EVALUATING)
@@ -968,6 +1294,7 @@ class Orchestrator:
                         o.reasoning_tokens,
                         o.tokens_used,
                         round_number,
+                        ok=_output_succeeded(o),
                     )
 
                 # Re-evaluate consensus
@@ -1031,6 +1358,24 @@ class Orchestrator:
             # ════════════════════════════════════════════════════════════
             # PHASE 6: FINAL SYNTHESIS — Produce the answer
             # ════════════════════════════════════════════════════════════
+            has_team_sources = any(bool(o.sources) for o in outputs)
+            final_consensus_score = effective_consensus_score(
+                consensus_result,
+                needs_research=bool(plan.needs_research),
+                has_sources=has_team_sources,
+            )
+            if abs(final_consensus_score - consensus_result.score) >= 1e-4:
+                await emit_event(
+                    ProgressEventType.CONSENSUS_UPDATED,
+                    {
+                        "score": final_consensus_score,
+                        "new_info_rate": consensus_result.new_info_rate,
+                        "decision": consensus_result.decision,
+                        "reason": consensus_result.reason,
+                        "round": round_number,
+                    },
+                )
+
             deadline.raise_if_cancelled()
             state_machine.transition(ExecState.SYNTHESIZING)
             await emit_event(ProgressEventType.SYNTHESIS_STARTED, {})
@@ -1051,13 +1396,64 @@ class Orchestrator:
             # Bounded by whatever wall-clock remains (floored): synthesis
             # must finish even when the deadline already passed, because
             # there is nothing else left to produce an answer.
-            async with asyncio.timeout(deadline.synthesis_timeout()):
-                final_output = await synthesizer.synthesize(
-                    question=question + attachment_context,
-                    agent_outputs=outputs,
-                    consensus_score=consensus_result.score,
-                    debate_rounds=round_number,
-                    providers_used=providers_used,
+            synth_budget = deadline.synthesis_timeout()
+            attempt_timeout = max(12.0, min(35.0, synth_budget * 0.6))
+            try:
+                async with asyncio.timeout(deadline.synthesis_timeout()):
+                    final_output = await synthesizer.synthesize(
+                        question=question + attachment_context,
+                        agent_outputs=outputs,
+                        consensus_score=final_consensus_score,
+                        debate_rounds=round_number,
+                        providers_used=providers_used,
+                        attempt_timeout_s=attempt_timeout,
+                    )
+            except (
+                TimeoutError,
+                ProviderError,
+                AgentValidationError,
+                QuotaExhausted,
+            ) as synth_exc:
+                valid_outputs = [o for o in outputs if _output_succeeded(o)]
+                if not valid_outputs:
+                    raise
+                logger.warning(
+                    "Synth   │ Synthesis failed (%s); falling back to strongest team output",
+                    type(synth_exc).__name__,
+                )
+                best = max(valid_outputs, key=lambda o: o.calibrated_confidence)
+                uncertainties = list(best.remaining_uncertainty)
+                uncertainties.append(
+                    "Final synthesis timed out or failed; showing the strongest verified team position."
+                )
+                synth_usage = getattr(synthesizer, "last_usage", {}) or {}
+                synth_provider = (
+                    getattr(getattr(synthesizer, "provider", None), "provider_name", "")
+                    or ""
+                )
+                final_output = AgentOutput(
+                    agent_id=synthesizer.agent_id,
+                    agent_type="synthesizer",
+                    position=best.position
+                    + attribution_footer(len(outputs), providers_used),
+                    reasoning_summary=(
+                        "Synthesizer fallback from strongest completed team output."
+                    ),
+                    confidence=best.confidence,
+                    confidence_raw=best.confidence_raw,
+                    evidence=list(best.evidence),
+                    sources=list(best.sources),
+                    remaining_uncertainty=uncertainties,
+                    provider=synth_provider,
+                    model=str(getattr(synthesizer, "model", "") or ""),
+                    family=str(getattr(synthesizer, "family", "") or ""),
+                    tokens_used=int(synth_usage.get("total_tokens", 0) or 0),
+                    input_tokens=int(synth_usage.get("input_tokens", 0) or 0),
+                    output_tokens=int(synth_usage.get("output_tokens", 0) or 0),
+                    reasoning_tokens=int(synth_usage.get("reasoning_tokens", 0) or 0),
+                )
+                warnings.append(
+                    "Synthesis timed out; answer reflects the strongest completed team position."
                 )
 
             # Aggregate token usage from synthesis
@@ -1086,9 +1482,19 @@ class Orchestrator:
                 for o in outputs:
                     candidate_sources.extend(o.sources)
 
+            output_families = {
+                str(o.family).strip()
+                for o in outputs
+                if _output_succeeded(o) and str(getattr(o, "family", "") or "").strip()
+            }
+            family_degraded = (
+                bool(getattr(agent_manager.last_routing, "degraded", False))
+                or len(output_families) == 1
+            )
+
             composed = compose_final_answer(
                 agent_outputs=outputs,
-                consensus_score=consensus_result.score,
+                consensus_score=final_consensus_score,
                 open_disagreements=consensus_result.open_disagreements,
                 sources_pool=candidate_sources,
                 debate_rounds=round_number,
@@ -1104,6 +1510,7 @@ class Orchestrator:
                     f"{trip.get('model')} on {trip.get('role')}"
                     for trip in agent_manager.breaker.trips
                 ],
+                family_degraded=family_degraded,
             )
             warnings.extend(composed.warnings)
             sources = [s.model_dump() for s in composed.sources]
@@ -1111,7 +1518,7 @@ class Orchestrator:
             result = ExecutionResult(
                 answer=composed.answer_markdown,
                 sources=sources,
-                consensus_score=consensus_result.score,
+                consensus_score=final_consensus_score,
                 problem_type=plan.problem_type,
                 complexity=plan.complexity,
                 agent_count=len(agents),
@@ -1120,7 +1527,7 @@ class Orchestrator:
                 providers_used=providers_used,
                 status="completed",
                 routing=agent_manager.get_agent_info(),
-                degraded=getattr(agent_manager.last_routing, "degraded", False),
+                degraded=bool(getattr(agent_manager.last_routing, "degraded", False)),
                 warnings=list(getattr(agent_manager.last_routing, "warnings", []) or [])
                 + warnings,
                 verification=composed.verification.to_dict(),
@@ -1140,9 +1547,12 @@ class Orchestrator:
                 )
             # DEGRADED (single-family) teams cannot claim High confidence:
             # one band down per WORKFLOW, with an explicit warning.
-            raw_label = confidence_label(consensus_result.score)
-            completed_label = cap_label_for_degraded(raw_label, bool(result.degraded))
-            if raw_label == "High" and completed_label == "Moderate":
+            raw_label = confidence_label(final_consensus_score)
+            completed_label = cap_label_for_degraded(raw_label, family_degraded)
+            if raw_label.lower() == "high" and completed_label.lower() in {
+                "moderate",
+                "medium",
+            }:
                 result.warnings.append(
                     "Single model family: no independent verification; "
                     "confidence reduced from High to Moderate."
@@ -1176,7 +1586,7 @@ class Orchestrator:
 
             logger.info(
                 f"═══ EXECUTION COMPLETE: {execution_id} ═══\n"
-                f"    Consensus: {consensus_result.score:.0%}\n"
+                f"    Consensus: {final_consensus_score:.0%}\n"
                 f"    Agents: {len(agents)}\n"
                 f"    Debate rounds: {round_number}\n"
                 f"    Time: {budget.state.elapsed_seconds:.1f}s"
@@ -1311,7 +1721,7 @@ class Orchestrator:
                 )
                 for entry in snapshot()
             ]
-            suggestion = heuristic_suggestion(question)
+            suggestion = heuristic_suggestion(extract_current_question(question))
             # Tier is unknown before planning; use the largest tier so the
             # review reflects total affordable capacity, not a tier cap.
             verdict = plan_capacity(keys, 15, suggestion)
