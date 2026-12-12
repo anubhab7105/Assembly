@@ -1308,3 +1308,10 @@
 - Added reporting-only backend coverage collection for `src/`, with terminal missing-line details and a repository-relative Cobertura XML report. CI validates the XML and uploads it as a retained workflow artifact; no minimum coverage threshold is enforced.
 - Validation on `4064e01`: backend CI passed with **789 passed, 1 skipped**, and **88% statement coverage** across 59 source files. Cobertura XML validation and artifact upload passed. The frontend CI job also passed, including the production build, Vitest suites, and Playwright.
 - Dependency approval: repository-owner approval for adding `pytest-cov` was explicitly received on 2026-12-10; the dependency addition is approved under `AGENTS.md` §6.
+
+
+## 2026-12-12 — PR #166 Codex review follow-up
+
+- Recorded the runtime `EnvKeyStore` key-source precedence and deletion-mask contract in `docs/decisions.md`: live environment values override startup `Settings` snapshots; empty values suppress startup credentials; cleanup is limited to keys owned by the store.
+- Documented provider validation, `SecretStr` handling, and the process-wide lock that serializes store operations. No runtime code or dependency was changed for this documentation follow-up.
+- Validation: inspected the current PR implementation and the existing secret-representation and concurrent-access regression tests. Documentation-only edits were made through the GitHub contents API; local `pytest`, Ruff, and `git diff --check` were not run in this session. A fresh PR CI run is required to validate the latest commit. No real provider credentials or live provider calls were used.

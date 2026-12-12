@@ -632,8 +632,10 @@ def test_mistral_is_available_for_key_setup_but_not_routing_without_limits() -> 
 
 def test_model_ids_come_from_yaml_only(tmp_path, monkeypatch) -> None:
     path = make_models_yaml(tmp_path, _custom_providers())
+    # Runtime provider keys are read from the live process environment;
+    # Settings remains a startup snapshot.
     for pid in ("groq", "cerebras", "openrouter"):
-        monkeypatch.setattr(settings, f"{pid}_api_key", "test-key")
+        monkeypatch.setenv(f"{pid.upper()}_API_KEY", "test-key")
 
     config = load_models_config(path)
     router = ModelRouter(config=config)
