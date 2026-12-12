@@ -156,9 +156,18 @@ score = 0.30 × agreement          # pairwise agreement among independent agents
 | **Force finalize** | remaining time < round estimate + synth_reserve, or quota nearly exhausted |
 
 Final answer wording:
-- score ≥ 0.85: state the answer normally.
-- 0.60–0.85: state the answer and list the main remaining uncertainty.
-- below 0.60: present the leading answer **and** the main alternative, and say consensus was not reached.
+- score ≥ 0.80: state the answer normally.
+- 0.50–0.79: state the answer and list the main remaining uncertainty.
+- below 0.50: present the leading answer **and** the main alternative, and say consensus was not reached.
+
+> Confidence **label** bands (0.80 / 0.50) are separate from the Finalize
+> decision threshold above (0.85), which still governs when debate stops.
+> On direct reasoning/coding/math runs with no external sources requested
+> or retrieved, `effective_consensus_score` blends calibrated confidence
+> (0.55), agreement (0.30), and contradiction-freedom (0.15) instead of
+> letting the 0.25 evidence weight cap a unanimous team near 0.70; a team
+> whose own confidence is below 0.50 stays in Low. See
+> `docs/decisions.md` (2026-12-10).
 
 ### Anti-echo checks
 

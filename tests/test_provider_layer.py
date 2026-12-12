@@ -1,6 +1,9 @@
 """Tests for the config-driven provider layer (all offline via respx)."""
 
+import time
+from collections import deque
 from datetime import date
+from typing import Any, Self
 
 import httpx
 import pytest
@@ -409,9 +412,11 @@ async def test_connection_error_raises_provider_down() -> None:
     respx.post("https://api.test/v1/chat/completions").mock(
         side_effect=httpx.ConnectError("boom")
     )
-    with pytest.raises(ProviderDown):
+    with pytest.raises(ProviderDown) as excinfo:
         await _provider(max_retries=1).generate(_messages())
     assert len(respx.calls) == 2
+    # Never left the machine: quota may free the reservation.
+    assert excinfo.value.dispatched is False
 
 
 @respx.mock
@@ -422,9 +427,27 @@ async def test_timeout_retries_only_within_configured_bound() -> None:
             httpx.ReadTimeout("upstream timed out"),
         ]
     )
-    with pytest.raises(ProviderDown, match="timed out"):
+    with pytest.raises(ProviderDown, match="timed out") as excinfo:
         await _provider(max_retries=1).generate(_messages())
     assert route.call_count == 2
+    # A read timeout happens after dispatch, so usage is unknown: None.
+    assert excinfo.value.dispatched is None
+
+
+@respx.mock
+async def test_retry_connect_error_after_read_timeout_keeps_reservation() -> None:
+    """A later connect error must not erase an earlier dispatched timeout."""
+    route = respx.post("https://api.test/v1/chat/completions").mock(
+        side_effect=[
+            httpx.ReadTimeout("upstream timed out"),
+            httpx.ConnectError("boom"),
+        ]
+    )
+    with pytest.raises(ProviderDown) as excinfo:
+        await _provider(max_retries=1).generate(_messages())
+    assert route.call_count == 2
+    # First attempt may have been dispatched; reservation must be retained.
+    assert excinfo.value.dispatched is None
 
 
 @respx.mock
@@ -637,3 +660,266 @@ def test_repo_router_uses_catalog_ids() -> None:
         except RuntimeError:
             pytest.skip("fewer than 3 live providers in this environment")
         assert assignment.model in known
+
+
+async def test_gemini_provider_acquires_quota_once_per_generate(monkeypatch) -> None:
+    """GeminiProvider.generate must acquire exactly one quota lease per call."""
+    from types import SimpleNamespace
+
+    import src.providers.gemini_provider as gemini_module
+
+    acquire_calls = 0
+
+    class Lease:
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    class CountingLimiter:
+        async def acquire(
+            self, provider: str, fingerprint: str, model_id: str, est_tokens: int = 0
+        ) -> Lease:
+            nonlocal acquire_calls
+            acquire_calls += 1
+            return Lease()
+
+        def report_429(self, *args: object, **kwargs: object) -> None:
+            return None
+
+    class FakeAsyncModels:
+        async def generate_content(self, **kwargs):
+            return SimpleNamespace(
+                candidates=[
+                    SimpleNamespace(
+                        finish_reason="STOP",
+                        content=SimpleNamespace(
+                            parts=[SimpleNamespace(text="Single lease response")]
+                        ),
+                    )
+                ],
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=2, candidates_token_count=3
+                ),
+            )
+
+    client = SimpleNamespace(aio=SimpleNamespace(models=FakeAsyncModels()))
+    monkeypatch.setattr(gemini_module.genai, "Client", lambda api_key: client)
+    monkeypatch.setattr("src.providers.quota.get_limiter", lambda: CountingLimiter())
+
+    provider = GeminiProvider(api_key="test-key", default_model="gemini-3.8-flash")
+    resp = await provider.generate([ChatMessage(role="user", content="Hello")])
+    assert resp.content == "Single lease response"
+    assert acquire_calls == 1
+
+
+async def test_gemini_empty_generation_preserves_measured_usage(monkeypatch) -> None:
+    """An empty Gemini turn must settle its measured tokens, not zero them.
+
+    Usage metadata is read before the empty-content raise, so the quota
+    lease must settle that usage instead of the failure path zeroing the
+    reservation (which would let later calls exceed the free-tier TPM limit).
+    """
+    from types import SimpleNamespace
+
+    import src.providers.gemini_provider as gemini_module
+    from src.providers.errors import TruncatedResponse
+
+    settled: list[int] = []
+
+    class Lease:
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, exc_type: object, *args: object) -> None:
+            # Mirrors QuotaLease.__aexit__: never auto-settle on failure.
+            return None
+
+        def settle(self, actual_tokens: int) -> None:
+            settled.append(int(actual_tokens))
+
+    class FakeLimiter:
+        async def acquire(
+            self, provider: str, fingerprint: str, model_id: str, est_tokens: int = 0
+        ) -> Lease:
+            return Lease()
+
+        def report_429(self, *args: object, **kwargs: object) -> None:
+            return None
+
+    class EmptyAsyncModels:
+        async def generate_content(self, **kwargs: Any) -> Any:
+            return SimpleNamespace(
+                candidates=[
+                    SimpleNamespace(
+                        finish_reason="MAX_TOKENS",
+                        content=SimpleNamespace(parts=[]),
+                    )
+                ],
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=5, candidates_token_count=7
+                ),
+            )
+
+    client = SimpleNamespace(aio=SimpleNamespace(models=EmptyAsyncModels()))
+    monkeypatch.setattr(gemini_module.genai, "Client", lambda api_key: client)
+    monkeypatch.setattr("src.providers.quota.get_limiter", lambda: FakeLimiter())
+
+    provider = GeminiProvider(api_key="test-key", default_model="gemini-3.8-flash")
+    with pytest.raises(TruncatedResponse):
+        await provider.generate([ChatMessage(role="user", content="Hello")])
+
+    # Measured usage (5 + 7) is settled; the failure path must not add a 0.
+    assert settled == [12]
+
+
+async def test_gemini_missing_usage_keeps_reservation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-empty Gemini response with no usage metadata must keep reservation."""
+    from types import SimpleNamespace
+
+    import src.providers.gemini_provider as gemini_module
+
+    settled: list[int] = []
+
+    class Lease:
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, exc_type: object, *args: object) -> None:
+            return None
+
+        def settle(self, actual_tokens: int) -> None:
+            settled.append(int(actual_tokens))
+
+    class FakeLimiter:
+        async def acquire(
+            self, provider: str, fingerprint: str, model_id: str, est_tokens: int = 0
+        ) -> Lease:
+            return Lease()
+
+        def report_429(self, *args: object, **kwargs: object) -> None:
+            return None
+
+    class NoUsageModels:
+        async def generate_content(self, **kwargs: Any) -> Any:
+            return SimpleNamespace(
+                candidates=[
+                    SimpleNamespace(
+                        finish_reason="STOP",
+                        content=SimpleNamespace(parts=[SimpleNamespace(text="ok")]),
+                    )
+                ],
+                usage_metadata=None,
+            )
+
+    client = SimpleNamespace(aio=SimpleNamespace(models=NoUsageModels()))
+    monkeypatch.setattr(gemini_module.genai, "Client", lambda api_key: client)
+    monkeypatch.setattr("src.providers.quota.get_limiter", lambda: FakeLimiter())
+
+    provider = GeminiProvider(api_key="test-key", default_model="gemini-3.8-flash")
+    resp = await provider.generate([ChatMessage(role="user", content="Hello")])
+    assert resp.content == "ok"
+    assert settled == []
+
+
+def test_router_model_load_prioritizes_token_pressure() -> None:
+    """Fallback sort should prefer lower TPM pressure over lower request count."""
+    from src.providers.router import ModelRouter
+
+    router = object.__new__(ModelRouter)
+
+    class _Limiter:
+        def bucket_load(self, provider, key_id, model_id):
+            return {("a", "a"): (1, 6500), ("b", "b"): (2, 100)}[(provider, model_id)]
+
+    router._limiter = _Limiter()
+    router._fingerprints = {"a": "k", "b": "k"}
+    # No limits configured: falls back to raw token pressure, lower first.
+    assert router._model_load("a", "a") == 6500.0
+    assert router._model_load("b", "b") == 100.0
+    assert sorted(["a", "b"], key=lambda x: router._model_load(x, x)) == ["b", "a"]
+
+
+def test_router_fallback_prefers_headroom_over_raw_tokens(tmp_path: Any) -> None:
+    """Fallback sort prefers normalized utilization (headroom), not raw tokens.
+
+    gpt-oss sits near a tiny TPM (high utilization); gemini has headroom
+    despite more raw tokens. Sort must prefer gemini.
+    """
+    from src.providers.config import load_models_config
+    from src.providers.quota import QuotaLimiter
+
+    providers = {
+        "groq": [
+            {
+                "id": "gpt-oss",
+                "family": "gpt-oss",
+                "roles": ["solver"],
+                "limits": {"rpm": 20, "tpm": 1000},
+            },
+            {
+                "id": "gemini",
+                "family": "gemini",
+                "roles": ["solver"],
+                "limits": {"rpm": 20, "tpm": 100000},
+            },
+        ],
+    }
+    path = make_models_yaml(tmp_path, providers)
+    config = load_models_config(path)
+    limiter = QuotaLimiter(config=config)
+    router = ModelRouter(config=config, keys={"groq": "k1"}, limiter=limiter)
+    router._fingerprints = {"groq": "k1"}
+
+    # Inject usage: gpt-oss at 900/1000 (0.9), gemini at 1000/100000 (0.01).
+    now = time.monotonic()
+    limiter._minute_tokens[("groq", "k1", "gpt-oss")] = deque([(now, 900)])
+    limiter._minute_tokens[("groq", "k1", "gemini")] = deque([(now, 1000)])
+
+    assert router._model_load("groq", "gemini") < router._model_load("groq", "gpt-oss")
+    assert sorted(
+        ["gpt-oss", "gemini"], key=lambda m: router._model_load("groq", m)
+    ) == ["gemini", "gpt-oss"]
+
+
+@respx.mock
+async def test_ambiguous_retry_then_success_without_usage_keeps_reservation(
+    monkeypatch,
+) -> None:
+    """A timeout then a 200 with no usage must not free the quota reservation."""
+
+    settled: list[int] = []
+
+    class Lease:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, *args):
+            return None
+
+        def settle(self, actual_tokens: int) -> None:
+            settled.append(int(actual_tokens))
+
+    class FakeLimiter:
+        async def acquire(self, provider, fingerprint, model_id, est_tokens=0):
+            return Lease()
+
+        def report_429(self, *args, **kwargs):
+            return None
+
+    route = respx.post("https://api.test/v1/chat/completions").mock(
+        side_effect=[
+            httpx.ReadTimeout("upstream timed out"),
+            httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}),
+        ]
+    )
+    monkeypatch.setattr("src.providers.quota.get_limiter", lambda: FakeLimiter())
+    provider = _provider(max_retries=1)
+    resp = await provider.generate(_messages())
+    assert resp.content == "ok"
+    assert route.call_count == 2
+    # No usage reported after an ambiguous prior attempt: keep reservation (no settle).
+    assert settled == []

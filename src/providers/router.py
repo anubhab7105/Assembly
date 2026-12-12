@@ -273,9 +273,26 @@ class ModelRouter:
                     f"Router  │ {provider_name} cleanup failed (type={type(exc).__name__})"
                 )
 
-    def _suggest_families(self, ready: list[str]) -> str:
-        """Actionable fix hint naming catalog families the user lacks."""
-        missing: list[str] = []
+    def _model_cooldown_seconds(self, provider_id: str, model_id: str) -> float:
+        """Remaining cooldown seconds for a live provider/model, or 0.0 if unknown."""
+        fingerprint = self._fingerprints.get(provider_id)
+        if fingerprint is None:
+            return 0.0
+        try:
+            snapshot = self._limiter.remaining(provider_id, fingerprint, model_id)
+            return float(snapshot.get("cooldown_seconds") or 0.0)
+        except Exception:  # noqa: BLE001 — status hints must never break routing
+            return 0.0
+
+    def _suggest_families(
+        self, ready: list[str], allowed: set[str] | None = None
+    ) -> str:
+        """Actionable fix hint distinguishing cooldown/quota/selection from missing keys."""
+        unconfigured: list[str] = []
+        cooling_down: list[str] = []
+        exhausted: list[str] = []
+        deselected: list[str] = []
+        seen_configured: set[str] = set()
         for provider_id, spec in self.config.providers.items():
             if not spec.enabled:
                 continue
@@ -283,11 +300,53 @@ class ModelRouter:
                 validate_provider_limits(provider_id, spec)
             except LimitsNotFilledError:
                 continue
+            has_key = provider_id in self._providers
             for model in spec.models:
-                if model.family not in ready and model.family not in missing:
-                    missing.append(model.family)
-        hint = " / ".join(missing[:2]) if missing else "another provider"
-        return f"Add a {hint} key to reach 3 families."
+                if model.family in ready:
+                    continue
+                if not {"solver", "critic"}.intersection(model.roles):
+                    continue
+                if not has_key:
+                    if model.family not in unconfigured:
+                        unconfigured.append(model.family)
+                    continue
+                seen_configured.add(model.family)
+                usable = self._usable_model(provider_id, model.id)
+                if allowed and model.id not in allowed:
+                    if usable and model.family not in deselected:
+                        deselected.append(model.family)
+                    continue
+                if not usable:
+                    if self._model_cooldown_seconds(provider_id, model.id) > 0:
+                        if model.family not in cooling_down:
+                            cooling_down.append(model.family)
+                    elif model.family not in exhausted:
+                        exhausted.append(model.family)
+        unconfigured = [f for f in unconfigured if f not in seen_configured]
+        key_hint = (
+            f"add a {' / '.join(unconfigured[:2])} key"
+            if unconfigured
+            else "add another provider key"
+        )
+        if cooling_down:
+            names = ", ".join(cooling_down[:2])
+            verb = "is" if len(cooling_down) == 1 else "are"
+            return (
+                f"{names} {verb} cooling down after a rate limit "
+                f"(retry shortly, or {key_hint} to reach 3 families)."
+            )
+        if exhausted:
+            names = ", ".join(exhausted[:2])
+            return (
+                f"{names} daily quota is exhausted "
+                f"(wait for reset, or {key_hint} to reach 3 families)."
+            )
+        if deselected:
+            names = ", ".join(deselected[:2])
+            return f"Re-enable {names} in model selection to reach 3 families."
+        if unconfigured:
+            return f"Add a {' / '.join(unconfigured[:2])} key to reach 3 families."
+        return "Add another provider key to reach 3 families."
 
     def diversity_gate(self, allowed_models: set[str] | None = None) -> DiversityGate:
         """Count DISTINCT usable families right now (PRD D3).
@@ -338,7 +397,8 @@ class ModelRouter:
             level = "WARN"
             reasons = [
                 f"Only {count} distinct solver/critic model families ready ({', '.join(families)}): "
-                "independent reasoning is weakened. " + self._suggest_families(families)
+                "independent reasoning is weakened. "
+                + self._suggest_families(families, allowed)
             ]
         else:
             level = "BLOCKED"
@@ -346,7 +406,7 @@ class ModelRouter:
                 f"Only {count} distinct solver/critic model family"
                 f"{' is' if count == 1 else 'ies are'} ready ({', '.join(families) or 'none'}). "
                 "Assembly requires at least 2 distinct usable model families to run. "
-                + self._suggest_families(families)
+                + self._suggest_families(families, allowed)
             ]
         return DiversityGate(
             level=level,
@@ -730,6 +790,41 @@ class ModelRouter:
             reason="last resort: first live model",
         )
 
+    def _model_load(self, provider_id: str, model_id: str) -> float:
+        """Normalized utilization (0..1+) of this model bucket; lower is better.
+
+        Compares remaining capacity / normalized utilization rather than raw
+        token totals, so a model near its TPM window is not preferred over one
+        with headroom. Ties preserve catalog order via the stable sort.
+        """
+        bucket_load = getattr(self._limiter, "bucket_load", None)
+        if not callable(bucket_load):
+            return 0.0
+        key_id = self._fingerprints.get(provider_id, "")
+        calls, tokens = bucket_load(provider_id, key_id, model_id)
+        config = getattr(self, "config", None)
+        limits = None
+        if config is not None:
+            try:
+                limits = config.limits_of(provider_id, model_id)
+            except (KeyError, AttributeError):
+                limits = None
+        if limits is None:
+            # No limits info: fall back to raw token pressure so ordering
+            # still prefers buckets with fewer consumed tokens.
+            return float(tokens)
+
+        def _to_int(value: Any) -> int | None:
+            if value is None or value == "unlimited":
+                return None
+            return int(value)
+
+        tpm = _to_int(getattr(limits, "tpm", None))
+        rpm = _to_int(getattr(limits, "rpm", None))
+        token_util = (tokens / tpm) if tpm else 0.0
+        call_util = (calls / rpm) if rpm else 0.0
+        return max(token_util, call_util)
+
     def fallback_for(
         self, decision: RoutingDecision, error: Exception
     ) -> RoutingDecision | None:
@@ -741,12 +836,20 @@ class ModelRouter:
             if (pid, mid) != (decision.provider_name, decision.model)
             and self._usable_model(pid, mid)
         ]
-        different_family = [c for c in pool if c[2] != decision.family]
-        same_family = [
-            c
-            for c in pool
-            if c[2] == decision.family and c[0] != decision.provider_name
-        ]
+        # Prefer least-loaded buckets (stable sort preserves catalog priority on ties)
+        # so failover doesn't pile onto a model already near its TPM window.
+        different_family = sorted(
+            (c for c in pool if c[2] != decision.family),
+            key=lambda c: self._model_load(c[0], c[1]),
+        )
+        same_family = sorted(
+            (
+                c
+                for c in pool
+                if c[2] == decision.family and c[0] != decision.provider_name
+            ),
+            key=lambda c: self._model_load(c[0], c[1]),
+        )
         error_name = type(error).__name__
         if different_family:
             provider_id, model_id, family = different_family[0]

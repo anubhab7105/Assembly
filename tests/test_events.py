@@ -155,10 +155,10 @@ def test_invalid_payloads_rejected() -> None:
 
 def test_confidence_label_bands() -> None:
     assert confidence_label(0.9) == "high"
-    assert confidence_label(0.85) == "high"
-    assert confidence_label(0.7) == "medium"
-    assert confidence_label(0.60) == "medium"
-    assert confidence_label(0.59) == "low"
+    assert confidence_label(0.80) == "high"
+    assert confidence_label(0.79) == "medium"
+    assert confidence_label(0.50) == "medium"
+    assert confidence_label(0.49) == "low"
     assert confidence_label(0.0) == "low"
 
 
