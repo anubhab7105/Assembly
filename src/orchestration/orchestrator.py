@@ -228,6 +228,74 @@ _ANSWER_MARKER_RE = re.compile(
 _EQUALS_RESULT_RE = re.compile(rf"=\s*({_NUMERIC_ANSWER})")
 
 
+_PROSE_AFTER_NUMBER = frozenset(
+    {
+        "although",
+        "and",
+        "are",
+        "as",
+        "assumes",
+        "assuming",
+        "because",
+        "but",
+        "by",
+        "can",
+        "could",
+        "equals",
+        "for",
+        "from",
+        "given",
+        "holds",
+        "however",
+        "if",
+        "is",
+        "may",
+        "might",
+        "must",
+        "on",
+        "or",
+        "remains",
+        "should",
+        "since",
+        "that",
+        "though",
+        "to",
+        "under",
+        "unless",
+        "was",
+        "were",
+        "when",
+        "whereas",
+        "which",
+        "while",
+        "will",
+        "with",
+        "without",
+        "would",
+    }
+)
+
+
+def _has_disqualifying_tail(tail: str) -> bool:
+    """True when a parsed number is followed by a mixed fraction, grouping comma, or unit."""
+    if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
+        return True
+    if re.match(r"\s*,\s*\d", tail):
+        return True
+    if re.match(r"^(?:[A-Za-z]|\s*[°%μ])", tail):
+        return True
+    word_match = re.match(r"\s+([A-Za-z]+)(.*)", tail, re.DOTALL)
+    if word_match:
+        word = word_match.group(1).lower()
+        rest = word_match.group(2)
+        if word == "in":
+            # "5 in" / "5 in." is inches; "7 in decimal" / "7 in base-10" is prose.
+            return not bool(re.match(r"\s+[A-Za-z]+", rest))
+        if word not in _PROSE_AFTER_NUMBER:
+            return True
+    return False
+
+
 def _extract_math_answer(text: str) -> str | None:
     """Best-effort claimed numeric result from an agent position.
 
@@ -253,12 +321,7 @@ def _extract_math_answer(text: str) -> str | None:
         if "=" in after_expr:
             eq = list(_EQUALS_RESULT_RE.finditer(after_expr))
             if eq:
-                tail = after_expr[eq[-1].end() :]
-                if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
-                    return None
-                if re.match(r"\s*,\s*\d", tail):
-                    return None
-                if re.match(r"\s*[A-Za-z°%μ]", tail):
+                if _has_disqualifying_tail(after_expr[eq[-1].end() :]):
                     return None
                 return eq[-1].group(1)
         # "Answer: 5+5" is an unevaluated expression with no '=' result.
@@ -266,13 +329,7 @@ def _extract_math_answer(text: str) -> str | None:
         tail = text[marker.end() :]
         if re.match(r"\s*[+\-*/x×÷^]\s*-?\d", tail):
             return None
-        # Mixed number like "1 1/2": the first token is only the whole part.
-        if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
-            return None
-        # Unsupported thousands/grouped formatting (1,000 vs 1,001).
-        if re.match(r"\s*,\s*\d", tail):
-            return None
-        if re.match(r"\s*[A-Za-z°%μ]", tail):
+        if _has_disqualifying_tail(tail):
             return None
         return marker.group(1)
     # No explicit answer marker: only trust "=" / final number from the
@@ -280,12 +337,7 @@ def _extract_math_answer(text: str) -> str | None:
     claim_text = re.split(r"[;\n]|\.(?=\s+[A-Z]|\s*$)", text, maxsplit=1)[0]
     equals = list(_EQUALS_RESULT_RE.finditer(claim_text))
     if equals:
-        tail = claim_text[equals[-1].end() :]
-        if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
-            return None
-        if re.match(r"\s*,\s*\d", tail):
-            return None
-        if re.match(r"\s*[A-Za-z°%μ]", tail):
+        if _has_disqualifying_tail(claim_text[equals[-1].end() :]):
             return None
         return equals[-1].group(1)
     numbers = list(_NUM_TOKEN_RE.finditer(claim_text))
@@ -299,12 +351,7 @@ def _extract_math_answer(text: str) -> str | None:
             or re.search(r"\d\s*-", claim_text)
         ):
             return None
-        tail = claim_text[numbers[-1].end() :]
-        if re.match(r"\s+\d+(?:\.\d+)?/\d+", tail):
-            return None
-        if re.match(r"\s*,\s*\d", tail):
-            return None
-        if re.match(r"\s*[A-Za-z°%μ]", tail):
+        if _has_disqualifying_tail(claim_text[numbers[-1].end() :]):
             return None
         return numbers[-1].group(0)
     return None
@@ -1068,6 +1115,15 @@ class Orchestrator:
                     for o in outputs
                     if o.failed_round is None and _output_succeeded(o)
                 ]
+                all_mutually_supporting = (
+                    round_number >= 2
+                    and len(valid_outputs) >= 2
+                    and all(
+                        bool(getattr(o, "supports", None))
+                        and not getattr(o, "disagrees_with", None)
+                        for o in valid_outputs
+                    )
+                )
                 if (
                     plan.complexity == "low"
                     and not plan.needs_research
@@ -1076,10 +1132,13 @@ class Orchestrator:
                     and consensus_result.average_confidence >= 0.75
                     and consensus_result.decision != "ADVERSARIAL"
                     and not (stagnant_seen and not adversarial_done)
-                    and _low_complexity_positions_agree(
-                        valid_outputs,
-                        plan.problem_type,
-                        consensus_result.factors.get("agreement", 0.0),
+                    and (
+                        all_mutually_supporting
+                        or _low_complexity_positions_agree(
+                            valid_outputs,
+                            plan.problem_type,
+                            consensus_result.factors.get("agreement", 0.0),
+                        )
                     )
                 ):
                     logger.info(

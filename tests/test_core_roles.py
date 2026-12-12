@@ -276,6 +276,25 @@ def test_low_complexity_math_agreement_compares_answers_not_trailing_numbers() -
     assert _low_complexity_positions_agree(
         [_out("Answer: 42"), _out("42"), _out("The answer is 42.")], "math", 1.0
     )
+    # Critic prose qualifiers after a number must not hide matching arithmetic answers,
+    # while real units ("5 m", "5 ft", "5 in.") remain rejected.
+    assert (
+        _extract_math_answer(
+            "The answer 3 assumes decimal (base-10) arithmetic, which was never specified."
+        )
+        == "3"
+    )
+    assert _extract_math_answer("3 + 4 = 7 in base-10") == "7"
+    assert _extract_math_answer("3 + 4 = 7 is correct.") == "7"
+    assert _extract_math_answer("Answer: 5 in.") is None
+    assert _low_complexity_positions_agree(
+        [
+            _out("3 + 4 = 7"),
+            _out("The answer 7 assumes decimal (base-10) arithmetic."),
+        ],
+        "math",
+        0.5,
+    )
 
 
 def test_plan_adjusted_event_contract() -> None:

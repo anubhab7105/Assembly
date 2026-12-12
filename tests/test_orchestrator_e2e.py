@@ -315,3 +315,37 @@ async def test_low_complexity_unanimous_skips_redundant_debate(
     # 0 planner + 2 Round-1 agents + 1 synthesizer = 3 LLM calls total.
     assert sum(len(p.calls) for p in orchestrator.router._providers.values()) == 3
     assert result.answer != ""
+
+
+async def test_low_complexity_mutual_support_stops_at_round_2(
+    orchestrator: Orchestrator,
+) -> None:
+    """When Round 1 declines fast-finish (e.g. comma formatting), mutual support in Round 2 exits."""
+    for prov in orchestrator.router._providers.values():
+        prov._scripts["solver"] = {
+            **prov._scripts["solver"],
+            "position": "1635 + 76 = 1,711",
+            "confidence": 0.95,
+            "evidence": [],
+            "sources": [],
+            "supports": ["agent_02"],
+            "disagrees_with": [],
+        }
+        prov._scripts["critic"] = {
+            **prov._scripts["critic"],
+            "position": "1635 + 76 = 1711",
+            "confidence": 0.95,
+            "evidence": [],
+            "sources": [],
+            "supports": ["agent_01"],
+            "disagrees_with": [],
+        }
+
+    result = await orchestrator.execute(
+        execution_id="test-exec-low-r2-stop",
+        question="1635+76=?",
+        time_budget_minutes=5,
+    )
+    assert result.status == "completed"
+    assert result.debate_rounds == 2
+    assert result.answer != ""
