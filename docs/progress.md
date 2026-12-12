@@ -1340,3 +1340,10 @@
 - Removed the footer's viewport-width/negative-margin breakout, which could make the full-width footer exceed its parent and clip edge content.
 - Added a 1440px fallback for the footer's max-width token and consistent responsive side gutters. This keeps the footer content centered even on pages that do not define \`--landing-max\` (including \`/contributors\`).
 - Validation: frontend lint, type-check, production build, and Playwright checks are delegated to the updated PR CI; no local build is claimed.
+
+
+## 2026-12-12 — Place maintainer credit in the footer brand column
+
+- Moved the Lead Developer & Maintainer attribution beneath the Assembly brand description in the main footer grid.
+- Linked the maintainer name to \`https://www.anubhab.xyz\` and retained a compact marigold role label.
+- Left the copyright notice by itself, centered on one line in the footer bottom bar. The maintainer attribution centers beneath the brand description on mobile.

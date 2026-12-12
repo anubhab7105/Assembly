@@ -711,3 +711,10 @@ Append-only log of significant technical and product decisions.
 - **Context:** \`--landing-max\` is defined by the landing and science page roots, but the contributor page has its own root class and does not define that variable. The footer's \`min(var(--landing-max), ...)\` width therefore becomes invalid on \`/contributors\`, allowing the inner footer content to stretch to the viewport edges. The footer's \`100vw\` plus negative-margin breakout also risks horizontal overflow in nested page layouts.
 - **Decision:** Use \`var(--landing-max, 1440px)\` as a safe fallback, consistent responsive side gutters, and a normal \`width: 100%\` footer without negative viewport margins. Link the maintainer credit to the supplied portfolio URL.
 - **Consequences:** Footer content stays centered and readable across landing, science, and contributors pages, with no viewport breakout needed. The maintainer credit opens the portfolio instead of the GitHub profile.
+
+
+## 2026-12-12 — Put maintainer attribution in the footer identity column
+
+- **Context:** The maintainer label in the copyright row made the bottom bar feel crowded and visually detached from the Assembly identity.
+- **Decision:** Place the Lead Developer & Maintainer label and portfolio-linked name directly below the brand description in the first footer grid column. Keep the copyright notice as a separate, centered, single-line bottom bar.
+- **Consequences:** Project leadership is visible alongside the project identity, while the copyright row stays simple and consistent across screen sizes.

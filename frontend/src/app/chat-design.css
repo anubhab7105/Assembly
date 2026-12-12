@@ -1698,7 +1698,7 @@
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   flex-wrap: wrap;
   padding-top: 32px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
@@ -1712,31 +1712,40 @@
   align-items: center;
   justify-content: center;
   text-align: center;
+  white-space: nowrap;
 }
 
 .assembly-rich-footer-maintainer {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 7px;
-  color: var(--muted-foreground);
-  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 2px;
+  text-align: left;
+}
+
+.assembly-rich-footer-maintainer > span {
+  color: #eaa221;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
 }
 
 .assembly-rich-footer-maintainer a {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  color: #eaa221;
+  gap: 5px;
+  color: var(--foreground);
+  font-size: 0.86rem;
   font-weight: 600;
   text-decoration: none;
   transition: color 180ms ease, gap 180ms ease;
 }
 
 .assembly-rich-footer-maintainer a:hover {
-  gap: 6px;
-  color: #ffc45b;
+  gap: 8px;
+  color: #eaa221;
 }
 
 .assembly-rich-footer-maintainer a:focus-visible {
@@ -1858,8 +1867,8 @@
   }
 
   .assembly-rich-footer-maintainer {
-    flex-direction: column;
-    gap: 4px;
+    align-items: center;
+    text-align: center;
   }
 
   .assembly-rich-footer-back-to-top {
