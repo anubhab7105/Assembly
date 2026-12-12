@@ -1332,3 +1332,11 @@
 - Added a compact footer attribution identifying Anubhab Das as Assembly's Lead Developer & Maintainer, with the name linking to the public GitHub profile.
 - Kept the maintainer eligible for the contributor directory under the same merged-PR author rules as everyone else; the footer provides a separate project-role credit rather than replacing contribution recognition.
 - Kept the attribution responsive and keyboard-accessible, with a visible focus treatment.
+
+
+## 2026-12-12 — Fix footer content width and maintainer portfolio link
+
+- Replaced the maintainer attribution destination with Anubhab Das's portfolio, \`https://www.anubhab.xyz\`.
+- Removed the footer's viewport-width/negative-margin breakout, which could make the full-width footer exceed its parent and clip edge content.
+- Added a 1440px fallback for the footer's max-width token and consistent responsive side gutters. This keeps the footer content centered even on pages that do not define \`--landing-max\` (including \`/contributors\`).
+- Validation: frontend lint, type-check, production build, and Playwright checks are delegated to the updated PR CI; no local build is claimed.

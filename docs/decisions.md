@@ -704,3 +704,10 @@ Append-only log of significant technical and product decisions.
 - **Context:** The contributor directory is intended to recognize all human authors of pull requests merged into `main`. The project lead also has an ongoing maintenance role that is not represented by PR counts alone.
 - **Decision:** Keep the maintainer's GitHub account in the contributor directory when they qualify through merged PRs, and separately credit Anubhab Das as "Lead Developer & Maintainer" in the global footer. Link the name to the maintainer's public GitHub profile.
 - **Consequences:** Contributor recognition remains based on the same transparent eligibility rule for everyone, while the footer communicates project responsibility without creating a special exclusion or changing contribution counts.
+
+
+## 2026-12-12 — Make the shared footer width independent of page-level tokens
+
+- **Context:** \`--landing-max\` is defined by the landing and science page roots, but the contributor page has its own root class and does not define that variable. The footer's \`min(var(--landing-max), ...)\` width therefore becomes invalid on \`/contributors\`, allowing the inner footer content to stretch to the viewport edges. The footer's \`100vw\` plus negative-margin breakout also risks horizontal overflow in nested page layouts.
+- **Decision:** Use \`var(--landing-max, 1440px)\` as a safe fallback, consistent responsive side gutters, and a normal \`width: 100%\` footer without negative viewport margins. Link the maintainer credit to the supplied portfolio URL.
+- **Consequences:** Footer content stays centered and readable across landing, science, and contributors pages, with no viewport breakout needed. The maintainer credit opens the portfolio instead of the GitHub profile.

@@ -132,10 +132,10 @@ export function LandingFooter() {
           <div className="assembly-rich-footer-maintainer">
             <span>Lead Developer &amp; Maintainer</span>
             <a
-              href="https://github.com/anubhab7105"
+              href="https://www.anubhab.xyz"
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="Anubhab Das on GitHub — Lead Developer and Maintainer of Assembly"
+              aria-label="Anubhab Das portfolio — Lead Developer and Maintainer of Assembly"
             >
               Anubhab Das
               <ArrowUpRight className="size-3" aria-hidden="true" />
