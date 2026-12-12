@@ -1322,5 +1322,6 @@
 - Added \`/contributors\`, populated from the authors of human pull requests merged into \`main\`. The page deduplicates GitHub accounts, counts merged pull requests, links to each profile, and includes a contribution guide CTA.
 - Added a server-only GitHub REST API reader that paginates closed pull requests and aggregates only entries with \`merged_at\` and \`base.ref === "main"\`. A transient GitHub API failure produces a visible unavailable state instead of failing the static-site build.
 - Added desktop/mobile navigation links, a footer link, sitemap discovery, and aggregation regression tests.
+- Fixed the public-page allowlist in `LayoutWrapper` so `/contributors` renders outside the local-workspace gate; added route-classification regression tests.
 - Static-export constraint: \`frontend/next.config.ts\` uses \`output: "export"\`, so contributor data is fetched by the Server Component during \`next build\` and embedded in the exported HTML. The production directory refreshes on the next Vercel build after a merge to \`main\`; there is no request-time API route, ISR, database, or browser-exposed token.
 - Validation: regression tests and the Vercel production build are delegated to the pull request CI. A local clone/build was unavailable in this session, so local execution is not claimed.

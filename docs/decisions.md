@@ -690,3 +690,10 @@ Append-only log of significant technical and product decisions.
 - **Context:** Assembly's frontend uses \`output: "export"\` in \`frontend/next.config.ts\`. The deployed site has no Next.js runtime server, so a request-time API route, server cache revalidation, or ISR cannot refresh contributor data.
 - **Decision:** Build \`/contributors\` as an async Server Component that reads the paginated GitHub REST API pull-request listing during \`next build\`. Include only human-authored PRs with a non-null \`merged_at\` and \`base.ref === "main"\`, deduplicate by case-insensitive GitHub login, and display each account's merged-PR count. Do not add a database, package dependency, or client-side GitHub token. An optional server/build environment variable \`GITHUB_TOKEN\` can authenticate the build-time read and increase the REST API quota; anonymous access remains the default.
 - **Consequences:** The roster is embedded in the static export and refreshes when the Vercel production build runs after a merge to \`main\`. It is not updated between deployments. If GitHub's API is unavailable or rate-limited during the build, the page exports a clear unavailable state rather than failing the entire site build. The implementation remains compatible with the existing static-hosting architecture.
+
+
+## 2026-12-12 — Allow the contributor directory through the public route gate
+
+- **Context:** The new `/contributors` route initially rendered the hosted local-workspace notice because `LayoutWrapper` only allows explicitly listed public pages outside the local-workspace gate.
+- **Decision:** Centralize the public-page path check in `isPublicSitePathname` and include `/contributors`. Add unit coverage for the new route, existing public routes, and private application routes.
+- **Consequences:** The contributor page renders through the public marketing layout instead of being replaced by the local-workspace notice. The remaining app routes continue to use the existing local-workspace gate.
