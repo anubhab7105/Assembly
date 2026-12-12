@@ -42,6 +42,18 @@ AGENT_CLASSES = {
     "synthesizer": SynthesizerAgent,
 }
 
+# Scale output token reservations by task complexity so simple questions do not
+# over-reserve 4,796 TPM on tight free-tier buckets (e.g. 8,000 TPM Groq models).
+_COMPLEXITY_MAX_TOKENS: dict[str, int] = {
+    "low": 1536,
+    "medium": 2048,
+    "high": 3072,
+}
+
+
+def _max_tokens_for_complexity(complexity: str) -> int:
+    return _COMPLEXITY_MAX_TOKENS.get((complexity or "").strip().lower(), 2048)
+
 
 class AgentManager:
     """
@@ -105,10 +117,15 @@ class AgentManager:
             {"agent_type": agent_type, "role_description": role_description},
             assignment,
             agent_id=agent_id,
+            max_tokens=_max_tokens_for_complexity(complexity),
         )
 
     def _instantiate(
-        self, spec: dict[str, str], decision, agent_id: str | None = None
+        self,
+        spec: dict[str, str],
+        decision,
+        agent_id: str | None = None,
+        max_tokens: int = 2048,
     ) -> BaseAgent:
         """Build one agent from a routing decision, keeping the agent id stable."""
         if agent_id is None:
@@ -125,6 +142,7 @@ class AgentManager:
             routing=decision,
             family=getattr(decision, "family", ""),
             allowed_families=self._allowed_families,
+            max_tokens=max_tokens,
         )
 
         self.agents[agent_id] = agent
@@ -180,8 +198,9 @@ class AgentManager:
             allowed_families=self._allowed_families,
         )
         self.last_routing = routing
+        agent_max_tokens = _max_tokens_for_complexity(complexity)
         return [
-            self._instantiate(spec, decision)
+            self._instantiate(spec, decision, max_tokens=agent_max_tokens)
             for spec, decision in zip(specs, routing.decisions)
         ]
 
@@ -303,17 +322,40 @@ class AgentManager:
         if timeout_s is None:
             return await self._run_with_retry(agent, question)
         async with asyncio.timeout(timeout_s):
-            return await self._run_with_retry(agent, question)
+            return await self._run_with_retry(agent, question, timeout_s=timeout_s)
 
-    async def _run_with_retry(self, agent: BaseAgent, question: str) -> AgentOutput:
+    async def _run_with_retry(
+        self, agent: BaseAgent, question: str, timeout_s: float | None = None
+    ) -> AgentOutput:
         """Run one agent, retrying once on a fallback model after transient
         provider failures (rate limit, quota, outage) or tool-capability
         mismatches. The agent id stays stable so supports/disagrees_with
         references keep working. Failures feed the per-run circuit breaker;
         models it has opened for this role are skipped when picking the
         fallback (bounded: at most two fallback candidates are examined)."""
+        decision = self._decisions.get(agent.agent_id)
+        has_fallback = (
+            decision is not None
+            and timeout_s is not None
+            and timeout_s > 20.0
+            and self._fallback_skipping_open(
+                decision, TimeoutError("probe"), agent.agent_type
+            )
+            is not None
+        )
+        attempt_cap = (
+            min(
+                10.0 if getattr(agent, "max_tokens", 2048) <= 1536 else 18.0,
+                timeout_s * 0.45,
+            )
+            if has_fallback and timeout_s is not None
+            else None
+        )
         try:
-            return await agent.run(question)
+            if attempt_cap is None:
+                return await agent.run(question)
+            async with asyncio.timeout(attempt_cap):
+                return await agent.run(question)
         except RETRYABLE_ERRORS as e:
             self.breaker.record_failure(agent.model, agent.agent_type)
             cross_run_health().record_failure(agent.model, agent.agent_type)
@@ -334,6 +376,7 @@ class AgentManager:
                 routing=fallback,
                 family=getattr(fallback, "family", ""),
                 allowed_families=self._allowed_families,
+                max_tokens=getattr(agent, "max_tokens", 2048),
             )
             if hasattr(agent, "search_results"):
                 retry_agent.search_results = agent.search_results
@@ -436,7 +479,12 @@ class AgentManager:
         pending_results = (
             agent.search_results if hasattr(agent, "search_results") else []
         )
-        fresh = self._instantiate(spec, fallback, agent_id=agent.agent_id)
+        fresh = self._instantiate(
+            spec,
+            fallback,
+            agent_id=agent.agent_id,
+            max_tokens=getattr(agent, "max_tokens", 2048),
+        )
         if pending_results:
             fresh.search_results = pending_results
         label = f"{fallback.provider_name}/{fallback.model}"

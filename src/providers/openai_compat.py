@@ -146,22 +146,45 @@ class OpenAICompatibleProvider(AIProvider):
                 self._fingerprint,
                 model_name,
                 est_tokens=max_tokens + _reasoning_reserve_tokens(),
-            ):
-                data = await self._post_with_retry(payload)
+            ) as lease:
+                data, ambiguous = await self._post_with_retry(payload)
+                result = self._to_response(data, model_name)
+                settle = getattr(lease, "settle", None)
+                if callable(settle):
+                    if result.total_tokens > 0 and not ambiguous:
+                        settle(result.total_tokens)
+                    elif result.total_tokens > 0 and ambiguous:
+                        # A prior ambiguous attempt may also have consumed tokens;
+                        # keep the larger of measured and reserved estimate.
+                        settle(
+                            max(
+                                result.total_tokens,
+                                max_tokens + _reasoning_reserve_tokens(),
+                            )
+                        )
+                    # no usage reported: keep the original reservation (safe)
+                return result
         except RateLimited as exc:
             limiter.report_429(
                 self.provider_name, self._fingerprint, model_name, exc.retry_after
             )
             raise
-        return self._to_response(data, model_name)
 
-    async def _post_with_retry(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """POST chat/completions, retrying only transient failures."""
+    async def _post_with_retry(
+        self, payload: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
+        """POST chat/completions, retrying only transient failures.
+
+        Returns (body, had_ambiguous_dispatch). ``had_ambiguous_dispatch`` is
+        True when any earlier attempt may have reached the provider (read
+        timeout / 5xx) so token usage from that attempt is unknown.
+        """
         headers = {
             "Authorization": f"Bearer {reveal(self._api_key)}",
             **self._extra_headers,
         }
         last_error: Exception | None = None
+        ambiguous = False
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             for attempt in range(self._max_retries + 1):
                 try:
@@ -181,7 +204,7 @@ class OpenAICompatibleProvider(AIProvider):
                             raise BadResponse(
                                 self.provider_name, "response body is not a JSON object"
                             )
-                        return body
+                        return body, ambiguous
                     if response.status_code == 429:
                         # A 429 is a quota signal, not an ordinary transient
                         # error. Surface it immediately: generate() records
@@ -199,6 +222,14 @@ class OpenAICompatibleProvider(AIProvider):
                         response.status_code in RETRYABLE_STATUSES
                         and attempt < self._max_retries
                     ):
+                        # The provider received this request; keep the quota
+                        # reservation across any later "never dispatched" retry.
+                        ambiguous = True
+                        last_error = classify_http_error(
+                            self.provider_name,
+                            response.status_code,
+                            self._error_message(response),
+                        )
                         await asyncio.sleep(min(2.0**attempt, MAX_BACKOFF_SECONDS))
                         continue
                     body: Any = None
@@ -221,9 +252,25 @@ class OpenAICompatibleProvider(AIProvider):
                         self._error_message(response),
                     )
                 except (httpx.TimeoutException, httpx.ConnectError) as exc:
-                    last_error = ProviderDown(
+                    err = ProviderDown(
                         self.provider_name, f"{type(exc).__name__}: {exc}"
                     )
+                    if isinstance(
+                        exc,
+                        (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout),
+                    ):
+                        # Never left the machine: no tokens consumed. But if an
+                        # earlier attempt may have been dispatched (e.g. a read
+                        # timeout or 5xx), keep the reservation for the call.
+                        err.dispatched = False
+                        if last_error is not None and getattr(
+                            last_error, "dispatched", None
+                        ) not in (False,):
+                            err.dispatched = None
+                    else:
+                        # Read/write timeout: request may have been dispatched.
+                        ambiguous = True
+                    last_error = err
                     if attempt < self._max_retries:
                         await asyncio.sleep(min(2.0**attempt, MAX_BACKOFF_SECONDS))
                         continue

@@ -8,6 +8,7 @@ never written.
 import asyncio
 import time
 from datetime import date, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -648,3 +649,173 @@ def test_account_scope_snapshot_sums_distinct_models_once(tmp_path) -> None:
     # Duplicate model entries reconcile with max(2, 3), then account scope sums 3 + 4.
     assert limiter._today_counters(provider, fp, "") == (7, 70)
     limiter.reset_usage_snapshot(token)
+
+
+async def test_lease_settle_replaces_estimated_tokens_and_avoids_sleep(
+    tmp_path: Path,
+) -> None:
+    """Settling actual tokens returns unused reserved TPM/TPD headroom immediately."""
+    limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
+    fingerprint = fingerprint_key("k1")
+    async with await limiter.acquire(
+        "alpha", fingerprint, "solo-tpm", est_tokens=80
+    ) as lease:
+        lease.settle(12)
+    rem = limiter.remaining("alpha", fingerprint, "solo-tpm")
+    assert rem["tpm_remaining"] == 88
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 12)
+    # A second large reservation now fits in the 100 TPM window without raising QuotaExhausted.
+    async with await limiter.acquire(
+        "alpha", fingerprint, "solo-tpm", est_tokens=80
+    ) as lease:
+        lease.settle(10)
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 78
+
+
+async def test_lease_exception_retains_reserved_tokens_when_usage_unknown(
+    tmp_path: Path,
+) -> None:
+    """A failed call with unknown usage keeps its reservation.
+
+    The provider may have consumed tokens before the error (timeout after
+    accepting the prompt, or an error after usage metadata was read), so
+    zeroing the reservation would admit later calls past the free-tier
+    TPM/TPD limits. Only an explicit ``settle`` may free headroom.
+    """
+    limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
+    fingerprint = fingerprint_key("k1")
+    with pytest.raises(RuntimeError, match="provider blew up"):
+        async with await limiter.acquire(
+            "alpha", fingerprint, "solo-tpm", est_tokens=90
+        ):
+            raise RuntimeError("provider blew up")
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 10
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 90)
+
+
+async def test_lease_dispatched_auth_or_rate_limit_retains_reservation(
+    tmp_path: Path,
+) -> None:
+    """A terminal 401/429 can follow an ambiguous dispatched retry.
+
+    The lease only sees the final exception, so it must keep the
+    reservation unless the failure is known to have never been dispatched.
+    """
+    from src.providers.errors import AuthError, RateLimited
+
+    limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
+    fingerprint = fingerprint_key("k1")
+    with pytest.raises(AuthError):
+        async with await limiter.acquire(
+            "alpha", fingerprint, "solo-tpm", est_tokens=90
+        ):
+            raise AuthError("alpha", "invalid key")
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 10
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 90)
+
+    fp2 = fingerprint_key("k2")
+    with pytest.raises(RateLimited):
+        async with await limiter.acquire("alpha", fp2, "solo-tpm", est_tokens=90):
+            raise RateLimited("alpha", "429", retry_after=1.0)
+    assert limiter.remaining("alpha", fp2, "solo-tpm")["tpm_remaining"] == 10
+
+
+async def test_lease_never_dispatched_failure_frees_reservation(
+    tmp_path: Path,
+) -> None:
+    """A call that never reached the provider spent no tokens/calls: free it."""
+    from src.providers.errors import ProviderDown
+
+    limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
+    fingerprint = fingerprint_key("k1")
+    with pytest.raises(ProviderDown):
+        async with await limiter.acquire(
+            "alpha", fingerprint, "solo-tpm", est_tokens=90
+        ):
+            never_sent = ProviderDown("alpha", "ConnectError")
+            never_sent.dispatched = False
+            raise never_sent
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 100
+    # Both the token reservation and the call counter are refunded.
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (0, 0)
+
+
+async def test_lease_never_dispatched_account_scope_refunds_call(
+    tmp_path: Path,
+) -> None:
+    """Account-scope (empty bucket) never-dispatched failures must refund calls."""
+    from src.providers.errors import ProviderDown
+
+    providers = {
+        "or": [
+            {
+                "id": "free-a",
+                "family": "gemma",
+                "roles": ["solver"],
+                "scope": "account",
+                "limits": {"rpm": 20, "rpd": 50, "tpm": "unlimited"},
+            }
+        ]
+    }
+    limiter, _ = _limiter(tmp_path, providers=providers, max_wait_seconds=0.5)
+    fp = fingerprint_key("k1")
+    with pytest.raises(ProviderDown):
+        async with await limiter.acquire("or", fp, "free-a", est_tokens=10):
+            err = ProviderDown("or", "ConnectError")
+            err.dispatched = False
+            raise err
+    # account scope uses empty bucket key
+    assert limiter.bucket_load("or", fp, "") == (0, 0)
+    rem = limiter.remaining("or", fp, "free-a")
+    assert rem["rpm_remaining"] == 20
+    assert rem["rpd_remaining"] == 50
+
+
+async def test_lease_settle_account_scope_adjusts_tokens(tmp_path: Path) -> None:
+    """Account-scope (empty bucket) leases must settle upfront est_tokens."""
+    providers = {
+        "or": [
+            {
+                "id": "free-a",
+                "family": "gemma",
+                "roles": ["solver"],
+                "scope": "account",
+                "limits": {"rpm": 20, "rpd": 50, "tpm": 100, "tpd": 1000},
+            }
+        ]
+    }
+    limiter, _ = _limiter(tmp_path, providers=providers, max_wait_seconds=0.5)
+    fp = fingerprint_key("k1")
+    async with await limiter.acquire("or", fp, "free-a", est_tokens=90) as lease:
+        lease.settle(10)
+    assert limiter.bucket_load("or", fp, "") == (1, 10)
+    rem = limiter.remaining("or", fp, "free-a")
+    assert rem["tpm_remaining"] == 90
+    assert rem["tpd_remaining"] == 990
+
+
+async def test_lease_dispatched_timeout_retains_reservation(tmp_path: Path) -> None:
+    """A timeout after dispatch has unknown usage: keep the reservation."""
+    from src.providers.errors import ProviderDown
+
+    limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
+    fingerprint = fingerprint_key("k1")
+    with pytest.raises(ProviderDown):
+        async with await limiter.acquire(
+            "alpha", fingerprint, "solo-tpm", est_tokens=90
+        ):
+            raise ProviderDown("alpha", "ReadTimeout")
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 10
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 90)
+
+
+async def test_lease_explicit_zero_settle_frees_reservation(tmp_path: Path) -> None:
+    """A caller that knows a call used no tokens can still settle to zero."""
+    limiter, _ = _limiter(tmp_path, providers=_tpm_providers(), max_wait_seconds=0.5)
+    fingerprint = fingerprint_key("k1")
+    async with await limiter.acquire(
+        "alpha", fingerprint, "solo-tpm", est_tokens=90
+    ) as lease:
+        lease.settle(0)
+    assert limiter.remaining("alpha", fingerprint, "solo-tpm")["tpm_remaining"] == 100
+    assert limiter.bucket_load("alpha", fingerprint, "solo-tpm") == (1, 0)

@@ -136,10 +136,29 @@ class GeminiProvider(AIProvider):
                 self._fingerprint,
                 model_name,
                 est_tokens=max_tokens + reserve,
-            ):
-                return await self._generate_inner(
-                    messages, model_name, temperature, max_tokens
-                )
+            ) as lease:
+                try:
+                    result = await self._generate_inner(
+                        messages, model_name, temperature, max_tokens
+                    )
+                except TruncatedResponse as exc:
+                    # An empty/truncated turn can still have consumed tokens
+                    # (usage metadata was read before the raise). Settle the
+                    # measured usage so the reservation is not zeroed by the
+                    # lease's failure path — otherwise later calls could slip
+                    # past the free-tier TPM limit.
+                    used = int(getattr(exc, "tokens_used", 0) or 0)
+                    settle = getattr(lease, "settle", None)
+                    if callable(settle) and used > 0:
+                        settle(used)
+                    raise
+                settle = getattr(lease, "settle", None)
+                if callable(settle):
+                    measured = result.total_tokens + result.reasoning_tokens
+                    if measured > 0:
+                        settle(measured)
+                    # no usage reported: keep original reservation
+                return result
         except RateLimited as exc:
             limiter.report_429(
                 self.provider_name, self._fingerprint, model_name, exc.retry_after
@@ -178,48 +197,14 @@ class GeminiProvider(AIProvider):
                 system_instruction=system_instruction,
             )
 
-            limiter = None
-            try:
-                from src.providers.quota import get_limiter
-
-                limiter = get_limiter()
-            except ImportError:
-                limiter = None
-            try:
-                reserve = max(0, int(settings.tokens_reasoning_reserve))
-            except (AttributeError, TypeError, ValueError):
-                reserve = 0
-            if limiter is None:
-                # Fail-open: no quota guard when the limiter is unavailable.
-                response = await asyncio.wait_for(
-                    self._client.aio.models.generate_content(
-                        model=model_name,
-                        contents=gemini_messages,
-                        config=generation_config,
-                    ),
-                    timeout=GENERATION_TIMEOUT_SECONDS,
-                )
-            else:
-                try:
-                    async with await limiter.acquire(
-                        "gemini",
-                        self._fingerprint,
-                        model_name,
-                        est_tokens=max_tokens + reserve,
-                    ):
-                        response = await asyncio.wait_for(
-                            self._client.aio.models.generate_content(
-                                model=model_name,
-                                contents=gemini_messages,
-                                config=generation_config,
-                            ),
-                            timeout=GENERATION_TIMEOUT_SECONDS,
-                        )
-                except RateLimited as exc:
-                    limiter.report_429(
-                        "gemini", self._fingerprint, model_name, exc.retry_after
-                    )
-                    raise
+            response = await asyncio.wait_for(
+                self._client.aio.models.generate_content(
+                    model=model_name,
+                    contents=gemini_messages,
+                    config=generation_config,
+                ),
+                timeout=GENERATION_TIMEOUT_SECONDS,
+            )
 
             # Estimate token counts (Gemini SDK provides usage metadata)
             input_tokens = 0
@@ -240,10 +225,14 @@ class GeminiProvider(AIProvider):
             if not content.strip():
                 # Key worked, turn produced nothing usable: distinct type,
                 # never an auth error (the key Test reports this as valid).
-                raise TruncatedResponse(
+                # Attach the measured usage so generate() can settle it
+                # before this exception unwinds the quota lease.
+                error = TruncatedResponse(
                     self.provider_name,
                     f"empty generation (finish={finish_reason or 'unknown'})",
                 )
+                error.tokens_used = input_tokens + output_tokens + reasoning_tokens
+                raise error
             return ProviderResponse(
                 content=content,
                 model=model_name,

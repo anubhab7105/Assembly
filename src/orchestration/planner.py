@@ -20,6 +20,7 @@ snapshot). The capacity planner still has the final say downstream.
 """
 
 import json
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -98,6 +99,37 @@ _MULTISTEP_HINTS: tuple[str, ...] = (
     "workflow",
     "project plan",
 )
+
+_PURE_ARITHMETIC_RE = re.compile(r"^[\d\s+\-*/().^%=?]+$")
+_FOLLOW_UP_PREFIX = "Prior conversation context:\n"
+_FOLLOW_UP_MARKER = "\n\nFollow-up question:\n"
+
+
+def extract_current_question(question: str) -> str:
+    """Return the active user turn when wrapped with prior conversation context.
+
+    Follow-up prompts from the chat UI carry ``Prior conversation context:``
+    before ``Follow-up question:\\n<current>``. Classification fast-paths and
+    keyword heuristics should evaluate the new turn rather than prior answers.
+    """
+    stripped = (question or "").lstrip()
+    if not stripped.startswith(_FOLLOW_UP_PREFIX):
+        return question or ""
+    marker_idx = stripped.find(_FOLLOW_UP_MARKER)
+    if marker_idx == -1:
+        return question or ""
+    tail = stripped[marker_idx + len(_FOLLOW_UP_MARKER) :].strip()
+    return tail or (question or "")
+
+
+def _is_arithmetic_expression(question: str) -> bool:
+    """True only for short pure arithmetic/symbolic expressions with no prose."""
+    stripped = (question or "").strip()
+    if not stripped or len(stripped) > 64:
+        return False
+    if not _PURE_ARITHMETIC_RE.fullmatch(stripped):
+        return False
+    return bool(re.search(r"\d", stripped)) and any(op in stripped for op in "+-*/^%=")
 
 
 class PlanSchema(BaseModel):
@@ -259,10 +291,27 @@ Respond with JSON only:
             PlanResult with validated classification and team composition.
         """
         question = question or ""
+        focus_question = extract_current_question(question)
         logger.info(
             f"Planner │ Classifying question (budget: {time_budget_minutes}min)"
         )
         self._allowed_families = normalize_allowed_families(allowed_families)
+
+        if _is_arithmetic_expression(focus_question):
+            plan = self._heuristic_plan(
+                focus_question, time_budget_minutes, "direct arithmetic expression"
+            )
+            plan.fallback_used = False
+            plan.reasoning = (
+                "Direct arithmetic expression classified deterministically "
+                "without an LLM call."
+            )
+            plan.capacity = self._read_capacity(time_budget_minutes)
+            logger.info(
+                f"Planner │ Fast-path arithmetic: Type={plan.problem_type}, "
+                f"Complexity={plan.complexity}, Team={len(plan.team_composition)} agents"
+            )
+            return plan
 
         try:
             if allowed_families is None:
@@ -301,7 +350,7 @@ Respond with JSON only:
                 messages=messages,
                 model=assignment.model,
                 temperature=0.1,
-                max_tokens=512,
+                max_tokens=1024,
             )
             planner_assignment = assignment
             planner_response = response
@@ -396,7 +445,7 @@ Respond with JSON only:
             messages=retry_messages,
             model=retry_assignment.model,
             temperature=0.1,
-            max_tokens=512,
+            max_tokens=1024,
         )
         return retry_response, retry_assignment
 
@@ -538,7 +587,8 @@ Respond with JSON only:
         the LLM verdict.
         """
         try:
-            heuristic_wants = heuristic_suggestion(question or "").needs_research
+            focus_question = extract_current_question(question or "")
+            heuristic_wants = heuristic_suggestion(focus_question).needs_research
         except Exception:  # noqa: BLE001 — heuristic must never break planning
             return plan
         if not heuristic_wants or plan.needs_research:
@@ -640,7 +690,8 @@ Respond with JSON only:
         """Deterministic keyword/length fallback — planning never fails."""
         from src.orchestration.core_roles import ensure_core_roles
 
-        suggestion = heuristic_suggestion(question)
+        focus_question = extract_current_question(question)
+        suggestion = heuristic_suggestion(focus_question)
         tier = self._tier_for_minutes(time_budget_minutes)
         roles = list(suggestion.roles)[: TIER_MAX_AGENTS[tier]]
         rounds = min(suggestion.estimated_rounds, TIER_MAX_ROUNDS[tier])
@@ -649,7 +700,7 @@ Respond with JSON only:
             {"agent_type": role, "role_description": ROLE_DESCRIPTIONS[role]}
             for role in roles
         ]
-        problem_type = self._heuristic_problem_type(question)
+        problem_type = self._heuristic_problem_type(focus_question)
         plan = PlanResult(
             problem_type=problem_type,
             complexity=suggestion.complexity,
@@ -672,6 +723,8 @@ Respond with JSON only:
         """Keyword sniff for the fallback path (specific phrases first)."""
         from src.orchestration.capacity import RESEARCH_HINTS
 
+        if _is_arithmetic_expression(question):
+            return "math"
         text = (question or "").lower()
         if any(hint in text for hint in _MATH_HINTS):
             return "math"

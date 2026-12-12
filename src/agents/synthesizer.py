@@ -5,6 +5,7 @@ Produces the final answer from the team's consensus.
 The user never sees the debate — only this agent's output.
 """
 
+import asyncio
 from typing import Any
 
 from src.agents.base_agent import AgentOutput, BaseAgent, add_attachment_context
@@ -131,7 +132,8 @@ Respond with the JSON format specified in your instructions."""
         agent_outputs: list[AgentOutput],
         consensus_score: float,
         debate_rounds: int,
-        providers_used: list[str] = None,
+        providers_used: list[str] | None = None,
+        attempt_timeout_s: float | None = None,
     ) -> AgentOutput:
         """
         Convenience method for final synthesis.
@@ -160,9 +162,9 @@ Respond with the JSON format specified in your instructions."""
             "all_sources": [s.model_dump() for s in unique_sources],
         }
 
+        from src.core.logging_config import logger
         from src.providers.errors import ProviderDown, RateLimited, ToolCallError
         from src.providers.quota import QuotaExhausted
-        from src.core.logging_config import logger
 
         RETRYABLE_ERRORS = (
             RateLimited,
@@ -172,14 +174,42 @@ Respond with the JSON format specified in your instructions."""
             ToolCallError,
         )
 
+        # Accumulate measured usage across every synthesize() attempt (initial
+        # run plus any provider fallback). Each run() resets last_usage, so we
+        # fold each attempt's usage into a running total instead of keeping
+        # only the last attempt's. The per-run() reset is preserved so later
+        # independent calls do not inherit stale usage.
+        synth_usage_total = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+        }
+
+        def _accumulate_usage() -> None:
+            usage = getattr(self, "last_usage", None) or {}
+            for key in synth_usage_total:
+                synth_usage_total[key] += int(usage.get(key, 0) or 0)
+
         try:
-            result = await self.run(question, context=context, temperature=0.3)
+            if (
+                attempt_timeout_s is not None
+                and self._fallback_decision(TimeoutError()) is not None
+            ):
+                async with asyncio.timeout(attempt_timeout_s):
+                    result = await self.run(question, context=context, temperature=0.3)
+            else:
+                result = await self.run(question, context=context, temperature=0.3)
         except RETRYABLE_ERRORS as e:
+            # Capture usage consumed by the failing attempt before fallback.
+            _accumulate_usage()
             # Pin-aware fallback: outside-pin candidates are walked past
             # inside _fallback_decision, so the retry can only land in-pin
             # (or not happen, re-raising the transport error to degrade).
             fallback = self._fallback_decision(e)
             if fallback is None:
+                _accumulate_usage()
+                self.last_usage = synth_usage_total
                 raise
 
             logger.info(
@@ -192,6 +222,9 @@ Respond with the JSON format specified in your instructions."""
             self.family = getattr(fallback, "family", "")
 
             result = await self.run(question, context=context, temperature=0.3)
+
+        _accumulate_usage()
+        self.last_usage = synth_usage_total
 
         # Append attribution footer (shared format with the final composer,
         # which lifts it off and re-attaches it after its own sections).
