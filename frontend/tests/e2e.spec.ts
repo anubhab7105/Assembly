@@ -404,12 +404,6 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     expect(runQuestions[1]).toContain("Answer 1")
     expect(runQuestions[1]).toContain("Follow-up turn question")
 
-    // Dismiss the cookie notice if visible so it never blocks the sidebar delete/history controls.
-    const cookieNotice = page.getByRole("region", { name: /Cookie notice/i })
-    if (await cookieNotice.isVisible().catch(() => false)) {
-      await cookieNotice.getByRole("button", { name: /Dismiss/i }).click()
-    }
-
     // Open History in the sidebar and delete the currently active second run.
     await page.getByRole("button", { name: /^History/i }).click()
     page.once("dialog", (dialog) => dialog.accept())

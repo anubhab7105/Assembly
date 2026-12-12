@@ -725,3 +725,10 @@ Append-only log of significant technical and product decisions.
 - **Context:** The pull-request listing provides the contributor's GitHub login and avatar, but the contributor cards should distinguish a person's public profile name from their account handle.
 - **Decision:** After aggregating merged PR authors, fetch each distinct account's public \`GET /users/{username}\` profile once during static generation. Display its non-empty \`name\` field as the card title and retain the GitHub login as \`@login\`. If the public name is unset, blank, or the profile request fails, fall back to the login.
 - **Consequences:** Contributors can be recognized by their public GitHub display names without losing the account handle. No profile data is manually maintained, and a profile lookup failure does not remove a contributor from the page.
+
+
+## 2026-12-12 — Remove the informational cookie notice, retain policy pages
+
+- **Context:** Assembly's hosted site is an introduction and local setup guide. The informational cookie notice was a fixed viewport overlay and no longer adds useful value to this local-first presentation.
+- **Decision:** Stop mounting the global cookie notice and remove its unused dismissal component/helper. Keep the Privacy Policy, Terms of Use, and Cookie Policy routes and the corresponding Trust & Legal footer links. Update the Cookie Policy page so it no longer describes a visible banner or active dismissal value.
+- **Consequences:** The hosted pages no longer display the cookie notice. The Trust & Legal pages remain available and continue to describe browser storage, cookies, and external service processing; old `assembly:cookie-choice` values may remain in existing browser storage but are inert.

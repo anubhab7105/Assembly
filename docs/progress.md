@@ -1354,3 +1354,11 @@
 - Contributor cards now show the public GitHub profile \`name\` as the primary label and retain \`@login\` beneath it.
 - During static generation, the contributor service fetches each unique contributor's public GitHub user profile once. Missing, blank, or temporarily unavailable profile names fall back to the GitHub login.
 - Added unit tests for profile-name selection, whitespace trimming, and username fallback.
+
+
+## 2026-12-12 — Remove the informational cookie notice while retaining Trust & Legal
+
+- Removed the global cookie notice from the root layout and deleted the unused banner component and dismissal-state helper/tests.
+- Kept the Privacy Policy, Terms of Use, and Cookie Policy pages and their links in the Trust & Legal footer column.
+- Updated the Cookie Policy copy to reflect that the hosted introduction/setup site no longer displays a cookie notice and that the old dismissal value is no longer read or written.
+- Replaced banner-dismissal tests with checks that no notice is rendered and all three Trust & Legal pages remain available.
