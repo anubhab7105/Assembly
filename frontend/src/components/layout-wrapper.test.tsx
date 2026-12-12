@@ -1,3 +1,21 @@
+describe("public site route classification", () => {
+  it("renders the contributors directory as a public page", () => {
+    expect(isPublicSitePathname("/contributors")).toBe(true);
+  });
+
+  it("keeps existing public routes outside the local-workspace gate", () => {
+    expect(isPublicSitePathname("/")).toBe(true);
+    expect(isPublicSitePathname("/science")).toBe(true);
+    expect(isPublicSitePathname("/get-started")).toBe(true);
+  });
+
+  it("does not classify application routes as public pages", () => {
+    expect(isPublicSitePathname("/chat")).toBe(false);
+    expect(isPublicSitePathname("/executions")).toBe(false);
+    expect(isPublicSitePathname(null)).toBe(false);
+  });
+});
+
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 
@@ -25,7 +43,7 @@ vi.mock("next/link", () => ({
   ),
 }))
 
-import { SidebarContent } from "./layout-wrapper"
+import { isPublicSitePathname, SidebarContent } from "./layout-wrapper"
 import { ToastProvider } from "@/components/ui/toast"
 
 function renderSidebar() {

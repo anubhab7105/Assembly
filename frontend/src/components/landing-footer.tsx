@@ -29,6 +29,18 @@ export function LandingFooter() {
             <p className="assembly-rich-footer-desc">
               A local-first workspace for independent first passes, structured challenge, and final synthesis with sources where available.
             </p>
+            <div className="assembly-rich-footer-maintainer">
+              <span>Lead Developer &amp; Maintainer</span>
+              <a
+                href="https://www.anubhab.xyz"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Visit Anubhab Das's portfolio"
+              >
+                Anubhab Das
+                <ArrowUpRight className="size-3" aria-hidden="true" />
+              </a>
+            </div>
           </div>
 
           {/* Column 2: Product */}
@@ -59,6 +71,11 @@ export function LandingFooter() {
               <li>
                 <Link href="/#faq" className="assembly-rich-footer-link">
                   FAQ &amp; Guide
+                </Link>
+              </li>
+              <li>
+                <Link href="/contributors" className="assembly-rich-footer-link">
+                  Contributors
                 </Link>
               </li>
             </ul>

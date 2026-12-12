@@ -146,6 +146,13 @@ export function LandingHeader() {
           Idea
         </Link>
         <Link
+          href="/contributors"
+          className={pathname === "/contributors" ? "is-active" : undefined}
+          tabIndex={isHeaderSolid ? 0 : -1}
+        >
+          Contributors
+        </Link>
+        <Link
           href="/#your-control"
           onClick={(e) => handleNavClick("your-control", e)}
           tabIndex={isHeaderSolid ? 0 : -1}
@@ -213,6 +220,15 @@ export function LandingHeader() {
               onClick={() => setMobileMenuOpen(false)}
             >
               Idea
+            </Link>
+            <Link
+              href="/contributors"
+              className={`w-full px-6 py-3.5 text-center block transition hover:text-[#eaa221] hover:bg-white/[0.04] ${
+                pathname === "/contributors" ? "text-[#eaa221]" : "text-white/90"
+              }`}
+              onClick={() => setMobileMenuOpen(false)}
+            >
+              Contributors
             </Link>
             <Link
               href="/#your-control"

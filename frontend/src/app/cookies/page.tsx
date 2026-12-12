@@ -9,9 +9,9 @@ export const metadata: Metadata = {
 }
 
 const ROWS: [string, string, string][] = [
-  ["Application cookies", "The Assembly frontend does not intentionally set application cookies as part of its normal user flow. The informational notice does not provide cookie consent controls.", "Use your browser's site-data controls to inspect or clear cookies for the site."],
+  ["Application cookies", "The Assembly frontend does not intentionally set application cookies as part of its normal user flow. The hosted site no longer displays a cookie notice or consent banner.", "Use your browser's site-data controls to inspect or clear cookies for the site."],
   ["IndexedDB", "Primary browser storage for saved provider credentials in the vault, investigation history, settings, usage information, and the privacy acknowledgment. History and settings are not encrypted by Assembly; vault keys are encrypted with your passphrase.", "Use the in-app controls where available, export data before removal, or clear browser site data. Clearing site data can permanently remove these records."],
-  ["localStorage", "Fallback when IndexedDB is unavailable, plus small UI preferences and the informational notice dismissal value. Older accepted/rejected banner values are still recognized so existing visitors are not shown the notice again.", "Clear this site's local storage or all site data in your browser."],
+  ["localStorage", "Fallback when IndexedDB is unavailable, plus small UI preferences and the privacy acknowledgment. Older versions stored an assembly:cookie-choice value for the informational notice; the current frontend no longer reads or writes that legacy value.", "Clear this site's local storage or all site data in your browser."],
   ["Hosting and network logs", "Hosting, CDN, reverse-proxy, and network providers may process IP addresses, request metadata, and operational traffic under their own policies. Those logs are not browser cookies or Assembly localStorage.", "Controlled by the relevant hosting or network provider; review its policy and retention controls."],
   ["Model and search providers", "When you run an investigation, configured model providers receive the inputs required for inference. When research is performed, search providers may receive the full investigation question. This is external processing, not browser cookie storage.", "Review each provider's terms and account controls. Clearing browser data does not delete information already sent to those services."],
 ]
@@ -21,11 +21,11 @@ export default function CookiesPage() {
     <LegalPageLayout title="Cookie Policy" lastUpdated="December 1, 2026">
       <section className="space-y-4">
         <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
-          Cookies and the notice
+          Cookies and the local-first workspace
         </h2>
         <div className="rounded-xl border border-border/40 bg-card/30 p-6 space-y-3">
           <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
-            The Assembly frontend does not intentionally set application cookies for its normal workspace flow. The banner at the bottom of the page is informational: its single Dismiss button saves a small localStorage value and does not grant or withdraw consent or change cookie behavior.
+            The Assembly frontend does not intentionally set application cookies for its normal workspace flow. The hosted introduction and setup site no longer displays a cookie notice or consent banner. This policy remains available to explain the difference between browser cookies, local browser storage, and processing by hosting or external providers.
           </p>
           <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
             This statement describes the Assembly frontend only. It does not establish that a hosting platform, CDN, browser extension, or external provider never uses cookies or other identifiers. Those services operate under their own policies.

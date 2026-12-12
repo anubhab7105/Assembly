@@ -273,15 +273,6 @@ test.describe("Keys survive refresh (P0)", () => {
     await page.getByRole("link", { name: /Back to investigation/i }).click()
     await expect(page).toHaveURL(/\/chat$/)
 
-    // The informational cookie notice is fixed to the viewport bottom and can
-    // overlap the sidebar's bottom Settings link in browser automation.
-    const cookieNotice = page.getByRole("region", { name: /Cookie notice/i })
-    // Wait for the client-side cookie notice to hydrate before deciding
-    // whether it needs dismissing; the initial server snapshot is hidden.
-    await expect(cookieNotice).toBeVisible()
-    await cookieNotice.getByRole("button", { name: /Dismiss/i }).click()
-    await expect(cookieNotice).toBeHidden()
-
     const settingsLink = page.getByTestId("sidebar-settings-link").or(page.getByRole("link", { name: /^Settings$/i })).first()
     await expect(settingsLink).toBeVisible({ timeout: 10000 })
     await settingsLink.click()
@@ -469,7 +460,6 @@ test.describe("Keys survive refresh (P0)", () => {
   })
 
   test("12. forgetting a legacy encrypted vault remains retryable when deletion fails", async ({ page }) => {
-    await page.addInitScript(() => window.localStorage.setItem("assembly:cookie-choice", "accepted"))
     await page.goto("/")
     await seedLegacyEncryptedVault(page)
     await page.goto("/settings")

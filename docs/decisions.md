@@ -683,3 +683,52 @@ Append-only log of significant technical and product decisions.
 - Context: Live 5-minute Gemini + Groq runs showed unanimity among high-confidence agents yet the badge stayed at **Moderate** (~62–74%). The score is `0.30·agreement + 0.20·confidence + 0.25·evidence + 0.15·(1−contradictions) + 0.10·stability`; on questions that need no external sources, `evidence = 0` removes the full 25% weight, so a unanimous, high-confidence team landed around 0.70 and the 0.60/0.85 display bands never let it reach High. The earlier "wait for benchmark grid-search" decision (2026-10-12, Consensus low-score investigation) left this visibly wrong in production.
 - Decision: (1) Move the confidence **label** bands to High ≥ 0.80, Moderate 0.50–0.79, Low < 0.50 in `src/api/events.py` and `src/orchestration/composer.py`. (2) When no external sources are required or retrieved (`needs_research=False`, no sources, `evidence_quality=0`), `effective_consensus_score` blends calibrated confidence (0.55), agreement (0.30), and contradiction-freedom (0.15) instead of the standard formula; a run whose own confidence is below 0.50 is capped strictly below the Moderate band so uncertain teams stay in Low. (3) The Finalize decision threshold stays at 0.85 — it governs when debate stops, not what label the answer shows. (4) Fix the lowercase `"high"` vs `"High"` mismatch in `cap_label_for_degraded` that let single-family degraded runs keep a High label.
 - Consequences: Unanimous, source-free runs with strong model confidence can now reach High, while low-confidence runs cannot be reweighted up by agreement alone. Change is covered by `tests/test_core_roles.py` (`test_effective_consensus_score_tracks_model_confidence`, low-confidence cap case), `tests/test_events.py`, and `tests/test_composer.py`. Benchmark grid-search of the weights is still future work; this recalibration fixes the label contract without touching the underlying consensus factors.
+
+
+## 2026-12-12 — Generate the contributor directory during static export
+
+- **Context:** Assembly's frontend uses \`output: "export"\` in \`frontend/next.config.ts\`. The deployed site has no Next.js runtime server, so a request-time API route, server cache revalidation, or ISR cannot refresh contributor data.
+- **Decision:** Build \`/contributors\` as an async Server Component that reads the paginated GitHub REST API pull-request listing during \`next build\`. Include only human-authored PRs with a non-null \`merged_at\` and \`base.ref === "main"\`, deduplicate by case-insensitive GitHub login, and display each account's merged-PR count. Do not add a database, package dependency, or client-side GitHub token. An optional server/build environment variable \`GITHUB_TOKEN\` can authenticate the build-time read and increase the REST API quota; anonymous access remains the default.
+- **Consequences:** The roster is embedded in the static export and refreshes when the Vercel production build runs after a merge to \`main\`. It is not updated between deployments. If GitHub's API is unavailable or rate-limited during the build, the page exports a clear unavailable state rather than failing the entire site build. The implementation remains compatible with the existing static-hosting architecture.
+
+
+## 2026-12-12 — Allow the contributor directory through the public route gate
+
+- **Context:** The new `/contributors` route initially rendered the hosted local-workspace notice because `LayoutWrapper` only allows explicitly listed public pages outside the local-workspace gate.
+- **Decision:** Centralize the public-page path check in `isPublicSitePathname` and include `/contributors`. Add unit coverage for the new route, existing public routes, and private application routes.
+- **Consequences:** The contributor page renders through the public marketing layout instead of being replaced by the local-workspace notice. The remaining app routes continue to use the existing local-workspace gate.
+
+
+## 2026-12-12 — Separate maintainer attribution from contribution recognition
+
+- **Context:** The contributor directory is intended to recognize all human authors of pull requests merged into `main`. The project lead also has an ongoing maintenance role that is not represented by PR counts alone.
+- **Decision:** Keep the maintainer's GitHub account in the contributor directory when they qualify through merged PRs, and separately credit Anubhab Das as "Lead Developer & Maintainer" in the global footer. Link the name to the maintainer's public GitHub profile.
+- **Consequences:** Contributor recognition remains based on the same transparent eligibility rule for everyone, while the footer communicates project responsibility without creating a special exclusion or changing contribution counts.
+
+
+## 2026-12-12 — Make the shared footer width independent of page-level tokens
+
+- **Context:** \`--landing-max\` is defined by the landing and science page roots, but the contributor page has its own root class and does not define that variable. The footer's \`min(var(--landing-max), ...)\` width therefore becomes invalid on \`/contributors\`, allowing the inner footer content to stretch to the viewport edges. The footer's \`100vw\` plus negative-margin breakout also risks horizontal overflow in nested page layouts.
+- **Decision:** Use \`var(--landing-max, 1440px)\` as a safe fallback, consistent responsive side gutters, and a normal \`width: 100%\` footer without negative viewport margins. Link the maintainer credit to the supplied portfolio URL.
+- **Consequences:** Footer content stays centered and readable across landing, science, and contributors pages, with no viewport breakout needed. The maintainer credit opens the portfolio instead of the GitHub profile.
+
+
+## 2026-12-12 — Put maintainer attribution in the footer identity column
+
+- **Context:** The maintainer label in the copyright row made the bottom bar feel crowded and visually detached from the Assembly identity.
+- **Decision:** Place the Lead Developer & Maintainer label and portfolio-linked name directly below the brand description in the first footer grid column. Keep the copyright notice as a separate, centered, single-line bottom bar.
+- **Consequences:** Project leadership is visible alongside the project identity, while the copyright row stays simple and consistent across screen sizes.
+
+
+## 2026-12-12 — Use public GitHub profile names in contributor cards
+
+- **Context:** The pull-request listing provides the contributor's GitHub login and avatar, but the contributor cards should distinguish a person's public profile name from their account handle.
+- **Decision:** After aggregating merged PR authors, fetch each distinct account's public \`GET /users/{username}\` profile once during static generation. Display its non-empty \`name\` field as the card title and retain the GitHub login as \`@login\`. If the public name is unset, blank, or the profile request fails, fall back to the login.
+- **Consequences:** Contributors can be recognized by their public GitHub display names without losing the account handle. No profile data is manually maintained, and a profile lookup failure does not remove a contributor from the page.
+
+
+## 2026-12-12 — Remove the informational cookie notice, retain policy pages
+
+- **Context:** Assembly's hosted site is an introduction and local setup guide. The informational cookie notice was a fixed viewport overlay and no longer adds useful value to this local-first presentation.
+- **Decision:** Stop mounting the global cookie notice and remove its unused dismissal component/helper. Keep the Privacy Policy, Terms of Use, and Cookie Policy routes and the corresponding Trust & Legal footer links. Update the Cookie Policy page so it no longer describes a visible banner or active dismissal value.
+- **Consequences:** The hosted pages no longer display the cookie notice. The Trust & Legal pages remain available and continue to describe browser storage, cookies, and external service processing; old `assembly:cookie-choice` values may remain in existing browser storage but are inert.

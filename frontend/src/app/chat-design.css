@@ -1585,9 +1585,8 @@
 
 /* ---------- Modern Assembly Rich Footer ---------- */
 .assembly-rich-footer {
-  width: 100vw;
-  margin-left: calc(-50vw + 50%);
-  margin-right: calc(-50vw + 50%);
+  width: 100%;
+  margin-inline: 0;
   background: #000000;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   padding: 44px 0 44px;
@@ -1596,7 +1595,7 @@
 }
 
 .assembly-rich-footer-inner {
-  width: min(var(--landing-max), calc(100% - clamp(24px, 3.2vw, 44px)));
+  width: min(var(--landing-max, 1440px), calc(100% - clamp(40px, 5vw, 80px)));
   margin-inline: auto;
   display: flex;
   flex-direction: column;
@@ -1700,6 +1699,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-wrap: wrap;
   padding-top: 32px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
   font-size: 0.76rem;
@@ -1712,6 +1712,46 @@
   align-items: center;
   justify-content: center;
   text-align: center;
+  white-space: nowrap;
+}
+
+.assembly-rich-footer-maintainer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 2px;
+  text-align: left;
+}
+
+.assembly-rich-footer-maintainer > span {
+  color: #eaa221;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.assembly-rich-footer-maintainer a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--foreground);
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: color 180ms ease, gap 180ms ease;
+}
+
+.assembly-rich-footer-maintainer a:hover {
+  gap: 8px;
+  color: #eaa221;
+}
+
+.assembly-rich-footer-maintainer a:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid #eaa221;
+  outline-offset: 4px;
 }
 
 .assembly-rich-footer-bottom-divider {
@@ -1822,7 +1862,12 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 16px;
+    gap: 12px;
+    text-align: center;
+  }
+
+  .assembly-rich-footer-maintainer {
+    align-items: center;
     text-align: center;
   }
 

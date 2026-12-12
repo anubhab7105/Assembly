@@ -42,6 +42,18 @@ function useOfflineStatus() {
   )
 }
 
+export function isPublicSitePathname(pathname: string | null): boolean {
+  return pathname !== null && [
+    "/",
+    "/get-started",
+    "/science",
+    "/contributors",
+    "/privacy",
+    "/terms",
+    "/cookies",
+  ].includes(pathname);
+}
+
 export function SidebarContent({ onClose }: { onClose?: () => void }) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -381,13 +393,7 @@ export function LayoutWrapper({ children }: { children: React.ReactNode }) {
   }, [mobileMenuOpen])
 
   // Public marketing/editorial/legal pages render full-width without the app sidebar.
-  const isPublicPage =
-    pathname === "/" ||
-    pathname === "/get-started" ||
-    pathname === "/science" ||
-    pathname === "/privacy" ||
-    pathname === "/terms" ||
-    pathname === "/cookies"
+  const isPublicPage = isPublicSitePathname(pathname)
 
   // Enforce dark theme permanently on public/editorial/legal pages.
   // Day/night theme preference applies exclusively to the chat workspace and app shell.

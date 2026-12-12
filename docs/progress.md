@@ -1315,3 +1315,50 @@
 - Recorded the runtime `EnvKeyStore` key-source precedence and deletion-mask contract in `docs/decisions.md`: live environment values override startup `Settings` snapshots; empty values suppress startup credentials; cleanup is limited to keys owned by the store.
 - Documented provider validation, `SecretStr` handling, and the process-wide lock that serializes store operations. No runtime code or dependency was changed for this documentation follow-up.
 - Validation: inspected the current PR implementation and the existing secret-representation and concurrent-access regression tests. Documentation-only edits were made through the GitHub contents API; local `pytest`, Ruff, and `git diff --check` were not run in this session. A fresh PR CI run is required to validate the latest commit. No real provider credentials or live provider calls were used.
+
+
+## 2026-12-12 — Add an automatically generated contributor directory
+
+- Added \`/contributors\`, populated from the authors of human pull requests merged into \`main\`. The page deduplicates GitHub accounts, counts merged pull requests, links to each profile, and includes a contribution guide CTA.
+- Added a server-only GitHub REST API reader that paginates closed pull requests and aggregates only entries with \`merged_at\` and \`base.ref === "main"\`. A transient GitHub API failure produces a visible unavailable state instead of failing the static-site build.
+- Added desktop/mobile navigation links, a footer link, sitemap discovery, and aggregation regression tests.
+- Fixed the public-page allowlist in `LayoutWrapper` so `/contributors` renders outside the local-workspace gate; added route-classification regression tests.
+- Static-export constraint: \`frontend/next.config.ts\` uses \`output: "export"\`, so contributor data is fetched by the Server Component during \`next build\` and embedded in the exported HTML. The production directory refreshes on the next Vercel build after a merge to \`main\`; there is no request-time API route, ISR, database, or browser-exposed token.
+- Validation: regression tests and the Vercel production build are delegated to the pull request CI. A local clone/build was unavailable in this session, so local execution is not claimed.
+
+
+## 2026-12-12 — Credit the project maintainer in the public footer
+
+- Added a compact footer attribution identifying Anubhab Das as Assembly's Lead Developer & Maintainer, with the name linking to the public GitHub profile.
+- Kept the maintainer eligible for the contributor directory under the same merged-PR author rules as everyone else; the footer provides a separate project-role credit rather than replacing contribution recognition.
+- Kept the attribution responsive and keyboard-accessible, with a visible focus treatment.
+
+
+## 2026-12-12 — Fix footer content width and maintainer portfolio link
+
+- Replaced the maintainer attribution destination with Anubhab Das's portfolio, \`https://www.anubhab.xyz\`.
+- Removed the footer's viewport-width/negative-margin breakout, which could make the full-width footer exceed its parent and clip edge content.
+- Added a 1440px fallback for the footer's max-width token and consistent responsive side gutters. This keeps the footer content centered even on pages that do not define \`--landing-max\` (including \`/contributors\`).
+- Validation: frontend lint, type-check, production build, and Playwright checks are delegated to the updated PR CI; no local build is claimed.
+
+
+## 2026-12-12 — Place maintainer credit in the footer brand column
+
+- Moved the Lead Developer & Maintainer attribution beneath the Assembly brand description in the main footer grid.
+- Linked the maintainer name to \`https://www.anubhab.xyz\` and retained a compact marigold role label.
+- Left the copyright notice by itself, centered on one line in the footer bottom bar. The maintainer attribution centers beneath the brand description on mobile.
+
+
+## 2026-12-12 — Display GitHub profile names in contributor cards
+
+- Contributor cards now show the public GitHub profile \`name\` as the primary label and retain \`@login\` beneath it.
+- During static generation, the contributor service fetches each unique contributor's public GitHub user profile once. Missing, blank, or temporarily unavailable profile names fall back to the GitHub login.
+- Added unit tests for profile-name selection, whitespace trimming, and username fallback.
+
+
+## 2026-12-12 — Remove the informational cookie notice while retaining Trust & Legal
+
+- Removed the global cookie notice from the root layout and deleted the unused banner component and dismissal-state helper/tests.
+- Kept the Privacy Policy, Terms of Use, and Cookie Policy pages and their links in the Trust & Legal footer column.
+- Updated the Cookie Policy copy to reflect that the hosted introduction/setup site no longer displays a cookie notice and that the old dismissal value is no longer read or written.
+- Replaced banner-dismissal tests with checks that no notice is rendered and all three Trust & Legal pages remain available.
