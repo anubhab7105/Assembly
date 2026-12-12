@@ -89,7 +89,50 @@ jobs:
       run: python -m ruff format --check .
     - name: Check committed execution event schema
       run: python scripts/export_event_schema.py --check
-    - name: Run SQLite migrations and tests
+    - name: Run SQLite migrations and tests with coverage
       run: |
         alembic upgrade head
-        pytest
+        pytest --cov=src --cov-config=.coveragerc --cov-report=term-missing --cov-report=xml:coverage.xml
+    - name: Validate backend Cobertura report
+      run: |
+        python - <<'PY'
+        import xml.etree.ElementTree as ET
+        from pathlib import Path
+
+        report = Path("coverage.xml")
+        root = ET.parse(report).getroot()
+        if root.tag != "coverage":
+            raise SystemExit(f"Unexpected coverage report root: {root.tag}")
+
+        classes = root.findall(".//class")
+        if not classes:
+            raise SystemExit("Coverage report contains no source files.")
+
+        filenames = [item.get("filename", "") for item in classes]
+        absolute = [name for name in filenames if Path(name).is_absolute()]
+        if absolute:
+            raise SystemExit(
+                "Coverage report contains absolute paths: " + ", ".join(absolute[:5])
+            )
+
+        excluded = ("/tests/", "/vendor/", "/generated/", "/__pycache__/", "/build/", "/dist/")
+        unexpected = [
+            name for name in filenames
+            if any(part in f"/{name.lstrip('/')}" for part in excluded)
+        ]
+        if unexpected:
+            raise SystemExit(
+                "Coverage report includes excluded paths: "
+                + ", ".join(unexpected[:5])
+            )
+
+        print(f"Validated Cobertura XML: {len(classes)} source files.")
+        PY
+    - name: Upload backend coverage report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: backend-coverage-report
+        path: coverage.xml
+        if-no-files-found: warn
+        retention-days: 14

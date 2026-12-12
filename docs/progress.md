@@ -1302,3 +1302,9 @@
 - Updated `frontend/src/lib/live-run.ts`, `frontend/src/hooks/use-execution.ts`, and `frontend/src/lib/storage.ts` to preserve frozen `elapsedSeconds` on terminal local runs and outcome reclassifications, retain explicit `retrievedSources: []`, and serialize IndexedDB history mutations.
 - Verification: `npm run audit:high` (`PASS`), `npm run audit:test` (`12/12`), `npm run security:csp:test` (`6/6`), `npm run lint`, `npx tsc --noEmit`, `npm run build` (`16/16` static routes), targeted CI Vitest suites + new regression tests (`70` + `theme-toggle` + `6` + `27` + `72` storage tests), and `CI=true npx playwright test` (`31/31` passed).
 - Follow-up UI fix (`feat/chat-workspace-ui`): prevented `.ag-agent-role` / `.ag-agent-role code` (`GEMINI` family pill) from shrinking and wrapping vertically next to long `.ag-agent-activity` text in `frontend/src/app/cinematic.css` (`flex: none` + `white-space: nowrap` on role/badge; `flex: 1 1 auto; min-width: 0; text-align: right` on `.ag-agent-activity`).
+
+## 2026-12-10 — Issue #95: backend coverage reporting
+
+- Added reporting-only backend coverage collection for `src/`, with terminal missing-line details and a repository-relative Cobertura XML report. CI validates the XML and uploads it as a retained workflow artifact; no minimum coverage threshold is enforced.
+- Validation on `4064e01`: backend CI passed with **789 passed, 1 skipped**, and **88% statement coverage** across 59 source files. Cobertura XML validation and artifact upload passed. The frontend CI job also passed, including the production build, Vitest suites, and Playwright.
+- Dependency approval: repository-owner approval for adding `pytest-cov` was explicitly received on 2026-12-10; the dependency addition is approved under `AGENTS.md` §6.
