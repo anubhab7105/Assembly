@@ -18,7 +18,7 @@ test.describe("Trust & Legal pages without a cookie notice", () => {
   });
 
   for (const legalPage of legalPages) {
-    test("keeps " + legalPage.heading + " page available", async ({ page }) => {
+    test(`keeps ${legalPage.heading} page available`, async ({ page }) => {
       await page.goto(legalPage.path);
       await expect(page.getByRole("heading", { name: legalPage.heading, exact: true })).toBeVisible();
       await expect(page.getByRole("region", { name: /Cookie notice/i })).toHaveCount(0);
