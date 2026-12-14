@@ -1362,3 +1362,9 @@
 - Kept the Privacy Policy, Terms of Use, and Cookie Policy pages and their links in the Trust & Legal footer column.
 - Updated the Cookie Policy copy to reflect that the hosted introduction/setup site no longer displays a cookie notice and that the old dismissal value is no longer read or written.
 - Replaced banner-dismissal tests with checks that no notice is rendered and all three Trust & Legal pages remain available.
+
+## 2026-12-14 — Fix OpenRouter free-model detection in `scripts/list_models.py` (Issue #169)
+
+- A model is now listed as free only when its prompt and completion prices are both explicitly zero, or its ID ends with `:free`. Previously a zero prompt price was enough, so models with paid output could be listed as free.
+- Missing, null, or malformed prices count as not free, and malformed catalogue entries are skipped individually instead of failing the whole OpenRouter listing.
+- Added offline tests in `tests/test_list_models.py`.

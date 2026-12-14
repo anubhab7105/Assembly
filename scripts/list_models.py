@@ -7,7 +7,9 @@ Usage:  python scripts/list_models.py
 
 import asyncio
 import sys
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -19,6 +21,38 @@ import httpx
 
 from src.core.config import settings
 from src.core.keystore import reveal
+
+
+def _is_zero_price(price: Any) -> bool:
+    """True only for an explicit zero; missing or malformed prices are not zero."""
+    if isinstance(price, bool) or not isinstance(price, (str, int, float)):
+        return False
+    try:
+        return float(price) == 0
+    except (ValueError, OverflowError):
+        return False
+
+
+def free_openrouter_ids(entries: Iterable[Any]) -> list[str]:
+    """Return sorted IDs of free catalogue entries, skipping malformed ones.
+
+    A model is free when its ID ends with ":free", or when its prompt and
+    completion prices are both explicitly zero.
+    """
+    free: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        model_id = entry.get("id")
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        pricing = entry.get("pricing")
+        zero_priced = isinstance(pricing, dict) and all(
+            _is_zero_price(pricing.get(field)) for field in ("prompt", "completion")
+        )
+        if zero_priced or model_id.endswith(":free"):
+            free.append(model_id)
+    return sorted(free)
 
 
 async def openai_compatible_models(
@@ -85,15 +119,7 @@ async def main() -> None:
         try:
             response = await client.get("https://openrouter.ai/api/v1/models")
             response.raise_for_status()
-            free = sorted(
-                model["id"]
-                for model in response.json().get("data", [])
-                if any(
-                    endpoint.get("pricing", {}).get("prompt") == "0"
-                    for endpoint in [model]
-                )
-                or ":free" in model["id"]
-            )
+            free = free_openrouter_ids(response.json().get("data", []))
             print(f"openrouter free ({len(free)}):")
             for model_id in free:
                 print(f"  {model_id}")
