@@ -27,6 +27,17 @@ If an issue does not yet exist, open one and wait for a maintainer to approve th
 
 Pull requests for issue work started without the required maintainer assignment may be closed without review to prevent duplicated effort and preserve a fair process. Maintainers will review contributions against the same policy; submitting a completed change does not retroactively grant an assignment.
 
+### Active Issue Limits and Fair Allocation
+
+To give more contributors a fair opportunity to participate and to keep assigned work moving, contributors are generally expected to focus on one active issue at a time.
+
+- Complete your currently assigned issue and have its pull request merged before requesting another assignment.
+- Avoid requesting or holding several issues at once when work on earlier assignments is still incomplete.
+- Maintainers may decline or defer additional assignment requests when a contributor already has multiple active or unfinished assignments, so that available work remains accessible to others.
+- Exceptions may be approved by maintainers when parallel work is justified, such as for small, closely related, or time-sensitive tasks.
+
+This is a default contribution guideline, not an absolute restriction. Maintainers will consider the scope of the work and the contributor's capacity while applying it consistently and fairly across the community.
+
 ## Questions and discussions
 
 Use GitHub Discussions (once enabled for this repository) for setup questions, architecture discussions, design ideas, and general contributor conversation. Use GitHub Issues for reproducible bugs and actionable work with a clear scope and acceptance criteria. Search existing issues before opening a new one, and keep security vulnerability reports private by following [SECURITY.md](SECURITY.md).
