@@ -15,6 +15,7 @@ import {
   XCircle,
 } from "lucide-react"
 import type { ExecutionState } from "@/hooks/use-execution"
+import { ExternalLink } from "@/components/external-link"
 import { sourceAnchorId } from "@/components/final-answer"
 
 export interface ProcessRunEntry {
@@ -308,14 +309,12 @@ function ProcessRunBlock({
                       <span className="ag-spin-dot shrink-0" aria-hidden />
                     )}
                     <div className="min-w-0 flex-1">
-                      <a
+                      <ExternalLink
                         href={source.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
                         className="ag-source-link"
                       >
                         [{sIdx + 1}] {source.title || hostFor(source.url)}
-                      </a>
+                      </ExternalLink>
                       <span className="ag-source-url">{source.url}</span>
                     </div>
                   </div>
@@ -331,14 +330,12 @@ function ProcessRunBlock({
                       <div key={source.id || `retrieved-${rIdx}`} className="ag-source-row">
                         <Globe className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                         <div className="min-w-0 flex-1">
-                          <a
+                          <ExternalLink
                             href={source.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
                             className="ag-source-link"
                           >
                             {source.title || hostFor(source.url)}
-                          </a>
+                          </ExternalLink>
                           <span className="ag-source-url">{source.url}</span>
                         </div>
                       </div>

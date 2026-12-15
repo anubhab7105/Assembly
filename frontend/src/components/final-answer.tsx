@@ -11,6 +11,7 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize"
 import { Copy, Layers, ShieldAlert, Info, CheckCircle2, Link2 } from "lucide-react"
 import { useToast } from "@/components/ui/toast"
 import { useComfort } from "@/components/cinematic/comfort"
+import { ExternalLink } from "@/components/external-link"
 import { ExecutionState } from "@/hooks/use-execution"
 import "katex/dist/katex.min.css"
 import "highlight.js/styles/github-dark.css"
@@ -401,7 +402,10 @@ export function FinalAnswer({ state, runId, onCitationClick }: FinalAnswerProps)
                     />
                   )
                 }
-                return <a {...props} target="_blank" rel="noopener noreferrer" className="text-brand hover:underline" />
+                if (props.href?.startsWith("#")) {
+                  return <a {...props} className="text-brand hover:underline" />
+                }
+                return <ExternalLink {...props} className="text-brand hover:underline" />
               },
             }}
           >
