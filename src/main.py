@@ -26,6 +26,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.api.catalog import router as catalog_router
 from src.api.executions import router as executions_router
+from src.api.freshness import (
+    router as freshness_router,
+    set_scheduler as set_freshness_scheduler,
+)
 from src.api.keys import router as keys_router
 from src.api.preflight import router as preflight_router
 from src.api.run import router as run_router
@@ -104,8 +108,22 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # noqa: BLE001 — catalog trouble must not kill boot
         logger.warning(f"Server   │ models.yaml check skipped: {exc}")
 
+    # Non-blocking quota-metadata freshness checks (issue #39): the sweep
+    # runs in a background task so startup never waits on catalog work,
+    # and repeats every 24h (with jitter) while the backend is active.
+    # The sweep only observes models.yaml — it never edits or rewrites it.
+    from src.providers.freshness import FreshnessScheduler
+
+    freshness_scheduler = FreshnessScheduler()
+    set_freshness_scheduler(freshness_scheduler)
+    freshness_scheduler.start()
+    logger.info("Server   │ Freshness scheduler started (background, non-blocking)")
+
     yield
     logger.info("Server   │ Shutting down")
+
+    await freshness_scheduler.stop()
+    set_freshness_scheduler(None)
 
     try:
         from src.api.executions import _orchestrator, _run_tasks
@@ -290,6 +308,7 @@ async def limit_upload_size(request: Request, call_next):
 app.include_router(run_router)
 app.include_router(preflight_router)
 app.include_router(catalog_router)
+app.include_router(freshness_router)
 app.include_router(executions_router)
 app.include_router(keys_router)
 
