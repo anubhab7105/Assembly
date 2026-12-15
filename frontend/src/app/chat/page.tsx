@@ -490,6 +490,7 @@ function ChatWorkspaceContent() {
     }
     let total = attachments.reduce((sum, item) => sum + item.size, 0)
     const accepted: DraftAttachment[] = []
+    let lastWarning: string | null = null
     for (const file of picked) {
       const lower = file.name.toLowerCase()
       const extension = lower.endsWith(".env.example")
@@ -557,24 +558,31 @@ function ChatWorkspaceContent() {
         })
       } catch (err) {
         total -= file.size
-        setStatus(
-          makeChatStatus(
-            err instanceof InvalidAttachmentEncodingError
-              ? err.message
-              : `${file.name}: couldn't read this file.`,
-            "warning",
-          ),
-        )
+        const message =
+          err instanceof InvalidAttachmentEncodingError
+            ? err.message
+            : `${file.name}: couldn't read this file.`
+        lastWarning = message
+        setStatus(makeChatStatus(message, "warning"))
       }
     }
     if (accepted.length) {
       setAttachments((current) => [...current, ...accepted])
-      setStatus(
-        makeChatStatus(
-          `${accepted.length} file${accepted.length === 1 ? "" : "s"} ready. File contents remain in memory for this investigation.`,
-          "info",
-        ),
-      )
+      if (lastWarning) {
+        setStatus(
+          makeChatStatus(
+            `${accepted.length} file${accepted.length === 1 ? "" : "s"} ready. ${lastWarning}`,
+            "warning",
+          ),
+        )
+      } else {
+        setStatus(
+          makeChatStatus(
+            `${accepted.length} file${accepted.length === 1 ? "" : "s"} ready. File contents remain in memory for this investigation.`,
+            "info",
+          ),
+        )
+      }
     }
     if (fileInputRef.current) fileInputRef.current.value = ""
   }
