@@ -108,4 +108,3 @@ def provider_freshness_status() -> FreshnessResponse:
         providers=providers,
         scheduler=scheduler_status,
     )
-

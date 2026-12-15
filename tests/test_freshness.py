@@ -83,7 +83,6 @@ def _catalog(tmp_path: Path, providers: dict[str, dict[str, Any]]):
     return load_models_config(write_catalog(tmp_path, providers))
 
 
-
 # ── Sweep classification ─────────────────────────────────────────────
 
 
@@ -252,9 +251,7 @@ async def test_start_is_non_blocking_and_sweeps_in_background(
 async def test_periodic_delay_uses_jitter_within_bounds(tmp_path: Path) -> None:
     """Refresh delay = 24h ± jitter; jitter keeps checks from bursting."""
     jitter = 0.25
-    scheduler, sleep = _make_scheduler(
-        tmp_path, interval_hours=24.0, jitter=jitter
-    )
+    scheduler, sleep = _make_scheduler(tmp_path, interval_hours=24.0, jitter=jitter)
     scheduler.start()
     await asyncio.sleep(0)
     await scheduler.stop()
@@ -427,4 +424,3 @@ def test_repo_catalog_capabilities_stay_within_allowed_fields() -> None:
         caps = provider_capabilities(provider_id)
         assert set(caps.observable_quota_fields) <= ALLOWED_QUOTA_FIELDS
         assert caps.quota_evidence is not None
-

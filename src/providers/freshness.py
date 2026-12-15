@@ -127,9 +127,7 @@ def sweep_freshness(
             if spec.enabled
             else None
         )
-        state = _classify_state(
-            spec, issue, today=current, max_age_days=max_age_days
-        )
+        state = _classify_state(spec, issue, today=current, max_age_days=max_age_days)
         expires_on = (
             spec.quota_last_verified + timedelta(days=max_age_days)
             if spec.quota_last_verified is not None
