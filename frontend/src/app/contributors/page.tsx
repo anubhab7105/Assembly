@@ -120,12 +120,6 @@ export default async function ContributorsPage() {
                   <div className="assembly-contributor-details">
                     <h3>{contributor.name}</h3>
                     <span>@{contributor.login}</span>
-                    <p>
-                      {contributor.mergedPullRequests}{" "}
-                      {contributor.mergedPullRequests === 1
-                        ? "merged contribution"
-                        : "merged contributions"}
-                    </p>
                   </div>
                   <ArrowUpRight
                     className="assembly-contributor-arrow"

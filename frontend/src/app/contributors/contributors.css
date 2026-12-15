@@ -229,13 +229,6 @@
   white-space: nowrap;
 }
 
-.assembly-contributor-details p {
-  margin: 11px 0 0;
-  color: var(--contributors-yellow);
-  font-size: 0.76rem;
-  font-weight: 600;
-}
-
 .assembly-contributor-arrow {
   width: 17px;
   height: 17px;
