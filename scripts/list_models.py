@@ -6,8 +6,12 @@ Usage:  python scripts/list_models.py
 # ruff: noqa: E402
 
 import asyncio
+import re
 import sys
+from collections.abc import Iterable
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -19,6 +23,54 @@ import httpx
 
 from src.core.config import settings
 from src.core.keystore import reveal
+
+
+# Plain ASCII number. Decimal() alone also accepts "0__0", " 0 " and "nan".
+_NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?", re.ASCII)
+
+
+def _exact_decimal(text: str) -> Decimal | None:
+    """Parse a number without rounding; None if it is malformed or out of range.
+
+    float() would round tiny prices such as "1e-400" to zero.
+    """
+    if not _NUMBER.fullmatch(text):
+        return None
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
+def _is_zero_price(price: Any) -> bool:
+    """True only for an explicit zero; missing or malformed prices are not zero."""
+    if isinstance(price, str):
+        price = _exact_decimal(price)
+    if isinstance(price, bool) or not isinstance(price, (int, float, Decimal)):
+        return False
+    return price == 0
+
+
+def free_openrouter_ids(entries: Iterable[Any]) -> list[str]:
+    """Return sorted IDs of free catalogue entries, skipping malformed ones.
+
+    A model is free when its ID ends with ":free", or when its prompt and
+    completion prices are both explicitly zero.
+    """
+    free: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        model_id = entry.get("id")
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        pricing = entry.get("pricing")
+        zero_priced = isinstance(pricing, dict) and all(
+            _is_zero_price(pricing.get(field)) for field in ("prompt", "completion")
+        )
+        if zero_priced or model_id.endswith(":free"):
+            free.append(model_id)
+    return sorted(free)
 
 
 async def openai_compatible_models(
@@ -85,15 +137,8 @@ async def main() -> None:
         try:
             response = await client.get("https://openrouter.ai/api/v1/models")
             response.raise_for_status()
-            free = sorted(
-                model["id"]
-                for model in response.json().get("data", [])
-                if any(
-                    endpoint.get("pricing", {}).get("prompt") == "0"
-                    for endpoint in [model]
-                )
-                or ":free" in model["id"]
-            )
+            catalogue = response.json(parse_float=_exact_decimal)
+            free = free_openrouter_ids(catalogue.get("data", []))
             print(f"openrouter free ({len(free)}):")
             for model_id in free:
                 print(f"  {model_id}")
