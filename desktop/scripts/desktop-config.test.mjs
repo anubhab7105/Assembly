@@ -59,7 +59,7 @@ test("desktop splash HTML and script avoid inline styles under style-src 'self'"
   assert.match(indexHtml, /<script\s+type="module"\s+src="\/src\/main\.ts"/);
   assert.doesNotMatch(mainTs, /\.style\./);
   assert.match(stylesCss, /\.is-hidden\s*\{/);
-  assert.match(stylesCss, /\.is-visible\s*\{/);
+  assert.match(stylesCss, /#error\.is-visible/);
 });
 
 test("sidecar packaging matches Windows MSVC target triple and updater stays disabled", () => {

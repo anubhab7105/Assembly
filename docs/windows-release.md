@@ -40,7 +40,7 @@ These steps have not been verified end-to-end on a clean Windows VM in this docu
 - **Logs**:
   - The Python sidecar logs its output to standard output (`stdout`). 
   - If the backend fails to start, the splash screen will capture the logs and provide a "Show Logs" link for debugging.
-  - For normal runtime logs, launch the application executable (`Assembly.exe`) from a command prompt to view the streamed structured logs.
+  - For normal runtime logs, launch the application executable (`assembly-desktop.exe`) from a command prompt to view the streamed structured logs.
 
 ## Uninstall Behavior
 

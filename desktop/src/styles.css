@@ -55,6 +55,8 @@ body {
   display: none;
 }
 
+#error.is-visible,
+.log-link.is-visible,
 .is-visible {
   display: block;
 }

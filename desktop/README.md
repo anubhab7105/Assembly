@@ -23,8 +23,8 @@ Use the web frontend plus FastAPI backend described in the
   (`productName: "Assembly"`, `identifier: "com.anubhabdas.assembly"`),
   a least-privilege desktop CSP (`script-src 'self'; style-src 'self';` with
   externalized styles in `src/styles.css` and external `/theme-bootstrap.js`),
-  and `externalBin: ["binaries/backend"]` (packaged on Windows as
-  `binaries/backend-x86_64-pc-windows-msvc.exe`).
+  and `externalBin: ["binaries/backend"]` (staged on Windows as
+  `binaries/backend-x86_64-pc-windows-msvc.exe` for bundling as `backend.exe`).
 - **Auto-update status:** Explicitly disabled (`bundle.createUpdaterArtifacts: false`;
   `tauri-plugin-updater` is not installed and no release channel or signing
   keys are configured). Do not enable auto-update until code signing,
