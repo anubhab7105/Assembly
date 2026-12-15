@@ -3,10 +3,9 @@
 > **Status: experimental — not independently supported.**
 >
 > The desktop shell under `desktop/` is an unfinished scaffold. The Next.js
-> frontend is not wired into it, `productName`/window titles are still the Tauri
-> defaults, and sidecar, keyring, and IPC work is incomplete. Do not treat this
-> as a working standalone product until the Windows release gate in
-> [#19](https://github.com/anubhab7105/Assembly/issues/19) is met.
+> frontend is not wired into it, and sidecar, keyring, and IPC work is incomplete.
+> Do not treat this as a working standalone product until the Windows release gate
+> in [#19](https://github.com/anubhab7105/Assembly/issues/19) is met.
 
 Use the web frontend plus FastAPI backend described in the
 [root README](../README.md) for the supported local development path.
@@ -16,9 +15,20 @@ Use the web frontend plus FastAPI backend described in the
 - Tauri 2 shell (`src-tauri/`) with a bundled Python sidecar build step.
 - A placeholder `index.html` / `src/main.ts` that starts the sidecar and shows a
   loader. It is not the Assembly UI.
-- `src-tauri/capabilities/default.json` grants only core, opener, and
-  `shell:allow-open`; the sidecar/keyring permissions needed for a real app are
-  not in place.
+- `src-tauri/capabilities/default.json` grants `core:default` and scoped
+  `opener:allow-open-url` (`https://*`, `http://*`); the full sidecar/keyring
+  IPC flows needed for a complete app are tracked separately under
+  [#93](https://github.com/anubhab7105/Assembly/issues/93).
+- `src-tauri/tauri.conf.json` configures Assembly product identity
+  (`productName: "Assembly"`, `identifier: "com.anubhabdas.assembly"`),
+  a least-privilege desktop CSP (`script-src 'self'; style-src 'self';` with
+  externalized styles in `src/styles.css` and external `/theme-bootstrap.js`),
+  and `externalBin: ["binaries/backend"]` (packaged on Windows as
+  `binaries/backend-x86_64-pc-windows-msvc.exe`).
+- **Auto-update status:** Explicitly disabled (`bundle.createUpdaterArtifacts: false`;
+  `tauri-plugin-updater` is not installed and no release channel or signing
+  keys are configured). Do not enable auto-update until code signing,
+  release-channel configuration, and artifact verification are implemented.
 
 ## Build commands
 
