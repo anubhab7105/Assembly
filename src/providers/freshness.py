@@ -129,7 +129,13 @@ def _classify_state(
         return STATE_DISABLED
     if issue is None:
         return STATE_FRESH
-    if spec.quota_source is None or spec.quota_last_verified is None:
+    # Mirror the shared policy's missing-branch exactly: a None, empty or
+    # whitespace-only source is MISSING (add quota_source), not INVALID.
+    if (
+        not spec.quota_source
+        or not spec.quota_source.strip()
+        or spec.quota_last_verified is None
+    ):
         return STATE_MISSING
     if not _source_is_documented(spec.quota_source):
         return STATE_INVALID

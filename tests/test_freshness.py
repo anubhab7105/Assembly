@@ -154,6 +154,35 @@ def test_sweep_classifies_every_state(tmp_path: Path) -> None:
             assert p.issue, f"{p.provider_id} must carry an actionable reason"
 
 
+def test_blank_quota_source_is_missing_not_invalid(tmp_path: Path) -> None:
+    """Regression (Codex review): a blank or whitespace-only quota_source
+    must classify as missing, mirroring the shared policy's missing-branch
+    (config.py treats blank sources as "add quota_source"), so the state
+    label can never contradict the issue text."""
+    config = _catalog(
+        tmp_path,
+        {
+            "blank": {
+                "quota_source": "",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "whitespace": {
+                "quota_source": "   ",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    states = {p.provider_id: p.state for p in sweep.providers}
+    assert states == {
+        "blank": STATE_MISSING,
+        "whitespace": STATE_MISSING,
+    }
+    for p in sweep.providers:
+        assert "MISSING" in (p.issue or "")
+        assert p.routable is False
+
+
 def test_sweep_routable_matches_shared_router_policy(tmp_path: Path) -> None:
     """The sweep's routable flag must agree with the router/catalog
     policy (provider_limits_issue) — no second, divergent policy."""
@@ -198,20 +227,22 @@ def test_sweep_reports_evidence_for_stale_entry(tmp_path: Path) -> None:
     assert entry.issue is not None and "STALE" in entry.issue
 
 
-def test_blank_or_invalid_source_is_invalid_not_incomplete(
+def test_present_but_undocumented_source_is_invalid_not_incomplete(
     tmp_path: Path,
 ) -> None:
-    """A present-but-undocumented quota_source must classify as invalid
-    (mirroring the shared policy), never as a generic incomplete row."""
+    """A present-but-undocumented quota_source classifies as invalid
+    (mirroring the shared policy), never as a generic incomplete row.
+    Blank/whitespace sources are MISSING per the same policy (see
+    test_blank_quota_source_is_missing_not_invalid)."""
     config = _catalog(
         tmp_path,
         {
-            "blank-source": {
-                "quota_source": "   ",
-                "quota_last_verified": _TODAY.isoformat(),
-            },
             "not-a-url": {
                 "quota_source": "http://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "dashboard-location": {
+                "quota_source": "not a documented location",
                 "quota_last_verified": _TODAY.isoformat(),
             },
         },
@@ -219,7 +250,10 @@ def test_blank_or_invalid_source_is_invalid_not_incomplete(
     states = {
         p.provider_id: p.state for p in sweep_freshness(config, today=_TODAY).providers
     }
-    assert states == {"blank-source": STATE_INVALID, "not-a-url": STATE_INVALID}
+    assert states == {
+        "not-a-url": STATE_INVALID,
+        "dashboard-location": STATE_INVALID,
+    }
 
 
 def test_extreme_verification_date_does_not_crash_the_sweep(
