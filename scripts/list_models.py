@@ -6,6 +6,7 @@ Usage:  python scripts/list_models.py
 # ruff: noqa: E402
 
 import asyncio
+import re
 import sys
 from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation
@@ -24,15 +25,30 @@ from src.core.config import settings
 from src.core.keystore import reveal
 
 
+# Plain ASCII number. Decimal() alone also accepts "0__0", " 0 " and "nan".
+_NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?", re.ASCII)
+
+
+def _exact_decimal(text: str) -> Decimal | None:
+    """Parse a number without rounding; None if it is malformed or out of range.
+
+    float() would round tiny prices such as "1e-400" to zero.
+    """
+    if not _NUMBER.fullmatch(text):
+        return None
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
 def _is_zero_price(price: Any) -> bool:
     """True only for an explicit zero; missing or malformed prices are not zero."""
-    if isinstance(price, bool) or not isinstance(price, (str, int, float)):
+    if isinstance(price, str):
+        price = _exact_decimal(price)
+    if isinstance(price, bool) or not isinstance(price, (int, float, Decimal)):
         return False
-    try:
-        # Decimal is exact; float() would round tiny prices such as "1e-400" to zero.
-        return Decimal(price).is_zero()
-    except InvalidOperation:
-        return False
+    return price == 0
 
 
 def free_openrouter_ids(entries: Iterable[Any]) -> list[str]:
@@ -121,7 +137,8 @@ async def main() -> None:
         try:
             response = await client.get("https://openrouter.ai/api/v1/models")
             response.raise_for_status()
-            free = free_openrouter_ids(response.json().get("data", []))
+            catalogue = response.json(parse_float=_exact_decimal)
+            free = free_openrouter_ids(catalogue.get("data", []))
             print(f"openrouter free ({len(free)}):")
             for model_id in free:
                 print(f"  {model_id}")

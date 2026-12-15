@@ -43,7 +43,21 @@ def test_any_non_zero_price_is_not_free(prompt: Any, completion: Any) -> None:
 
 @pytest.mark.parametrize(
     "bad",
-    [None, "", "free", "nan", "sNaN", False, [], {}, 10**400],
+    [
+        None,
+        "",
+        "free",
+        "nan",
+        "sNaN",
+        "0__0",
+        " 0 ",
+        "\u0660",
+        "1e-99999999999999999999",
+        False,
+        [],
+        {},
+        10**400,
+    ],
     ids=lambda v: str(v)[:8],
 )
 def test_malformed_price_is_not_free(bad: Any) -> None:
@@ -103,23 +117,26 @@ async def test_listing_prints_only_free_models(
     monkeypatch.setattr(
         list_models, "settings", SimpleNamespace(has_provider=lambda _name: False)
     )
+    # Raw JSON, so numeric prices go through the script's own response parsing.
     respx.get(CATALOGUE_URL).mock(
         return_value=httpx.Response(
             200,
-            json={
-                "data": [
-                    entry("z/zero", "0", "0"),
-                    entry("a/paid-output", "0", "0.000002"),
-                    {"id": "a/no-pricing", "pricing": None},
-                    {"pricing": {"prompt": "0", "completion": "0"}},
-                    {"id": "a/suffix:free"},
-                ]
-            },
+            content=b"""{"data": [
+                {"id": "z/zero", "pricing": {"prompt": "0", "completion": "0"}},
+                {"id": "b/numeric", "pricing": {"prompt": 0, "completion": 0.0}},
+                {"id": "a/paid", "pricing": {"prompt": "0", "completion": "0.000002"}},
+                {"id": "a/tiny", "pricing": {"prompt": 1e-400, "completion": 0}},
+                {"id": "a/out-of-range",
+                 "pricing": {"prompt": 1e-99999999999999999999, "completion": 0}},
+                {"id": "a/no-pricing", "pricing": null},
+                {"pricing": {"prompt": "0", "completion": "0"}},
+                {"id": "a/suffix:free"}
+            ]}""",
         )
     )
 
     await list_models.main()
 
     assert capsys.readouterr().out == (
-        "openrouter free (2):\n  a/suffix:free\n  z/zero\n"
+        "openrouter free (3):\n  a/suffix:free\n  b/numeric\n  z/zero\n"
     )
