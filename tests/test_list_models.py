@@ -32,6 +32,8 @@ def test_zero_prompt_and_completion_is_free(zero: Any) -> None:
         (0, 0.000002),
         ("0.000001", "0"),
         ("0.000001", "0.000002"),
+        ("1e-400", "0"),  # float() would round this to zero
+        ("0", "1e-400"),
         ("-1", "-1"),  # OpenRouter's marker for variable pricing
     ],
 )
@@ -40,7 +42,9 @@ def test_any_non_zero_price_is_not_free(prompt: Any, completion: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    "bad", [None, "", "free", "nan", False, [], {}, 10**400], ids=lambda v: str(v)[:8]
+    "bad",
+    [None, "", "free", "nan", "sNaN", False, [], {}, 10**400],
+    ids=lambda v: str(v)[:8],
 )
 def test_malformed_price_is_not_free(bad: Any) -> None:
     entries = [entry("a/prompt", bad, "0"), entry("a/completion", "0", bad)]

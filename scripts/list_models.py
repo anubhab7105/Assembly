@@ -8,6 +8,7 @@ Usage:  python scripts/list_models.py
 import asyncio
 import sys
 from collections.abc import Iterable
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +29,9 @@ def _is_zero_price(price: Any) -> bool:
     if isinstance(price, bool) or not isinstance(price, (str, int, float)):
         return False
     try:
-        return float(price) == 0
-    except (ValueError, OverflowError):
+        # Decimal is exact; float() would round tiny prices such as "1e-400" to zero.
+        return Decimal(price).is_zero()
+    except InvalidOperation:
         return False
 
 
