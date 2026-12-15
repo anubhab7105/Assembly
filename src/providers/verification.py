@@ -88,10 +88,16 @@ _CAPABILITIES: dict[str, ProviderVerificationCapabilities] = {
         key_validation=True,
         model_discovery=True,
         quota_evidence=QuotaEvidenceType.account_api,
-        observable_quota_fields=["rpd"],
+        # Deliberately empty: /api/v1/key reports a per-key free-model
+        # daily *allowance*, which is not the account/catalog RPD quota.
+        # Reporting it as rpd would conflate key-scope with account-scope
+        # limits, so RPM/RPD/TPM all stay unknown until confirmed in the
+        # OpenRouter dashboard.
+        observable_quota_fields=[],
         manual_confirmation=(
-            "OpenRouter /api/v1/key reports the per-key free-model daily "
-            "request limit; RPM/TPM are not exposed per key and stay unknown."
+            "OpenRouter /api/v1/key reports a per-key free-model daily "
+            "request allowance (key scope, not the account RPD quota); "
+            "account RPM/RPD/TPM are not exposed per key and stay unknown."
         ),
     ),
     "cerebras": ProviderVerificationCapabilities(

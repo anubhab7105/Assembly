@@ -79,7 +79,9 @@ def provider_freshness_status() -> FreshnessResponse:
     """Freshness of static quota metadata for every catalog provider."""
     try:
         config = load_models_config()
-    except (FileNotFoundError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError):
+        # OSError covers missing/unreadable-file variants (including
+        # PermissionError); the endpoint degrades to 503 instead of a 500.
         raise HTTPException(
             status_code=503,
             detail="Server catalog is unavailable; try again.",
@@ -87,7 +89,9 @@ def provider_freshness_status() -> FreshnessResponse:
     sweep = sweep_freshness(config)
     scheduler = get_scheduler()
     scheduler_status = SchedulerStatus(
-        running=scheduler is not None,
+        # Liveness, not registration: a stopped or failed scheduler
+        # reports False so the UI never shows a dead checker as active.
+        running=scheduler.running if scheduler else False,
         sweep_count=scheduler.sweep_count if scheduler else 0,
         last_sweep_at=(
             scheduler.last_sweep.checked_at.isoformat()

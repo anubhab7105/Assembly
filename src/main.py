@@ -122,8 +122,12 @@ async def lifespan(app: FastAPI):
     yield
     logger.info("Server   │ Shutting down")
 
-    await freshness_scheduler.stop()
-    set_freshness_scheduler(None)
+    try:
+        await freshness_scheduler.stop()
+    finally:
+        # Unregister and cancel in-flight executions even if scheduler
+        # teardown raises — shutdown must always complete its cleanup.
+        set_freshness_scheduler(None)
 
     try:
         from src.api.executions import _orchestrator, _run_tasks

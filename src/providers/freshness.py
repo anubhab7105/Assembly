@@ -80,6 +80,35 @@ class FreshnessSweep(BaseModel):
         ]
 
 
+def _source_is_documented(source: str | None) -> bool:
+    """Mirror the shared policy's quota_source validity check exactly.
+
+    See ``_quota_source_is_documented`` logic in src/providers/config.py:
+    an HTTPS URL or a documented dashboard location. Kept in sync so the
+    freshness classifier and the router/catalog policy can never
+    disagree about *why* a source is rejected.
+    """
+    if source is None:
+        return False
+    stripped = source.strip()
+    return stripped.startswith("https://") or stripped.lower().startswith(
+        ("ai studio:", "dashboard:", "provider console:")
+    )
+
+
+def _safe_expiry(verified: date, max_age_days: int) -> date | None:
+    """Expiry date when representable; None for extreme dates.
+
+    A schema-valid date such as 9999-12-31 overflows date arithmetic and
+    must not fail the whole sweep/endpoint — the shared policy already
+    classifies such rows as invalid or stale on its own terms.
+    """
+    try:
+        return verified + timedelta(days=max_age_days)
+    except OverflowError:
+        return None
+
+
 def _classify_state(
     spec: ProviderSpec,
     issue: str | None,
@@ -90,8 +119,11 @@ def _classify_state(
     """Map a provider to one freshness state without duplicating policy.
 
     The authoritative pass/fail verdict comes from provider_limits_issue;
-    this only labels *why* it failed so the UI can say missing vs stale
-    vs incomplete instead of a single generic warning.
+    this only labels *why* it failed, in the same order the shared
+    policy evaluates (missing source/date, then invalid source/future
+    date, then staleness, then missing limit values), so the UI can say
+    missing vs invalid vs stale vs incomplete instead of one generic
+    warning. ``incomplete`` is reserved for missing limit values.
     """
     if not spec.enabled:
         return STATE_DISABLED
@@ -99,10 +131,12 @@ def _classify_state(
         return STATE_FRESH
     if spec.quota_source is None or spec.quota_last_verified is None:
         return STATE_MISSING
+    if not _source_is_documented(spec.quota_source):
+        return STATE_INVALID
     if spec.quota_last_verified > today:
         return STATE_INVALID
-    expires_on = spec.quota_last_verified + timedelta(days=max_age_days)
-    if today > expires_on:
+    expires_on = _safe_expiry(spec.quota_last_verified, max_age_days)
+    if expires_on is not None and today > expires_on:
         return STATE_STALE
     return STATE_INCOMPLETE
 
@@ -120,6 +154,33 @@ def sweep_freshness(
     current = today or date.today()
     providers: list[ProviderFreshness] = []
     for provider_id, spec in config.providers.items():
+        if spec.enabled and not spec.models:
+            # The shared quota policy only iterates models, so an enabled
+            # provider with zero models would otherwise pass validation
+            # while contributing no capacity. models.yaml schema does not
+            # forbid this shape, so report it explicitly instead of
+            # treating skipped validation as success.
+            providers.append(
+                ProviderFreshness(
+                    provider_id=provider_id,
+                    enabled=True,
+                    state=STATE_INCOMPLETE,
+                    routable=False,
+                    quota_source=spec.quota_source,
+                    quota_last_verified=(
+                        spec.quota_last_verified.isoformat()
+                        if spec.quota_last_verified is not None
+                        else None
+                    ),
+                    stale_after_days=max_age_days,
+                    expires_on=None,
+                    issue=(
+                        f"NO MODELS CONFIGURED for provider {provider_id!r}: "
+                        "add at least one model or set enabled: false"
+                    ),
+                )
+            )
+            continue
         issue = (
             provider_limits_issue(
                 provider_id, spec, today=current, max_age_days=max_age_days
@@ -129,7 +190,7 @@ def sweep_freshness(
         )
         state = _classify_state(spec, issue, today=current, max_age_days=max_age_days)
         expires_on = (
-            spec.quota_last_verified + timedelta(days=max_age_days)
+            _safe_expiry(spec.quota_last_verified, max_age_days)
             if spec.quota_last_verified is not None
             else None
         )
@@ -190,9 +251,23 @@ class FreshnessScheduler:
         spread = seconds * self._jitter
         return seconds + self._rng(-spread, spread)
 
+    @property
+    def running(self) -> bool:
+        """True only while the background task exists and is unfinished.
+
+        Registration alone is not liveness: a stopped or failed scheduler
+        must report False so the UI never shows a dead checker as active.
+        """
+        return self._task is not None and not self._task.done()
+
     async def run_sweep(self) -> FreshnessSweep:
-        """Run one freshness pass and record/report the result."""
-        sweep = sweep_freshness(self._load_config())
+        """Run one freshness pass and record/report the result.
+
+        The catalog load is synchronous disk I/O + YAML parsing, so it is
+        offloaded off the event loop ("never block the event loop").
+        """
+        config = await asyncio.to_thread(self._load_config)
+        sweep = sweep_freshness(config)
         self.last_sweep = sweep
         self.sweep_count += 1
         for entry in sweep.providers:
@@ -214,9 +289,11 @@ class FreshnessScheduler:
                 await self.run_sweep()
             except asyncio.CancelledError:
                 raise
-            except (FileNotFoundError, ValueError, TypeError) as exc:
-                # Catalog trouble is a degraded-check problem, not a
-                # reason to kill the scheduler: retry on the next tick.
+            except (OSError, ValueError, TypeError) as exc:
+                # Catalog trouble — including unreadable-file OSError
+                # variants such as PermissionError — is a degraded-check
+                # problem, not a reason to kill the scheduler: retry on
+                # the next tick so periodic checks keep running.
                 logger.error(f"Quota-metadata freshness sweep failed: {exc}")
             if self._stopping:
                 break
