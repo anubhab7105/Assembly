@@ -27,7 +27,6 @@ If an issue does not yet exist, open one and wait for a maintainer to approve th
 
 Pull requests for issue work started without the required maintainer assignment may be closed without review to prevent duplicated effort and preserve a fair process. Maintainers will review contributions against the same policy; submitting a completed change does not retroactively grant an assignment.
 
-
 ### Active Issue Limits and Fair Allocation
 
 To give more contributors a fair opportunity to participate and to keep assigned work moving, contributors are generally expected to focus on one active issue at a time.
