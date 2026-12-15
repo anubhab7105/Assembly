@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, type SetStateAction } from "react"
 import { env } from "@/lib/env"
+import { buildValidatedWebSocketUrl } from "@/lib/websocket-url"
 import { storage, type HistoryRecord } from "@/lib/storage"
 import { liveRun, type LiveRunSnapshot } from "@/lib/live-run"
 import {
@@ -450,15 +451,23 @@ export function useExecution(executionId: string | null) {
   const connectWs = useCallback(function connectWebSocket() {
     if (!executionId || executionId.startsWith("local-") || !activeConnectionRef.current) return
 
-    setState((p) => ({ ...p, connectionState: reconnectAttemptsRef.current > 0 ? "reconnecting" : "connected" }))
-
-    const wsUrl = new URL(`${env.apiUrl}/api/executions/ws/${executionId}`)
-    wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:"
-    if (lastSeqRef.current > 0) {
-      wsUrl.searchParams.set("after_seq", lastSeqRef.current.toString())
+    const wsTarget = buildValidatedWebSocketUrl({
+      apiUrl: env.apiUrl,
+      executionId,
+      afterSeq: lastSeqRef.current,
+      appMode: env.NEXT_PUBLIC_APP_MODE,
+    })
+    if (!wsTarget.valid) {
+      if (process.env.NODE_ENV !== "production") {
+        console.warn("Blocked WebSocket connection:", wsTarget.reason)
+      }
+      setState((p) => ({ ...p, connectionState: "polling" }))
+      return
     }
 
-    const ws = new WebSocket(wsUrl.toString())
+    setState((p) => ({ ...p, connectionState: reconnectAttemptsRef.current > 0 ? "reconnecting" : "connected" }))
+
+    const ws = new WebSocket(wsTarget.url)
     wsRef.current = ws
 
     const isCurrentSocket = () =>

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { renderHook, act, waitFor } from "@testing-library/react"
 import { useExecution, buildLiveRunExecutionState } from "./use-execution"
+import { env } from "@/lib/env"
 import { liveRun } from "@/lib/live-run"
 import type { ProgressEvent } from "@/lib/events"
 
@@ -891,6 +892,22 @@ describe("useExecution hook", () => {
     unmount()
     liveRun.clear(id)
     vi.useRealTimers()
+  })
+
+  it("refuses to open a WebSocket when env.apiUrl is not in the trusted allowlist", () => {
+    const wsSpy = vi.fn()
+    globalThis.WebSocket = wsSpy as unknown as typeof WebSocket
+    const previousApiUrl = env.apiUrl
+    ;(env as { apiUrl: string }).apiUrl = "https://attacker.example"
+
+    try {
+      const { result, unmount } = renderHook(() => useExecution("exec_blocked"))
+      expect(wsSpy).not.toHaveBeenCalled()
+      expect(result.current.connectionState).toBe("polling")
+      unmount()
+    } finally {
+      ;(env as { apiUrl: string }).apiUrl = previousApiUrl
+    }
   })
 
 })
