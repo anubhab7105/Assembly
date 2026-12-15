@@ -78,7 +78,37 @@ export type DraftAttachment = {
   size: number
 }
 
-export type PickedAttachmentFile = Pick<File, "name" | "size" | "type" | "text">
+export type PickedAttachmentFile = Pick<File, "name" | "size" | "type"> & {
+  arrayBuffer?: () => Promise<ArrayBuffer>
+  text?: () => Promise<string>
+}
+
+export class InvalidAttachmentEncodingError extends Error {
+  constructor(filename: string) {
+    super(`${filename}: file must be valid UTF-8 text.`)
+    this.name = "InvalidAttachmentEncodingError"
+  }
+}
+
+export async function readStrictUtf8FileText(
+  file: Pick<File, "name"> & {
+    arrayBuffer?: () => Promise<ArrayBuffer>
+    text?: () => Promise<string>
+  },
+): Promise<string> {
+  if (typeof file.arrayBuffer === "function") {
+    const buffer = await file.arrayBuffer()
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(buffer)
+    } catch {
+      throw new InvalidAttachmentEncodingError(file.name)
+    }
+  }
+  if (typeof file.text === "function") {
+    return file.text()
+  }
+  throw new Error(`${file.name}: couldn't read this file.`)
+}
 
 export type AttachmentBatchResult = {
   accepted: DraftAttachment[]
@@ -209,7 +239,7 @@ export async function validateAttachmentBatch(
     }
 
     try {
-      const content = await file.text()
+      const content = await readStrictUtf8FileText(file)
       const utf8Bytes = encoder.encode(content).byteLength
       const effectiveSize = Math.max(file.size, utf8Bytes)
 
@@ -253,8 +283,12 @@ export async function validateAttachmentBatch(
         content,
         size: effectiveSize,
       })
-    } catch {
-      pushError(`${file.name}: couldn't read this file.`)
+    } catch (err) {
+      pushError(
+        err instanceof InvalidAttachmentEncodingError
+          ? err.message
+          : `${file.name}: couldn't read this file.`,
+      )
     }
   }
 

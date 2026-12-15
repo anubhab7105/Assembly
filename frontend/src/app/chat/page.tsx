@@ -23,6 +23,10 @@ import { ServerStatusBanner } from "@/components/server-status-banner"
 import { evaluateGate, gateChipText, type DiversityGate } from "@/lib/diversity-gate"
 import { failureMessage, isPresentableRun } from "@/lib/run-outcome"
 import { makeChatStatus, type ChatStatus } from "@/lib/chat-status"
+import {
+  InvalidAttachmentEncodingError,
+  readStrictUtf8FileText,
+} from "@/lib/attachments"
 import { ModelPicker, type ModelSelection } from "@/components/model-picker"
 import { Button } from "@/components/ui/button"
 import { ChatStatusMessage } from "@/components/chat-status-message"
@@ -517,7 +521,7 @@ function ChatWorkspaceContent() {
         continue
       }
       try {
-        const content = await file.text()
+        const content = await readStrictUtf8FileText(file)
         const hasUnsupportedControls = Array.from(content).some((character) => {
           const code = character.charCodeAt(0)
           return (code < 32 && ![9, 10, 12, 13].includes(code)) || code === 127
@@ -551,9 +555,16 @@ function ChatWorkspaceContent() {
           content,
           size: file.size,
         })
-      } catch {
+      } catch (err) {
         total -= file.size
-        setStatus(makeChatStatus(`${file.name}: couldn't read this file.`, "warning"))
+        setStatus(
+          makeChatStatus(
+            err instanceof InvalidAttachmentEncodingError
+              ? err.message
+              : `${file.name}: couldn't read this file.`,
+            "warning",
+          ),
+        )
       }
     }
     if (accepted.length) {
