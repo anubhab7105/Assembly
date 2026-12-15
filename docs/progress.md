@@ -1368,3 +1368,11 @@
 - A model is now listed as free only when its prompt and completion prices are both explicitly zero, or its ID ends with `:free`. Previously a zero prompt price was enough, so models with paid output could be listed as free.
 - Missing, null, or malformed prices count as not free, and malformed catalogue entries are skipped individually instead of failing the whole OpenRouter listing.
 - Added offline tests in `tests/test_list_models.py`.
+
+
+## 2026-12-16 — Set Assembly desktop identity, tighten desktop CSP, and document updater/sidecar (#92)
+
+- Updated `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml`, `desktop/src-tauri/src/main.rs`, and `desktop/package.json` to use Assembly product identity (`Assembly`, `com.anubhabdas.assembly`, `assembly-desktop`).
+- Removed `'unsafe-inline'` from `script-src` and `style-src` in the desktop CSP, externalized splash styles and visibility classes into `desktop/src/styles.css`, and replaced inline `element.style.display` mutations in `desktop/src/main.ts` with CSS classes.
+- Explicitly set `bundle.createUpdaterArtifacts: false`, verified the Windows MSVC sidecar target (`backend-x86_64-pc-windows-msvc.exe`), updated `desktop/README.md` and `docs/windows-release.md`, and added `desktop/scripts/desktop-config.test.mjs`.
+- Recorded the architectural choices in `docs/decisions.md`.

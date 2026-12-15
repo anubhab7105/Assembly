@@ -8,6 +8,8 @@ const tauriConf = JSON.parse(await read("../src-tauri/tauri.conf.json"));
 const desktopPkg = JSON.parse(await read("../package.json"));
 const cargoToml = await read("../src-tauri/Cargo.toml");
 const indexHtml = await read("../index.html");
+const mainTs = await read("../src/main.ts");
+const stylesCss = await read("../src/styles.css");
 
 function parseCsp(policy) {
   return Object.fromEntries(
@@ -51,10 +53,13 @@ test("desktop CSP removes unsafe-inline and unsafe-eval while permitting local b
   assert.deepEqual(csp["frame-ancestors"], ["'none'"]);
 });
 
-test("desktop splash HTML uses externalized stylesheet and module script", () => {
+test("desktop splash HTML and script avoid inline styles under style-src 'self'", () => {
   assert.doesNotMatch(indexHtml, /<style\b/i);
   assert.match(indexHtml, /<link\s+rel="stylesheet"\s+href="\/src\/styles\.css"/);
   assert.match(indexHtml, /<script\s+type="module"\s+src="\/src\/main\.ts"/);
+  assert.doesNotMatch(mainTs, /\.style\./);
+  assert.match(stylesCss, /\.is-hidden\s*\{/);
+  assert.match(stylesCss, /\.is-visible\s*\{/);
 });
 
 test("sidecar packaging matches Windows MSVC target triple and updater stays disabled", () => {

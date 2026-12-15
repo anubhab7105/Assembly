@@ -50,3 +50,11 @@ body {
   margin-top: 10px;
   display: none;
 }
+
+.is-hidden {
+  display: none;
+}
+
+.is-visible {
+  display: block;
+}
