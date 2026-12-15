@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest"
 import {
+  InvalidAttachmentEncodingError,
   MAX_ATTACHMENT_CONTEXT_CHARS,
   MAX_ATTACHMENT_FILE_BYTES,
   MAX_ATTACHMENT_TOTAL_BYTES,
   calculateAttachmentsTotalBytes,
   estimateAttachmentContextChars,
+  readStrictUtf8FileText,
   validateAttachmentBatch,
   type DraftAttachment,
   type PickedAttachmentFile,
@@ -250,6 +252,38 @@ describe("Frontend attachment limits and batch validation", () => {
     expect(result.accepted.map((f) => f.filename)).toEqual(["new-1.txt", "new-2.txt"])
     // 32 MiB existing + 5 MiB + 9 MiB = 46 MiB
     expect(result.totalBytes).toBe(46 * MiB)
+  })
+
+  it("rejects invalid UTF-8 byte sequences before lossy browser decoding without consuming budget", async () => {
+    const invalidBytes = new Uint8Array([0xff, 0xfe, 0x61, 0x62])
+    const invalidFile: PickedAttachmentFile = {
+      name: "bad-utf8.txt",
+      size: invalidBytes.byteLength,
+      type: "text/plain",
+      arrayBuffer: vi.fn().mockResolvedValue(invalidBytes.buffer),
+      // Lossy text() would have replaced invalid bytes with U+FFFD instead of rejecting.
+      text: vi.fn().mockResolvedValue("\ufffd\ufffdab"),
+    }
+
+    await expect(readStrictUtf8FileText(invalidFile)).rejects.toThrow(InvalidAttachmentEncodingError)
+
+    const validNonAscii = "café 🚀 日本語"
+    const validBytes = new TextEncoder().encode(validNonAscii)
+    const validFile: PickedAttachmentFile = {
+      name: "valid-utf8.txt",
+      size: validBytes.byteLength,
+      type: "text/plain",
+      arrayBuffer: vi.fn().mockResolvedValue(validBytes.buffer),
+    }
+
+    const result = await validateAttachmentBatch([], [invalidFile, validFile])
+
+    expect(result.errors).toEqual(["bad-utf8.txt: file must be valid UTF-8 text."])
+    expect(result.accepted).toHaveLength(1)
+    expect(result.accepted[0].filename).toBe("valid-utf8.txt")
+    expect(result.accepted[0].content).toBe(validNonAscii)
+    expect(result.totalBytes).toBe(validBytes.byteLength)
+    expect(invalidFile.text).not.toHaveBeenCalled()
   })
 })
 

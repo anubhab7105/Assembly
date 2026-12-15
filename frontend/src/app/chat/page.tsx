@@ -23,6 +23,10 @@ import { ServerStatusBanner } from "@/components/server-status-banner"
 import { evaluateGate, gateChipText, type DiversityGate } from "@/lib/diversity-gate"
 import { failureMessage, isPresentableRun } from "@/lib/run-outcome"
 import { makeChatStatus, type ChatStatus } from "@/lib/chat-status"
+import {
+  InvalidAttachmentEncodingError,
+  readStrictUtf8FileText,
+} from "@/lib/attachments"
 import { ModelPicker, type ModelSelection } from "@/components/model-picker"
 import { Button } from "@/components/ui/button"
 import { ChatStatusMessage } from "@/components/chat-status-message"
@@ -486,6 +490,7 @@ function ChatWorkspaceContent() {
     }
     let total = attachments.reduce((sum, item) => sum + item.size, 0)
     const accepted: DraftAttachment[] = []
+    let lastWarning: string | null = null
     for (const file of picked) {
       const lower = file.name.toLowerCase()
       const extension = lower.endsWith(".env.example")
@@ -517,7 +522,7 @@ function ChatWorkspaceContent() {
         continue
       }
       try {
-        const content = await file.text()
+        const content = await readStrictUtf8FileText(file)
         const hasUnsupportedControls = Array.from(content).some((character) => {
           const code = character.charCodeAt(0)
           return (code < 32 && ![9, 10, 12, 13].includes(code)) || code === 127
@@ -551,19 +556,33 @@ function ChatWorkspaceContent() {
           content,
           size: file.size,
         })
-      } catch {
+      } catch (err) {
         total -= file.size
-        setStatus(makeChatStatus(`${file.name}: couldn't read this file.`, "warning"))
+        const message =
+          err instanceof InvalidAttachmentEncodingError
+            ? err.message
+            : `${file.name}: couldn't read this file.`
+        lastWarning = message
+        setStatus(makeChatStatus(message, "warning"))
       }
     }
     if (accepted.length) {
       setAttachments((current) => [...current, ...accepted])
-      setStatus(
-        makeChatStatus(
-          `${accepted.length} file${accepted.length === 1 ? "" : "s"} ready. File contents remain in memory for this investigation.`,
-          "info",
-        ),
-      )
+      if (lastWarning) {
+        setStatus(
+          makeChatStatus(
+            `${accepted.length} file${accepted.length === 1 ? "" : "s"} ready. ${lastWarning}`,
+            "warning",
+          ),
+        )
+      } else {
+        setStatus(
+          makeChatStatus(
+            `${accepted.length} file${accepted.length === 1 ? "" : "s"} ready. File contents remain in memory for this investigation.`,
+            "info",
+          ),
+        )
+      }
     }
     if (fileInputRef.current) fileInputRef.current.value = ""
   }
