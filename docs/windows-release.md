@@ -1,6 +1,6 @@
 # Assembly — Windows Release Guide
 
-> **Status: experimental — not independently supported.** The Tauri desktop app is still a scaffold: the Next.js UI is not wired in, `productName` is still `tauri-app`, and sidecar/keyring/IPC work is incomplete. This guide is a procedure draft, not a claim that a release works. Release verification is tracked by [#19](https://github.com/anubhab7105/Assembly/issues/19).
+> **Status: experimental — not independently supported.** The Tauri desktop app is still a scaffold: the Next.js UI is not wired in and sidecar/keyring/IPC work is incomplete. This guide is a procedure draft, not a claim that a release works. Release verification is tracked by [#19](https://github.com/anubhab7105/Assembly/issues/19).
 
 This document outlines the prerequisites, build instructions, and expected behaviors for the Assembly Windows Desktop application. It also includes a test checklist for verifying builds on a clean Windows VM.
 
@@ -24,8 +24,10 @@ npm run tauri build
 
 The build will:
 1. Run the `prebuild` step: compile the Python backend into a single executable using PyInstaller and copy the frontend output.
-2. Copy the executable into `desktop/src-tauri/binaries/`.
+2. Copy the executable into `desktop/src-tauri/binaries/` with the Windows MSVC target triple (`backend-x86_64-pc-windows-msvc.exe` for `externalBin: ["binaries/backend"]`).
 3. Compile the Rust binary, bundle the sidecar, and produce an MSI installer inside `desktop/src-tauri/target/release/bundle/msi/`.
+
+> **Auto-updater status:** Explicitly disabled (`bundle.createUpdaterArtifacts: false` in `desktop/src-tauri/tauri.conf.json`; `tauri-plugin-updater` is not installed). Do not enable auto-update until code signing, release-channel configuration, and artifact validation are implemented and tested.
 
 These steps have not been verified end-to-end on a clean Windows VM in this documentation change; see #19.
 
@@ -38,12 +40,12 @@ These steps have not been verified end-to-end on a clean Windows VM in this docu
 - **Logs**:
   - The Python sidecar logs its output to standard output (`stdout`). 
   - If the backend fails to start, the splash screen will capture the logs and provide a "Show Logs" link for debugging.
-  - For normal runtime logs, launch the application executable (`tauri-app.exe`) from a command prompt to view the streamed structured logs.
+  - For normal runtime logs, launch the application executable (`assembly-desktop.exe`) from a command prompt to view the streamed structured logs.
 
 ## Uninstall Behavior
 
 When uninstalling the application via "Add or Remove Programs":
-- **Application Files**: The installed binaries and frontend assets in `C:\Program Files\tauri-app` will be removed.
+- **Application Files**: The installed binaries and frontend assets in `C:\Program Files\Assembly` will be removed.
 - **History & Data**: The `assembly.db` file in `%LOCALAPPDATA%\Assembly\Assembly\` is **retained** by default. Reinstalling the app will restore your history.
 - **API Keys**: the browser workspace stores new keys as unencrypted local browser-profile values. A desktop build will use browser/WebView profile storage only after the web frontend is integrated into the Tauri shell; until the Settings save path is integrated with the keyring adapter, Credential Manager entries should only be expected for keys explicitly written through that adapter.
 

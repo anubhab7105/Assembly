@@ -6,6 +6,14 @@ async function startBackend() {
   const loaderEl = document.getElementById('loader')!;
   const logLinkEl = document.getElementById('log-link')!;
 
+  const showStartupError = (message: string) => {
+    loaderEl.classList.add('is-hidden');
+    statusEl.classList.add('is-hidden');
+    errorEl.classList.add('is-visible');
+    errorEl.innerText = message;
+    logLinkEl.classList.add('is-visible');
+  };
+
   let fullLogs = '';
   
   logLinkEl.onclick = () => {
@@ -24,21 +32,13 @@ async function startBackend() {
     command.on('close', data => {
       console.log(`command finished with code ${data.code} and signal ${data.signal}`);
       if (!port) {
-        loaderEl.style.display = 'none';
-        statusEl.style.display = 'none';
-        errorEl.style.display = 'block';
-        errorEl.innerText = `Backend exited prematurely (Code: ${data.code})`;
-        logLinkEl.style.display = 'block';
+        showStartupError(`Backend exited prematurely (Code: ${data.code})`);
       }
     });
 
     command.on('error', error => {
       console.error(`command error: "${error}"`);
-      loaderEl.style.display = 'none';
-      statusEl.style.display = 'none';
-      errorEl.style.display = 'block';
-      errorEl.innerText = `Failed to start backend sidecar: ${error}`;
-      logLinkEl.style.display = 'block';
+      showStartupError(`Failed to start backend sidecar: ${error}`);
     });
 
     command.stdout.on('data', line => {
@@ -114,11 +114,7 @@ async function startBackend() {
     window.location.href = `/frontend/index.html?port=${port}&token=${token}`;
 
   } catch (err: any) {
-    loaderEl.style.display = 'none';
-    statusEl.style.display = 'none';
-    errorEl.style.display = 'block';
-    errorEl.innerText = err.toString();
-    logLinkEl.style.display = 'block';
+    showStartupError(err.toString());
   }
 }
 
