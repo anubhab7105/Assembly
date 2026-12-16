@@ -211,21 +211,27 @@ async def create_execution(
     db.refresh(execution)
 
     await execution_tracker.acquire(ip)
+    coro = None
     try:
-        _run_tasks[execution.id] = asyncio.get_event_loop().create_task(
-            _run_execution(
-                execution.id,
-                req.question,
-                req.time_budget_minutes,
-                req.provider_keys,
-                search_keys=req.search_keys,
-                is_demo=req.is_demo,
-            )
+        coro = _run_execution(
+            execution.id,
+            req.question,
+            req.time_budget_minutes,
+            req.provider_keys,
+            search_keys=req.search_keys,
+            is_demo=req.is_demo,
+            ip=ip,
         )
-        return ExecutionResponse.model_validate(execution)
+        task = asyncio.get_running_loop().create_task(coro)
     except Exception:
+        if coro is not None:
+            coro.close()
         await execution_tracker.release(ip)
         raise
+
+    # Ownership of the acquired slot now belongs to the background task.
+    _run_tasks[execution.id] = task
+    return ExecutionResponse.model_validate(execution)
 
 
 @router.post("/{execution_id}/cancel", response_model=ExecutionCancelResponse)
@@ -461,6 +467,7 @@ async def _run_execution(
     provider_keys: dict[str, str] | None = None,
     search_keys: dict[str, str] | None = None,
     is_demo: bool = False,
+    ip: str = "global",
 ):
     """Run the orchestrator in the background and stream to WS clients."""
     logger.info(f"Exec    │ Starting background execution {execution_id[:8]}...")
@@ -560,7 +567,7 @@ async def _run_execution(
     finally:
         _ws_connections.pop(execution_id, None)
         _run_tasks.pop(execution_id, None)
-        await execution_tracker.release("global")
+        await execution_tracker.release(ip)
 
 
 def _cancel_task(task: asyncio.Task) -> None:
