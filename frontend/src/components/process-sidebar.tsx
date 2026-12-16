@@ -267,7 +267,7 @@ function ProcessRunBlock({
           </section>
 
           {/* Sources & Research (cited + retrieved) */}
-          <section className="ag-section" aria-label="Verified sources">
+          <section className="ag-section" aria-label="Sources and research">
             <div className="ag-section-head">
               <span>
                 <LinkIcon className="size-3.5" aria-hidden />

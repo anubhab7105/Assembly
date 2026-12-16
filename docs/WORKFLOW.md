@@ -132,7 +132,7 @@ Every agent returns validated JSON:
 | Solver | Solve independently, show assumptions | Different family per solver |
 | Researcher | Search, collect and rank sources, attach evidence | Long-context model |
 | Critic | Find flaws; ask "what could everyone be wrong about?" | Family **different** from the answer it reviews |
-| Synthesizer | Write the final answer from the team's verified positions | Strongest available |
+| Synthesizer | Write the final answer from the team's completed positions | Strongest available |
 
 Validation: schema check → one retry with the error message → fallback to another family. `supports` and `disagrees_with` may contain only valid agent IDs (already implemented in your Fix B).
 

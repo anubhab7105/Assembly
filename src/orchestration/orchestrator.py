@@ -1424,7 +1424,7 @@ class Orchestrator:
                 best = max(valid_outputs, key=lambda o: o.calibrated_confidence)
                 uncertainties = list(best.remaining_uncertainty)
                 uncertainties.append(
-                    "Final synthesis timed out or failed; showing the strongest verified team position."
+                    "Final synthesis was unavailable. Showing the completed team position with the highest calibrated confidence."
                 )
                 synth_usage = getattr(synthesizer, "last_usage", {}) or {}
                 synth_provider = (
