@@ -19,7 +19,10 @@ score, and the cited sources, so it is cheap to unit-test.
 
 import re
 from dataclasses import dataclass, field
+from typing import Literal
 from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.agents.base_agent import AgentOutput, SourceRef
 
@@ -37,7 +40,7 @@ LABEL_LOW = "Low"
 CITATION_RE = re.compile(r"\[(\d+)\](?!\()")
 
 #: Evidence source_ids that count as references: "2" or "[2]".
-EVIDENCE_REF_RE = re.compile(r"^\[?(\d+)\]?$")
+EVIDENCE_REF_RE = re.compile(r"(?:\[([0-9]+)\]|([0-9]+))")
 
 #: Prefix of the attribution footer synthesize() appends; the composer
 #: lifts it off the body and re-attaches it after its own sections.
@@ -97,18 +100,24 @@ def collect_citation_indices(text: str) -> list[int]:
     return seen
 
 
+def evidence_index(raw: str) -> int | None:
+    match = EVIDENCE_REF_RE.fullmatch(raw.strip())
+    if not match:
+        return None
+    try:
+        return int(match.group(1) or match.group(2))
+    except ValueError:
+        return None
+
+
 def evidence_referenced_indices(evidence: list) -> list[int]:
-    """Numeric evidence source_ids ("2" or "[2]") as 1-based indices."""
+    """Resolved syntax only. Pool bounds are checked during composition."""
     indices: list[int] = []
     for item in evidence or []:
-        raw = (
-            item.source_id if hasattr(item, "source_id") else item.get("source_id", "")
-        )
-        match = EVIDENCE_REF_RE.match(str(raw or "").strip())
-        if match:
-            index = int(match.group(1))
-            if index not in indices:
-                indices.append(index)
+        raw = item.get("source_id", "") if isinstance(item, dict) else item.source_id
+        index = evidence_index(str(raw or ""))
+        if index is not None and index not in indices:
+            indices.append(index)
     return indices
 
 
@@ -264,6 +273,21 @@ class VerificationSummary:
         }
 
 
+class ClaimSourceAssessment(BaseModel):
+    """Backend-owned assessment of one claim against one candidate pool entry."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    claim_id: str
+    claim: str
+    source_id: str
+    status: Literal[
+        "not_assessed", "insufficient_evidence", "supported", "contradicted"
+    ] = "not_assessed"
+    reason: str = Field(
+        default="Semantic support has not been assessed.", max_length=200
+    )
+
+
 @dataclass(frozen=True)
 class ComposedAnswer:
     """Final user-facing answer bundle."""
@@ -276,6 +300,7 @@ class ComposedAnswer:
     verification: VerificationSummary = field(default_factory=VerificationSummary)
     warnings: list[str] = field(default_factory=list)
     score: float = 0.0
+    assessments: list[ClaimSourceAssessment] = field(default_factory=list)
 
 
 def compose_final_answer(
@@ -349,6 +374,32 @@ def compose_final_answer(
         )
     final_sources = [pool[index - 1] for index in valid_old]
 
+    # Source identity uses the original pool slot, independent of display numbering.
+    assessments = []
+    claim_ids: dict[str, str] = {}
+    seen: set[tuple[str, int]] = set()
+    malformed = 0
+    for item in synth_evidence or []:
+        claim = item.get("claim", "") if isinstance(item, dict) else item.claim
+        ref = item.get("source_id", "") if isinstance(item, dict) else item.source_id
+        index = evidence_index(str(ref or ""))
+        if index is None or not claim.strip():
+            malformed += 1
+            continue
+        if index not in valid_old or (claim, index) in seen:
+            continue
+        seen.add((claim, index))
+        claim_id = claim_ids.setdefault(claim, f"claim-{len(claim_ids) + 1}")
+        assessments.append(
+            ClaimSourceAssessment(
+                claim_id=claim_id, claim=claim, source_id=f"pool-{index}"
+            )
+        )
+    if malformed:
+        warnings.append(
+            f"{malformed} evidence item(s) lacked a claim or valid source reference."
+        )
+
     uncertainties = [str(item) for item in (synth_uncertainty or [])]
     if research_degraded:
         uncertainties.append(
@@ -385,7 +436,9 @@ def compose_final_answer(
         families=len(families),
         rounds=max(0, debate_rounds or 0),
         disagreements_resolved=resolved,
-        sources_verified=len(final_sources),
+        sources_verified=len(
+            {a.source_id for a in assessments if a.status == "supported"}
+        ),
         citations_checked=len(referenced),
         citations_dropped=len(dropped),
         research_degraded=bool(research_degraded),
@@ -436,6 +489,7 @@ def compose_final_answer(
         uncertainty_note=uncertainty_note,
         alternatives_note=alternatives_note,
         sources=final_sources,
+        assessments=assessments,
         verification=verification,
         warnings=warnings,
         score=score,

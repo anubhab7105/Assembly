@@ -1535,16 +1535,6 @@ class Orchestrator:
             )
 
             state_machine.transition(ExecState.COMPLETED)
-            for source in sources:
-                url = str(source.get("url", ""))
-                await emit_event(
-                    ProgressEventType.SOURCE_VERIFIED,
-                    {
-                        "title": str(source.get("title", "Untitled"))[:200],
-                        "domain": urlsplit(url).netloc,
-                        "url": url,
-                    },
-                )
             # DEGRADED (single-family) teams cannot claim High confidence:
             # one band down per WORKFLOW, with an explicit warning.
             raw_label = confidence_label(final_consensus_score)

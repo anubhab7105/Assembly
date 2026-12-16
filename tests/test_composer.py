@@ -300,7 +300,7 @@ def test_verification_summary_counts() -> None:
         "families": 2,
         "rounds": 3,
         "disagreements_resolved": 2,
-        "sources_verified": 1,
+        "sources_verified": 0,
         "citations_checked": 1,
         "citations_dropped": 0,
         "research_degraded": False,
@@ -386,7 +386,8 @@ async def test_orchestrator_answer_is_composed(orchestrator) -> None:
     assert "assembled by 2 AI agents" in result.answer
     assert result.verification["agents"] == 2
     assert result.verification["rounds"] >= 1
-    assert result.verification["sources_verified"] == len(result.sources)
+    assert result.verification["sources_verified"] == 0
+    assert not any(e["event_type"] == "source.verified" for e in events)
     completed = [e for e in events if e["event_type"] == "execution.completed"]
     assert len(completed) == 1
     assert completed[0]["data"]["verification"] == result.verification
@@ -548,3 +549,31 @@ async def test_composed_output_leaks_no_keys(orchestrator, fake_key, caplog) -> 
     assert fake_key not in json.dumps(getattr(result, "warnings", []))
     assert fake_key not in json.dumps(events)
     assert fake_key not in caplog.text
+
+
+def test_claim_assessments_keep_pool_identity_after_renumbering() -> None:
+    pool = [_source(str(i), f"https://source.test/{i}") for i in range(1, 5)]
+    evidence = [
+        EvidenceItem(claim=claim, source_id=ref)
+        for claim, ref in [
+            ("A", "[3]"),
+            ("A", "2"),
+            ("B", "[3]"),
+            ("A", "3"),
+            ("Missing", ""),
+            ("Malformed", "[1"),
+            ("Unknown", "[9]"),
+        ]
+    ]
+    result = compose_final_answer(
+        [], 0.8, [], pool, 1, synth_position="See [3].", synth_evidence=evidence
+    )
+    assert result.sources == [pool[2], pool[1]]
+    assert [(a.claim_id, a.claim, a.source_id) for a in result.assessments] == [
+        ("claim-1", "A", "pool-3"),
+        ("claim-1", "A", "pool-2"),
+        ("claim-2", "B", "pool-3"),
+    ]
+    assert all(a.status == "not_assessed" and a.reason for a in result.assessments)
+    assert result.verification.sources_verified == 0
+    assert any("2 evidence" in warning for warning in result.warnings)
