@@ -3,6 +3,13 @@
 Append-only log of significant technical and product decisions.
 
 
+## 2026-12-15 — Issue #39: backend freshness checking is observe-only, local, and policy-shared
+
+- Context: Issue #39 requires automated quota-metadata verification, including a startup freshness check that must not block boot and periodic refreshes while the backend is active. The static catalog (`models.yaml`) is the reviewed source of truth, and the router already excludes providers whose quota metadata is missing or stale via `provider_limits_issue`/`QUOTA_METADATA_MAX_AGE_DAYS`. A prior frontend verification store/scheduler (browser IndexedDB) already handles key-scoped verification state.
+- Decision: Implement the backend freshness lifecycle as a single lightweight asyncio task inside the existing FastAPI lifespan (`FreshnessScheduler` in `src/providers/freshness.py`): non-blocking start, 24h re-check interval with ±10% jitter, and graceful cancellation on shutdown. The sweep classifies each provider into fresh/stale/missing/invalid/incomplete/disabled by delegating the pass/fail verdict to the shared `provider_limits_issue` policy rather than duplicating staleness rules. Results are exposed read-only via `GET /api/providers/freshness`. A separate capability registry (`src/providers/verification.py`) declares what each provider's verification can legitimately observe, conservatively defaulting unknown providers to a fully manual profile. The sweep never writes `models.yaml`; stale metadata must be re-verified by an operator and merged as a reviewed configuration change.
+- Consequences: Router, catalog, and freshness surfaces always agree on what "fresh" means; stale providers are reported with actionable reasons instead of being silently routed or hidden. Startup cost is unchanged (the first sweep runs in the background task, and catalog load errors degrade to a logged retry on the next tick). No new dependency, service, database, or network call is introduced. Automated evidence remains per-provider capability-bound (Groq headers, OpenRouter account API, dashboard-only for others), so account-specific limits that providers do not expose programmatically stay unknown rather than guessed.
+
+
 ## 2026-12-12 — Runtime EnvKeyStore key lifecycle contract (PR #166)
 
 - Context: Runtime provider-key writes must be visible to newly constructed consumers without mutating the shared `Settings` singleton. `Settings` is initialized from process/.env configuration and remains a startup snapshot, while `os.environ` is shared mutable process state.
