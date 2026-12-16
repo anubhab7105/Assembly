@@ -578,9 +578,21 @@ def test_claim_assessments_keep_pool_identity_after_renumbering() -> None:
         ]
     ]
     result = compose_final_answer(
-        [], 0.8, [], pool, 1, synth_position="See [3].", synth_evidence=evidence
+        [],
+        0.8,
+        [],
+        pool,
+        1,
+        synth_position="See [3], [2], and [4].",
+        synth_evidence=evidence,
     )
-    assert result.sources == [pool[2], pool[1]]
+    assert result.sources == [pool[2], pool[1], pool[3]]
+    assert result.citation_numbers == {"pool-3": 1, "pool-2": 2, "pool-4": 3}
+    assert result.answer_markdown.startswith("See [1], [2], and [3].")
+    assert [
+        result.sources[result.citation_numbers[a.source_id] - 1]
+        for a in result.assessments
+    ] == [pool[2], pool[1], pool[2]]
     assert [(a.claim_id, a.claim, a.source_id) for a in result.assessments] == [
         ("claim-1", "A", "pool-3"),
         ("claim-1", "A", "pool-2"),

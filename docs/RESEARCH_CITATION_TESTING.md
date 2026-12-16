@@ -15,7 +15,7 @@ At runtime the orchestrator emits an explicit researcher status when the search 
 
 ## Claim support in Phase 1
 
-The composer resolves each final evidence item's numeric reference against the same candidate pool as the answer's numbered citations. A claim can cite several sources, and a source can appear in several claims. Within this composition, identical claim text shares a claim ID. A source ID identifies its original pool slot even when its displayed citation number changes. Missing or invalid references produce warnings. Body-only citation markers participate in citation checks without inventing a claim.
+The composer resolves each final evidence item's numeric reference against the same candidate pool as the answer's numbered citations. A claim can cite several sources, and a source can appear in several claims. Within this composition, identical claim text shares a claim ID. A source ID identifies its original pool slot even when its displayed citation number changes. The internal `ComposedAnswer.citation_numbers` maps each cited pool ID to its one-based display number. For example, if `pool-3` maps to 1, every assessment of that source resolves to `sources[0]` and citation [1]. Missing or invalid references produce warnings. Body-only citation markers participate in citation checks without inventing a claim.
 
 Each resolved pair starts as `not_assessed`. A future assessment could report `supported`, `contradicted`, or `insufficient_evidence` when the available material cannot settle support. Source discovery, a safe link, and multiple independent domains each describe provenance. Establishing semantic support requires checking the source content against the specific claim.
 

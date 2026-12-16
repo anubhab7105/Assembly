@@ -301,6 +301,8 @@ class ComposedAnswer:
     warnings: list[str] = field(default_factory=list)
     score: float = 0.0
     assessments: list[ClaimSourceAssessment] = field(default_factory=list)
+    # Stable pool ID -> 1-based citation in sources and answer_markdown.
+    citation_numbers: dict[str, int] = field(default_factory=dict)
 
 
 def compose_final_answer(
@@ -373,6 +375,9 @@ def compose_final_answer(
             + "."
         )
     final_sources = [pool[index - 1] for index in valid_old]
+    citation_numbers = {
+        f"pool-{index}": number for number, index in enumerate(valid_old, start=1)
+    }
 
     # Source identity uses the original pool slot, independent of display numbering.
     assessments = []
@@ -490,6 +495,7 @@ def compose_final_answer(
         alternatives_note=alternatives_note,
         sources=final_sources,
         assessments=assessments,
+        citation_numbers=citation_numbers,
         verification=verification,
         warnings=warnings,
         score=score,
