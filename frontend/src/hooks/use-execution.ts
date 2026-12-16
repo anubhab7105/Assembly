@@ -32,7 +32,7 @@ export interface AgentInfo {
 
 export interface ExecutionState {
   status: string
-  connectionState: "connected" | "reconnecting" | "polling"
+  connectionState: "connected" | "reconnecting" | "polling" | "blocked"
   team: AgentInfo[]
   consensusScore: number | null
   consensusHistory: number[]
@@ -461,7 +461,7 @@ export function useExecution(executionId: string | null) {
       if (process.env.NODE_ENV !== "production") {
         console.warn("Blocked WebSocket connection:", wsTarget.reason)
       }
-      setState((p) => ({ ...p, connectionState: "polling" }))
+      setState((p) => ({ ...p, connectionState: "blocked" }))
       return
     }
 

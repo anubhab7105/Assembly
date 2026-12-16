@@ -903,7 +903,7 @@ describe("useExecution hook", () => {
     try {
       const { result, unmount } = renderHook(() => useExecution("exec_blocked"))
       expect(wsSpy).not.toHaveBeenCalled()
-      expect(result.current.connectionState).toBe("polling")
+      expect(result.current.connectionState).toBe("blocked")
       unmount()
     } finally {
       ;(env as { apiUrl: string }).apiUrl = previousApiUrl
