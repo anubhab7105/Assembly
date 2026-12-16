@@ -1408,3 +1408,10 @@
   - CI Vitest suites (`final-answer.test.tsx`, `execution-timing.test.tsx`, `use-execution.test.ts`, `execution-timing.test.ts`, `theme-toggle.test.tsx`, `layout-wrapper.test.tsx`, `model-picker.test.tsx`, `provider-verification-store.test.ts`, `provider-verification-scheduler.test.ts`, `keys-manager.test.tsx`, plus `npm test`): all passed.
   - Playwright (`npx playwright test`) was not run locally; it ran and passed in clean CI run [`49841067538`](https://github.com/anubhab7105/Assembly/actions/runs/49841067538) (`build-and-test` in 2m33s, `backend-test` in 1m36s, 0 skipped checks).
 - Recorded the baseline decision in `docs/decisions.md`.
+
+
+## 2026-12-17 — Close crawler DNS-rebinding SSRF validation gap (#196)
+
+- Added `_PinnedPublicNetworkBackend` in `src/research/crawler.py` and configured `httpx.AsyncHTTPTransport(trust_env=False)` so `connect_tcp()` connects only to pre-validated public IPs pinned by `_validate_public_url()`, preventing a second OS DNS lookup while keeping `httpcore` TLS SNI and hostname verification on the original host.
+- Added offline tests in `tests/test_crawler.py` verifying connection-time IP pinning under simulated DNS rebinding, rejection of unvalidated or non-public pinned/literal IPs, and TLS `start_tls` hostname preservation.
+- Updated `docs/threat-model.md` (`E4`, summary, `GAP-8`) and `docs/decisions.md`.

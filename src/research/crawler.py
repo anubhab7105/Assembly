@@ -20,6 +20,7 @@ from html.parser import HTMLParser
 from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
+import httpcore
 import httpx
 
 USER_AGENT = "AssemblyCrawler/1.0 (+https://github.com/anubhab7105/Assembly)"
@@ -197,6 +198,73 @@ def normalize_url(url: str) -> str:
     return normalized
 
 
+class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
+    """Connect only to pre-validated public IPs, closing DNS-rebinding TOCTOU."""
+
+    def __init__(
+        self,
+        inner: httpcore.AsyncNetworkBackend,
+        pinned_ips: dict[tuple[str, int], list[str]],
+    ) -> None:
+        self._inner = inner
+        self._pinned_ips = pinned_ips
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: object = None,
+    ) -> httpcore.AsyncNetworkStream:
+        try:
+            literal = ipaddress.ip_address(host)
+        except ValueError:
+            targets = self._pinned_ips.get((host.lower(), port))
+            if not targets:
+                raise httpcore.ConnectError(
+                    f"Unvalidated host connection blocked: {host}"
+                )
+        else:
+            if not literal.is_global:
+                raise httpcore.ConnectError(f"Non-public IP connection blocked: {host}")
+            targets = [str(literal)]
+
+        last_exc: Exception | None = None
+        for ip_str in targets:
+            try:
+                ip = ipaddress.ip_address(ip_str)
+            except ValueError as exc:
+                raise httpcore.ConnectError(
+                    f"Invalid pinned IP address: {ip_str}"
+                ) from exc
+            if not ip.is_global:
+                raise httpcore.ConnectError(f"Non-public pinned IP blocked: {ip_str}")
+            try:
+                return await self._inner.connect_tcp(
+                    host=ip_str,
+                    port=port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except (httpcore.ConnectError, OSError) as exc:
+                last_exc = exc
+        assert last_exc is not None
+        raise last_exc
+
+    async def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: object = None,
+    ) -> httpcore.AsyncNetworkStream:
+        raise httpcore.ConnectError("Unix socket connections are not allowed")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
 class WebCrawler:
     """Conservative same-origin crawler with robots and outbound-IP checks."""
 
@@ -219,6 +287,7 @@ class WebCrawler:
         )
         self._resolver = resolver
         self._client: httpx.AsyncClient | None = None
+        self._pinned_ips: dict[tuple[str, int], list[str]] = {}
         self._robots: dict[str, RobotFileParser | None] = {}
         self._last_request_at: dict[str, float] = {}
 
@@ -239,6 +308,11 @@ class WebCrawler:
         attempted = 0
         try:
             async with asyncio.timeout(self.total_timeout_seconds):
+                transport = httpx.AsyncHTTPTransport(trust_env=False)
+                transport._pool._network_backend = _PinnedPublicNetworkBackend(
+                    transport._pool._network_backend,
+                    self._pinned_ips,
+                )
                 async with httpx.AsyncClient(
                     headers={
                         "User-Agent": USER_AGENT,
@@ -246,6 +320,7 @@ class WebCrawler:
                     },
                     follow_redirects=False,
                     timeout=self.request_timeout_seconds,
+                    transport=transport,
                 ) as client:
                     self._client = client
                     for index, seed in enumerate(seeds):
@@ -299,6 +374,7 @@ class WebCrawler:
             return output
         finally:
             self._client = None
+            self._pinned_ips.clear()
         return output
 
     async def _resolve_ips(self, host: str, port: int) -> list[str]:
@@ -338,6 +414,7 @@ class WebCrawler:
                 raise UnsafeURL(
                     "Private, reserved, and non-public IP addresses are blocked"
                 )
+        self._pinned_ips[(host.lower(), port)] = list(addresses)
         return normalized
 
     async def _pace_host(self, origin: str) -> None:
