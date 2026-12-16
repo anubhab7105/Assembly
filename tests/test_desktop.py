@@ -1,10 +1,11 @@
 from unittest.mock import patch
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.core.config import settings
-from src.main import app
+from src.core.config import Settings, settings
+from src.main import app, configure_cors
 
 
 @pytest.fixture
@@ -105,3 +106,71 @@ def test_key_endpoints(desktop_mode, mock_keyring):
     response = client.get("/api/keys", headers=headers)
     assert response.status_code == 200
     assert len(response.json()) == 0
+
+
+def test_desktop_cors_origins_exclude_wildcard_and_preserve_modes():
+    desktop_settings = Settings(app_mode="desktop", app_env="development")
+    assert "*" not in desktop_settings.cors_origins
+    assert "tauri://localhost" in desktop_settings.cors_origins
+    assert "http://tauri.localhost" in desktop_settings.cors_origins
+    assert "https://tauri.localhost" in desktop_settings.cors_origins
+    assert "http://localhost:1420" in desktop_settings.cors_origins
+    assert "http://127.0.0.1:1420" in desktop_settings.cors_origins
+
+    dev_settings = Settings(app_mode="dev", app_env="development")
+    assert dev_settings.cors_origins == [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+
+    web_settings = Settings(app_mode="web", app_env="development")
+    assert web_settings.cors_origins == []
+
+    override_settings = Settings(
+        app_mode="desktop",
+        app_env="development",
+        cors_allow_list="https://custom.local/",
+    )
+    assert override_settings.cors_origins == ["https://custom.local"]
+
+
+def test_desktop_cors_middleware_allows_tauri_and_rejects_external_origins():
+    test_app = FastAPI()
+
+    @test_app.get("/health")
+    def _health():
+        return {"ok": True}
+
+    configure_cors(test_app, Settings(app_mode="desktop", app_env="development"))
+    client = TestClient(test_app)
+
+    for origin in (
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "http://localhost:1420",
+    ):
+        resp = client.get("/health", headers={"Origin": origin})
+        assert resp.status_code == 200
+        assert resp.headers.get("access-control-allow-origin") == origin
+
+    # Disallowed external origin must not receive CORS allow headers.
+    rejected = client.get("/health", headers={"Origin": "https://evil.example"})
+    assert "access-control-allow-origin" not in rejected.headers
+
+    # Preflight from Tauri WebView with desktop auth headers must succeed.
+    preflight = client.options(
+        "/health",
+        headers={
+            "Origin": "http://tauri.localhost",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Content-Type, Authorization, X-Assembly-Token",
+        },
+    )
+    assert preflight.status_code == 200
+    assert (
+        preflight.headers.get("access-control-allow-origin") == "http://tauri.localhost"
+    )
+    allowed_headers = preflight.headers.get("access-control-allow-headers", "").lower()
+    assert "authorization" in allowed_headers
+    assert "x-assembly-token" in allowed_headers

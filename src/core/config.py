@@ -214,10 +214,17 @@ class Settings(BaseSettings):
             return out
         if self.is_production:
             return []
-        # Desktop serves a Tauri webview (custom scheme origin), so it
-        # keeps the open local default; dev servers get the loopback pair.
+        # Desktop serves a Tauri webview, so restrict the default to explicit
+        # Tauri webview and local dev-server origins rather than a wildcard;
+        # regular dev servers get the Next.js loopback pair.
         if self.app_mode == "desktop":
-            return ["*"]
+            return [
+                "tauri://localhost",
+                "http://tauri.localhost",
+                "https://tauri.localhost",
+                "http://localhost:1420",
+                "http://127.0.0.1:1420",
+            ]
         if self.is_web:
             return []
         return ["http://localhost:3000", "http://127.0.0.1:3000"]
