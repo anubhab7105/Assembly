@@ -33,7 +33,7 @@ from src.api.freshness import (
 from src.api.keys import router as keys_router
 from src.api.preflight import router as preflight_router
 from src.api.run import router as run_router
-from src.core.config import settings
+from src.core.config import Settings, settings
 from src.core.logging_config import logger
 
 
@@ -159,23 +159,27 @@ app = FastAPI(
     openapi_url=None if settings.is_production else "/openapi.json",
 )
 
-# ── CORS: explicit allow-list in web; open locally ───────────────────
-cors_origins = settings.cors_origins
-if cors_origins == ["*"]:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-elif cors_origins:
-    app.add_middleware(
+
+def configure_cors(target_app: FastAPI, target_settings: Settings) -> None:
+    """Attach CORSMiddleware using the explicit allow-list for the active mode."""
+    cors_origins = target_settings.cors_origins
+    if not cors_origins:
+        return
+    is_desktop = target_settings.app_mode == "desktop"
+    target_app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type"],
+        allow_methods=(
+            ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+            if is_desktop
+            else ["GET", "POST", "OPTIONS"]
+        ),
+        allow_headers=(
+            ["Content-Type", "Authorization", "X-Assembly-Token"]
+            if is_desktop
+            else ["Content-Type"]
+        ),
         max_age=600,
     )
 
@@ -306,6 +310,10 @@ async def limit_upload_size(request: Request, call_next):
     )
 
     return response
+
+
+# ── CORS: register outermost so preflight OPTIONS runs before token guard ──
+configure_cors(app, settings)
 
 
 # ── API Routes (no auth router, no conversations router) ─────────────

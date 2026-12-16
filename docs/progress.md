@@ -1389,3 +1389,11 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Removed `'unsafe-inline'` from `script-src` and `style-src` in the desktop CSP, externalized splash styles and visibility classes into `desktop/src/styles.css`, and replaced inline `element.style.display` mutations in `desktop/src/main.ts` with CSS classes.
 - Explicitly set `bundle.createUpdaterArtifacts: false`, verified the Windows MSVC sidecar target (`backend-x86_64-pc-windows-msvc.exe`), updated `desktop/README.md` and `docs/windows-release.md`, and added `desktop/scripts/desktop-config.test.mjs`.
 - Recorded the architectural choices in `docs/decisions.md`.
+
+
+## 2026-12-16 — Restrict desktop-mode HTTP CORS origins (#189)
+
+- Replaced the `["*"]` wildcard in `Settings.cors_origins` (`src/core/config.py`) for `APP_MODE=desktop` with explicit Tauri WebView and dev-server origins (`tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`, `http://localhost:1420`, `http://127.0.0.1:1420`).
+- Refactored `CORSMiddleware` setup into `configure_cors()` in `src/main.py`, removed the wildcard `["*"]` branch, and kept desktop auth headers (`Authorization`, `X-Assembly-Token`) permitted in desktop mode without altering `dev` or `web` defaults.
+- Added unit tests in `tests/test_desktop.py` covering `cors_origins` across `desktop`, `dev`, and `web` modes, allowed vs rejected origins, and desktop auth header preflight.
+- Recorded the architectural decision in `docs/decisions.md`.
