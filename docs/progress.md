@@ -1406,5 +1406,5 @@
   - `npx tsc --noEmit`: passed (0 errors)
   - `npm run build`: passed (17/17 static pages generated)
   - CI Vitest suites (`final-answer.test.tsx`, `execution-timing.test.tsx`, `use-execution.test.ts`, `execution-timing.test.ts`, `theme-toggle.test.tsx`, `layout-wrapper.test.tsx`, `model-picker.test.tsx`, `provider-verification-store.test.ts`, `provider-verification-scheduler.test.ts`, `keys-manager.test.tsx`, plus `npm test`): all passed.
-  - Playwright (`npx playwright test`) was not run locally; it runs in the PR `build-and-test` CI job.
+  - Playwright (`npx playwright test`) was not run locally; it ran and passed in clean CI run [`49841067538`](https://github.com/anubhab7105/Assembly/actions/runs/49841067538) (`build-and-test` in 2m33s, `backend-test` in 1m36s, 0 skipped checks).
 - Recorded the baseline decision in `docs/decisions.md`.
