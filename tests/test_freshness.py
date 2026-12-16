@@ -323,20 +323,24 @@ class GatedSleep:
 async def _wait_for(
     condition: Callable[[], bool],
     *,
-    attempts: int = 200,
+    timeout_seconds: float = 5.0,
     what: str = "condition",
 ) -> None:
-    """Pump the event loop until condition() holds.
+    """Wait for an async condition with bounded, scheduler-friendly polling.
 
-    run_sweep offloads the catalog load via asyncio.to_thread, so a single
-    sleep(0) is not always enough for the thread round-trip to complete;
-    bounded polling keeps tests deterministic without real waits.
+    run_sweep offloads catalog loading via asyncio.to_thread. Yielding only
+    with sleep(0) can exhaust a fixed number of event-loop turns before the
+    worker thread gets CPU time, especially on a busy CI runner. A short
+    polling interval gives the worker a chance to finish while retaining a
+    finite timeout and fast success when the condition is already true.
     """
-    for _ in range(attempts):
-        if condition():
-            return
-        await asyncio.sleep(0)
-    raise AssertionError(f"timed out waiting for: {what}")
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_seconds
+    while not condition():
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise AssertionError(f"timed out waiting for: {what}")
+        await asyncio.sleep(min(0.01, remaining))
 
 
 def _make_scheduler(
