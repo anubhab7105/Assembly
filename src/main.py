@@ -184,10 +184,6 @@ def configure_cors(target_app: FastAPI, target_settings: Settings) -> None:
     )
 
 
-# ── CORS: explicit allow-list in all modes ───────────────────────────
-configure_cors(app, settings)
-
-
 @app.middleware("http")
 async def desktop_token_middleware(request: Request, call_next):
     if (
@@ -314,6 +310,10 @@ async def limit_upload_size(request: Request, call_next):
     )
 
     return response
+
+
+# ── CORS: register outermost so preflight OPTIONS runs before token guard ──
+configure_cors(app, settings)
 
 
 # ── API Routes (no auth router, no conversations router) ─────────────

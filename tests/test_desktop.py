@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.core.config import Settings, settings
-from src.main import app, configure_cors
+from src.main import app, configure_cors, desktop_token_middleware
 
 
 @pytest.fixture
@@ -198,3 +198,41 @@ def test_desktop_cors_middleware_allows_tauri_and_rejects_external_origins() -> 
     allowed_headers = preflight.headers.get("access-control-allow-headers", "").lower()
     assert "authorization" in allowed_headers
     assert "x-assembly-token" in allowed_headers
+
+
+def test_desktop_cors_preflight_runs_before_token_guard(desktop_mode: None) -> None:
+    test_app = FastAPI()
+
+    @test_app.post("/api/keys")
+    def _save_key() -> dict[str, bool]:
+        return {"ok": True}
+
+    test_app.middleware("http")(desktop_token_middleware)
+    configure_cors(
+        test_app,
+        Settings(
+            app_mode="desktop",
+            app_env="development",
+            frontend_url="",
+            cors_allow_list="",
+        ),
+    )
+    client = TestClient(test_app)
+
+    # Preflight OPTIONS without token must succeed with CORS headers.
+    preflight = client.options(
+        "/api/keys",
+        headers={
+            "Origin": "http://tauri.localhost",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Content-Type, X-Assembly-Token",
+        },
+    )
+    assert preflight.status_code == 200
+    assert (
+        preflight.headers.get("access-control-allow-origin") == "http://tauri.localhost"
+    )
+
+    # Actual request without token must still be blocked by desktop_token_middleware.
+    unauth = client.post("/api/keys", headers={"Origin": "http://tauri.localhost"})
+    assert unauth.status_code == 401
