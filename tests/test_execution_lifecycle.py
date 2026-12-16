@@ -1,12 +1,14 @@
 """Regression tests for per-IP and global execution counter lifecycle."""
 
 import asyncio
+from collections.abc import Coroutine, Generator
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import src.api.executions as exec_mod
@@ -33,7 +35,9 @@ def _make_result(answer: str = "ok") -> SimpleNamespace:
 
 
 @pytest.fixture()
-def exec_env(monkeypatch: pytest.MonkeyPatch):
+def exec_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[sessionmaker[Session], None, None]:
     """Configure desktop execution mode with an isolated in-memory SQLite DB."""
     monkeypatch.setattr(settings, "app_mode", "dev")
     monkeypatch.setattr(settings, "app_env", "development")
@@ -43,10 +47,10 @@ def exec_env(monkeypatch: pytest.MonkeyPatch):
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    testing_session = sessionmaker(bind=engine)
+    testing_session: sessionmaker[Session] = sessionmaker(bind=engine)
     Base.metadata.create_all(bind=engine)
 
-    def override_get_db():
+    def override_get_db() -> Generator[Session, None, None]:
         db = testing_session()
         try:
             yield db
@@ -62,7 +66,9 @@ def exec_env(monkeypatch: pytest.MonkeyPatch):
         Base.metadata.drop_all(bind=engine)
 
 
-async def _post_execution(ip: str, question: str = "Test execution question"):
+async def _post_execution(
+    ip: str, question: str = "Test execution question"
+) -> Response:
     async with AsyncClient(
         transport=ASGITransport(app=app, client=(ip, 50000)),
         base_url="http://test",
@@ -75,12 +81,12 @@ async def _post_execution(ip: str, question: str = "Test execution question"):
 
 @pytest.mark.asyncio
 async def test_sequential_executions_same_ip_do_not_lock_out(
-    exec_env, monkeypatch: pytest.MonkeyPatch
+    exec_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """More than MAX_RUNS_PER_IP sequential runs from the same IP succeed."""
     ip = "10.0.0.1"
 
-    async def fake_execute(**kwargs):
+    async def fake_execute(**kwargs: Any) -> SimpleNamespace:
         return _make_result()
 
     monkeypatch.setattr(exec_mod._orchestrator, "execute", fake_execute)
@@ -101,7 +107,7 @@ async def test_sequential_executions_same_ip_do_not_lock_out(
 
 @pytest.mark.asyncio
 async def test_per_ip_concurrent_limit_and_ip_isolation(
-    exec_env, monkeypatch: pytest.MonkeyPatch
+    exec_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Per-IP cap stays enforced while other IPs run independently."""
     ip_a = "10.0.0.10"
@@ -110,7 +116,9 @@ async def test_per_ip_concurrent_limit_and_ip_isolation(
     release_a = asyncio.Event()
     release_b = asyncio.Event()
 
-    async def fake_execute(*, execution_id: str, question: str, **kwargs):
+    async def fake_execute(
+        *, execution_id: str, question: str, **kwargs: Any
+    ) -> SimpleNamespace:
         gate = started.setdefault(question, asyncio.Event())
         gate.set()
         if question.startswith("a-"):
@@ -168,7 +176,7 @@ async def test_per_ip_concurrent_limit_and_ip_isolation(
 
 @pytest.mark.asyncio
 async def test_failure_timeout_and_cancellation_release_once(
-    exec_env, monkeypatch: pytest.MonkeyPatch
+    exec_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Failure, timeout, and cancellation each release the acquired slot once."""
     ip = "10.0.0.30"
@@ -179,7 +187,9 @@ async def test_failure_timeout_and_cancellation_release_once(
     cancel_started = asyncio.Event()
     cancel_block = asyncio.Event()
 
-    async def fake_execute(*, execution_id: str, question: str, **kwargs):
+    async def fake_execute(
+        *, execution_id: str, question: str, **kwargs: Any
+    ) -> SimpleNamespace:
         if question == "hold":
             other_started.set()
             await other_release.wait()
@@ -276,14 +286,16 @@ async def test_failure_timeout_and_cancellation_release_once(
 
 @pytest.mark.asyncio
 async def test_task_creation_failure_releases_slot_once(
-    exec_env, monkeypatch: pytest.MonkeyPatch
+    exec_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """If create_task raises before starting the background task, the slot is released."""
     ip = "10.0.0.40"
     loop = asyncio.get_running_loop()
     original_create_task = loop.create_task
 
-    def failing_create_task(coro, *args, **kwargs):
+    def failing_create_task(
+        coro: Coroutine[Any, Any, Any], *args: Any, **kwargs: Any
+    ) -> asyncio.Task[Any]:
         if getattr(getattr(coro, "cr_code", None), "co_name", None) == "_run_execution":
             raise RuntimeError("task spawn failed")
         return original_create_task(coro, *args, **kwargs)
@@ -300,7 +312,7 @@ async def test_task_creation_failure_releases_slot_once(
 
 @pytest.mark.asyncio
 async def test_post_task_creation_error_does_not_double_release(
-    exec_env, monkeypatch: pytest.MonkeyPatch
+    exec_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Once create_task succeeds, request serialization errors do not double-release."""
     ip = "10.0.0.50"
@@ -311,7 +323,9 @@ async def test_post_task_creation_error_does_not_double_release(
     target_started = asyncio.Event()
     target_release = asyncio.Event()
 
-    async def fake_execute(*, execution_id: str, question: str, **kwargs):
+    async def fake_execute(
+        *, execution_id: str, question: str, **kwargs: Any
+    ) -> SimpleNamespace:
         if question == "hold":
             other_started.set()
             await other_release.wait()
@@ -329,7 +343,9 @@ async def test_post_task_creation_error_does_not_double_release(
 
     original_validate = exec_mod.ExecutionResponse.model_validate
 
-    def broken_validate(obj, *args, **kwargs):
+    def broken_validate(
+        obj: Any, *args: Any, **kwargs: Any
+    ) -> exec_mod.ExecutionResponse:
         if getattr(obj, "question", None) == "post-create-err":
             raise RuntimeError("response serialization failed")
         return original_validate(obj, *args, **kwargs)
