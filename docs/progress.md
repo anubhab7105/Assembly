@@ -1,3 +1,7 @@
+## 2026-12-16 — Issue #181, Phase 1
+
+Final composition records unassessed claim/source pairs and preserves citation numbering. The backend reports zero supported sources and emits no verification event for citation inclusion. Live and saved runs display evidence as unassessed. Offline regression tests cover shared sources, renumbering, invalid references, legacy flags, and citation navigation. Semantic evaluation and detailed claim reporting await maintainer review.
+
 ## 2026-12-15 — Issue #39 (phase 1): backend freshness sweep, scheduler, and provider capability declarations
 
 - **Freshness sweep and background scheduler (`src/providers/freshness.py`, `src/main.py`)**: Added `sweep_freshness()` which classifies every catalog provider's quota metadata as fresh/stale/missing/invalid/incomplete/disabled by reusing the shared `provider_limits_issue` policy (router, catalog, and freshness can never disagree), plus a lightweight asyncio `FreshnessScheduler` started from the app lifespan: startup never blocks (first sweep runs in the background task), and checks repeat every 24h with ±10% jitter while the backend is active. The scheduler only observes `models.yaml` — it never edits it; refreshing stale metadata stays an operator action recorded as a reviewed configuration change.

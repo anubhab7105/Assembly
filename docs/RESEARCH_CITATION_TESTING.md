@@ -12,3 +12,11 @@ The offline regression matrix in `tests/test_research_provenance_e2e.py` verifie
 These tests use in-memory provider fixtures and synthetic source records. They make no production network requests and need no API keys. They verify source identity, citation mapping, fallback behavior at the router boundary, and rendering structure only. They do **not** establish that a source is factually accurate, that a generated claim is true, or that a model correctly interpreted a source.
 
 At runtime the orchestrator emits an explicit researcher status when the search result set is empty: `Web search returned nothing; no external sources were used.` The final composer independently emits `No external sources were used.` when it has no valid cited source.
+
+## Claim support in Phase 1
+
+The composer resolves each final evidence item's numeric reference against the same candidate pool as the answer's numbered citations. A claim can cite several sources, and a source can appear in several claims. Within this composition, identical claim text shares a claim ID. A source ID identifies its original pool slot even when its displayed citation number changes. Missing or invalid references produce warnings. Body-only citation markers participate in citation checks without inventing a claim.
+
+Each resolved pair starts as `not_assessed`. A future assessment could report `supported`, `contradicted`, or `insufficient_evidence` when the available material cannot settle support. Source discovery, a safe link, and multiple independent domains each describe provenance. Establishing semantic support requires checking the source content against the specific claim.
+
+The summary counts distinct cited pool entries with a supported assessment. With no evaluator, that count is zero. Zero conveys no judgment about truth. The assessment records stay in backend memory during composition. Phase 2 covers the evaluator, and Phase 3 covers reporting individual results through events, history, and the UI.

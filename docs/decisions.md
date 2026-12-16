@@ -746,3 +746,11 @@ Append-only log of significant technical and product decisions.
 - **Context:** The experimental Tauri desktop shell still carried development defaults (`tauri-app`, `com.ankush-das.tauri-app`), permitted `'unsafe-inline'` in both `script-src` and `style-src` of the desktop CSP, and did not explicitly document updater status or Windows sidecar binary expectations.
 - **Decision:** Set Assembly product identity (`productName: "Assembly"`, `identifier: "com.anubhabdas.assembly"`, `assembly-desktop` / `assembly_desktop_lib`), externalize the splash `<style>` block and error-state visibility classes into `desktop/src/styles.css` so the desktop CSP enforces `script-src 'self'; style-src 'self';` without `'unsafe-inline'`, keep `externalBin: ["binaries/backend"]` aligned with the `backend-x86_64-pc-windows-msvc.exe` Windows MSVC target, and explicitly disable updater artifacts (`bundle.createUpdaterArtifacts: false`) without installing `tauri-plugin-updater`.
 - **Consequences:** Desktop packaging metadata and CSP defaults are hardened without altering the hosted web CSP (#83) or implementing the full sidecar/keyring lifecycle (#93). If the static-export Next.js frontend is later embedded directly in Tauri, `script-src` and `style-src` will need re-evaluation for framework-generated inline scripts/styles.
+
+## 2026-12-16 — Keep claim assessment in the backend (#181)
+
+**Context.** Final citation membership and independent domain counts previously triggered verification signals.
+
+**Decision.** Resolve final evidence references during composition, before citation numbering changes. Keep each assessment separate from model output. Use source discovery and final citation membership for navigation, and require a semantic assessment before reporting support.
+
+**Consequences.** Unassessed citations contribute zero to the verified-source count. Existing clients retain the completion payload shape. The UI ignores historical source verification flags.
