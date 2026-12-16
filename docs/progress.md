@@ -1393,3 +1393,18 @@
 - Refactored `CORSMiddleware` setup into `configure_cors()` in `src/main.py`, removed the wildcard `["*"]` branch, and kept desktop auth headers (`Authorization`, `X-Assembly-Token`) permitted in desktop mode without altering `dev` or `web` defaults.
 - Added unit tests in `tests/test_desktop.py` covering `cors_origins` across `desktop`, `dev`, and `web` modes, allowed vs rejected origins, and desktop auth header preflight.
 - Recorded the architectural decision in `docs/decisions.md`.
+
+
+## 2026-12-16 — Establish frontend test and build verification baseline (#94)
+
+- Audited `.github/workflows/ci.yml` (`build-and-test`) and confirmed `npm ci --legacy-peer-deps`, `npm run audit:high`, `npm run audit:test`, `npm run security:csp:test`, `npm run lint`, `npx tsc --noEmit`, `npm run build` (`next build`), targeted Vitest suites, `npm test` (`vitest.storage.config.mts`), and `npx playwright test` are all configured.
+- Verified locally on `main` (`3d86a47`) without modifying `package-lock.json`:
+  - `npm run audit:high`: passed (3 allowlisted dev-tooling advisories, 0 blocking)
+  - `npm run audit:test`: 12 passed
+  - `npm run security:csp:test`: 6 passed
+  - `npm run lint`: passed (0 errors)
+  - `npx tsc --noEmit`: passed (0 errors)
+  - `npm run build`: passed (17/17 static pages generated)
+  - CI Vitest suites (`final-answer.test.tsx`, `execution-timing.test.tsx`, `use-execution.test.ts`, `execution-timing.test.ts`, `theme-toggle.test.tsx`, `layout-wrapper.test.tsx`, `model-picker.test.tsx`, `provider-verification-store.test.ts`, `provider-verification-scheduler.test.ts`, `keys-manager.test.tsx`, plus `npm test`): all passed.
+  - Playwright (`npx playwright test`) was not run locally; it runs in the PR `build-and-test` CI job.
+- Recorded the baseline decision in `docs/decisions.md`.
