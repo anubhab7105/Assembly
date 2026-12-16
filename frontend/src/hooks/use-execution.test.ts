@@ -282,7 +282,7 @@ describe("useExecution hook", () => {
     expect(result.current.finalAnswer).toBe("The evidence supports option A.")
     expect(result.current.team).toHaveLength(1)
     expect(result.current.sources).toMatchObject([
-      { url: "https://example.com/source", verified: true },
+      { url: "https://example.com/source" },
     ])
     expect(result.current.disagreements).toMatchObject([{ id: "d1", resolved: true }])
     expect(result.current.summary).toMatchObject({
@@ -473,7 +473,7 @@ describe("useExecution hook", () => {
     })
 
     expect(result.current.sources).toHaveLength(2)
-    expect(result.current.sources[0].verified).toBe(true)
+    expect(result.current.sources[0].verified).toBeUndefined()
     expect(result.current.sources[1].verified).toBeUndefined()
 
     act(() => {
@@ -503,9 +503,9 @@ describe("useExecution hook", () => {
         title: "Cited source",
         url: "https://cited.test/article",
         snippet: "The source excerpt.",
-        verified: true,
       },
     ])
+    expect(result.current.retrievedSources?.every((source) => !source.verified)).toBe(true)
     expect(result.current.sources.some((source) => source.title === "Retrieved but unused")).toBe(false)
   })
 
@@ -539,11 +539,11 @@ describe("useExecution hook", () => {
     await waitFor(() => {
       expect(result.current.confidence).toBe("Moderate")
     })
+    expect(result.current.sources[0].verified).toBeUndefined()
     expect(result.current.summary).toMatchObject({ agentCount: 3, tokens: 7000 })
     expect(result.current.sources).toMatchObject([{
       url: "https://example.com/article",
       title: "Stored citation",
-      verified: true,
     }])
   })
 

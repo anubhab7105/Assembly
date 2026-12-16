@@ -60,6 +60,14 @@ export interface SourceData {
   verified?: boolean
 }
 
+// Legacy source-level booleans carry no claim assessment.
+export function citationMetadata(source: SourceData): SourceData {
+  const metadata = { ...source }
+  delete metadata.verified
+  return metadata
+}
+
+
 export interface ConsensusData {
   score: number
   threshold: number
