@@ -505,7 +505,13 @@ async def test_orchestrator_low_band_answer_shape() -> None:
 
     orch = Orchestrator()
     orch.router = RoleRouter()
+    events: list[dict] = []
+
+    async def collect(event: dict) -> None:
+        events.append(event)
+
     result = await orch.execute(
+        on_progress=collect,
         execution_id="test-exec-lowband",
         question="Which answer?",
         time_budget_minutes=3,
@@ -518,6 +524,12 @@ async def test_orchestrator_low_band_answer_shape() -> None:
     assert "### Sources" in result.answer
     assert "https://example.com/1" in result.answer
     assert result.verification["rounds"] >= 1
+    completed = next(
+        e["data"] for e in events if e["event_type"] == "execution.completed"
+    )
+    assert [s["url"] for s in completed["sources"]] == ["https://example.com/1"]
+    assert completed["verification"]["sources_verified"] == 0
+    assert all(e["event_type"] != "source.verified" for e in events)
 
 
 # ── Key-leak scan (AGENTS.md section 5) ──────────────────────────────
