@@ -123,12 +123,17 @@ function ExecutionContent() {
   return (
     <div key={id} className="cin-page cin-exec-page">
       {state.connectionState !== "connected" && (
-        <div className="cin-run-banner" data-tone="warning">
+        <div
+          className="cin-run-banner"
+          data-tone={state.connectionState === "blocked" ? "danger" : "warning"}
+        >
           <span className="inline-flex items-center gap-2">
             <WifiOff className="size-3.5 animate-pulse" aria-hidden />
             {state.connectionState === "reconnecting"
               ? "Connection lost. Reconnecting…"
-              : "WebSocket failed. Polling for updates…"}
+              : state.connectionState === "blocked"
+                ? "Live updates blocked: untrusted API destination."
+                : "WebSocket failed. Polling for updates…"}
           </span>
         </div>
       )}
