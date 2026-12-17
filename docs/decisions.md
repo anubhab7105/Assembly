@@ -767,4 +767,4 @@ Append-only log of significant technical and product decisions.
 
 **Decision.** Resolve final evidence references during composition, before citation numbering changes. Keep each assessment separate from model output. Use source discovery and final citation membership for navigation, and require a semantic assessment before reporting support.
 
-**Consequences.** Unassessed citations contribute zero to the verified-source count. Existing clients retain the completion payload shape. The UI ignores historical source verification flags.
+**Consequences.** Unassessed citations contribute zero to the verified-source count. Existing clients retain the completion payload shape. During history hydration, the UI ignores historical source verification flags and success entries beginning with the legacy `Verified source: ` prefix.
