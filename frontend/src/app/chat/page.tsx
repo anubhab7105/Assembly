@@ -767,6 +767,7 @@ function ChatWorkspaceContent() {
         },
         (event: RunStreamEvent) => {
           const eventData = event.data as {
+            status?: string
             answer?: string
             consensus_score?: number
             confidence_label?: "High" | "Moderate" | "Low"
@@ -908,7 +909,11 @@ function ChatWorkspaceContent() {
             }
           }
           if (event.event_type === "execution.failed_partial") {
-            degradedMode = eventData?.degraded ?? true
+            const isPartialFailure = eventData?.status === "failed_partial"
+            degradedMode =
+              typeof eventData?.degraded === "boolean"
+                ? eventData.degraded
+                : isPartialFailure
             missingRoles = Array.isArray(eventData?.missing_roles) ? eventData.missing_roles : []
             warnings = Array.isArray(eventData?.warnings) ? eventData.warnings : []
           }
