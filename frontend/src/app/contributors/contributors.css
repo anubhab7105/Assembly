@@ -2,6 +2,7 @@
   --contributors-yellow: #eaa221;
   --contributors-text: #f0ede6;
   --contributors-muted: rgba(240, 237, 230, 0.68);
+  --landing-max: 1440px;
   min-height: 100vh;
   overflow-x: clip;
   background: #000;

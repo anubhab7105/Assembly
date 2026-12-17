@@ -8,7 +8,7 @@ const brandOrbMark = readFileSync(new URL("../components/brand-orb-mark.tsx", im
 const textIntroScene = readFileSync(new URL("../components/text-intro-scene.tsx", import.meta.url), "utf8")
 const heroExperience = readFileSync(new URL("../components/assembly-hero-experience.tsx", import.meta.url), "utf8")
 const reducedMotionBlock = globalStyles.match(
-  /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}\n\n\/\* Ensure Next\.js dev overlay/,
+  /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\r?\n\}\r?\n\r?\n\/\* Ensure Next\.js dev overlay/,
 )?.[1]
 
 describe("global reduced-motion support", () => {
