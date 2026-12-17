@@ -85,26 +85,12 @@ export function aggregateContributors(
   });
 }
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
-const FETCH_TIMEOUT_MS = 45000;
-
-type ContributorCacheState = {
-  inFlight: Promise<ContributorResult> | null;
-  cached: { result: ContributorResult; expiresAt: number } | null;
-};
-
-const globalCacheHost = globalThis as typeof globalThis & {
-  __assemblyContributorsCache?: ContributorCacheState;
-};
-
-function getCacheState(): ContributorCacheState {
-  if (!globalCacheHost.__assemblyContributorsCache) {
-    globalCacheHost.__assemblyContributorsCache = { inFlight: null, cached: null };
-  }
-  return globalCacheHost.__assemblyContributorsCache;
-}
-
-async function fetchAssemblyContributors(): Promise<ContributorResult> {
+/**
+ * The frontend is configured with output: "export", so this request runs
+ * during next build and its result is embedded in the generated page.
+ * Vercel rebuilds the static site when a merged PR updates the main branch.
+ */
+export async function getAssemblyContributors(): Promise<ContributorResult> {
   const token = process.env.GITHUB_TOKEN?.trim();
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
@@ -126,10 +112,7 @@ async function fetchAssemblyContributors(): Promise<ContributorResult> {
       url.searchParams.set("direction", "desc");
       url.searchParams.set("page", String(page));
 
-      const response = await fetch(url, {
-        headers,
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      });
+      const response = await fetch(url, { headers });
 
       if (!response.ok) {
         return { contributors: [], unavailable: true };
@@ -152,10 +135,7 @@ async function fetchAssemblyContributors(): Promise<ContributorResult> {
         try {
           const profileResponse = await fetch(
             "https://api.github.com/users/" + encodeURIComponent(contributor.login),
-            {
-              headers,
-              signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-            },
+            { headers },
           );
 
           if (!profileResponse.ok) {
@@ -182,40 +162,4 @@ async function fetchAssemblyContributors(): Promise<ContributorResult> {
     // Keep a transient GitHub API failure from breaking the static-site build.
     return { contributors: [], unavailable: true };
   }
-}
-
-/**
- * The frontend is configured with output: "export", so this request runs
- * during next build and its result is embedded in the generated page.
- * Vercel rebuilds the static site when a merged PR updates the main branch.
- * In dev mode, deduplicate concurrent prefetches/renders and cache briefly
- * so client navigation does not stall on repeated GitHub API calls.
- */
-export async function getAssemblyContributors(): Promise<ContributorResult> {
-  const state = getCacheState();
-  const now = Date.now();
-
-  if (state.cached && state.cached.expiresAt > now) {
-    return state.cached.result;
-  }
-
-  if (state.inFlight) {
-    return state.inFlight;
-  }
-
-  const request = fetchAssemblyContributors()
-    .then((result) => {
-      if (!result.unavailable) {
-        state.cached = { result, expiresAt: Date.now() + CACHE_TTL_MS };
-      }
-      return result;
-    })
-    .finally(() => {
-      if (state.inFlight === request) {
-        state.inFlight = null;
-      }
-    });
-
-  state.inFlight = request;
-  return request;
 }
