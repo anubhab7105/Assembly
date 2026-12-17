@@ -765,6 +765,6 @@ Append-only log of significant technical and product decisions.
 
 **Context.** Final citation membership and independent domain counts previously triggered verification signals.
 
-**Decision.** Resolve final evidence references during composition, before citation numbering changes. Keep each assessment separate from model output. Use source discovery and final citation membership for navigation, and require a semantic assessment before reporting support.
+**Decision.** Carry the numbered sources admitted to each prompt with its output. During composition, resolve evidence against the selected answer's prompt before assigning display numbers. Keep each assessment separate from model output. Use source discovery and final citation membership for navigation, and require a semantic assessment before reporting support.
 
 **Consequences.** Unassessed citations contribute zero to the verified-source count. Existing clients retain the completion payload shape. During history hydration, the UI ignores historical source verification flags and success entries beginning with the legacy `Verified source: ` prefix.
