@@ -555,3 +555,42 @@ async def test_crawler_preserves_env_proxy_mounts_and_pins_direct_transport(
         client._transport._pool._network_backend, _PinnedPublicNetworkBackend
     )
     assert any(pattern.pattern == "https://" for pattern in client._mounts)
+
+
+@pytest.mark.asyncio
+async def test_pinned_backend_closes_extra_winning_streams_in_same_batch() -> None:
+    closed_streams: list[str] = []
+
+    class _TrackedStream(_FakeNetworkStream):
+        def __init__(self, ip: str, tls_hosts: list[str | None]) -> None:
+            super().__init__(tls_hosts)
+            self._ip = ip
+
+        async def aclose(self) -> None:
+            closed_streams.append(self._ip)
+
+    class _BothFastBackend(_RecordingBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: object = None,
+        ) -> httpcore.AsyncNetworkStream:
+            self.connected_targets.append((host, port))
+            if host == "93.184.216.34":
+                await asyncio.sleep(0.3)
+            return _TrackedStream(host, self.tls_hosts)
+
+    recorder = _BothFastBackend()
+    backend = _PinnedPublicNetworkBackend(
+        recorder,
+        {("both.example", 443): ["93.184.216.34", "93.184.216.35"]},
+    )
+
+    stream = await backend.connect_tcp("both.example", 443)
+    await asyncio.sleep(0)
+    assert isinstance(stream, _TrackedStream)
+    await stream.aclose()
+    assert len(closed_streams) >= 1

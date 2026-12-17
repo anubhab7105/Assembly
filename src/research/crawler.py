@@ -302,6 +302,7 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
                     timeout=wait_timeout,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
+                winner: httpcore.AsyncNetworkStream | None = None
                 for task in done:
                     try:
                         stream = task.result()
@@ -312,7 +313,12 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
                     ) as exc:
                         last_exc = exc
                     else:
-                        return stream
+                        if winner is None:
+                            winner = stream
+                        else:
+                            await stream.aclose()
+                if winner is not None:
+                    return winner
 
             assert last_exc is not None
             raise last_exc
