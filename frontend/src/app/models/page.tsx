@@ -97,9 +97,14 @@ export default function ModelsPage() {
     setTesting(true)
     setMessage(null)
     if (!globalVault.isUnlocked()) {
+      const hasLegacy = await globalVault.hasLegacyEncrypted().catch(() => false)
       setTesting(false)
       setMessageTone("warning")
-      setMessage("Open Settings to migrate or forget your existing encrypted keys before saving new provider keys.")
+      setMessage(
+        hasLegacy
+          ? "Open Settings to migrate or forget your existing encrypted keys before saving new provider keys."
+          : "Open Settings to initialize local key storage before saving provider keys.",
+      )
       return
     }
     try {
@@ -302,8 +307,9 @@ export default function ModelsPage() {
               <h2>Bring your own key.</h2>
               <p>
                 There is no shared operator key and no billing path. A provider&apos;s limits are checked
-                before it can join a run, and every key stays in this browser or the desktop credential
-                store.
+                before it can join a run, and saved keys are stored locally in this browser profile
+                (IndexedDB with a localStorage fallback) without application-level encryption, then sent
+                transiently to the configured backend for tests and runs.
               </p>
             </div>
             <div className="flex flex-wrap gap-3">
@@ -325,8 +331,9 @@ export default function ModelsPage() {
           <DialogHeader>
             <DialogTitle>Add {provider ? providerLabel(provider.id) : "provider"} key</DialogTitle>
             <DialogDescription>
-              Stored in this browser&apos;s key vault. It is sent only to the provider to authenticate a
-              test or a run, never written to the backend or a log.
+              Stored locally in this browser profile without application-level encryption. Sent to the
+              configured backend and provider only for tests and runs; never written to the backend
+              database, disk, or logs.
             </DialogDescription>
           </DialogHeader>
 
