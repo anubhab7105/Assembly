@@ -754,6 +754,13 @@ Append-only log of significant technical and product decisions.
 - **Decision:** Replace the desktop wildcard default with the explicit Tauri WebView and local Tauri dev origins (`tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`, `http://localhost:1420`, `http://127.0.0.1:1420`). Remove the wildcard `["*"]` branch from `configure_cors()` in `src/main.py`, and explicitly permit the desktop auth headers (`Authorization`, `X-Assembly-Token`) and methods in desktop mode. Preserve `dev` (`localhost:3000` / `127.0.0.1:3000`) and `web` (`[]` unless configured) defaults.
 - **Consequences:** Arbitrary external browser origins can no longer pass CORS preflight or read responses from the desktop loopback server, while Tauri WebView and `devUrl` flows continue working. Explicit `FRONTEND_URL` or `CORS_ALLOW_LIST` overrides remain supported.
 
+
+## 2026-12-16 — Verify frontend test and build baseline (Issue #94)
+
+- **Context:** Audit finding F-009 (`ASM-FE-001`) noted that the audit environment lacked `frontend/node_modules` and could not complete frontend checks, and called for verifying the CI baseline including production `next build`.
+- **Decision:** Keep the authoritative `frontend/package-lock.json`, `npm ci --legacy-peer-deps`, and the existing `.github/workflows/ci.yml` `build-and-test` workflow (which already includes `Production Build` via `npm run build` alongside `audit:high`, `audit:test`, `security:csp:test`, `lint`, `tsc --noEmit`, targeted Vitest suites, `npm test`, and Playwright). Record the verified baseline and any unrun local checks explicitly.
+- **Consequences:** No duplicate E2E infrastructure or lockfile churn is introduced, and the frontend quality gates are backed by both local verification and the required `build-and-test` CI job.
+
 ## 2026-12-16 — Keep claim assessment in the backend (#181)
 
 **Context.** Final citation membership and independent domain counts previously triggered verification signals.
