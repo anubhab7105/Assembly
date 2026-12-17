@@ -466,7 +466,9 @@ describe("useExecution hook", () => {
         timestamp: new Date().toISOString(),
         data: { title: "Retrieved but unused", url: "https://unused.test/article" },
       })
-      // The backend verification event identifies the source by URL, not ID.
+    })
+    const feedBeforeLegacyEvent = result.current.feed
+    act(() => {
       mockWs.mockMessage({
         event_type: "source.verified",
         execution_id: "exec_citations",
@@ -480,6 +482,7 @@ describe("useExecution hook", () => {
     expect(result.current.sources).toHaveLength(2)
     expect(result.current.sources[0].verified).toBeUndefined()
     expect(result.current.sources[1].verified).toBeUndefined()
+    expect(result.current.feed).toEqual(feedBeforeLegacyEvent)
 
     act(() => {
       mockWs.mockMessage({

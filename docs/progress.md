@@ -1,3 +1,7 @@
+## 2026-12-17 — Issue #181, Phase 1 review
+
+Source entries now render retrieved snippets as literal excerpts. The composer and final-answer renderer share a regression fixture, and offline orchestration tests cover both synthesis and fallback. The workflow documents the legacy verification event, and the execution-hook regression checks that replaying it preserves the activity feed.
+
 ## 2026-12-16 — Issue #181, Phase 1
 
 Final composition records unassessed claim/source pairs and preserves citation numbering. The backend reports zero supported sources and emits no verification event for citation inclusion. Live and saved runs display evidence as unassessed. Reopened runs omit legacy verification messages from the selected activity feed and preserve the other entries in order. Offline tests cover shared sources, renumbering, invalid references, legacy flags, and citation navigation. Mocked synthesis and fallback runs also verify source identity across duplicate URLs, reordered model replies, and gaps in the prompt budget. Semantic evaluation and detailed claim reporting await maintainer review.

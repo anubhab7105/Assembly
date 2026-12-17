@@ -9,6 +9,7 @@ export type ProgressEventType =
   | "disagreement.opened"
   | "disagreement.resolved"
   | "source.found"
+  // Historical streams only. This event conveys no assessment of claim support.
   | "source.verified"
   | "consensus.updated"
   | "quota.warning"

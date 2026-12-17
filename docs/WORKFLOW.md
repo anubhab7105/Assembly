@@ -203,13 +203,17 @@ Final answer wording:
 | `agent.status` | role, activity text, state |
 | `round.started` / `round.finished` | round number, goal |
 | `disagreement.opened` / `disagreement.resolved` | short description |
-| `source.found` / `source.verified` | title, domain |
+| `source.found` | discovered source (title, domain, URL) |
 | `consensus.updated` | score, new_info_rate |
 | `quota.warning` | provider, remaining |
 | `timer.tick` | seconds remaining |
 | `synthesis.started` | none |
-| `execution.completed` | answer, sources, confidence label, summary stats |
+| `execution.completed` | answer, final cited-source list, confidence label, summary stats |
 | `execution.failed_partial` | reason, best-effort answer |
+
+New Phase 1 runs emit `source.found` on discovery. A discovered source may be absent from the final cited-source list in `execution.completed`. Citation inclusion alone does not establish semantic support for a claim.
+
+The event contract still accepts `source.verified` for compatibility with historical runs. New runs do not emit it. The frontend ignores it because a historical verification event does not establish that a source supports a specific claim.
 
 Insight Mode is Optional and not built: there is no extra stream or toggle — the timeline above is always visible. (PRD §11.4.)
 

@@ -768,3 +768,11 @@ Append-only log of significant technical and product decisions.
 **Decision.** Carry the numbered sources admitted to each prompt with its output. During composition, resolve evidence against the selected answer's prompt before assigning display numbers. Keep each assessment separate from model output. Use source discovery and final citation membership for navigation, and require a semantic assessment before reporting support.
 
 **Consequences.** Unassessed citations contribute zero to the verified-source count. Existing clients retain the completion payload shape. During history hydration, the UI ignores historical source verification flags and success entries beginning with the legacy `Verified source: ` prefix.
+
+## 2026-12-17 — Literal source excerpts and historical verification events
+
+**Context.** The composer includes retrieved snippets in the Sources section of a Markdown answer.
+
+**Decision.** Wrap each normalized excerpt in a code span whose delimiter is longer than any backtick run in the excerpt. Keep the original text in source metadata. Retain the historical `source.verified` identifier and payload for replay.
+
+**Consequences.** The renderer displays excerpt punctuation literally and preserves the numbered source link. Historical verification events leave the activity feed and claim-support indicators unchanged.
