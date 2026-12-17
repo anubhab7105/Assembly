@@ -6,6 +6,7 @@ AgentOutput lists — no network, no real keys.
 
 import json
 import re
+from pathlib import Path
 
 from src.agents.base_agent import AgentOutput, EvidenceItem, SourceRef
 from src.orchestration.composer import (
@@ -16,6 +17,7 @@ from src.orchestration.composer import (
     compose_final_answer,
     confidence_label_for_score,
     evidence_referenced_indices,
+    format_source_entry,
     renumber_citations,
     split_footer,
 )
@@ -45,6 +47,23 @@ def _output(
 
 def _source(title="T", url="https://example.com/x", snippet="Excerpt."):
     return SourceRef(title=title, url=url, snippet=snippet)
+
+
+def test_source_entry_renders_a_normalized_literal_without_changing_metadata():
+    source = _source(url="https://example.test/source", snippet="A short\n  excerpt.")
+    original = source.model_dump()
+    assert (
+        format_source_entry(2, source)
+        == "2. [T](https://example.test/source) — ` A short excerpt. `"
+    )
+    assert source.model_dump() == original
+
+
+def test_literal_snippet_matches_the_frontend_rendering_fixture():
+    path = Path(__file__).parent / "fixtures" / "source-snippet.json"
+    fixture = json.loads(path.read_text(encoding="utf-8"))
+    source = _source(url="https://example.test/source", snippet=fixture["snippet"])
+    assert format_source_entry(2, source) == fixture["markdown"]
 
 
 # ── Confidence bands (WORKFLOW section 6) ────────────────────────────

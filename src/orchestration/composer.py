@@ -169,6 +169,18 @@ def safe_source_url(url: str) -> str:
     return value
 
 
+def _literal_snippet(snippet: str) -> str:
+    """Render one line of retrieved text as a CommonMark code span."""
+    text = " ".join(snippet.split())
+    if not text:
+        return ""
+    # A longer delimiter cannot close inside the excerpt. The parser strips
+    # the padding spaces, which separate the delimiter from literal backticks.
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    delimiter = "`" * (longest + 1)
+    return f"{delimiter} {text} {delimiter}"
+
+
 def format_source_entry(number: int, source: SourceRef) -> str:
     """One numbered Markdown source line with a safe optional link."""
     title_text = " ".join((source.title or "").split()) or "Untitled source"
@@ -181,7 +193,7 @@ def format_source_entry(number: int, source: SourceRef) -> str:
         .replace("]", slash + "]")
     )
     url = safe_source_url(source.url)
-    snippet = " ".join((source.snippet or "").split())
+    snippet = _literal_snippet(source.snippet)
     if url:
         line = f"{number}. [{title}]({url})"
     else:

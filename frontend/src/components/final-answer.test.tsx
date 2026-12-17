@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { render, screen, fireEvent } from "@testing-library/react"
 import { FinalAnswer } from "./final-answer"
+import sourceSnippet from "../../../tests/fixtures/source-snippet.json"
 import type { ExecutionState } from "@/hooks/use-execution"
 
 vi.mock("@/components/ui/toast", () => ({
@@ -31,6 +32,20 @@ function makeState(confidence: ExecutionState["confidence"]): ExecutionState {
 }
 
 describe("FinalAnswer confidence display", () => {
+  it("renders the composer's source link and treats the whole excerpt as literal text", () => {
+    const state = makeState("High")
+    state.finalAnswer = `## Sources\n\n${sourceSnippet.markdown}`
+    const { container } = render(<FinalAnswer state={state} />)
+    const list = container.querySelector(".assembly-answer-prose ol")
+    expect(list?.getAttribute("start")).toBe("2")
+    const entry = list!.querySelector("li")!
+    expect(Array.from(entry.children, (node) => node.tagName)).toEqual(["A", "CODE"])
+    expect(entry.firstElementChild?.getAttribute("href")).toBe("https://example.test/source")
+    const excerpt = entry.querySelector("code")!
+    expect(excerpt.childElementCount).toBe(0)
+    expect(excerpt.textContent).toBe(sourceSnippet.snippet.split(/\s+/).join(" "))
+  })
+
   it.each([
     { confidence: "High" as const, expectedClass: "bg-success/20" },
     { confidence: "Moderate" as const, expectedClass: "bg-warning/20" },

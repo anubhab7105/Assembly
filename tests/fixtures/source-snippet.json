@@ -1,0 +1,4 @@
+{
+  "snippet": "``note`` [guide](https://example.test/guide) ![map](https://example.test/map) \nhttps://example.test www.example.test <https://example.test> team@example.test **bold** _em_ ~~del~~ $x$ [^1] <b>text</b> \\(end\\) `",
+  "markdown": "2. [T](https://example.test/source) — ``` ``note`` [guide](https://example.test/guide) ![map](https://example.test/map) https://example.test www.example.test <https://example.test> team@example.test **bold** _em_ ~~del~~ $x$ [^1] <b>text</b> \\(end\\) ` ```"
+}

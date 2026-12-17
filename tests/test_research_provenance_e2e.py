@@ -356,7 +356,7 @@ async def test_prompt_budget_gaps_follow_selected_answer(
         {
             "title": str(i),
             "url": f"https://example.test/{i}",
-            "snippet": "a" * (1500 if i < 5 else 5),
+            "snippet": "a" * 1500 if i < 5 else "*excerpt*",
         }
         for i in range(1, 6)
     ]
@@ -398,6 +398,8 @@ async def test_prompt_budget_gaps_follow_selected_answer(
     result = await orchestrator.execute("test-budget-gap", "1 + 2 = ?", 3)
     assert result.status == "completed", result.warnings
     assert "Visible [1], unavailable [?]" in result.answer
+    assert "1. [5](https://example.test/5) — ` *excerpt* `" in result.answer
+    assert result.sources[0]["snippet"] == "*excerpt*"
     assert [s["url"] for s in result.sources] == [rows[4]["url"]]
     assert any("[4]" in warning for warning in result.warnings)
     assert (
