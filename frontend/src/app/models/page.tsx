@@ -99,7 +99,7 @@ export default function ModelsPage() {
     if (!globalVault.isUnlocked()) {
       setTesting(false)
       setMessageTone("warning")
-      setMessage("Open Settings to create or unlock your encrypted vault before saving provider keys.")
+      setMessage("Open Settings to migrate or forget your existing encrypted keys before saving new provider keys.")
       return
     }
     try {
