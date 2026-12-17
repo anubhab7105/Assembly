@@ -165,6 +165,23 @@ Before submitting, make sure your pull request includes:
 
 Open a pull request against `main`, fill in the pull-request template, and keep the PR focused. Maintainers may ask for changes, tests, or a smaller scope. A green check is necessary but does not replace human review.
 
+## Automated review and merge requirements
+
+Assembly uses CodeRabbit and Codex as complementary automated reviewers. Both reviews are expected to be completed against the latest pull request revision before a PR is approved for merging.
+
+Contributors are expected to:
+
+- Address all outstanding actionable findings from CodeRabbit and Codex.
+- When a finding is incorrect, duplicated, outside the PR's scope, or otherwise not applicable, provide a brief technical explanation rather than leaving it unresolved without context.
+- After making changes in response to review feedback, rerun both reviews so they evaluate the updated revision.
+- Keep all required CI checks passing and clearly explain any checks that could not be run.
+
+A pull request will not be approved for merging while either automated review has outstanding actionable findings. An explanation may establish that a finding is not applicable, but maintainers retain final judgment on whether that explanation is sufficient.
+
+Automated reviews supplement rather than replace human review. A clean automated review and passing CI checks do not guarantee correctness; maintainers will still perform a final review and make the approval and merge decision.
+
+If either review tool is unavailable or cannot meaningfully review a particular change, notify a maintainer. A maintainer may explicitly determine an alternative review path for that PR.
+
 ## Maintainer workflow
 
 The repository owner should protect `main` in GitHub Settings and require pull requests plus the CI status checks `build-and-test` and `backend-test` before merging. Disable force pushes and direct pushes where practical. Once the repository is public, enable private vulnerability reporting under **Settings → Security and quality → Advanced Security** and confirm notifications for security reports. These are repository settings and must be verified in GitHub itself; adding documentation alone does not turn them on.
