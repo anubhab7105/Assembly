@@ -1,5 +1,7 @@
 ## 2026-12-17 — Issue #181, Phase 1 review
 
+Numbered source records now retain the sanitized excerpt admitted to the prompt. Offline regressions cover per-source and total-budget cuts, a researcher retry, successful synthesis, and forced fallback. The composed citation and completion event carry the same bounded excerpt.
+
 Source entries now render retrieved snippets as literal excerpts. The composer and final-answer renderer share a regression fixture, and offline orchestration tests cover both synthesis and fallback. The workflow documents the legacy verification event, and the execution-hook regression checks that replaying it preserves the activity feed.
 
 ## 2026-12-16 — Issue #181, Phase 1

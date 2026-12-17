@@ -776,3 +776,11 @@ Append-only log of significant technical and product decisions.
 **Decision.** Wrap each normalized excerpt in a code span whose delimiter is longer than any backtick run in the excerpt. Keep the original text in source metadata. Retain the historical `source.verified` identifier and payload for replay.
 
 **Consequences.** The renderer displays excerpt punctuation literally and preserves the numbered source link. Historical verification events leave the activity feed and claim-support indicators unchanged.
+
+## 2026-12-17 — Record the excerpt admitted to each numbered prompt slot
+
+**Context.** Reconstructing citations from retrieved rows let synthesis fallback publish text the selected researcher never received.
+
+**Decision.** Build each prompt block and its numbered source record from the same cleaned, budgeted excerpt. Use the selected answer's record for composition and completion-event metadata.
+
+**Consequences.** Both successful synthesis and fallback preserve the excerpt boundary, original URL, and source numbering. The citation remains unassessed.
