@@ -143,6 +143,9 @@ export function executionStateFromHistory(
       : Array.isArray(h.sources)
         ? h.sources
         : [],
+    degradedMode: h.degraded === true,
+    missingRoles: Array.isArray(h.missingRoles) ? h.missingRoles : [],
+    warnings: Array.isArray(h.warnings) ? h.warnings : [],
     summary: {
       agentCount: h.verification?.agents ?? h.agentCount ?? null,
       providers: h.providers ?? null,

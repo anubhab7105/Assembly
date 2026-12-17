@@ -342,6 +342,7 @@ class BaseAgent:
                 provider_obj = None
             else:
                 provider_name = provider_obj.provider_name
+                output.outcome = "primary_success"
 
         if provider_obj is not None:
             output.provider = provider_name
@@ -398,6 +399,7 @@ class BaseAgent:
         output.provider = fallback.provider_name
         output.model = response.model or fallback.model
         output.family = getattr(fallback, "family", "")
+        output.outcome = "fallback_success"
         return output, response, latency_ms
 
     def _fallback_decision(self, error: Exception) -> Any:
@@ -480,6 +482,8 @@ class BaseAgent:
             raise AgentValidationError("agent reply JSON is not an object")
 
         data = dict(data)
+        if "outcome" in data:
+            raise AgentValidationError("agent reply must not specify 'outcome'")
         if "confidence" not in data:
             raise AgentValidationError("agent reply is missing 'confidence'")
         try:

@@ -609,6 +609,34 @@ describe("useExecution hook", () => {
     expect(result.current.summary?.familyCount).toBeNull()
     expect(result.current.summary?.debateRounds).toBeNull()
     expect(result.current.summary?.resolvedDisagreementCount).toBeNull()
+    expect(result.current.degradedMode).toBe(false)
+    expect(result.current.missingRoles).toEqual([])
+    expect(result.current.warnings).toEqual([])
+  })
+
+  it("restores degraded metadata, missingRoles, and warnings from history", async () => {
+    vi.useRealTimers()
+    const { storage } = await import("@/lib/storage")
+    vi.mocked(storage.getHistory).mockResolvedValue({
+      id: "local-degraded-history",
+      question: "Q?",
+      answer: "Best-effort answer.",
+      status: "completed",
+      created_at: new Date().toISOString(),
+      minutes: 3,
+      degraded: true,
+      missingRoles: ["critic"],
+      warnings: ["Unavailable planned roles: critic."],
+    })
+
+    const { result } = renderHook(() => useExecution("local-degraded-history"))
+
+    await waitFor(() => {
+      expect(result.current.status).toBe("completed")
+    })
+    expect(result.current.degradedMode).toBe(true)
+    expect(result.current.missingRoles).toEqual(["critic"])
+    expect(result.current.warnings).toEqual(["Unavailable planned roles: critic."])
   })
   it.each([
     {

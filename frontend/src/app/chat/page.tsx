@@ -617,6 +617,9 @@ function ChatWorkspaceContent() {
     let retrievedSources: SourceData[] = []
     let team: HistoryTeamMember[] = []
     let feed: ActivityFeedEntry[] = []
+    let degradedMode = false
+    let missingRoles: string[] = []
+    let warnings: string[] = []
     let feedSeq = 0
     const pushStreamFeed = (message: string, type: ActivityFeedEntry["type"] = "info", ts?: unknown) => {
       feedSeq += 1
@@ -773,6 +776,9 @@ function ChatWorkspaceContent() {
             tokens_used?: number
             elapsed_seconds?: number
             sources?: SourceData[]
+            degraded?: boolean
+            missing_roles?: string[]
+            warnings?: string[]
             verification?: {
               agents?: number
               families?: number
@@ -868,6 +874,9 @@ function ChatWorkspaceContent() {
             debateRounds = eventData?.debate_rounds ?? eventData?.verification?.rounds ?? null
             tokens = eventData?.tokens_used ?? null
             elapsedSeconds = eventData?.elapsed_seconds ?? null
+            degradedMode = Boolean(eventData?.degraded)
+            missingRoles = Array.isArray(eventData?.missing_roles) ? eventData.missing_roles : []
+            warnings = Array.isArray(eventData?.warnings) ? eventData.warnings : []
             team = team.map((member) =>
               member.state === "idle" || member.state === "working"
                 ? { ...member, state: "done", activity: "Completed" }
@@ -948,6 +957,9 @@ function ChatWorkspaceContent() {
           team,
           feed,
           attachments: historyAttachments,
+          degraded: degradedMode,
+          missingRoles,
+          warnings,
         })
         liveRun.clear(runId)
         if (isCurrentLaunch()) {
@@ -979,6 +991,9 @@ function ChatWorkspaceContent() {
         team,
         feed,
         attachments: historyAttachments,
+        degraded: degradedMode,
+        missingRoles,
+        warnings,
       })
       liveRun.clear(runId)
       if (isCurrentLaunch()) {

@@ -275,19 +275,23 @@ async def _run_orchestrator_scenario(
     planner_mock.model = "m-test"
     planner_mock.family = "openai"
     planner_mock.last_usage = {"total_tokens": 5}
+    from src.orchestration.planner import PlanResult
+
     planner_mock.plan = AsyncMock(
-        return_value=SimpleNamespace(
+        return_value=PlanResult(
             problem_type="general",
             complexity="low",
-            needs_research=needs_research,
-            search_queries=[],
-            team=[
-                SimpleNamespace(
-                    agent_type=a.agent_type,
-                    role_description=a.role_description,
-                )
+            team_composition=[
+                {
+                    "agent_type": a.agent_type,
+                    "role_description": a.role_description,
+                }
                 for a in agents
             ],
+            needs_research=needs_research,
+            reasoning="test plan",
+            capacity=None,
+            suggested_roles=[a.agent_type for a in agents],
         )
     )
 
@@ -331,6 +335,7 @@ async def _run_orchestrator_scenario(
             return list(agents)
 
     monkeypatch.setattr(orch_mod, "AgentManager", _PatchedAM)
+    monkeypatch.setattr(orch_mod.Planner, "plan", planner_mock.plan)
 
     result = await orch.execute(
         execution_id=f"exec-180-{len(agents)}",
@@ -481,3 +486,169 @@ def test_compose_final_answer_excludes_failed_placeholders_and_caps_confidence()
     assert composed.verification.agents == 1
     assert any("critic" in w.lower() for w in composed.warnings)
     assert "critic" in composed.answer_markdown.lower()
+
+
+def test_parse_and_validate_rejects_model_supplied_outcome() -> None:
+    from src.agents.base_agent import AgentValidationError, BaseAgent
+
+    class _ConcreteAgent(BaseAgent):
+        agent_type = "solver"
+
+        def _build_system_prompt(self, problem_context=None):
+            return "sys"
+
+        def _build_user_prompt(self, question, context=None):
+            return question
+
+    agent = _ConcreteAgent(
+        agent_id="solver_1",
+        role_description="Solver",
+        provider=SimpleNamespace(provider_name="openai"),
+        model="m-test",
+    )
+    payload = json.dumps(
+        {
+            "position": "4",
+            "reasoning_summary": "math",
+            "confidence": 0.9,
+            "outcome": "failed",
+        }
+    )
+    with pytest.raises(AgentValidationError, match="outcome"):
+        agent._parse_and_validate(payload)
+
+
+async def test_base_agent_validation_fallback_records_fallback_success() -> None:
+    from src.agents.base_agent import BaseAgent
+
+    class _ConcreteAgent(BaseAgent):
+        agent_type = "solver"
+
+        def _build_system_prompt(self, problem_context=None):
+            return "sys"
+
+        def _build_user_prompt(self, question, context=None):
+            return question
+
+    bad_provider = SimpleNamespace(
+        provider_name="openai",
+        generate=AsyncMock(
+            return_value=SimpleNamespace(
+                content="not json",
+                model="m-primary",
+                total_tokens=5,
+                input_tokens=3,
+                output_tokens=2,
+            )
+        ),
+    )
+    good_provider = SimpleNamespace(
+        provider_name="anthropic",
+        generate=AsyncMock(
+            return_value=SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "position": "4",
+                        "reasoning_summary": "ok",
+                        "confidence": 0.85,
+                    }
+                ),
+                model="m-fallback",
+                total_tokens=8,
+                input_tokens=5,
+                output_tokens=3,
+            )
+        ),
+    )
+    router = SimpleNamespace(
+        fallback_for=lambda *_args, **_kwargs: SimpleNamespace(
+            provider=good_provider,
+            provider_name="anthropic",
+            model="m-fallback",
+            family="anthropic",
+        )
+    )
+    agent = _ConcreteAgent(
+        agent_id="solver_1",
+        role_description="Solver",
+        provider=bad_provider,
+        model="m-primary",
+        family="openai",
+        router=router,
+        routing=SimpleNamespace(
+            provider=bad_provider,
+            provider_name="openai",
+            model="m-primary",
+            family="openai",
+        ),
+    )
+    out = await agent.run("What is 2+2?")
+    assert out.outcome == "fallback_success"
+    assert out.family == "anthropic"
+
+
+async def test_debate_round_excludes_failed_placeholders_from_peer_prompts() -> None:
+    from src.orchestration.debate import DebateManager
+
+    captured_others: list[list[AgentOutput]] = []
+
+    class _PeerAgent:
+        def __init__(self, agent_id: str, agent_type: str):
+            self.agent_id = agent_id
+            self.agent_type = agent_type
+            self.provider = SimpleNamespace(provider_name="openai")
+            self.model = "m-test"
+            self.family = "openai"
+
+        async def critique(self, question, others, round_number, context=None):
+            captured_others.append(list(others))
+            return AgentOutput(
+                agent_id=self.agent_id,
+                agent_type=self.agent_type,
+                position="ok",
+                confidence=0.8,
+                confidence_raw=0.8,
+                provider="openai",
+                model="m-test",
+                family="openai",
+                outcome="primary_success",
+            )
+
+    a1 = _PeerAgent("agent_01", "solver")
+    a2 = _PeerAgent("agent_02", "critic")
+    failed_solver = AgentOutput(
+        agent_id="agent_03",
+        agent_type="solver",
+        position=FAILED_POSITION,
+        confidence=0.1,
+        confidence_raw=0.1,
+        outcome="failed",
+    )
+    valid_solver = AgentOutput(
+        agent_id="agent_01",
+        agent_type="solver",
+        position="4",
+        confidence=0.9,
+        confidence_raw=0.9,
+        outcome="primary_success",
+    )
+    valid_critic = AgentOutput(
+        agent_id="agent_02",
+        agent_type="critic",
+        position="4",
+        confidence=0.85,
+        confidence_raw=0.85,
+        outcome="primary_success",
+    )
+
+    dm = DebateManager("exec-debate-filter")
+    await dm.run_debate_round(
+        agents=[a1, a2],
+        current_outputs=[valid_solver, valid_critic, failed_solver],
+        question="What is 2+2?",
+        round_number=2,
+    )
+    assert len(captured_others) == 2
+    for peer_list in captured_others:
+        assert all(o.agent_id != "agent_03" for o in peer_list)
+        assert all(o.position != FAILED_POSITION for o in peer_list)
