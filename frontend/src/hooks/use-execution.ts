@@ -114,6 +114,7 @@ export function executionStateFromHistory(
   fallbackFeed: ActivityFeedEntry[] = [],
   wasActive = false,
 ): ExecutionState {
+  const feed = Array.isArray(h.feed) && h.feed.length > 0 ? h.feed : fallbackFeed
   return {
     ...initialState,
     status: wasActive ? "interrupted" : h.status,
@@ -124,9 +125,7 @@ export function executionStateFromHistory(
           message: "This web run was interrupted by a page reload. Stateless streams cannot resume.",
           type: "warning" as const,
         }]
-      : Array.isArray(h.feed) && h.feed.length > 0
-        ? h.feed
-        : fallbackFeed,
+      : feed.filter((entry) => !(entry.type === "success" && entry.message.startsWith("Verified source: "))),
     team: Array.isArray(h.team) ? h.team : [],
     finalAnswer: h.answer || null,
     question: h.question,
