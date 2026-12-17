@@ -1,12 +1,11 @@
-import type { Metadata } from "next"
 import { LegalPageLayout } from "@/components/legal-page-layout"
+import { publicPageMetadata } from "@/lib/public-site"
 
-export const metadata: Metadata = {
-  title: "Privacy policy",
-  description:
-    "How Assembly stores browser data, processes local and deployed remote requests, and shares inputs with model and search providers.",
-  alternates: { canonical: "/privacy" },
-}
+export const metadata = publicPageMetadata(
+  "/privacy",
+  "Privacy policy",
+  "How Assembly stores browser data, processes local and deployed remote requests, and shares inputs with model and search providers.",
+)
 
 export default function PrivacyPage() {
   return (
