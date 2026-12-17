@@ -1408,3 +1408,12 @@
   - CI Vitest suites (`final-answer.test.tsx`, `execution-timing.test.tsx`, `use-execution.test.ts`, `execution-timing.test.ts`, `theme-toggle.test.tsx`, `layout-wrapper.test.tsx`, `model-picker.test.tsx`, `provider-verification-store.test.ts`, `provider-verification-scheduler.test.ts`, `keys-manager.test.tsx`, plus `npm test`): all passed.
   - Playwright (`npx playwright test`) was not run locally; it ran and passed in clean CI run [`49841067538`](https://github.com/anubhab7105/Assembly/actions/runs/49841067538) (`build-and-test` in 2m33s, `backend-test` in 1m36s, 0 skipped checks).
 - Recorded the baseline decision in `docs/decisions.md`.
+
+## 2026-12-17 — Desktop key auto-verification lifecycle (Issue #39, phase 2)
+
+- Implemented the remaining scope B.2/B.4 backend triggers on top of the merged phase-1 freshness work (PR #176):
+  - `POST /api/keys` (desktop) now automatically verifies the key in the same request — no separate Test press. The key is persisted *before* verification so a failed or unreachable check can never lose the credential; the result rides along in the response. Unknown providers are rejected with 404 before any side effect, and the save consumes the same per-IP `test_keys` budget as `POST /api/keys/test` because it performs the same auth-only probe.
+  - `POST /api/keys/{provider}/verify` (desktop): manual re-verify of one stored key (retry after a transient failure) — reads from the keyring, never echoes the key.
+  - `POST /api/keys/verify-all` (desktop): manual refresh of every stored key with bounded concurrency (`asyncio.Semaphore(3)`) and a 30 s outer timeout per provider; one provider's timeout or crash never aborts the sweep, and catalog providers without a stored key are reported in `skipped`.
+- Offline tests in `tests/test_key_auto_verification.py` (12 tests): auto-verify on save, key survives failed verification, replacement re-verifies the latest key, removal → 404 on re-verify, unknown provider 404, verify-all bounded-concurrency and timeout behavior, web-mode 400 guards, and key-leak scans with the sentinel fake key. `verify_provider_key` is stubbed — no network.
+- Verification: `ruff check .` clean, `ruff format --check` clean on changed files, `pytest` 900 passed locally (2 pre-existing/environmental failures: `test_time_controller` cp1252 encoding on Windows, `test_mock_provider` 0.05 s timing flake — both confirmed failing on stashed `main` or flaky across repeated runs).

@@ -4,10 +4,19 @@
   validity without ever echoing the key. Only an authentication
   failure reports "invalid"; quota, model-availability, and
   transport problems each report their own state.
+- POST /api/keys (desktop): store a key and automatically verify it in
+  the same request — no separate Test press. The key is persisted
+  before verification so a failed check never loses it.
+- POST /api/keys/{provider}/verify (desktop): manually re-verify one
+  stored key (retry after a transient failure).
+- POST /api/keys/verify-all (desktop): re-verify every stored key with
+  bounded concurrency and per-key timeouts; catalog providers without a
+  stored key are reported as skipped.
 - GET /api/providers/status: available providers, model families, and a
   rough capacity estimate for the current APP_MODE key set.
 """
 
+import asyncio
 from datetime import UTC, datetime
 
 import httpx
@@ -15,10 +24,12 @@ from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from src.core.config import settings
-from src.core.keystore import clean_key, get_keystore
+from src.core.keystore import clean_key, get_keystore, reveal
+from src.core.logging_config import logger
 from src.core.rate_limit import check_rate_limit, client_ip
 from src.providers.config import load_models_config, provider_limits_issue
 from src.providers.router import DiversityGateResponse
+
 
 router = APIRouter(prefix="/api", tags=["keys"])
 
@@ -98,6 +109,31 @@ class KeyTestResponse(BaseModel):
     #: unavailable but the key is valid).
     available_models: list[str] | None = None
     verification: KeyMetadataVerification | None = None
+
+
+class KeySaveResponse(BaseModel):
+    """Result of saving (and automatically verifying) a desktop key.
+
+    ``verification`` is None only when the automatic check could not run
+    (catalog unavailable or an unexpected internal error). The key stays
+    stored either way and can be re-checked with
+    POST /api/keys/{provider}/verify.
+    """
+
+    provider: str
+    masked_key: str
+    verification: KeyTestResponse | None = None
+
+
+class VerifyAllResponse(BaseModel):
+    """Result of re-verifying every stored desktop key.
+
+    ``skipped`` lists catalog providers that have no stored key, so the
+    caller can tell "checked and failed" apart from "nothing to check".
+    """
+
+    results: list[KeyTestResponse]
+    skipped: list[str]
 
 
 class ProviderStatus(BaseModel):
@@ -808,15 +844,149 @@ async def providers_status() -> ProvidersStatusResponse:
     )
 
 
-@router.post("/keys", response_model=KeyMaskedResponse)
-async def save_key(req: KeySaveRequest):
+@router.post("/keys", response_model=KeySaveResponse)
+async def save_key(req: KeySaveRequest, request: Request) -> KeySaveResponse:
+    """Store a desktop key and automatically verify it — no separate Test.
+
+    Issue #39 scope B.2: key insertion/update triggers verification. The
+    key is persisted *before* any check so a failed or unreachable
+    verification can never lose the credential; the result rides along
+    in the response. Unknown providers are rejected before any side
+    effect. The save consumes the same per-IP test budget as
+    POST /api/keys/test because it performs the same auth-only probe.
+    """
     if settings.app_mode != "desktop":
         raise HTTPException(
             status_code=400, detail="Key saving is only supported in desktop mode"
         )
+    ip = client_ip(request)
+    await check_rate_limit(
+        f"ip:{ip}", "test_keys", settings.rate_limit_key_test_per_min_per_ip, 60
+    )
+    try:
+        catalog = load_models_config()
+    except (FileNotFoundError, ValueError, TypeError):
+        catalog = None
+    if catalog is not None and req.provider not in catalog.providers:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unknown provider: {req.provider}",
+        )
     store = get_keystore()
-    store.set_key(req.provider, clean_key(req.key))
-    return KeyMaskedResponse(provider=req.provider, masked_key="***")
+    key = clean_key(req.key)
+    # Store first: never lose the credential because a probe failed.
+    store.set_key(req.provider, key)
+    if not key or catalog is None:
+        # Empty key (unchanged legacy behaviour) or no catalog: nothing to
+        # verify; a stored key can still be checked via the verify endpoint.
+        return KeySaveResponse(provider=req.provider, masked_key="***")
+    try:
+        result = await verify_provider_key(req.provider, key)
+    except Exception as exc:  # noqa: BLE001 — a failed check must not lose the key
+        logger.warning(
+            f"Automatic verification after save failed for {req.provider!r}: {exc}"
+        )
+        return KeySaveResponse(provider=req.provider, masked_key="***")
+    return KeySaveResponse(provider=req.provider, masked_key="***", verification=result)
+
+
+@router.post("/keys/{provider}/verify", response_model=KeyTestResponse)
+async def verify_stored_key(provider: str, request: Request) -> KeyTestResponse:
+    """Manually re-verify one stored desktop key (retry path).
+
+    Reads the key from the local keyring and never echoes it; reports
+    the same structured result as POST /api/keys/test.
+    """
+    if settings.app_mode != "desktop":
+        raise HTTPException(
+            status_code=400, detail="Key verification is only supported in desktop mode"
+        )
+    ip = client_ip(request)
+    await check_rate_limit(
+        f"ip:{ip}", "test_keys", settings.rate_limit_key_test_per_min_per_ip, 60
+    )
+    store = get_keystore()
+    if not store.has(provider):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No stored key for provider: {provider}",
+        )
+    key = reveal(store.get_keys().get(provider, ""))
+    if not key:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No stored key for provider: {provider}",
+        )
+    return await verify_provider_key(provider, key)
+
+
+#: Bounded concurrency for verify-all: providers are checked in parallel
+#: but never all at once (issue #39 scope B.4).
+_VERIFY_ALL_CONCURRENCY = 3
+#: Outer bound per provider: the list probes already carry a 15 s httpx
+#: timeout, and OpenRouter adds a second call, so 30 s is the safe worst
+#: case rather than a target.
+_VERIFY_ALL_TIMEOUT_SECONDS = 30.0
+
+
+@router.post("/keys/verify-all", response_model=VerifyAllResponse)
+async def verify_all_keys(request: Request) -> VerifyAllResponse:
+    """Re-verify every stored desktop key (bounded concurrency + timeouts).
+
+    One provider's timeout or crash never aborts the sweep, and catalog
+    providers without a stored key are reported in ``skipped`` instead
+    of silently disappearing.
+    """
+    if settings.app_mode != "desktop":
+        raise HTTPException(
+            status_code=400, detail="Key verification is only supported in desktop mode"
+        )
+    ip = client_ip(request)
+    await check_rate_limit(
+        f"ip:{ip}", "test_keys", settings.rate_limit_key_test_per_min_per_ip, 60
+    )
+    store = get_keystore()
+    revealed: dict[str, str] = {}
+    for provider_id, raw in store.get_keys().items():
+        value = reveal(raw)
+        if value:
+            revealed[provider_id] = value
+    try:
+        catalog_providers = set(load_models_config().providers)
+    except (FileNotFoundError, ValueError, TypeError):
+        catalog_providers = set()
+    semaphore = asyncio.Semaphore(_VERIFY_ALL_CONCURRENCY)
+
+    async def _one(provider_id: str, key: str) -> KeyTestResponse:
+        async with semaphore:
+            try:
+                return await asyncio.wait_for(
+                    verify_provider_key(provider_id, key),
+                    timeout=_VERIFY_ALL_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="unreachable",
+                    message="Verification timed out; try again shortly.",
+                )
+            except Exception as exc:  # noqa: BLE001 — one provider must not abort the sweep
+                logger.warning(f"Verify-all failed for {provider_id!r}: {exc}")
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="error",
+                    message="Verification failed unexpectedly; try again.",
+                )
+
+    results = await asyncio.gather(
+        *(_one(provider_id, key) for provider_id, key in revealed.items())
+    )
+    skipped = sorted(pid for pid in catalog_providers if pid not in revealed)
+    return VerifyAllResponse(results=list(results), skipped=skipped)
 
 
 @router.get("/keys", response_model=list[KeyMaskedResponse])
