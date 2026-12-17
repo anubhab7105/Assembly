@@ -883,7 +883,19 @@ function ChatWorkspaceContent() {
                 ? { ...member, state: "done", activity: "Completed" }
                 : member,
             )
-            pushStreamFeed("Execution completed. Final answer synthesised.", "success", event.timestamp)
+            if (degradedMode) {
+              const missingLabel =
+                missingRoles.length > 0
+                  ? ` (missing role(s): ${missingRoles.join(", ")})`
+                  : ""
+              pushStreamFeed(
+                `Execution completed in degraded mode${missingLabel}.`,
+                "warning",
+                event.timestamp,
+              )
+            } else {
+              pushStreamFeed("Execution completed. Final answer synthesised.", "success", event.timestamp)
+            }
             if (Array.isArray(eventData?.sources)) {
               const previousSourcesByUrl = new Map(sources.map((source) => [source.url, source]))
               sources = eventData.sources.map((source, index) => {

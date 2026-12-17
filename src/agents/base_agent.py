@@ -300,6 +300,7 @@ class BaseAgent:
         valid_ids = self._valid_ids_from_context(context)
         try:
             output = self._parse_and_validate(response.content, valid_ids=valid_ids)
+            output.outcome = "primary_success"
         except AgentValidationError as first_error:
             logger.warning(
                 "Agent   │ %s — validation failed (type=%s); retrying once",

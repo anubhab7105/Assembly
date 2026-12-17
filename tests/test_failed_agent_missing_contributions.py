@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -85,20 +86,20 @@ async def test_timeout_with_fallback_success_records_fallback_outcome() -> None:
     )
 
     class _FakeRouter:
-        def fallback_for(self, decision, error):
+        def fallback_for(self, decision: Any, error: Exception) -> SimpleNamespace:
             return fallback_decision
 
     class _DummyAgent:
         def __init__(
             self,
             agent_id: str,
-            provider,
+            provider: Any,
             model: str,
             role_description: str,
-            router=None,
-            routing=None,
+            router: Any = None,
+            routing: Any = None,
             family: str = "",
-            allowed_families=None,
+            allowed_families: Any = None,
             max_tokens: int = 2048,
         ) -> None:
             self.agent_id = agent_id
@@ -231,12 +232,12 @@ def test_incomplete_team_with_no_disagreements_or_evidence_warning_still_needs_d
 
 
 async def _run_orchestrator_scenario(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
     agents: list[MagicMock],
     *,
     needs_research: bool = False,
     synth_position: str = "Best-effort synthesized answer.",
-):
+) -> tuple[Any, list[dict[str, Any]], list[list[AgentOutput]]]:
     import src.orchestration.orchestrator as orch_mod
 
     orch = Orchestrator()
@@ -304,7 +305,7 @@ async def _run_orchestrator_scenario(
     synth_mock.last_usage = {"total_tokens": 10}
     captured_synth_inputs: list[list[AgentOutput]] = []
 
-    async def _fake_synthesize(**kwargs):
+    async def _fake_synthesize(**kwargs: Any) -> AgentOutput:
         captured_synth_inputs.append(list(kwargs["agent_outputs"]))
         return AgentOutput(
             agent_id="synthesizer_1",
@@ -322,14 +323,14 @@ async def _run_orchestrator_scenario(
     orig_am_cls = orch_mod.AgentManager
 
     class _PatchedAM(orig_am_cls):
-        def create_agent(self, **kwargs):
+        def create_agent(self, **kwargs: Any) -> Any:
             if kwargs.get("agent_type") == "planner":
                 return planner_mock
             if kwargs.get("agent_type") == "synthesizer":
                 return synth_mock
             return super().create_agent(**kwargs)
 
-        def create_team(self, *args, **kwargs):
+        def create_team(self, *args: Any, **kwargs: Any) -> list[Any]:
             self.agents = {a.agent_id: a for a in agents}
             self.last_routing = SimpleNamespace(degraded=False, warnings=[])
             return list(agents)
@@ -346,7 +347,9 @@ async def _run_orchestrator_scenario(
     return result, events, captured_synth_inputs
 
 
-async def test_missing_solver_reports_failed_partial(monkeypatch) -> None:
+async def test_missing_solver_reports_failed_partial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     solver = _make_agent(
         "solver_1",
         "solver",
@@ -494,10 +497,10 @@ def test_parse_and_validate_rejects_model_supplied_outcome() -> None:
     class _ConcreteAgent(BaseAgent):
         agent_type = "solver"
 
-        def _build_system_prompt(self, problem_context=None):
+        def _build_system_prompt(self, problem_context: Any = None) -> str:
             return "sys"
 
-        def _build_user_prompt(self, question, context=None):
+        def _build_user_prompt(self, question: str, context: Any = None) -> str:
             return question
 
     agent = _ConcreteAgent(
@@ -524,10 +527,10 @@ async def test_base_agent_validation_fallback_records_fallback_success() -> None
     class _ConcreteAgent(BaseAgent):
         agent_type = "solver"
 
-        def _build_system_prompt(self, problem_context=None):
+        def _build_system_prompt(self, problem_context: Any = None) -> str:
             return "sys"
 
-        def _build_user_prompt(self, question, context=None):
+        def _build_user_prompt(self, question: str, context: Any = None) -> str:
             return question
 
     bad_provider = SimpleNamespace(
@@ -593,14 +596,20 @@ async def test_debate_round_excludes_failed_placeholders_from_peer_prompts() -> 
     captured_others: list[list[AgentOutput]] = []
 
     class _PeerAgent:
-        def __init__(self, agent_id: str, agent_type: str):
+        def __init__(self, agent_id: str, agent_type: str) -> None:
             self.agent_id = agent_id
             self.agent_type = agent_type
             self.provider = SimpleNamespace(provider_name="openai")
             self.model = "m-test"
             self.family = "openai"
 
-        async def critique(self, question, others, round_number, context=None):
+        async def critique(
+            self,
+            question: str,
+            others: list[AgentOutput],
+            round_number: int,
+            context: Any = None,
+        ) -> AgentOutput:
             captured_others.append(list(others))
             return AgentOutput(
                 agent_id=self.agent_id,
@@ -652,3 +661,44 @@ async def test_debate_round_excludes_failed_placeholders_from_peer_prompts() -> 
     for peer_list in captured_others:
         assert all(o.agent_id != "agent_03" for o in peer_list)
         assert all(o.position != FAILED_POSITION for o in peer_list)
+
+
+async def test_base_agent_initial_success_records_primary_success() -> None:
+    from src.agents.base_agent import BaseAgent
+
+    class _ConcreteAgent(BaseAgent):
+        agent_type = "solver"
+
+        def _build_system_prompt(self, problem_context: Any = None) -> str:
+            return "sys"
+
+        def _build_user_prompt(self, question: str, context: Any = None) -> str:
+            return question
+
+    provider = SimpleNamespace(
+        provider_name="openai",
+        generate=AsyncMock(
+            return_value=SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "position": "4",
+                        "reasoning_summary": "ok",
+                        "confidence": 0.9,
+                    }
+                ),
+                model="m-primary",
+                total_tokens=8,
+                input_tokens=5,
+                output_tokens=3,
+            )
+        ),
+    )
+    agent = _ConcreteAgent(
+        agent_id="solver_1",
+        role_description="Solver",
+        provider=provider,
+        model="m-primary",
+        family="openai",
+    )
+    out = await agent.run("What is 2+2?")
+    assert out.outcome == "primary_success"
