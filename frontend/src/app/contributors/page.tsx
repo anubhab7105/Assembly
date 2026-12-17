@@ -1,29 +1,18 @@
-import type { Metadata } from "next";
 import Image from "next/image";
 import { ArrowUpRight, GitPullRequest, Users } from "lucide-react";
 import { LandingHeader } from "@/components/landing-header";
 import { LandingFooter } from "@/components/landing-footer";
 import { getAssemblyContributors } from "@/lib/github-contributors";
+import { ASSEMBLY_REPOSITORY, publicPageMetadata } from "@/lib/public-site";
 import "./contributors.css";
 
-export const metadata: Metadata = {
-  title: "Contributors",
-  description:
-    "Meet the developers and open-source contributors building Assembly together.",
-  alternates: {
-    canonical: "https://getassembly.vercel.app/contributors",
-  },
-  openGraph: {
-    title: "Contributors | Assembly",
-    description:
-      "Meet the developers and open-source contributors building Assembly together.",
-    url: "https://getassembly.vercel.app/contributors",
-    type: "website",
-  },
-};
+export const metadata = publicPageMetadata(
+  "/contributors",
+  "Contributors",
+  "Meet the developers and open-source contributors building Assembly together.",
+);
 
-const REPOSITORY_URL = "https://github.com/anubhab7105/Assembly";
-const CONTRIBUTING_URL = REPOSITORY_URL + "/blob/main/CONTRIBUTING.md";
+const CONTRIBUTING_URL = ASSEMBLY_REPOSITORY + "/blob/main/CONTRIBUTING.md";
 
 export default async function ContributorsPage() {
   const { contributors, unavailable } = await getAssemblyContributors();
@@ -76,7 +65,7 @@ export default async function ContributorsPage() {
             </div>
             <a
               className="assembly-contributors-repo-link"
-              href={REPOSITORY_URL + "/pulls?q=is%3Apr+is%3Amerged+base%3Amain"}
+              href={ASSEMBLY_REPOSITORY + "/pulls?q=is%3Apr+is%3Amerged+base%3Amain"}
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -92,7 +81,7 @@ export default async function ContributorsPage() {
                 The contributor directory is generated during deployment. Please
                 check the repository for the latest contribution activity.
               </p>
-              <a href={REPOSITORY_URL} target="_blank" rel="noopener noreferrer">
+              <a href={ASSEMBLY_REPOSITORY} target="_blank" rel="noopener noreferrer">
                 Visit Assembly on GitHub <ArrowUpRight aria-hidden="true" />
               </a>
             </div>
@@ -156,7 +145,7 @@ export default async function ContributorsPage() {
             </a>
             <a
               className="assembly-contributors-secondary-action"
-              href={REPOSITORY_URL}
+              href={ASSEMBLY_REPOSITORY}
               target="_blank"
               rel="noopener noreferrer"
             >

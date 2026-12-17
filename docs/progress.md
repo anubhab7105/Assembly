@@ -1,3 +1,8 @@
+## 2026-12-17 — Issue #172: production site metadata and discovery
+
+- The public homepage, six other public pages, sitemap, robots and `llms.txt` now agree on `https://getassembly.vercel.app`. The discovery file directs readers to the repository and local setup guide.
+- Frontend lint, all 70 existing tests, the static build with TypeScript and all three export regression tests passed. Chrome at 375px and 1440px followed the homepage link to the local setup guide and confirmed the repository link. The dependency audit flagged the existing Vite advisory [GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7) on the unchanged lockfile. This change touches only public metadata and documentation.
+
 ## 2026-12-15 — Issue #39 (phase 1): backend freshness sweep, scheduler, and provider capability declarations
 
 - **Freshness sweep and background scheduler (`src/providers/freshness.py`, `src/main.py`)**: Added `sweep_freshness()` which classifies every catalog provider's quota metadata as fresh/stale/missing/invalid/incomplete/disabled by reusing the shared `provider_limits_issue` policy (router, catalog, and freshness can never disagree), plus a lightweight asyncio `FreshnessScheduler` started from the app lifespan: startup never blocks (first sweep runs in the background task), and checks repeat every 24h with ±10% jitter while the backend is active. The scheduler only observes `models.yaml` — it never edits it; refreshing stale metadata stays an operator action recorded as a reviewed configuration change.
