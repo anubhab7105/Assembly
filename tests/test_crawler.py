@@ -479,3 +479,79 @@ async def test_pinned_backend_falls_back_on_connect_timeout_and_matches_idn_host
         ("93.184.216.35", 443),
     ]
     assert recorder.tls_hosts == ["xn--bcher-kva.de"]
+
+
+@pytest.mark.asyncio
+async def test_pinned_backend_staggers_past_hanging_first_ip() -> None:
+    first_cancelled = False
+
+    class _StalledFirstBackend(_RecordingBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: object = None,
+        ) -> httpcore.AsyncNetworkStream:
+            nonlocal first_cancelled
+            self.connected_targets.append((host, port))
+            if host == "93.184.216.34":
+                try:
+                    await asyncio.sleep(10.0)
+                except asyncio.CancelledError:
+                    first_cancelled = True
+                    raise
+            return _FakeNetworkStream(self.tls_hosts)
+
+    recorder = _StalledFirstBackend()
+    backend = _PinnedPublicNetworkBackend(
+        recorder,
+        {("stagger.example", 443): ["93.184.216.34", "93.184.216.35"]},
+    )
+
+    async with httpcore.AsyncConnectionPool(network_backend=backend) as pool:
+        async with asyncio.timeout(2.0):
+            async with pool.stream("GET", "https://stagger.example/page") as response:
+                body = await response.aread()
+
+    assert body == b"ok"
+    assert first_cancelled is True
+    assert recorder.connected_targets == [
+        ("93.184.216.34", 443),
+        ("93.184.216.35", 443),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_crawler_preserves_env_proxy_mounts_and_pins_direct_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:8888")
+    seen_clients: list[httpx.AsyncClient] = []
+    original_async_client = httpx.AsyncClient
+
+    class _SpyAsyncClient(original_async_client):  # type: ignore[misc]
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, **kwargs)
+            seen_clients.append(self)
+
+    monkeypatch.setattr("src.research.crawler.httpx.AsyncClient", _SpyAsyncClient)
+
+    with respx.mock(assert_all_called=False) as mocked:
+        mocked.get("https://example.com/robots.txt").mock(return_value=robots_allow())
+        mocked.get("https://example.com/start").mock(
+            return_value=html_page("Proxied", "<main>ok</main>")
+        )
+        result = await WebCrawler(resolver=public_resolver).crawl(
+            [{"title": "Seed", "url": "https://example.com/start", "snippet": ""}]
+        )
+
+    assert result[0]["title"] == "Proxied"
+    assert len(seen_clients) == 1
+    client = seen_clients[0]
+    assert client.trust_env is True
+    assert isinstance(
+        client._transport._pool._network_backend, _PinnedPublicNetworkBackend
+    )
+    assert any(pattern.pattern == "https://" for pattern in client._mounts)

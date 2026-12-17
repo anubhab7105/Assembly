@@ -29,6 +29,7 @@ DEFAULT_MAX_DEPTH = 1
 DEFAULT_TIMEOUT_SECONDS = 10.0
 DEFAULT_TOTAL_TIMEOUT_SECONDS = 8.0
 DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+_STAGGER_DELAY_SECONDS = 0.25
 MAX_EXTRACTED_CHARS = 12_000
 MAX_REDIRECTS = 5
 ROBOTS_MAX_BYTES = 100_000
@@ -218,6 +219,22 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
         self._inner = inner
         self._pinned_ips = pinned_ips
 
+    async def _connect_single(
+        self,
+        ip_str: str,
+        port: int,
+        timeout: float | None,
+        local_address: str | None,
+        socket_options: object,
+    ) -> httpcore.AsyncNetworkStream:
+        return await self._inner.connect_tcp(
+            host=ip_str,
+            port=port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
     async def connect_tcp(
         self,
         host: str,
@@ -239,7 +256,7 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
                 raise httpcore.ConnectError(f"Non-public IP connection blocked: {host}")
             targets = [str(literal)]
 
-        last_exc: Exception | None = None
+        validated_targets: list[str] = []
         for ip_str in targets:
             try:
                 ip = ipaddress.ip_address(ip_str)
@@ -249,18 +266,64 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
                 ) from exc
             if not ip.is_global:
                 raise httpcore.ConnectError(f"Non-public pinned IP blocked: {ip_str}")
-            try:
-                return await self._inner.connect_tcp(
-                    host=ip_str,
-                    port=port,
-                    timeout=timeout,
-                    local_address=local_address,
-                    socket_options=socket_options,
+            validated_targets.append(ip_str)
+
+        if len(validated_targets) == 1:
+            return await self._connect_single(
+                validated_targets[0], port, timeout, local_address, socket_options
+            )
+
+        # Happy Eyeballs-style staggered attempts across validated public IPs
+        # so an unresponsive first address does not stall the remaining ones.
+        pending: set[asyncio.Task[httpcore.AsyncNetworkStream]] = set()
+        last_exc: Exception | None = None
+        next_idx = 0
+
+        try:
+            while next_idx < len(validated_targets) or pending:
+                if next_idx < len(validated_targets):
+                    ip_str = validated_targets[next_idx]
+                    next_idx += 1
+                    pending.add(
+                        asyncio.create_task(
+                            self._connect_single(
+                                ip_str, port, timeout, local_address, socket_options
+                            )
+                        )
+                    )
+
+                wait_timeout = (
+                    _STAGGER_DELAY_SECONDS
+                    if next_idx < len(validated_targets)
+                    else None
                 )
-            except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as exc:
-                last_exc = exc
-        assert last_exc is not None
-        raise last_exc
+                done, pending = await asyncio.wait(
+                    pending,
+                    timeout=wait_timeout,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in done:
+                    try:
+                        stream = task.result()
+                    except (
+                        httpcore.ConnectError,
+                        httpcore.ConnectTimeout,
+                        OSError,
+                    ) as exc:
+                        last_exc = exc
+                    else:
+                        return stream
+
+            assert last_exc is not None
+            raise last_exc
+        finally:
+            for task in pending:
+                task.cancel()
+            if pending:
+                results = await asyncio.gather(*pending, return_exceptions=True)
+                for res in results:
+                    if isinstance(res, httpcore.AsyncNetworkStream):
+                        await res.aclose()
 
     async def connect_unix_socket(
         self,
@@ -317,11 +380,6 @@ class WebCrawler:
         attempted = 0
         try:
             async with asyncio.timeout(self.total_timeout_seconds):
-                transport = httpx.AsyncHTTPTransport(trust_env=False)
-                transport._pool._network_backend = _PinnedPublicNetworkBackend(
-                    transport._pool._network_backend,
-                    self._pinned_ips,
-                )
                 async with httpx.AsyncClient(
                     headers={
                         "User-Agent": USER_AGENT,
@@ -329,8 +387,14 @@ class WebCrawler:
                     },
                     follow_redirects=False,
                     timeout=self.request_timeout_seconds,
-                    transport=transport,
                 ) as client:
+                    if isinstance(client._transport, httpx.AsyncHTTPTransport):
+                        client._transport._pool._network_backend = (
+                            _PinnedPublicNetworkBackend(
+                                client._transport._pool._network_backend,
+                                self._pinned_ips,
+                            )
+                        )
                     self._client = client
                     for index, seed in enumerate(seeds):
                         raw_url = seed.get("url", "")
