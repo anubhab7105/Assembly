@@ -145,6 +145,7 @@ class SanitizedBundle:
     sources_used: int = 0
     sources_dropped: int = 0
     truncated: bool = False
+    source_indices: list[int] = field(default_factory=list)
 
 
 def strip_markup(text: str) -> str:
@@ -231,7 +232,7 @@ def sanitize_search_results(
     """
     blocks: list[str] = []
     flags: list[InjectionFlag] = []
-    used = 0
+    indices: list[int] = []
     dropped = 0
     spent = 0
     truncated = False
@@ -246,7 +247,7 @@ def sanitize_search_results(
         block = format_untrusted_block(
             position, cleaned.title, cleaned.url, cleaned.text
         )
-        if spent + len(block) > total_chars and used > 0:
+        if spent + len(block) > total_chars and indices:
             dropped += 1
             truncated = True
             continue
@@ -254,11 +255,12 @@ def sanitize_search_results(
         truncated = truncated or cut
         blocks.append(block)
         spent += len(block)
-        used += 1
+        indices.append(position)
     return SanitizedBundle(
         block="\n\n".join(blocks),
         flags=flags,
-        sources_used=used,
+        source_indices=indices,
+        sources_used=len(indices),
         sources_dropped=dropped,
         truncated=truncated,
     )

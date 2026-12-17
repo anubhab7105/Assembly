@@ -309,7 +309,7 @@ def compose_final_answer(
     agent_outputs: list[AgentOutput],
     consensus_score: float,
     open_disagreements: list[dict],
-    sources_pool: list[SourceRef],
+    sources_pool: list[SourceRef] | dict[int, SourceRef],
     debate_rounds: int,
     disagreements_resolved: int = 0,
     agent_count: int | None = None,
@@ -330,7 +330,7 @@ def compose_final_answer(
         consensus_score: final consensus score; drives the label and
             which notes appear.
         open_disagreements: consensus report's open disagreements.
-        sources_pool: candidate sources (synthesizer's, else the team's);
+        sources_pool: the selected answer's numbered sources (a list for dense slots);
             only [n]-referenced ones survive into the answer.
         debate_rounds: rounds run (verification summary).
         disagreements_resolved: disagreements opened then resolved.
@@ -350,7 +350,11 @@ def compose_final_answer(
     label = confidence_label_for_score(score)
     if family_degraded and label == LABEL_HIGH:
         label = "Moderate"
-    pool = list(sources_pool or [])
+    pool = (
+        sources_pool
+        if isinstance(sources_pool, dict)
+        else dict(enumerate(sources_pool or [], 1))
+    )
 
     body, _old_footer = split_footer(synth_position or "")
     body = body.strip()
@@ -363,7 +367,7 @@ def compose_final_answer(
     ):
         if index not in referenced:
             referenced.append(index)
-    valid_old = [index for index in referenced if 1 <= index <= len(pool)]
+    valid_old = [index for index in referenced if index in pool]
     dropped = [index for index in referenced if index not in valid_old]
 
     rewritten_body, rewrite_warnings = renumber_citations(body, valid_old)
@@ -374,7 +378,7 @@ def compose_final_answer(
             + ", ".join(f"[{index}]" for index in dropped)
             + "."
         )
-    final_sources = [pool[index - 1] for index in valid_old]
+    final_sources = [pool[index] for index in valid_old]
     citation_numbers = {
         f"pool-{index}": number for number, index in enumerate(valid_old, start=1)
     }

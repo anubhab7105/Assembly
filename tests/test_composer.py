@@ -409,7 +409,9 @@ async def test_orchestrator_low_band_answer_shape() -> None:
             "supports": [],
             "disagrees_with": disagrees,
             "remaining_uncertainty": ["Mock caveat."],
-            "sources": [],
+            "sources": [
+                {"title": "S1", "url": "https://example.com/1", "snippet": "s1"}
+            ],
         }
 
     providers = {

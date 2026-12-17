@@ -7,10 +7,20 @@ They do not claim factual correctness of retrieved pages or generated claims.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from src.agents.base_agent import AgentOutput, SourceRef
-from src.orchestration.composer import collect_citation_indices, compose_final_answer
+from src.agents.researcher import ResearcherAgent
+from src.orchestration.agent_manager import AgentManager
+from src.orchestration.composer import (
+    ComposedAnswer,
+    collect_citation_indices,
+    compose_final_answer,
+)
+from src.orchestration.orchestrator import Orchestrator
+from src.providers.mock_provider import MockProvider
 from src.research.providers import SearchProvider, SearchProviderError, SearchResult
 from src.research.router import SearchRouter
 from src.research.sanitize import (
@@ -291,3 +301,106 @@ def test_untrusted_source_title_cannot_rewrite_the_markdown_link_destination():
     assert "\\](javascript:alert(1))" in result.answer_markdown
     assert "\\](https://safe.test/source)" not in result.answer_markdown
     assert "](https://safe.test/source)" in result.answer_markdown
+
+
+@pytest.mark.parametrize("returned", [[], ["Z", "Y", "X"], ["Y"]])
+async def test_selected_answer_source_namespace(
+    orchestrator: Orchestrator, monkeypatch: pytest.MonkeyPatch, returned: list[str]
+) -> None:
+    def source(title: str) -> SourceRef:
+        return SourceRef(title=title, url=f"https://example.test/{title}")
+
+    x, y, z = (source(title) for title in "XYZ")
+    for provider in orchestrator.router._providers.values():
+        for role, sources in [("solver", [x, y]), ("critic", [x, z])]:
+            provider._scripts[role] = {
+                **provider._scripts[role],
+                "sources": [source.model_dump() for source in sources],
+            }
+        provider._scripts["synthesize"] = {
+            "position": "Z claim [3], X claim [1].",
+            "confidence": 0.9,
+            "evidence": [{"claim": "Z claim", "source_id": "3"}],
+            "sources": [source(title).model_dump() for title in returned],
+        }
+
+    compositions: list[ComposedAnswer] = []
+
+    def capture_composition(**kwargs: Any) -> ComposedAnswer:
+        composed = compose_final_answer(**kwargs)
+        compositions.append(composed)
+        return composed
+
+    monkeypatch.setattr(
+        "src.orchestration.orchestrator.compose_final_answer", capture_composition
+    )
+    result = await orchestrator.execute("test-namespace", "1 + 2 = ?", 3)
+    assert result.status == "completed", result.warnings
+    (composed,) = compositions
+    (assessment,) = composed.assessments
+    assert (assessment.claim, assessment.status, assessment.source_id) == (
+        "Z claim",
+        "not_assessed",
+        "pool-3",
+    )
+    assert composed.sources[composed.citation_numbers[assessment.source_id] - 1] == z
+    assert "Z claim [1], X claim [2]" in result.answer
+    assert [s["url"] for s in result.sources] == [z.url, x.url]
+
+
+@pytest.mark.parametrize("fail_synthesis", [False, True])
+async def test_prompt_budget_gaps_follow_selected_answer(
+    orchestrator: Orchestrator, monkeypatch: pytest.MonkeyPatch, fail_synthesis: bool
+) -> None:
+    rows = [
+        {
+            "title": str(i),
+            "url": f"https://example.test/{i}",
+            "snippet": "a" * (1500 if i < 5 else 5),
+        }
+        for i in range(1, 6)
+    ]
+    # A researcher sees slots 1, 2, 3 and 5. Its reply reverses the list.
+    reply = {
+        "position": "Visible [5], unavailable [4].",
+        "confidence": 0.99,
+        "sources": list(reversed(rows)),
+        "evidence": [
+            {"claim": "Visible", "source_id": "5"},
+            {"claim": "Unavailable", "source_id": "4"},
+        ],
+    }
+    researcher = ResearcherAgent(
+        agent_id="research",
+        provider=MockProvider(scripts={"researcher": reply}),
+        model="mock",
+    )
+    selected = await researcher.run("Question?", context={"search_results": rows})
+    # The synthesizer sees the same rows in forward order from the first agent.
+    other = AgentOutput(
+        position="Other", confidence=0.5, sources=[SourceRef(**row) for row in rows]
+    )
+
+    if fail_synthesis:
+        other.sources.insert(
+            0, SourceRef(title="Other agent only", url="https://other.test")
+        )
+
+    async def team(*args: Any, **kwargs: Any) -> list[AgentOutput]:
+        return [other, selected]
+
+    monkeypatch.setattr(AgentManager, "run_all_independent", team)
+    for provider in orchestrator.router._providers.values():
+        provider._scripts["synthesize"] = reply
+        if fail_synthesis:
+            provider.always_fail["synthesize"] = "timeout"
+
+    result = await orchestrator.execute("test-budget-gap", "1 + 2 = ?", 3)
+    assert result.status == "completed", result.warnings
+    assert "Visible [1], unavailable [?]" in result.answer
+    assert [s["url"] for s in result.sources] == [rows[4]["url"]]
+    assert any("[4]" in warning for warning in result.warnings)
+    assert (
+        any("Synthesis timed out" in warning for warning in result.warnings)
+        == fail_synthesis
+    )

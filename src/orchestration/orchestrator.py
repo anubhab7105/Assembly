@@ -1408,6 +1408,7 @@ class Orchestrator:
                         providers_used=providers_used,
                         attempt_timeout_s=attempt_timeout,
                     )
+                numbered_sources = final_output._numbered_sources
             except (
                 TimeoutError,
                 ProviderError,
@@ -1422,6 +1423,7 @@ class Orchestrator:
                     type(synth_exc).__name__,
                 )
                 best = max(valid_outputs, key=lambda o: o.calibrated_confidence)
+                numbered_sources = best._numbered_sources
                 uncertainties = list(best.remaining_uncertainty)
                 uncertainties.append(
                     "Final synthesis was unavailable. Showing the completed team position with the highest calibrated confidence."
@@ -1476,12 +1478,6 @@ class Orchestrator:
             # ════════════════════════════════════════════════════════════
             # DONE — Compose the final answer and return the result
             # ════════════════════════════════════════════════════════════
-            candidate_sources = list(final_output.sources)
-            if not candidate_sources:
-                # Collect sources from all agents
-                for o in outputs:
-                    candidate_sources.extend(o.sources)
-
             output_families = {
                 str(o.family).strip()
                 for o in outputs
@@ -1496,7 +1492,7 @@ class Orchestrator:
                 agent_outputs=outputs,
                 consensus_score=final_consensus_score,
                 open_disagreements=consensus_result.open_disagreements,
-                sources_pool=candidate_sources,
+                sources_pool=numbered_sources,
                 debate_rounds=round_number,
                 disagreements_resolved=disagreements_resolved,
                 agent_count=len(agents),
