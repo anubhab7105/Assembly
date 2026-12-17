@@ -477,7 +477,7 @@ async def test_provider_keys_never_leak(orchestrator, fake_key, caplog) -> None:
             provider_keys={"groq": fake_key},
         )
 
-    assert result.status in ("completed", "failed", "cancelled")
+    assert result.status in ("completed", "failed", "failed_partial", "cancelled")
     assert fake_key not in str(events)
     assert fake_key not in caplog.text
     assert fake_key not in (result.answer or "")

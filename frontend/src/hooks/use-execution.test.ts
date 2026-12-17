@@ -910,4 +910,33 @@ describe("useExecution hook", () => {
     }
   })
 
+  it("marks degradedMode and missingRoles on degraded execution.completed", () => {
+    const { result } = renderHook(() => useExecution("exec_degraded"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.completed",
+        execution_id: "exec_degraded",
+        seq: 1,
+        state: null,
+        timestamp: new Date().toISOString(),
+        data: {
+          status: "completed",
+          answer: "Best-effort answer",
+          confidence_label: "Moderate",
+          degraded: true,
+          missing_roles: ["critic"],
+          warnings: ["Degraded execution: unavailable role(s): critic."],
+        },
+      })
+    })
+
+    expect(result.current.status).toBe("completed")
+    expect(result.current.degradedMode).toBe(true)
+    expect(result.current.missingRoles).toEqual(["critic"])
+    expect(result.current.warnings).toEqual(["Degraded execution: unavailable role(s): critic."])
+    expect(result.current.confidence).toBe("Moderate")
+    expect(result.current.feed[0]?.type).toBe("warning")
+  })
+
 })

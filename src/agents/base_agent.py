@@ -62,6 +62,20 @@ class SourceRef(BaseModel):
     snippet: str = ""
 
 
+FAILED_POSITION = "Unable to complete analysis due to an error."
+
+
+def is_successful_output(output: "AgentOutput | None") -> bool:
+    """True when an AgentOutput represents a genuine contribution, not an error sentinel."""
+    if output is None:
+        return False
+    outcome = (getattr(output, "outcome", "") or "").strip()
+    if outcome in ("failed", "not_run"):
+        return False
+    pos = (getattr(output, "position", "") or "").strip()
+    return bool(pos) and pos != FAILED_POSITION
+
+
 class AgentOutput(BaseModel):
     """Strict structured output from any agent.
 
@@ -100,6 +114,8 @@ class AgentOutput(BaseModel):
     confidence_raw: float | None = None
     raw_content: str = ""
     failed_round: int | None = None  # debate carry-forward bookkeeping (Fix D)
+    # Explicit terminal outcome: primary_success | fallback_success | failed | not_run | ""
+    outcome: str = ""
 
     @property
     def calibrated_confidence(self) -> float:

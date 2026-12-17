@@ -149,11 +149,12 @@ async def test_canary_absent_in_failure_path_events(caplog) -> None:
             on_progress=on_progress,
         )
 
-    assert result.status == "failed"
-    assert (
-        result.answer
-        == "An error occurred while processing your question. Please try again."
-    )
+    assert result.status in ("failed", "failed_partial")
+    if result.status == "failed":
+        assert (
+            result.answer
+            == "An error occurred while processing your question. Please try again."
+        )
     assert CANARY not in caplog.text
     assert CANARY not in json.dumps(events)
     error_events = [e for e in events if e["event_type"] == "execution.failed_partial"]

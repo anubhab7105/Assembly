@@ -178,12 +178,16 @@ class ExecutionCompletedPayload(_Strict):
     elapsed_seconds: float = Field(default=0.0, ge=0.0)
     resolved_disagreement_count: int | None = Field(default=None, ge=0)
     verification: dict = Field(default_factory=dict)
+    degraded: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    missing_roles: list[str] = Field(default_factory=list)
 
 
 class ExecutionFailedPartialPayload(_Strict):
     status: str = Field(default="failed", pattern="^(failed|failed_partial)$")
     reason: str = Field(min_length=1, max_length=1000)
     answer: str = ""
+    missing_roles: list[str] = Field(default_factory=list)
 
 
 class ExecutionCancelledPayload(_Strict):

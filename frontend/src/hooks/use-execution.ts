@@ -47,6 +47,8 @@ export interface ExecutionState {
   attachments: Array<{ filename: string; media_type: string; size_bytes: number }>
   round: number
   degradedMode: boolean
+  missingRoles?: string[]
+  warnings?: string[]
   quotaWarning: string | null
   feed: ActivityFeedEntry[]
   // Frozen post-run summary (from device history for local runs).
@@ -103,6 +105,8 @@ export const initialState: ExecutionState = {
   attachments: [],
   round: 0,
   degradedMode: false,
+  missingRoles: [],
+  warnings: [],
   quotaWarning: null,
   feed: [],
   summary: null,
@@ -326,6 +330,11 @@ export function applyProgressEvent(
       next.confidence = normalizeConfidenceLabel(compData.confidence_label ?? compData.confidence)
       next.uncertaintyNote = compData.uncertainty_note || null
       next.question = compData.question || null
+      if (compData.degraded) {
+        next.degradedMode = true
+      }
+      next.missingRoles = Array.isArray(compData.missing_roles) ? compData.missing_roles : []
+      next.warnings = Array.isArray(compData.warnings) ? compData.warnings : []
       next.summary = {
         agentCount: compData.agent_count ?? null,
         providers: compData.providers_used ?? null,
@@ -340,13 +349,22 @@ export function applyProgressEvent(
           null,
         verification: compData.verification ?? null,
       }
-      pushFeed("Execution completed. Final answer synthesised.", "success")
+      if (next.degradedMode) {
+        const missingLabel =
+          next.missingRoles.length > 0
+            ? ` (missing role(s): ${next.missingRoles.join(", ")})`
+            : ""
+        pushFeed(`Execution completed in degraded mode${missingLabel}.`, "warning")
+      } else {
+        pushFeed("Execution completed. Final answer synthesised.", "success")
+      }
       break
     }
     case "execution.failed_partial": {
       const failureData = event.data as ExecutionFailedPartialData
       const isPartialFailure = failureData.status === "failed_partial"
       next.status = isPartialFailure ? "failed_partial" : "failed"
+      next.missingRoles = Array.isArray(failureData.missing_roles) ? failureData.missing_roles : []
       if (startedAt !== null && (next.summary?.elapsedSeconds ?? null) === null) {
         const elapsedSeconds = Math.max(0, Math.round((Date.now() - startedAt) / 1000))
         next.summary = withElapsedSummary(next, elapsedSeconds)

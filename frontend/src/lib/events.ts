@@ -117,6 +117,9 @@ export interface ExecutionCompletedData {
   }
   uncertainty_note?: string
   question?: string
+  degraded?: boolean
+  warnings?: string[]
+  missing_roles?: string[]
   // Legacy aliases (never sent by current backends; read tolerantly).
   final_answer?: string
   confidence?: "High" | "Moderate" | "Low"
@@ -126,6 +129,7 @@ export interface ExecutionFailedPartialData {
   status?: "failed" | "failed_partial"
   reason?: string
   answer?: string
+  missing_roles?: string[]
 }
 
 export interface ProgressEvent extends BaseEvent {

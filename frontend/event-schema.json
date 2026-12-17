@@ -657,6 +657,25 @@
           "additionalProperties": true,
           "title": "Verification",
           "type": "object"
+        },
+        "degraded": {
+          "default": false,
+          "title": "Degraded",
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        },
+        "missing_roles": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing Roles",
+          "type": "array"
         }
       },
       "title": "ExecutionCompletedPayload",
@@ -681,6 +700,13 @@
           "default": "",
           "title": "Answer",
           "type": "string"
+        },
+        "missing_roles": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing Roles",
+          "type": "array"
         }
       },
       "required": [
