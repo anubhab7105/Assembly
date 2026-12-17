@@ -907,6 +907,11 @@ function ChatWorkspaceContent() {
               })
             }
           }
+          if (event.event_type === "execution.failed_partial") {
+            degradedMode = eventData?.degraded ?? true
+            missingRoles = Array.isArray(eventData?.missing_roles) ? eventData.missing_roles : []
+            warnings = Array.isArray(eventData?.warnings) ? eventData.warnings : []
+          }
           if (event.event_type === "run.finished" && Array.isArray(event.usage)) {
             void storage.setUsage(event.usage as UsageEntry[])
           }
