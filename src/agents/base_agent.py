@@ -67,14 +67,10 @@ def numbered_source_block(
 ) -> tuple[str, dict[int, SourceRef]]:
     """Pair the sanitized prompt block with precisely the slots it contains."""
     bundle = sanitize_search_results(rows)
-    sources = {}
-    for index in bundle.source_indices:
-        row = rows[index - 1]
-        sources[index] = SourceRef(
-            title=row.get("title") or "",
-            url=row.get("url") or "",
-            snippet=row.get("snippet") or "",
-        )
+    sources = {
+        index: SourceRef(title=source.title, url=source.url, snippet=source.text)
+        for index, source in bundle.numbered_sources.items()
+    }
     return bundle.block, sources
 
 

@@ -1548,14 +1548,7 @@ class Orchestrator:
                 {
                     "status": "completed",
                     "answer": result.answer,
-                    "sources": [
-                        {
-                            "title": str(source.get("title", ""))[:200],
-                            "url": str(source.get("url", "")),
-                            "snippet": str(source.get("snippet", ""))[:500],
-                        }
-                        for source in sources
-                    ],
+                    "sources": result.sources,
                     "confidence_label": completed_label,
                     "consensus_score": result.consensus_score,
                     "agent_count": result.agent_count,
