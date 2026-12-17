@@ -851,9 +851,10 @@ async def save_key(req: KeySaveRequest, request: Request) -> KeySaveResponse:
     Issue #39 scope B.2: key insertion/update triggers verification. The
     key is persisted *before* any check so a failed or unreachable
     verification can never lose the credential; the result rides along
-    in the response. Unknown providers are rejected before any side
-    effect. The save consumes the same per-IP test budget as
-    POST /api/keys/test because it performs the same auth-only probe.
+    in the response. Unknown providers — and an unreadable catalog —
+    are rejected before any side effect. The save consumes the same
+    per-IP test budget as POST /api/keys/test because it performs the
+    same auth-only probe.
     """
     if settings.app_mode != "desktop":
         raise HTTPException(
@@ -863,11 +864,10 @@ async def save_key(req: KeySaveRequest, request: Request) -> KeySaveResponse:
     await check_rate_limit(
         f"ip:{ip}", "test_keys", settings.rate_limit_key_test_per_min_per_ip, 60
     )
-    try:
-        catalog = load_models_config()
-    except (FileNotFoundError, ValueError, TypeError):
-        catalog = None
-    if catalog is not None and req.provider not in catalog.providers:
+    # An unreadable catalog must not weaken the reject-before-side-effects
+    # guarantee: without it an unknown provider could be stored unverified.
+    catalog = _load_catalog_or_retryable_error()
+    if req.provider not in catalog.providers:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Unknown provider: {req.provider}",
@@ -876,9 +876,9 @@ async def save_key(req: KeySaveRequest, request: Request) -> KeySaveResponse:
     key = clean_key(req.key)
     # Store first: never lose the credential because a probe failed.
     store.set_key(req.provider, key)
-    if not key or catalog is None:
-        # Empty key (unchanged legacy behaviour) or no catalog: nothing to
-        # verify; a stored key can still be checked via the verify endpoint.
+    if not key:
+        # Empty key (legacy clear behaviour): nothing to verify; a stored
+        # key can still be checked via the verify endpoint.
         return KeySaveResponse(provider=req.provider, masked_key="***")
     try:
         result = await verify_provider_key(req.provider, key)
@@ -888,6 +888,25 @@ async def save_key(req: KeySaveRequest, request: Request) -> KeySaveResponse:
         )
         return KeySaveResponse(provider=req.provider, masked_key="***")
     return KeySaveResponse(provider=req.provider, masked_key="***", verification=result)
+
+
+def _load_catalog_or_retryable_error():
+    """Load the catalog or fail with a retryable error, before side effects.
+
+    The desktop keyring enumeration (KeyringKeyStore.get_keys) is
+    catalog-filtered and silently reads as empty when models.yaml is
+    unavailable, so the key handlers must never interpret an empty
+    enumeration as "no stored key" without first confirming the catalog
+    itself is readable. A 503 keeps 404 meaning "genuinely absent".
+    """
+    try:
+        return load_models_config()
+    except (FileNotFoundError, ValueError, TypeError) as exc:
+        logger.error(f"Server catalog unavailable during key handling: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Server catalog is unavailable; try again shortly.",
+        ) from exc
 
 
 @router.post("/keys/{provider}/verify", response_model=KeyTestResponse)
@@ -905,6 +924,9 @@ async def verify_stored_key(provider: str, request: Request) -> KeyTestResponse:
     await check_rate_limit(
         f"ip:{ip}", "test_keys", settings.rate_limit_key_test_per_min_per_ip, 60
     )
+    # Confirm the catalog is readable first: a catalog-filtered keyring
+    # enumeration would otherwise misreport a stored key as absent.
+    _load_catalog_or_retryable_error()
     store = get_keystore()
     if not store.has(provider):
         raise HTTPException(
@@ -945,16 +967,16 @@ async def verify_all_keys(request: Request) -> VerifyAllResponse:
     await check_rate_limit(
         f"ip:{ip}", "test_keys", settings.rate_limit_key_test_per_min_per_ip, 60
     )
+    # Catalog first: an unreadable catalog makes the catalog-filtered
+    # keyring enumeration read as empty, which must surface as a
+    # retryable error — never as "no keys stored".
+    catalog_providers = set(_load_catalog_or_retryable_error().providers)
     store = get_keystore()
     revealed: dict[str, str] = {}
     for provider_id, raw in store.get_keys().items():
         value = reveal(raw)
         if value:
             revealed[provider_id] = value
-    try:
-        catalog_providers = set(load_models_config().providers)
-    except (FileNotFoundError, ValueError, TypeError):
-        catalog_providers = set()
     semaphore = asyncio.Semaphore(_VERIFY_ALL_CONCURRENCY)
 
     async def _one(provider_id: str, key: str) -> KeyTestResponse:

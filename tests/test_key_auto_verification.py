@@ -6,6 +6,7 @@ stay deterministic. A sentinel fake key must never appear in any
 response body.
 """
 
+import logging
 from typing import Any
 
 import pytest
@@ -137,20 +138,29 @@ def test_save_with_failing_verification_still_stores(
 
 
 def test_save_survives_verification_crash(
-    desktop_client: TestClient, fake_store: FakeKeyStore, monkeypatch, fake_key: str
+    desktop_client: TestClient,
+    fake_store: FakeKeyStore,
+    monkeypatch,
+    fake_key: str,
+    caplog,
 ) -> None:
-    """An unexpected verification error degrades, never loses the key."""
+    """An unexpected verification error degrades, never loses the key —
+    and the sentinel never leaks into logs, storage, or the response."""
 
     async def _boom(provider: str, key: str, **_: Any) -> KeyTestResponse:
         raise RuntimeError("probe exploded")
 
     monkeypatch.setattr(keys_mod, "verify_provider_key", _boom)
-    response = desktop_client.post(
-        "/api/keys", json={"provider": "groq", "key": fake_key}
-    )
+    with caplog.at_level(logging.INFO, logger="assembly"):
+        response = desktop_client.post(
+            "/api/keys", json={"provider": "groq", "key": fake_key}
+        )
     assert response.status_code == 200
     assert response.json()["verification"] is None
     assert fake_store.get_keys()["groq"] == fake_key
+    # Key-leak scan: the failure path logs context, never key material.
+    assert fake_key not in caplog.text
+    assert fake_key not in response.text
 
 
 def test_save_unknown_provider_is_rejected_before_side_effects(
@@ -279,10 +289,10 @@ async def test_verify_all_bounds_concurrency(
 
 @pytest.mark.asyncio
 async def test_verify_all_timeout_returns_unreachable_not_500(
-    monkeypatch: pytest.MonkeyPatch, fake_store: FakeKeyStore
+    monkeypatch: pytest.MonkeyPatch, fake_store: FakeKeyStore, caplog, fake_key: str
 ) -> None:
     """A hung provider check surfaces as an unreachable result, never as
-    an aborted sweep."""
+    an aborted sweep — and never logs the key it was checking."""
     import asyncio
 
     monkeypatch.setattr(settings, "app_mode", "desktop")
@@ -302,17 +312,72 @@ async def test_verify_all_timeout_returns_unreachable_not_500(
         return _ok(provider)
 
     monkeypatch.setattr(keys_mod, "verify_provider_key", _hangs)
-    fake_store.set_key("groq", "sk-test-GROQ-KEY-0000000000aa")
+    fake_store.set_key("groq", fake_key)
 
     app = FastAPI()
     app.include_router(keys_mod.router)
     client = TestClient(app)
-    response = client.post("/api/keys/verify-all")
+    with caplog.at_level(logging.INFO, logger="assembly"):
+        response = client.post("/api/keys/verify-all")
 
     assert response.status_code == 200
     result = response.json()["results"][0]
     assert result["valid"] is False
     assert result["error_code"] == "unreachable"
+    # Key-leak scan on the verify-all failure path.
+    assert fake_key not in caplog.text
+    assert fake_key not in response.text
+
+
+# ── Catalog unavailable: retryable, never a false "no key" ───────────
+
+
+def _break_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make load_models_config fail the way a missing models.yaml does."""
+
+    def _broken() -> Any:
+        raise FileNotFoundError("models.yaml not found")
+
+    monkeypatch.setattr(keys_mod, "load_models_config", _broken)
+
+
+def test_save_with_unavailable_catalog_is_rejected_before_storage(
+    desktop_client: TestClient, fake_store: FakeKeyStore, monkeypatch, fake_key: str
+) -> None:
+    """An unreadable catalog must not store an unverifiable key: the
+    reject-before-side-effects guarantee holds for catalog failures too."""
+    _break_catalog(monkeypatch)
+    response = desktop_client.post(
+        "/api/keys", json={"provider": "groq", "key": fake_key}
+    )
+    assert response.status_code == 503
+    assert "catalog is unavailable" in response.json()["detail"]
+    assert fake_store.get_keys() == {}
+    assert fake_key not in response.text
+
+
+def test_verify_with_unavailable_catalog_is_503_not_false_404(
+    desktop_client: TestClient, fake_store: FakeKeyStore, monkeypatch, fake_key: str
+) -> None:
+    """A stored key must not be misreported as absent just because the
+    catalog (which filters the keyring enumeration) is unreadable."""
+    fake_store.set_key("groq", fake_key)
+    _break_catalog(monkeypatch)
+    response = desktop_client.post("/api/keys/groq/verify")
+    assert response.status_code == 503
+    assert "catalog is unavailable" in response.json()["detail"]
+
+
+def test_verify_all_with_unavailable_catalog_is_503_not_empty(
+    desktop_client: TestClient, fake_store: FakeKeyStore, monkeypatch, fake_key: str
+) -> None:
+    """Verify-all never claims "nothing stored" while the catalog is
+    unreadable — that state is retryable, not empty."""
+    fake_store.set_key("groq", fake_key)
+    _break_catalog(monkeypatch)
+    response = desktop_client.post("/api/keys/verify-all")
+    assert response.status_code == 503
+    assert "catalog is unavailable" in response.json()["detail"]
 
 
 # ── Mode guards ──────────────────────────────────────────────────────
