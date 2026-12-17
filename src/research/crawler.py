@@ -198,6 +198,15 @@ def normalize_url(url: str) -> str:
     return normalized
 
 
+def _pin_host_key(host: str) -> str:
+    """Normalize a hostname to the ASCII IDNA form used by HTTPX/httpcore."""
+    lowered = host.lower()
+    try:
+        return lowered.encode("idna").decode("ascii")
+    except UnicodeError:
+        return lowered
+
+
 class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
     """Connect only to pre-validated public IPs, closing DNS-rebinding TOCTOU."""
 
@@ -220,7 +229,7 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
         try:
             literal = ipaddress.ip_address(host)
         except ValueError:
-            targets = self._pinned_ips.get((host.lower(), port))
+            targets = self._pinned_ips.get((_pin_host_key(host), port))
             if not targets:
                 raise httpcore.ConnectError(
                     f"Unvalidated host connection blocked: {host}"
@@ -248,7 +257,7 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
                     local_address=local_address,
                     socket_options=socket_options,
                 )
-            except (httpcore.ConnectError, OSError) as exc:
+            except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as exc:
                 last_exc = exc
         assert last_exc is not None
         raise last_exc
@@ -414,7 +423,7 @@ class WebCrawler:
                 raise UnsafeURL(
                     "Private, reserved, and non-public IP addresses are blocked"
                 )
-        self._pinned_ips[(host.lower(), port)] = list(addresses)
+        self._pinned_ips[(_pin_host_key(host), port)] = list(addresses)
         return normalized
 
     async def _pace_host(self, origin: str) -> None:

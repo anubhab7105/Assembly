@@ -436,3 +436,46 @@ async def test_redirect_to_rebound_private_ip_is_blocked() -> None:
     assert result == [
         {"title": "Seed", "url": "https://example.com/start", "snippet": "keep"}
     ]
+
+
+@pytest.mark.asyncio
+async def test_pinned_backend_falls_back_on_connect_timeout_and_matches_idn_host() -> (
+    None
+):
+    async def idn_resolver(_host: str, _port: int) -> list[str]:
+        return ["93.184.216.34", "93.184.216.35"]
+
+    crawler = WebCrawler(resolver=idn_resolver)
+    await crawler._validate_public_url("https://bücher.de/page")
+    assert crawler._pinned_ips[("xn--bcher-kva.de", 443)] == [
+        "93.184.216.34",
+        "93.184.216.35",
+    ]
+
+    class _TimeoutFirstBackend(_RecordingBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: object = None,
+        ) -> httpcore.AsyncNetworkStream:
+            self.connected_targets.append((host, port))
+            if host == "93.184.216.34":
+                raise httpcore.ConnectTimeout("first IP timed out")
+            return _FakeNetworkStream(self.tls_hosts)
+
+    recorder = _TimeoutFirstBackend()
+    backend = _PinnedPublicNetworkBackend(recorder, crawler._pinned_ips)
+
+    async with httpcore.AsyncConnectionPool(network_backend=backend) as pool:
+        async with pool.stream("GET", "https://xn--bcher-kva.de/page") as response:
+            body = await response.aread()
+
+    assert body == b"ok"
+    assert recorder.connected_targets == [
+        ("93.184.216.34", 443),
+        ("93.184.216.35", 443),
+    ]
+    assert recorder.tls_hosts == ["xn--bcher-kva.de"]
