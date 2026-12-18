@@ -442,7 +442,10 @@ async def test_redirect_to_rebound_private_ip_is_blocked() -> None:
 async def test_pinned_backend_falls_back_on_connect_timeout_and_matches_idn_host() -> (
     None
 ):
-    async def idn_resolver(_host: str, _port: int) -> list[str]:
+    resolved_hosts: list[str] = []
+
+    async def idn_resolver(host: str, _port: int) -> list[str]:
+        resolved_hosts.append(host)
         return ["93.184.216.34", "93.184.216.35"]
 
     crawler = WebCrawler(resolver=idn_resolver)
@@ -452,6 +455,7 @@ async def test_pinned_backend_falls_back_on_connect_timeout_and_matches_idn_host
         "93.184.216.35",
     ]
     await crawler._validate_public_url("https://faß.de/page")
+    assert resolved_hosts == ["xn--bcher-kva.de", "xn--fa-hia.de"]
     assert crawler._pinned_ips[("xn--fa-hia.de", 443)] == [
         "93.184.216.34",
         "93.184.216.35",

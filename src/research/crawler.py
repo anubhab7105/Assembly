@@ -303,22 +303,38 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 winner: httpcore.AsyncNetworkStream | None = None
-                for task in done:
-                    try:
-                        stream = task.result()
-                    except (
-                        httpcore.ConnectError,
-                        httpcore.ConnectTimeout,
-                        OSError,
-                    ) as exc:
-                        last_exc = exc
-                    else:
-                        if winner is None:
-                            winner = stream
+                opened: list[httpcore.AsyncNetworkStream] = []
+                try:
+                    for task in done:
+                        try:
+                            stream = task.result()
+                        except (
+                            httpcore.ConnectError,
+                            httpcore.ConnectTimeout,
+                            OSError,
+                        ) as exc:
+                            last_exc = exc
                         else:
-                            await stream.aclose()
-                if winner is not None:
-                    return winner
+                            opened.append(stream)
+                    if opened:
+                        winner = opened.pop(0)
+                        while opened:
+                            extra = opened.pop(0)
+                            await extra.aclose()
+                        selected = winner
+                        winner = None
+                        return selected
+                finally:
+                    if winner is not None:
+                        try:
+                            await winner.aclose()
+                        except Exception:
+                            pass
+                    for extra in opened:
+                        try:
+                            await extra.aclose()
+                        except Exception:
+                            pass
 
             assert last_exc is not None
             raise last_exc
@@ -471,6 +487,7 @@ class WebCrawler:
         parts = urlsplit(normalized)
         host = parts.hostname or ""
         port = parts.port or _ALLOWED_PORTS[parts.scheme]
+        canonical_host = _pin_host_key(host)
         try:
             literal = ipaddress.ip_address(host)
         except ValueError:
@@ -479,7 +496,7 @@ class WebCrawler:
                 (".localhost", ".local", ".internal")
             ):
                 raise UnsafeURL("Local and internal hosts are not allowed")
-            addresses = await self._resolve_ips(host, port)
+            addresses = await self._resolve_ips(canonical_host, port)
         else:
             addresses = [str(literal)]
         if not addresses:
@@ -493,7 +510,7 @@ class WebCrawler:
                 raise UnsafeURL(
                     "Private, reserved, and non-public IP addresses are blocked"
                 )
-        self._pinned_ips[(_pin_host_key(host), port)] = list(addresses)
+        self._pinned_ips[(canonical_host, port)] = list(addresses)
         return normalized
 
     async def _pace_host(self, origin: str) -> None:
