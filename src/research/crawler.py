@@ -215,9 +215,11 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
         self,
         inner: httpcore.AsyncNetworkBackend,
         pinned_ips: dict[tuple[str, int], list[str]],
+        allowed_proxy: tuple[str, int] | None = None,
     ) -> None:
         self._inner = inner
         self._pinned_ips = pinned_ips
+        self._allowed_proxy = allowed_proxy
 
     async def _connect_single(
         self,
@@ -244,6 +246,17 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
         socket_options: object = None,
     ) -> httpcore.AsyncNetworkStream:
         try:
+            if (
+                self._allowed_proxy is not None
+                and (_pin_host_key(host), port) == self._allowed_proxy
+            ):
+                return await self._inner.connect_tcp(
+                    host=host,
+                    port=port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
             literal = ipaddress.ip_address(host)
         except ValueError:
             targets = self._pinned_ips.get((_pin_host_key(host), port))
@@ -273,30 +286,39 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
                 validated_targets[0], port, timeout, local_address, socket_options
             )
 
-        # Happy Eyeballs-style staggered attempts across validated public IPs
-        # so an unresponsive first address does not stall the remaining ones.
+        # Happy Eyeballs-style staggered attempts sharing one connect deadline.
+        deadline = None if timeout is None else time.monotonic() + timeout
         pending: set[asyncio.Task[httpcore.AsyncNetworkStream]] = set()
         last_exc: Exception | None = None
         next_idx = 0
 
         try:
             while next_idx < len(validated_targets) or pending:
+                remaining = (
+                    None if deadline is None else max(0.0, deadline - time.monotonic())
+                )
+                if remaining is not None and remaining <= 0.0:
+                    raise httpcore.ConnectTimeout("Timed out connecting to pinned IPs")
+
                 if next_idx < len(validated_targets):
                     ip_str = validated_targets[next_idx]
                     next_idx += 1
                     pending.add(
                         asyncio.create_task(
                             self._connect_single(
-                                ip_str, port, timeout, local_address, socket_options
+                                ip_str, port, remaining, local_address, socket_options
                             )
                         )
                     )
 
-                wait_timeout = (
-                    _STAGGER_DELAY_SECONDS
-                    if next_idx < len(validated_targets)
-                    else None
-                )
+                if next_idx < len(validated_targets):
+                    wait_timeout = (
+                        _STAGGER_DELAY_SECONDS
+                        if remaining is None
+                        else min(_STAGGER_DELAY_SECONDS, remaining)
+                    )
+                else:
+                    wait_timeout = remaining
                 done, pending = await asyncio.wait(
                     pending,
                     timeout=wait_timeout,
@@ -359,6 +381,86 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
+def _pin_proxy_request_ip(
+    request: httpcore.Request,
+    pinned_ips: dict[tuple[str, int], list[str]],
+) -> httpcore.Request:
+    """Rewrite a proxied request's target host to a validated public IP while preserving Host/SNI."""
+    scheme = request.url.scheme.decode("ascii").lower()
+    raw_host = request.url.host.decode("ascii")
+    port = request.url.port or _ALLOWED_PORTS.get(scheme, 443)
+    try:
+        literal = ipaddress.ip_address(raw_host)
+    except ValueError:
+        targets = pinned_ips.get((_pin_host_key(raw_host), port))
+        if not targets:
+            raise httpcore.ConnectError(f"Unvalidated proxied host blocked: {raw_host}")
+        pinned_ip = targets[0]
+    else:
+        if not literal.is_global:
+            raise httpcore.ConnectError(f"Non-public proxied IP blocked: {raw_host}")
+        pinned_ip = str(literal)
+
+    ip_obj = ipaddress.ip_address(pinned_ip)
+    if not ip_obj.is_global:
+        raise httpcore.ConnectError(f"Non-public pinned IP blocked: {pinned_ip}")
+
+    headers = list(request.headers)
+    if not any(k.lower() == b"host" for k, _ in headers):
+        host_header = raw_host if request.url.port is None else f"{raw_host}:{port}"
+        headers.append((b"host", host_header.encode("ascii")))
+
+    extensions = dict(request.extensions)
+    if scheme == "https" and "sni_hostname" not in extensions:
+        extensions["sni_hostname"] = raw_host
+
+    pinned_url = httpcore.URL(
+        scheme=request.url.scheme,
+        host=pinned_ip.encode("ascii"),
+        port=request.url.port,
+        target=request.url.target,
+    )
+    return httpcore.Request(
+        method=request.method,
+        url=pinned_url,
+        headers=headers,
+        content=request.stream,
+        extensions=extensions,
+    )
+
+
+def _install_pinned_transport(
+    transport: httpx.AsyncBaseTransport | None,
+    pinned_ips: dict[tuple[str, int], list[str]],
+) -> None:
+    if not isinstance(transport, httpx.AsyncHTTPTransport):
+        return
+    pool = transport._pool
+    proxy_url = getattr(pool, "_proxy_url", None)
+    allowed_proxy: tuple[str, int] | None = None
+    if proxy_url is not None:
+        proxy_host = proxy_url.host.decode("ascii")
+        proxy_scheme = proxy_url.scheme.decode("ascii").lower()
+        proxy_port = proxy_url.port or _ALLOWED_PORTS.get(proxy_scheme, 80)
+        allowed_proxy = (_pin_host_key(proxy_host), proxy_port)
+
+        orig_handle = pool.handle_async_request
+
+        async def _pinned_proxy_handle(
+            request: httpcore.Request,
+        ) -> httpcore.Response:
+            pinned_req = _pin_proxy_request_ip(request, pinned_ips)
+            return await orig_handle(pinned_req)
+
+        pool.handle_async_request = _pinned_proxy_handle  # type: ignore[method-assign]
+
+    pool._network_backend = _PinnedPublicNetworkBackend(
+        pool._network_backend,
+        pinned_ips,
+        allowed_proxy=allowed_proxy,
+    )
+
+
 class WebCrawler:
     """Conservative same-origin crawler with robots and outbound-IP checks."""
 
@@ -410,13 +512,9 @@ class WebCrawler:
                     follow_redirects=False,
                     timeout=self.request_timeout_seconds,
                 ) as client:
-                    if isinstance(client._transport, httpx.AsyncHTTPTransport):
-                        client._transport._pool._network_backend = (
-                            _PinnedPublicNetworkBackend(
-                                client._transport._pool._network_backend,
-                                self._pinned_ips,
-                            )
-                        )
+                    _install_pinned_transport(client._transport, self._pinned_ips)
+                    for mount_transport in client._mounts.values():
+                        _install_pinned_transport(mount_transport, self._pinned_ips)
                     self._client = client
                     for index, seed in enumerate(seeds):
                         raw_url = seed.get("url", "")

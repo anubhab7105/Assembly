@@ -548,8 +548,8 @@ async def test_crawler_preserves_env_proxy_mounts_and_pins_direct_transport(
     monkeypatch.setattr("src.research.crawler.httpx.AsyncClient", _SpyAsyncClient)
 
     with respx.mock(assert_all_called=False) as mocked:
-        mocked.get("https://example.com/robots.txt").mock(return_value=robots_allow())
-        mocked.get("https://example.com/start").mock(
+        mocked.get("https://93.184.216.34/robots.txt").mock(return_value=robots_allow())
+        mocked.get("https://93.184.216.34/start").mock(
             return_value=html_page("Proxied", "<main>ok</main>")
         )
         result = await WebCrawler(resolver=public_resolver).crawl(
@@ -564,6 +564,10 @@ async def test_crawler_preserves_env_proxy_mounts_and_pins_direct_transport(
         client._transport._pool._network_backend, _PinnedPublicNetworkBackend
     )
     assert any(pattern.pattern == "https://" for pattern in client._mounts)
+    mount_transport = next(iter(client._mounts.values()))
+    assert isinstance(
+        mount_transport._pool._network_backend, _PinnedPublicNetworkBackend
+    )
 
 
 @pytest.mark.asyncio
@@ -603,3 +607,70 @@ async def test_pinned_backend_closes_extra_winning_streams_in_same_batch() -> No
     assert isinstance(stream, _TrackedStream)
     await stream.aclose()
     assert len(closed_streams) >= 1
+
+
+@pytest.mark.asyncio
+async def test_pinned_backend_enforces_shared_connect_deadline() -> None:
+    class _AlwaysHangBackend(_RecordingBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: object = None,
+        ) -> httpcore.AsyncNetworkStream:
+            self.connected_targets.append((host, port))
+            await asyncio.sleep(5.0)
+            return _FakeNetworkStream(self.tls_hosts)
+
+    backend = _PinnedPublicNetworkBackend(
+        _AlwaysHangBackend(),
+        {("slow.example", 443): ["93.184.216.34", "93.184.216.35", "93.184.216.36"]},
+    )
+
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    with pytest.raises(httpcore.ConnectTimeout):
+        await backend.connect_tcp("slow.example", 443, timeout=0.35)
+    elapsed = loop.time() - start
+    assert elapsed < 0.8
+
+
+@pytest.mark.asyncio
+async def test_proxy_mount_pins_validated_ip_and_blocks_unvalidated_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.research.crawler import _install_pinned_transport
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:8888")
+    client = httpx.AsyncClient()
+    pinned_ips: dict[tuple[str, int], list[str]] = {
+        ("proxy-target.example", 443): ["93.184.216.34"]
+    }
+
+    captured: list[httpcore.Request] = []
+    mount_transport = next(iter(client._mounts.values()))
+    assert isinstance(mount_transport, httpx.AsyncHTTPTransport)
+
+    async def fake_proxy_handle(request: httpcore.Request) -> httpcore.Response:
+        captured.append(request)
+        return httpcore.Response(200, content=b"ok")
+
+    mount_transport._pool.handle_async_request = fake_proxy_handle  # type: ignore[method-assign]
+    _install_pinned_transport(mount_transport, pinned_ips)
+
+    req = httpcore.Request("GET", "https://proxy-target.example/page")
+    resp = await mount_transport._pool.handle_async_request(req)
+    assert resp.status == 200
+    assert len(captured) == 1
+    assert captured[0].url.host == b"93.184.216.34"
+    assert dict(captured[0].headers).get(b"host") == b"proxy-target.example"
+    assert captured[0].extensions.get("sni_hostname") == "proxy-target.example"
+
+    with pytest.raises(httpcore.ConnectError, match="Unvalidated proxied host"):
+        await mount_transport._pool.handle_async_request(
+            httpcore.Request("GET", "https://unvalidated.example/page")
+        )
+
+    await client.aclose()
