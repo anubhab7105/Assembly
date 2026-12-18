@@ -187,6 +187,17 @@ def _finish_stream_entry(entry: _RunEntry) -> None:
 _runs: dict[str, _RunEntry] = {}
 _runs_lock = asyncio.Lock()
 
+#: Run tasks that outlived the shutdown teardown deadline.
+_abandoned_run_tasks: set[asyncio.Task] = set()
+
+
+def pending_run_tasks() -> list[asyncio.Task]:
+    """Return run tasks that ignored cancellation past the shutdown deadline."""
+    for task in list(_abandoned_run_tasks):
+        if task.done():
+            _abandoned_run_tasks.discard(task)
+    return list(_abandoned_run_tasks)
+
 
 async def cancel_all_runs() -> int:
     """Cancel every in-flight web run and clear the process-local registry.
@@ -215,9 +226,13 @@ async def cancel_all_runs() -> int:
                 timeout=RUN_TEARDOWN_TIMEOUT_SECONDS + RUN_TEARDOWN_GRACE_SECONDS,
             )
         finally:
-            if any(not task.done() for task in tasks):
+            pending = [task for task in tasks if not task.done()]
+            if pending:
                 for entry in entries:
                     _clear_run_secrets(entry)
+                for task in pending:
+                    _abandoned_run_tasks.add(task)
+                    task.add_done_callback(_abandoned_run_tasks.discard)
     return len(tasks)
 
 
@@ -661,7 +676,7 @@ async def start_run(req: RunRequest, request: Request):
     effective_tier = plan.feasible_tier
 
     async with _runs_lock:
-        active = sum(1 for e in _runs.values() if not e.done and not e.cancelling)
+        active = sum(1 for e in _runs.values() if not e.done)
         if active >= settings.max_concurrent_runs:
             if ctx.quota_snapshot_token is not None:
                 get_limiter().reset_usage_snapshot(ctx.quota_snapshot_token)
@@ -670,9 +685,7 @@ async def start_run(req: RunRequest, request: Request):
             return JSONResponse(
                 status_code=429, content={"detail": "Server busy, try again later."}
             )
-        ip_active = sum(
-            1 for e in _runs.values() if not e.done and not e.cancelling and e.ip == ip
-        )
+        ip_active = sum(1 for e in _runs.values() if not e.done and e.ip == ip)
         if ip_active >= MAX_RUNS_PER_IP:
             if ctx.quota_snapshot_token is not None:
                 get_limiter().reset_usage_snapshot(ctx.quota_snapshot_token)

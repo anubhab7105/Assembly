@@ -371,6 +371,71 @@ def test_cancel_all_runs_stops_waiting_at_deadline_when_task_suppresses_cancel(
     asyncio.run(_scenario())
 
 
+def test_lifespan_forces_worker_exit_when_run_task_ignores_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    import src.api.run as run_mod
+    from src.core.config import settings
+    from src.main import app, lifespan
+
+    class _StubScheduler:
+        def start(self) -> None:
+            pass
+
+        async def stop(self) -> None:
+            pass
+
+    monkeypatch.setattr(settings, "app_env", "development")
+    monkeypatch.setattr(settings, "app_mode", "web")
+    monkeypatch.setattr("src.core.keystore.enforce_web_key_policy", lambda: None)
+    monkeypatch.setattr("src.providers.quota.get_quota_salt", lambda: "test-salt")
+    monkeypatch.setattr("src.providers.freshness.FreshnessScheduler", _StubScheduler)
+    monkeypatch.setenv("WEB_CONCURRENCY", "1")
+    monkeypatch.setattr(run_mod, "RUN_TEARDOWN_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(run_mod, "RUN_TEARDOWN_GRACE_SECONDS", 0.02)
+    exit_codes: list[int] = []
+
+    def _fake_exit(code: int) -> None:
+        exit_codes.append(code)
+        raise SystemExit(code)
+
+    monkeypatch.setattr(os, "_exit", _fake_exit)
+
+    async def _scenario() -> None:
+        release = asyncio.Event()
+
+        async def _stubborn() -> None:
+            while not release.is_set():
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    continue
+
+        entry = run_mod._RunEntry(
+            run_id="run-stubborn-lifespan", created_at=run_mod._now()
+        )
+        entry.task = asyncio.create_task(_stubborn())
+        run_mod._runs[entry.run_id] = entry
+        await asyncio.sleep(0)
+
+        try:
+            with pytest.raises(SystemExit) as exc_info:
+                async with lifespan(app):
+                    pass
+            assert exc_info.value.code == 1
+            assert exit_codes == [1]
+            assert run_mod.pending_run_tasks() == [entry.task]
+        finally:
+            release.set()
+            entry.task.cancel()
+            await asyncio.wait_for(entry.task, timeout=1.0)
+
+    asyncio.run(_scenario())
+    assert run_mod.pending_run_tasks() == []
+
+
 def test_expired_run_teardown_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     import src.api.run as run_mod
 

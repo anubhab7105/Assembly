@@ -198,6 +198,28 @@ async def lifespan(app: FastAPI):
                 if settings.app_mode == "desktop":
                     revoke_desktop_token()
 
+            # A run task that suppresses cancellation keeps Uvicorn's loop
+            # shutdown waiting without a deadline. Force worker exit here.
+            try:
+                from src.api.run import pending_run_tasks
+
+                pending_runs = pending_run_tasks()
+            except Exception:  # noqa: BLE001 — shutdown path must not crash
+                pending_runs = []
+            if pending_runs:
+                logger.error(
+                    f"Server   │ {len(pending_runs)} web run task(s) ignored "
+                    "cancellation; forcing worker exit"
+                )
+                try:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                    for handler in logger.handlers:
+                        handler.flush()
+                except Exception:  # noqa: BLE001, S110
+                    pass
+                os._exit(1)
+
 
 # Enforce single-worker topology on module import and when Uvicorn loads
 # the app so lifespan="off" and spawned workers cannot bypass it.
