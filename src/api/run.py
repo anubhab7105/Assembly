@@ -604,7 +604,7 @@ async def start_run(req: RunRequest, request: Request):
     effective_tier = plan.feasible_tier
 
     async with _runs_lock:
-        active = sum(1 for e in _runs.values() if not e.done)
+        active = sum(1 for e in _runs.values() if not e.done and not e.cancelling)
         if active >= settings.max_concurrent_runs:
             if ctx.quota_snapshot_token is not None:
                 get_limiter().reset_usage_snapshot(ctx.quota_snapshot_token)
@@ -613,7 +613,9 @@ async def start_run(req: RunRequest, request: Request):
             return JSONResponse(
                 status_code=429, content={"detail": "Server busy, try again later."}
             )
-        ip_active = sum(1 for e in _runs.values() if not e.done and e.ip == ip)
+        ip_active = sum(
+            1 for e in _runs.values() if not e.done and not e.cancelling and e.ip == ip
+        )
         if ip_active >= MAX_RUNS_PER_IP:
             if ctx.quota_snapshot_token is not None:
                 get_limiter().reset_usage_snapshot(ctx.quota_snapshot_token)
