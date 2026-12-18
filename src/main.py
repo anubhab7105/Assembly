@@ -131,38 +131,40 @@ async def lifespan(app: FastAPI):
     freshness_scheduler.start()
     logger.info("Server   │ Freshness scheduler started (background, non-blocking)")
 
-    yield
-    logger.info("Server   │ Shutting down")
-
     try:
-        try:
-            await freshness_scheduler.stop()
-        finally:
-            # Unregister even if scheduler teardown raises — shutdown must
-            # always complete its cleanup.
-            set_freshness_scheduler(None)
+        yield
     finally:
-        try:
-            from src.api.executions import (
-                _orchestrator,
-                _run_tasks,
-                close_all_websockets,
-            )
+        logger.info("Server   │ Shutting down")
 
-            tasks = list(_run_tasks.items())
-            for exec_id, task in tasks:
-                logger.info(
-                    f"Server   │ Canceling execution {exec_id} for graceful shutdown"
-                )
-                _orchestrator.request_cancel(exec_id)
-                if not task.done():
-                    task.cancel()
-            await close_all_websockets(reason="Server shutting down")
-        except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
-            pass
+        try:
+            try:
+                await freshness_scheduler.stop()
+            finally:
+                # Unregister even if scheduler teardown raises — shutdown must
+                # always complete its cleanup.
+                set_freshness_scheduler(None)
         finally:
-            if settings.app_mode == "desktop":
-                revoke_desktop_token()
+            try:
+                from src.api.executions import (
+                    _orchestrator,
+                    _run_tasks,
+                    close_all_websockets,
+                )
+
+                tasks = list(_run_tasks.items())
+                for exec_id, task in tasks:
+                    logger.info(
+                        f"Server   │ Canceling execution {exec_id} for graceful shutdown"
+                    )
+                    _orchestrator.request_cancel(exec_id)
+                    if not task.done():
+                        task.cancel()
+                await close_all_websockets(reason="Server shutting down")
+            except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
+                pass
+            finally:
+                if settings.app_mode == "desktop":
+                    revoke_desktop_token()
 
 
 app = FastAPI(

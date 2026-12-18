@@ -86,6 +86,45 @@ export interface RunStreamEvent {
   [key: string]: unknown
 }
 
+function createAbortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError")
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createAbortError(signal)
+  }
+}
+
+async function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  throwIfAborted(signal)
+  if (!signal) return promise
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => {
+      signal.removeEventListener("abort", onAbort)
+    }
+    const onAbort = () => {
+      cleanup()
+      reject(createAbortError(signal))
+    }
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(
+      (value) => {
+        cleanup()
+        if (signal.aborted) {
+          reject(createAbortError(signal))
+          return
+        }
+        resolve(value)
+      },
+      (err) => {
+        cleanup()
+        reject(err)
+      }
+    )
+  })
+}
+
 export class ApiClient {
   private static headers(extra: Record<string, string> = {}): Record<string, string> {
     return { "Content-Type": "application/json", ...extra }
@@ -115,7 +154,7 @@ export class ApiClient {
     minutes: number,
     usage: UsageEntry[] = [],
     providerKeys: Record<string, string> = {},
-    selection: ModelSelection = { selected: [], pins: {} },
+    selection: ModelSelection = { selected: [], pins: {} }
   ): Promise<PreflightResult> {
     const body = {
       question,
@@ -146,7 +185,7 @@ export class ApiClient {
       usage: UsageEntry[]
       signal?: AbortSignal
     },
-    onEvent: (event: RunStreamEvent) => void,
+    onEvent: (event: RunStreamEvent) => void
   ): Promise<{
     status: string
     usage: UsageEntry[]
@@ -155,11 +194,13 @@ export class ApiClient {
     errorClass?: string
     message?: string
   }> {
+    throwIfAborted(args.signal)
     let streamUrl = `${env.apiUrl}/api/run`
     const extraHeaders: Record<string, string> = {}
     let runTicket = ""
     if (isDesktopTauriRuntime()) {
-      const grant = await acquireRunStreamTicket()
+      const grant = await raceWithAbort(acquireRunStreamTicket(), args.signal)
+      throwIfAborted(args.signal)
       runTicket = grant.ticket
       streamUrl = `${grant.apiUrl}/api/run`
       extraHeaders["X-Assembly-Token"] = runTicket
@@ -231,7 +272,7 @@ export class ApiClient {
     }
     if (!finished) {
       throw new Error(
-        "Run stream closed without completion (no run.finished). Check your connection and try again.",
+        "Run stream closed without completion (no run.finished). Check your connection and try again."
       )
     }
     return { status, usage, stage, errorCode, errorClass, message }
@@ -252,7 +293,7 @@ export class ApiClient {
 
   static async testKey(
     provider: string,
-    key: string,
+    key: string
   ): Promise<{
     status: "valid" | "rate_limited" | "invalid" | "model_unavailable" | "unreachable"
     message?: string
@@ -273,16 +314,17 @@ export class ApiClient {
             op: "keys_test",
             body: { provider, key },
           })
-        : await this.request<KeyTestPayload>(
-            "/api/keys/test",
-            { method: "POST", body: JSON.stringify({ provider, key }) },
-          )
+        : await this.request<KeyTestPayload>("/api/keys/test", {
+            method: "POST",
+            body: JSON.stringify({ provider, key }),
+          })
       const message = data.message ?? undefined
       const availableModels = data.available_models ?? undefined
       const verification = data.verification ?? undefined
       // Order matters: quota and model states ride on valid keys, so they
       // must win over the valid flag. Only an auth failure is "invalid".
-      if (data.rate_limited) return { status: "rate_limited", message, availableModels, verification }
+      if (data.rate_limited)
+        return { status: "rate_limited", message, availableModels, verification }
       if (data.error_code === "model_not_found")
         return { status: "model_unavailable", message, availableModels, verification }
       if (data.error_code === "unreachable")
@@ -293,7 +335,10 @@ export class ApiClient {
       // The endpoint's own per-IP limiter answers HTTP 429: provider quota,
       // never an invalid key. Anything else means we never got an answer.
       if (String((e as Error)?.message ?? e).includes("429"))
-        return { status: "rate_limited", message: "Too many test attempts; wait a minute and try again." }
+        return {
+          status: "rate_limited",
+          message: "Too many test attempts; wait a minute and try again.",
+        }
       return { status: "unreachable", message: "Couldn't reach the server; try again." }
     }
   }

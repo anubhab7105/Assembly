@@ -27,7 +27,7 @@ def _resolve_packaged_exe() -> Path:
     sys.platform != "win32",
     reason="Packaged Windows executable tests only run on win32",
 )
-def test_executable():
+def test_executable() -> None:
     exe_path = _resolve_packaged_exe()
 
     print(f"Testing {exe_path}...")

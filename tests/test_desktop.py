@@ -613,6 +613,31 @@ async def test_lifespan_revokes_desktop_token_even_when_scheduler_stop_fails(
     assert active_ticket_count() == 0
 
 
+def _format_startup_timeout_diagnostic(
+    stdout_lines: list[str], stderr_lines: list[str], token: str
+) -> str:
+    """Format startup timeout diagnostics with the desktop token redacted."""
+    stdout_text = "".join(list(stdout_lines))
+    stderr_text = "".join(list(stderr_lines))
+    if token:
+        stdout_text = stdout_text.replace(token, "[REDACTED]")
+        stderr_text = stderr_text.replace(token, "[REDACTED]")
+    return f"Did not receive ASSEMBLY_PORT. stdout={stdout_text} stderr={stderr_text}"
+
+
+def test_startup_timeout_diagnostic_redacts_token() -> None:
+    token = "secret-desktop-token-value"
+    stdout_lines = [f"booting with {token}\n"]
+    stderr_lines = [f"error mentioning {token}\n"]
+
+    diagnostic = _format_startup_timeout_diagnostic(stdout_lines, stderr_lines, token)
+
+    assert token not in diagnostic
+    assert "[REDACTED]" in diagnostic
+    assert token in "".join(stdout_lines)
+    assert token in "".join(stderr_lines)
+
+
 def test_subprocess_desktop_stdin_handoff_no_stdout_or_stderr_leak() -> None:
     """Spawn `python -m src.main --token-stdin` and verify no token leaks to stdout/stderr."""
     import http.client
@@ -666,8 +691,8 @@ def test_subprocess_desktop_stdin_handoff_no_stdout_or_stderr_leak() -> None:
 
         deadline = time.time() + 15
         remaining = max(0.1, deadline - time.time())
-        assert port_ready.wait(timeout=remaining), (
-            f"Did not receive ASSEMBLY_PORT. stdout={''.join(stdout_lines)} stderr={''.join(stderr_lines)}"
+        assert port_ready.wait(timeout=remaining), _format_startup_timeout_diagnostic(
+            stdout_lines, stderr_lines, token
         )
         port = port_holder["port"]
         assert port is not None

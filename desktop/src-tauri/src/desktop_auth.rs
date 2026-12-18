@@ -456,8 +456,38 @@ impl SupervisedChild {
         self.child.try_wait()
     }
 
+    #[cfg(unix)]
+    fn process_group_alive(&mut self) -> bool {
+        if self.pgid <= 0 {
+            return false;
+        }
+        let rc = unsafe { libc::kill(-self.pgid, 0) };
+        if rc == 0 {
+            return true;
+        }
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) {
+            return true;
+        }
+        self.pgid = 0;
+        false
+    }
+
     fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        if matches!(self.child.try_wait(), Ok(None)) {
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            self.process_group_alive()
+        }
+        #[cfg(windows)]
+        {
+            win_job::active_process_count(&self.job) > 0
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
     }
 
     fn terminate_and_reap(mut self) {
@@ -470,13 +500,15 @@ impl SupervisedChild {
                 }
                 let grace_deadline = Instant::now() + Duration::from_millis(1500);
                 while Instant::now() < grace_deadline {
-                    if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    if !self.is_alive() {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 }
-                unsafe {
-                    libc::kill(-self.pgid, libc::SIGKILL);
+                if self.pgid > 0 {
+                    unsafe {
+                        libc::kill(-self.pgid, libc::SIGKILL);
+                    }
                 }
             }
             if matches!(self.child.try_wait(), Ok(None)) {
@@ -567,13 +599,13 @@ impl SidecarState {
         self.logs.push_back(sanitized);
     }
 
-    /// Reap and invalidate `Running` state if its child process has already exited.
+    /// Reap and invalidate `Running` state if its supervised process group has exited.
     fn invalidate_if_exited_locked(&mut self) -> bool {
         let exited = match &mut self.lifecycle {
             Lifecycle::Running {
                 child: Some(child_proc),
                 ..
-            } => matches!(child_proc.try_wait(), Ok(Some(_)) | Err(_)),
+            } => !child_proc.is_alive(),
             _ => false,
         };
         if exited {
@@ -604,6 +636,13 @@ pub struct SidecarManager {
 impl Default for SidecarManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn premature_exit_message(child_ref: &mut SupervisedChild, phase: &str) -> String {
+    match child_ref.try_wait() {
+        Ok(Some(exit_status)) => format!("Backend exited prematurely {phase} ({exit_status})."),
+        _ => format!("Backend exited prematurely {phase}."),
     }
 }
 
@@ -877,15 +916,11 @@ impl SidecarManager {
             }
             // Stdout reached EOF: wake port waiters and invalidate dead Running state if exited.
             let mut guard = manager_stdout.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Lifecycle::Running {
-                launch_id: id,
-                child: Some(child_proc),
-                ..
-            } = &mut guard.lifecycle
-            {
-                if *id == launch_id && matches!(child_proc.try_wait(), Ok(Some(_)) | Err(_)) {
-                    guard.lifecycle = Lifecycle::Stopped;
-                }
+            if matches!(
+                &guard.lifecycle,
+                Lifecycle::Running { launch_id: id, .. } if *id == launch_id
+            ) {
+                guard.invalidate_if_exited_locked();
             }
             manager_stdout.state_changed.notify_all();
         });
@@ -929,9 +964,10 @@ impl SidecarManager {
                             break p;
                         }
                         if let Some(child_ref) = child.as_mut() {
-                            if let Ok(Some(exit_status)) = child_ref.try_wait() {
-                                return Err(format!(
-                                    "Backend exited prematurely before reporting port ({exit_status})."
+                            if !child_ref.is_alive() {
+                                return Err(premature_exit_message(
+                                    child_ref,
+                                    "before reporting port",
                                 ));
                             }
                         }
@@ -971,12 +1007,8 @@ impl SidecarManager {
                     ..
                 } = &mut guard.lifecycle
                 {
-                    if *id == launch_id {
-                        if let Ok(Some(exit_status)) = child_ref.try_wait() {
-                            return Err(format!(
-                                "Backend exited prematurely during health check ({exit_status})."
-                            ));
-                        }
+                    if *id == launch_id && !child_ref.is_alive() {
+                        return Err(premature_exit_message(child_ref, "during health check"));
                     }
                 }
             }
@@ -1048,7 +1080,7 @@ impl SidecarManager {
                 ..
             } if id == launch_id => {
                 let alive = match maybe_child.as_mut() {
-                    Some(c) => matches!(c.try_wait(), Ok(None)),
+                    Some(c) => c.is_alive(),
                     None => false,
                 };
                 if !alive {
@@ -1303,15 +1335,14 @@ fn stop_process_and_token(
     if let Some(mut child_proc) = child {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            match child_proc.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                _ => {
-                    reap_child(child_proc);
-                    break;
-                }
+            if !child_proc.is_alive() {
+                break;
+            }
+            if Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            } else {
+                reap_child(child_proc);
+                break;
             }
         }
     }
@@ -2696,5 +2727,302 @@ while True:
         let _ = std::fs::remove_dir_all(&marker_dir);
         assert!(!alive, "grandchild process {grandchild_pid} survived shutdown");
         assert!(!dir_still_exists, "temp dir should be cleaned up on SIGTERM");
+    }
+
+    #[cfg(unix)]
+    struct BootloaderFixture {
+        marker_dir: PathBuf,
+        bootloader_pid: libc::pid_t,
+        worker_pid: libc::pid_t,
+        exit_bootloader_flag: PathBuf,
+        http_shutdown_marker: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Drop for BootloaderFixture {
+        fn drop(&mut self) {
+            if self.worker_pid > 0 {
+                unsafe {
+                    libc::kill(self.worker_pid, libc::SIGKILL);
+                }
+            }
+            if self.bootloader_pid > 0 {
+                unsafe {
+                    libc::kill(self.bootloader_pid, libc::SIGKILL);
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.marker_dir);
+        }
+    }
+
+    #[cfg(unix)]
+    fn start_bootloader_and_worker_fixture(
+        manager: &Arc<SidecarManager>,
+        name: &str,
+        allow_http_shutdown: bool,
+        exit_during_startup: bool,
+    ) -> (BackendInfo, BootloaderFixture) {
+        let unique = format!(
+            "assembly-{name}-{}-{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        );
+        let marker_dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&marker_dir).expect("create marker dir");
+
+        let dir_str = marker_dir.to_string_lossy().replace('\\', "\\\\");
+        let bootloader_pid_file = marker_dir.join("bootloader.pid");
+        let worker_pid_file = marker_dir.join("worker.pid");
+        let exit_bootloader_flag = marker_dir.join("exit_bootloader");
+        let http_shutdown_marker = marker_dir.join("http_shutdown");
+        let allow_flag = if allow_http_shutdown { "True" } else { "False" };
+        let startup_delay = if exit_during_startup { "0.15" } else { "0.0" };
+        let exit_immediately = if exit_during_startup { "True" } else { "False" };
+
+        let worker_script = format!(
+            r#"
+import hashlib, hmac, http.server, os, shutil, signal, socketserver, sys, threading, time
+token = sys.stdin.readline().strip()
+allow_http_shutdown = {allow_flag}
+
+def _on_term(signum, frame):
+    shutil.rmtree("{dir_str}", ignore_errors=True)
+    os._exit(0)
+
+signal.signal(signal.SIGTERM, _on_term)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def do_GET(self):
+        if self.path == "/health":
+            body = b'{{"status":"healthy"}}'
+            self.send_response(200)
+            nonce = self.headers.get("X-Assembly-Challenge", "").strip()
+            if nonce:
+                proof = hmac.new(token.encode("utf-8"), f"assembly-desktop-identity-v1:{{nonce}}".encode("utf-8"), hashlib.sha256).hexdigest()
+                self.send_header("X-Assembly-Identity", proof)
+        elif self.path == "/api/catalog" and self.headers.get("X-Assembly-Token") == token:
+            body = b'{{"providers":[],"families":[]}}'
+            self.send_response(200)
+        else:
+            body = b'{{"detail":"Unauthorized"}}'
+            self.send_response(401)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        if self.path == "/shutdown" and self.headers.get("X-Assembly-Token") == token:
+            if allow_http_shutdown:
+                with open("{dir_str}/http_shutdown", "w", encoding="utf-8") as fh:
+                    fh.write("ok")
+                body = b'{{"detail":"Shutting down"}}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+            else:
+                body = b'{{"detail":"Refusing HTTP shutdown"}}'
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        else:
+            self.send_response(401)
+            self.end_headers()
+
+server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+port = server.server_address[1]
+with open("{dir_str}/worker.port.tmp", "w", encoding="utf-8") as fh:
+    fh.write(str(port))
+os.replace("{dir_str}/worker.port.tmp", "{dir_str}/worker.port")
+with open("{dir_str}/worker.pid.tmp", "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+os.replace("{dir_str}/worker.pid.tmp", "{dir_str}/worker.pid")
+if {startup_delay} > 0:
+    time.sleep({startup_delay})
+server.serve_forever()
+"#
+        );
+
+        let bootloader_script = format!(
+            r#"
+import os, subprocess, sys, time
+token = sys.stdin.readline().strip()
+with open("{dir_str}/bootloader.pid.tmp", "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+os.replace("{dir_str}/bootloader.pid.tmp", "{dir_str}/bootloader.pid")
+worker = subprocess.Popen(
+    [sys.executable, "-u", "-c", {worker_script:?}],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+worker.stdin.write((token + "\n").encode("utf-8"))
+worker.stdin.flush()
+worker.stdin.close()
+while not os.path.exists("{dir_str}/worker.port"):
+    time.sleep(0.01)
+with open("{dir_str}/worker.port", "r", encoding="utf-8") as fh:
+    port = fh.read().strip()
+print(f"ASSEMBLY_PORT={{port}}", flush=True)
+if not {exit_immediately}:
+    while not os.path.exists("{dir_str}/exit_bootloader"):
+        time.sleep(0.02)
+sys.stdout.close()
+sys.stderr.close()
+os._exit(0)
+"#
+        );
+
+        let python = test_python_bin();
+        let info = manager
+            .start_with_command(
+                &python,
+                &["-u", "-c", &bootloader_script],
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+            )
+            .expect("start bootloader+worker fixture");
+
+        let wait_pid = |path: &Path| -> libc::pid_t {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Ok(raw) = std::fs::read_to_string(path) {
+                    if let Ok(pid) = raw.trim().parse::<libc::pid_t>() {
+                        return pid;
+                    }
+                }
+                assert!(Instant::now() < deadline, "timed out reading {}", path.display());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        let bootloader_pid = wait_pid(&bootloader_pid_file);
+        let worker_pid = wait_pid(&worker_pid_file);
+        let fixture = BootloaderFixture {
+            marker_dir,
+            bootloader_pid,
+            worker_pid,
+            exit_bootloader_flag,
+            http_shutdown_marker,
+        };
+        (info, fixture)
+    }
+
+    #[cfg(unix)]
+    fn wait_until_pid_reaped(manager: &SidecarManager, pid: libc::pid_t) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let _ = manager.info();
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for pid {pid} to exit and be reaped"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bootloader_exit_while_worker_alive_preserves_running_and_cooperative_shutdown() {
+        let manager = Arc::new(SidecarManager::new());
+        let (info, fixture) =
+            start_bootloader_and_worker_fixture(&manager, "coop-bootloader-exit", true, false);
+        assert!(info.running);
+
+        // Trigger bootloader exit (closing stdout/stderr) while worker stays alive in same pgid.
+        std::fs::write(&fixture.exit_bootloader_flag, "exit").expect("write exit flag");
+        wait_until_pid_reaped(&manager, fixture.bootloader_pid);
+        // Allow stdout/stderr EOF threads to run after bootloader exits.
+        std::thread::sleep(Duration::from_millis(50));
+
+        // Readiness invalidation paths must keep Running and retain token/port/pgid ownership.
+        let after_bootloader_exit = manager.info();
+        assert!(
+            after_bootloader_exit.running,
+            "bootloader exit alone must not set lifecycle to Stopped while worker is alive"
+        );
+        assert_eq!(after_bootloader_exit.port, info.port);
+        let resp = manager
+            .execute_operation(DesktopOperation::Catalog)
+            .expect("worker must remain reachable after bootloader exit");
+        assert_eq!(resp.status, 200);
+
+        // Cooperative HTTP /shutdown must still run and finish well before the 2s reap fallback.
+        let shutdown_started = Instant::now();
+        manager.shutdown();
+        let shutdown_elapsed = shutdown_started.elapsed();
+        assert!(!manager.info().running);
+        assert!(
+            fixture.http_shutdown_marker.exists(),
+            "cooperative HTTP /shutdown should be sent to surviving worker"
+        );
+        assert!(
+            shutdown_elapsed < Duration::from_millis(1500),
+            "cooperative shutdown took too long ({shutdown_elapsed:?}); should not wait for reap fallback"
+        );
+
+        let worker_alive = unsafe { libc::kill(fixture.worker_pid, 0) } == 0;
+        assert!(!worker_alive, "worker process should have exited cooperatively");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bootloader_exit_while_worker_alive_still_reaps_unresponsive_worker_on_shutdown() {
+        let manager = Arc::new(SidecarManager::new());
+        let (info, fixture) =
+            start_bootloader_and_worker_fixture(&manager, "reap-bootloader-exit", false, false);
+        assert!(info.running);
+
+        std::fs::write(&fixture.exit_bootloader_flag, "exit").expect("write exit flag");
+        wait_until_pid_reaped(&manager, fixture.bootloader_pid);
+        std::thread::sleep(Duration::from_millis(50));
+
+        assert!(manager.info().running);
+
+        // Worker refuses HTTP /shutdown, so shutdown() must retain pgid ownership and reap via SIGTERM.
+        manager.shutdown();
+        assert!(!manager.info().running);
+
+        let worker_alive = unsafe { libc::kill(fixture.worker_pid, 0) } == 0;
+        assert!(
+            !worker_alive,
+            "surviving worker {} must be reaped by process-group shutdown",
+            fixture.worker_pid
+        );
+        assert!(
+            !fixture.marker_dir.exists(),
+            "worker SIGTERM cleanup should remove marker_dir before SIGKILL"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bootloader_exit_during_startup_promotes_to_running_while_worker_alive() {
+        let manager = Arc::new(SidecarManager::new());
+        let (info, fixture) =
+            start_bootloader_and_worker_fixture(&manager, "startup-bootloader-exit", true, true);
+        assert!(info.running);
+        wait_until_pid_reaped(&manager, fixture.bootloader_pid);
+
+        assert!(manager.info().running);
+        let resp = manager
+            .execute_operation(DesktopOperation::Catalog)
+            .expect("worker must be usable when bootloader exited during startup");
+        assert_eq!(resp.status, 200);
+
+        manager.shutdown();
+        assert!(!manager.info().running);
+        assert!(fixture.http_shutdown_marker.exists());
+        let worker_alive = unsafe { libc::kill(fixture.worker_pid, 0) } == 0;
+        assert!(!worker_alive, "worker process should have exited cleanly");
     }
 }

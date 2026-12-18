@@ -24,13 +24,45 @@ import logging
 import re
 import sys
 import threading
+import time
 from collections import deque
 
 MASK = "***"
 _RUNTIME_SECRET_MIN_LEN = 12
+_SPENT_TICKET_HISTORY_MAX = 64
 _runtime_secrets_lock = threading.Lock()
 _master_secrets: set[str] = set()
-_ticket_secrets: deque[str] = deque(maxlen=64)
+_live_ticket_secrets: dict[str, float] = {}
+_ticket_secrets: deque[str] = deque(maxlen=_SPENT_TICKET_HISTORY_MAX)
+
+
+def _prune_expired_live_tickets_locked(now: float) -> None:
+    expired = [
+        secret
+        for secret, expires_at in _live_ticket_secrets.items()
+        if expires_at <= now
+    ]
+    for secret in expired:
+        del _live_ticket_secrets[secret]
+
+
+def _get_live_desktop_tickets() -> tuple[str, ...]:
+    """Return unexpired, unconsumed desktop tickets from desktop_auth if loaded."""
+    desktop_auth = sys.modules.get("src.core.desktop_auth")
+    if desktop_auth is None:
+        return ()
+    lock = getattr(desktop_auth, "_lock", None)
+    tickets = getattr(desktop_auth, "_tickets", None)
+    if lock is None or not isinstance(tickets, dict):
+        return ()
+    clock = getattr(desktop_auth, "time", time)
+    now = clock.monotonic()
+    with lock:
+        return tuple(
+            key
+            for key, record in tickets.items()
+            if getattr(record, "expires_at", 0.0) > now
+        )
 
 
 def register_master_secret(secret: str) -> None:
@@ -39,21 +71,58 @@ def register_master_secret(secret: str) -> None:
         return
     with _runtime_secrets_lock:
         _master_secrets.add(secret)
+        _live_ticket_secrets.pop(secret, None)
 
 
-def register_runtime_secret(secret: str) -> None:
+def register_runtime_secret(
+    secret: str,
+    *,
+    ttl_seconds: float | None = None,
+    expires_at: float | None = None,
+) -> None:
     """Register a short-lived runtime secret (e.g. scoped ticket) for log masking."""
     if not isinstance(secret, str) or len(secret) < _RUNTIME_SECRET_MIN_LEN:
         return
+    now = time.monotonic()
+    deadline: float | None = None
+    if expires_at is not None:
+        deadline = expires_at
+    elif ttl_seconds is not None:
+        deadline = now + ttl_seconds
+
     with _runtime_secrets_lock:
-        if secret not in _master_secrets and secret not in _ticket_secrets:
-            _ticket_secrets.append(secret)
+        _prune_expired_live_tickets_locked(now)
+        if secret in _master_secrets:
+            return
+        if deadline is not None:
+            if deadline > now:
+                _live_ticket_secrets[secret] = deadline
+            else:
+                _live_ticket_secrets.pop(secret, None)
+            return
+        if secret in _ticket_secrets:
+            _ticket_secrets.remove(secret)
+        _ticket_secrets.append(secret)
+
+
+def spend_runtime_secret(secret: str) -> None:
+    """Move a live runtime secret into the bounded spent-ticket history."""
+    if not isinstance(secret, str) or len(secret) < _RUNTIME_SECRET_MIN_LEN:
+        return
+    with _runtime_secrets_lock:
+        _live_ticket_secrets.pop(secret, None)
+        if secret in _master_secrets:
+            return
+        if secret in _ticket_secrets:
+            _ticket_secrets.remove(secret)
+        _ticket_secrets.append(secret)
 
 
 def clear_runtime_secrets() -> None:
     """Clear registered runtime secrets (intended for isolated unit tests)."""
     with _runtime_secrets_lock:
         _master_secrets.clear()
+        _live_ticket_secrets.clear()
         _ticket_secrets.clear()
 
 
@@ -115,8 +184,22 @@ def mask_text(text: str) -> str:
     if not isinstance(text, str):
         return text
     masked = text
+    # Collect live desktop tickets before locking _runtime_secrets_lock so we
+    # never nest _runtime_secrets_lock -> desktop_auth._lock.
+    live_desktop_tickets = _get_live_desktop_tickets()
+    now = time.monotonic()
     with _runtime_secrets_lock:
-        secrets_snapshot = tuple(_master_secrets) + tuple(_ticket_secrets)
+        _prune_expired_live_tickets_locked(now)
+        secrets_snapshot = sorted(
+            {
+                *_master_secrets,
+                *_live_ticket_secrets,
+                *live_desktop_tickets,
+                *_ticket_secrets,
+            },
+            key=len,
+            reverse=True,
+        )
     for secret in secrets_snapshot:
         if secret and secret in masked:
             masked = masked.replace(secret, MASK)

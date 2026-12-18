@@ -459,10 +459,13 @@ async def websocket_progress(websocket: WebSocket, execution_id: str):
 
 def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
     """Unregister one socket and drop its replay watermark."""
-    if execution_id in _ws_connections:
-        _ws_connections[execution_id] = [
-            ws for ws in _ws_connections[execution_id] if ws != websocket
-        ]
+    conns = _ws_connections.get(execution_id)
+    if conns is not None:
+        remaining = [ws for ws in conns if ws != websocket]
+        if remaining:
+            _ws_connections[execution_id] = remaining
+        else:
+            _ws_connections.pop(execution_id, None)
     _ws_seq.pop(id(websocket), None)
 
 
@@ -504,7 +507,7 @@ async def _run_execution(
         if state:
             _persist_state(execution_id, state)
         _persist_progress_event(execution_id, event)
-        connections = _ws_connections.get(execution_id, [])
+        connections = list(_ws_connections.get(execution_id, []))
         message = json.dumps(event)
         dead = []
         for ws in connections:
@@ -519,9 +522,7 @@ async def _run_execution(
             except Exception:
                 dead.append(ws)
         for ws in dead:
-            if ws in connections:
-                connections.remove(ws)
-            _ws_seq.pop(id(ws), None)
+            _cleanup_ws(execution_id, ws)
 
     try:
         router_override = None
@@ -591,7 +592,6 @@ async def _run_execution(
         finally:
             db.close()
     finally:
-        _ws_connections.pop(execution_id, None)
         _run_tasks.pop(execution_id, None)
         await execution_tracker.release(ip)
 
