@@ -10,6 +10,8 @@ const cargoToml = await read("../src-tauri/Cargo.toml");
 const indexHtml = await read("../index.html");
 const mainTs = await read("../src/main.ts");
 const stylesCss = await read("../src/styles.css");
+const libRs = await read("../src-tauri/src/lib.rs");
+const desktopAuthRs = await read("../src-tauri/src/desktop_auth.rs");
 
 function parseCsp(policy) {
   return Object.fromEntries(
@@ -71,4 +73,22 @@ test("sidecar packaging matches Windows MSVC target triple and updater stays dis
   assert.equal(tauriConf.bundle?.createUpdaterArtifacts, false);
   assert.doesNotMatch(cargoToml, /tauri-plugin-updater/);
   assert.equal(desktopPkg.dependencies?.["@tauri-apps/plugin-updater"], undefined);
+});
+
+test("desktop launcher keeps token out of stdout scraping, URLs, and generic IPC getters", () => {
+  assert.doesNotMatch(mainTs, /ASSEMBLY_TOKEN/);
+  assert.doesNotMatch(mainTs, /[?&]token=/);
+  assert.doesNotMatch(mainTs, /@tauri-apps\/plugin-shell/);
+  assert.match(mainTs, /invoke<BackendInfo>\('start_desktop_backend'\)/);
+  assert.match(mainTs, /invoke<string>\('get_desktop_backend_logs'\)/);
+  assert.match(mainTs, /window\.location\.href\s*=\s*'\/frontend\/index\.html'/);
+
+  // Rust must never expose a generic raw-token retrieval IPC command.
+  assert.doesNotMatch(libRs, /fn\s+get_desktop_token\b/);
+  assert.match(libRs, /fn\s+desktop_backend_request\b/);
+  assert.match(libRs, /fn\s+mint_desktop_run_ticket\b/);
+  assert.match(libRs, /fn\s+mint_desktop_ws_ticket\b/);
+  assert.match(libRs, /fn\s+shutdown_desktop_backend\b/);
+  assert.match(libRs, /RunEvent::Exit/);
+  assert.match(desktopAuthRs, /--token-stdin/);
 });

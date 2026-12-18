@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from src.api.events import event_to_wire, fetch_events, fetch_latest_seq, persist_event
 from src.core.config import settings
+from src.core.desktop_auth import consume_scoped_ticket, verify_desktop_token
 from src.core.logging_config import logger
 from src.core.rate_limit import check_rate_limit, client_ip, execution_tracker
 from src.database.base import SessionLocal, get_db
@@ -48,6 +49,22 @@ _run_tasks: dict[str, asyncio.Task] = {}
 MAX_WS_CONNECTIONS_PER_EXEC: int = 20
 
 _orchestrator = Orchestrator()
+
+
+async def close_all_websockets(
+    *, code: int = status.WS_1001_GOING_AWAY, reason: str = "Server shutting down"
+) -> None:
+    """Close and clear all active execution WebSocket connections on shutdown."""
+    sockets: list[WebSocket] = []
+    for conns in list(_ws_connections.values()):
+        sockets.extend(conns)
+    _ws_connections.clear()
+    _ws_seq.clear()
+    for ws in sockets:
+        try:
+            await ws.close(code=code, reason=reason)
+        except Exception:  # noqa: BLE001, S110 — shutdown cleanup must not raise
+            pass
 
 
 def _require_desktop() -> None:
@@ -344,18 +361,27 @@ async def websocket_progress(websocket: WebSocket, execution_id: str):
 
     await websocket.accept()
     if not is_local_dev:
-        # Desktop clients must prove possession of the sidecar token before
-        # any execution lookup or event replay. Legacy hello frames are not auth.
+        # Desktop clients must prove possession of the sidecar token or a
+        # single-use execution_ws ticket bound to this execution_id before any
+        # execution lookup or event replay. Legacy hello frames are not auth.
         try:
             data = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
             msg = json.loads(data)
-            if (
-                not isinstance(msg, dict)
-                or msg.get("type") != "auth"
-                or not isinstance(msg.get("token"), str)
-                or not settings.desktop_token
-                or msg.get("token") != settings.desktop_token
-            ):
+            candidate_token = msg.get("token") if isinstance(msg, dict) else None
+            is_valid = (
+                isinstance(msg, dict)
+                and msg.get("type") == "auth"
+                and isinstance(candidate_token, str)
+                and (
+                    verify_desktop_token(candidate_token)
+                    or consume_scoped_ticket(
+                        candidate_token,
+                        scope="execution_ws",
+                        execution_id=execution_id,
+                    )
+                )
+            )
+            if not is_valid:
                 await websocket.close(code=4001, reason="Authentication failed")
                 return
         except Exception:

@@ -1,3 +1,10 @@
+import {
+  acquireRunStreamTicket,
+  desktopBackendRequest,
+  isDesktopTauriRuntime,
+  resolveDesktopApiUrl,
+  sanitizeDesktopError,
+} from "./desktop-auth"
 import { env } from "./env"
 
 /** Model catalog shapes (GET /api/catalog). */
@@ -81,11 +88,7 @@ export interface RunStreamEvent {
 
 export class ApiClient {
   private static headers(extra: Record<string, string> = {}): Record<string, string> {
-    const auth: Record<string, string> = {}
-    if (env.NEXT_PUBLIC_APP_MODE === "desktop" && env.desktopToken) {
-      auth["X-Assembly-Token"] = env.desktopToken
-    }
-    return { "Content-Type": "application/json", ...auth, ...extra }
+    return { "Content-Type": "application/json", ...extra }
   }
 
   private static async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
@@ -101,6 +104,9 @@ export class ApiClient {
   }
 
   static catalog(): Promise<Catalog> {
+    if (isDesktopTauriRuntime()) {
+      return desktopBackendRequest<Catalog>({ op: "catalog" })
+    }
     return this.request<Catalog>("/api/catalog")
   }
 
@@ -111,15 +117,19 @@ export class ApiClient {
     providerKeys: Record<string, string> = {},
     selection: ModelSelection = { selected: [], pins: {} },
   ): Promise<PreflightResult> {
+    const body = {
+      question,
+      time_budget_minutes: minutes,
+      provider_keys: providerKeys,
+      model_selection: selection,
+      usage_snapshot: usage,
+    }
+    if (isDesktopTauriRuntime()) {
+      return desktopBackendRequest<PreflightResult>({ op: "preflight", body })
+    }
     return this.request<PreflightResult>("/api/preflight", {
       method: "POST",
-      body: JSON.stringify({
-        question,
-        time_budget_minutes: minutes,
-        provider_keys: providerKeys,
-        model_selection: selection,
-        usage_snapshot: usage,
-      }),
+      body: JSON.stringify(body),
     })
   }
 
@@ -145,9 +155,18 @@ export class ApiClient {
     errorClass?: string
     message?: string
   }> {
-    const response = await fetch(`${env.apiUrl}/api/run`, {
+    let streamUrl = `${env.apiUrl}/api/run`
+    const extraHeaders: Record<string, string> = {}
+    let runTicket = ""
+    if (isDesktopTauriRuntime()) {
+      const grant = await acquireRunStreamTicket()
+      runTicket = grant.ticket
+      streamUrl = `${grant.apiUrl}/api/run`
+      extraHeaders["X-Assembly-Token"] = runTicket
+    }
+    const response = await fetch(streamUrl, {
       method: "POST",
-      headers: this.headers(),
+      headers: this.headers(extraHeaders),
       body: JSON.stringify({
         question: args.question,
         time_budget_minutes: args.minutes,
@@ -169,11 +188,13 @@ export class ApiClient {
       let detail = `Run failed: ${response.status}`
       try {
         const data = (await response.json()) as { detail?: unknown; code?: unknown }
-        if (typeof data.detail === "string" && data.detail) detail = data.detail
+        if (typeof data.detail === "string" && data.detail) {
+          detail = sanitizeDesktopError(data.detail, runTicket ? [runTicket] : [])
+        }
       } catch {
         // Non-JSON error body: keep the status text.
       }
-      throw new Error(detail)
+      throw new Error(sanitizeDesktopError(detail, runTicket ? [runTicket] : []))
     }
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
@@ -217,6 +238,12 @@ export class ApiClient {
   }
 
   static async cancelExecution(id: string): Promise<{ status: string }> {
+    if (isDesktopTauriRuntime()) {
+      return desktopBackendRequest<{ status: string }>({
+        op: "execution_cancel",
+        execution_id: id,
+      })
+    }
     const data = await this.request<{ status: string }>(`/api/executions/${id}/cancel`, {
       method: "POST",
     })
@@ -233,17 +260,23 @@ export class ApiClient {
     verification?: KeyMetadataVerification
   }> {
     try {
-      const data = await this.request<{
+      type KeyTestPayload = {
         valid: boolean
         rate_limited: boolean
         error_code?: string | null
         message?: string | null
         available_models?: string[] | null
         verification?: KeyMetadataVerification | null
-      }>(
-        "/api/keys/test",
-        { method: "POST", body: JSON.stringify({ provider, key }) },
-      )
+      }
+      const data = isDesktopTauriRuntime()
+        ? await desktopBackendRequest<KeyTestPayload>({
+            op: "keys_test",
+            body: { provider, key },
+          })
+        : await this.request<KeyTestPayload>(
+            "/api/keys/test",
+            { method: "POST", body: JSON.stringify({ provider, key }) },
+          )
       const message = data.message ?? undefined
       const availableModels = data.available_models ?? undefined
       const verification = data.verification ?? undefined
@@ -266,12 +299,17 @@ export class ApiClient {
   }
 
   static async clearAllKeys(): Promise<void> {
+    if (isDesktopTauriRuntime()) {
+      await desktopBackendRequest<void>({ op: "keys_clear" })
+      return
+    }
     await this.request("/api/keys", { method: "DELETE" })
   }
 
   static async wakeup(): Promise<void> {
     try {
-      const baseUrl = env.apiUrl.endsWith("/api") ? env.apiUrl.replace("/api", "") : env.apiUrl
+      const apiUrl = isDesktopTauriRuntime() ? await resolveDesktopApiUrl() : env.apiUrl
+      const baseUrl = apiUrl.endsWith("/api") ? apiUrl.replace("/api", "") : apiUrl
       await fetch(`${baseUrl}/health`).catch(() => {})
     } catch {
       // Ignore

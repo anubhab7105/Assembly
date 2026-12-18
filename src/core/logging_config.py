@@ -23,18 +23,51 @@ import json
 import logging
 import re
 import sys
+import threading
+from collections import deque
 
 MASK = "***"
+_RUNTIME_SECRET_MIN_LEN = 12
+_runtime_secrets_lock = threading.Lock()
+_master_secrets: set[str] = set()
+_ticket_secrets: deque[str] = deque(maxlen=64)
+
+
+def register_master_secret(secret: str) -> None:
+    """Register an active/revoked master desktop token outside bounded ticket eviction."""
+    if not isinstance(secret, str) or len(secret) < _RUNTIME_SECRET_MIN_LEN:
+        return
+    with _runtime_secrets_lock:
+        _master_secrets.add(secret)
+
+
+def register_runtime_secret(secret: str) -> None:
+    """Register a short-lived runtime secret (e.g. scoped ticket) for log masking."""
+    if not isinstance(secret, str) or len(secret) < _RUNTIME_SECRET_MIN_LEN:
+        return
+    with _runtime_secrets_lock:
+        if secret not in _master_secrets and secret not in _ticket_secrets:
+            _ticket_secrets.append(secret)
+
+
+def clear_runtime_secrets() -> None:
+    """Clear registered runtime secrets (intended for isolated unit tests)."""
+    with _runtime_secrets_lock:
+        _master_secrets.clear()
+        _ticket_secrets.clear()
+
 
 # Header values: the whole value goes, Bearer scheme included.
 _HEADER_RES = (
     re.compile(r"(?i)(authorization\s*:\s*(?:bearer\s+)?)(\S+)"),
     re.compile(r"(?i)(x-api-key\s*:\s*)(\S+)"),
+    re.compile(r"(?i)(x-assembly-token\s*:\s*)(\S+)"),
 )
 
 # Field values: "api_key": "v" / api_key=v / Api-Key: v
 _FIELD_NAMES = (
-    r"api[_-]?key|provider[_-]?keys?|authorization|x-api-key"
+    r"api[_-]?key|provider[_-]?keys?|authorization|x-api-key|x-assembly-token"
+    r"|assembly[_-]?token|desktop[_-]?token|desktop[_-]?ticket"
     r"|access[_-]?token|refresh[_-]?token|secret|password|bearer"
 )
 _FIELD_RE = re.compile(
@@ -82,6 +115,11 @@ def mask_text(text: str) -> str:
     if not isinstance(text, str):
         return text
     masked = text
+    with _runtime_secrets_lock:
+        secrets_snapshot = tuple(_master_secrets) + tuple(_ticket_secrets)
+    for secret in secrets_snapshot:
+        if secret and secret in masked:
+            masked = masked.replace(secret, MASK)
     for pattern in _HEADER_RES:
         masked = pattern.sub(rf"\g<1>{MASK}", masked)
     masked = _NESTED_RE.sub(rf"\g<1>{MASK}", masked)
