@@ -169,7 +169,7 @@ Tauri window (static Next.js UI)
 Bundled FastAPI backend (PyInstaller exe, started by Tauri)
         │
         ├── SQLite file in the user's app-data folder
-        ├── Current Settings keys in embedded WebView IndexedDB/localStorage
+        ├── Web frontend Settings not yet wired into Tauri shell (browser workspace uses IndexedDB/localStorage)
         ├── Loopback request passes keys to the local backend (not the hosted web backend)
         ├── Windows Credential Manager adapter exists but is not the current Settings primary store
         └── HTTPS calls to Gemini / Groq / Cerebras / OpenRouter / Mistral
@@ -187,7 +187,7 @@ You are a security student; make this a visible feature.
 
 | Rule | Implementation |
 |---|---|
-| Desktop keys do not traverse the hosted Assembly backend | Current Settings stores them in the WebView vault and sends them to the local backend over loopback; that backend calls the provider |
+| Desktop keys do not traverse the hosted Assembly backend | Experimental Tauri shell is not yet wired to the web Settings UI; once integrated, WebView Settings would store keys locally in WebView IndexedDB/localStorage (without Assembly-managed encryption) and send them to the local backend over loopback, unless wired to `keyring` |
 | No plain-text key files | Use `keyring` (Windows Credential Manager); never `.env` for user keys |
 | Web key retention vs. backend handling | New browser keys persist as unencrypted local profile values in IndexedDB/localStorage. Same-origin JavaScript or anyone with access to the browser profile/OS account may be able to read them. Existing encrypted records can be migrated with the old passphrase once. Submitted keys are sent to the configured local or remote backend for preflight, key-test and run requests; the Assembly application uses them transiently and does not write them to its database or disk. Hosting providers may have separate operational logs. |
 | Never in logs, errors or database | A logging filter masks anything that looks like a key; stored execution records contain provider and model names only |
