@@ -1103,6 +1103,11 @@ class Orchestrator:
                     "See server logs for details."
                 )
                 logger.warning("Exec    │ %s %s", execution_id[:8], reason)
+                partial_warnings = (
+                    [reason]
+                    + list(getattr(agent_manager.last_routing, "warnings", []) or [])
+                    + warnings
+                )
                 await emit_event(
                     ProgressEventType.EXECUTION_FAILED_PARTIAL,
                     {
@@ -1110,6 +1115,7 @@ class Orchestrator:
                         "reason": reason,
                         "answer": "",
                         "missing_roles": missing_roles,
+                        "warnings": partial_warnings,
                     },
                 )
                 workspace.cleanup(execution_id)
@@ -1128,9 +1134,7 @@ class Orchestrator:
                     status="failed_partial",
                     routing=agent_manager.get_agent_info(),
                     degraded=True,
-                    warnings=[reason]
-                    + list(getattr(agent_manager.last_routing, "warnings", []) or [])
-                    + warnings,
+                    warnings=partial_warnings,
                     call_log=list(call_log),
                     missing_roles=missing_roles,
                     agent_outcomes=agent_outcomes,
@@ -1464,6 +1468,11 @@ class Orchestrator:
                     f"Unavailable role(s): {', '.join(missing_roles) or 'solver'}. "
                     "See server logs for details."
                 )
+                partial_warnings = (
+                    [reason]
+                    + list(getattr(agent_manager.last_routing, "warnings", []) or [])
+                    + warnings
+                )
                 await emit_event(
                     ProgressEventType.EXECUTION_FAILED_PARTIAL,
                     {
@@ -1471,6 +1480,7 @@ class Orchestrator:
                         "reason": reason,
                         "answer": "",
                         "missing_roles": missing_roles,
+                        "warnings": partial_warnings,
                     },
                 )
                 workspace.cleanup(execution_id)
@@ -1489,9 +1499,7 @@ class Orchestrator:
                     status="failed_partial",
                     routing=agent_manager.get_agent_info(),
                     degraded=True,
-                    warnings=[reason]
-                    + list(getattr(agent_manager.last_routing, "warnings", []) or [])
-                    + warnings,
+                    warnings=partial_warnings,
                     call_log=list(call_log),
                     missing_roles=missing_roles,
                     agent_outcomes=agent_outcomes,

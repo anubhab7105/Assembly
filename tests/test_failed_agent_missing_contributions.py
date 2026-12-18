@@ -380,6 +380,10 @@ async def test_missing_solver_reports_failed_partial(
     failed_events = [e for e in events if e["event_type"] == "execution.failed_partial"]
     assert len(failed_events) == 1
     assert failed_events[0]["data"]["status"] == "failed_partial"
+    assert failed_events[0]["data"]["warnings"]
+    assert "RAW_SECRET_TOKEN_123" not in json.dumps(
+        failed_events[0]["data"]["warnings"]
+    )
 
 
 async def test_missing_critic_marks_degraded_warns_and_caps_high_confidence(

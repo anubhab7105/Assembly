@@ -188,6 +188,7 @@ class ExecutionFailedPartialPayload(_Strict):
     reason: str = Field(min_length=1, max_length=1000)
     answer: str = ""
     missing_roles: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ExecutionCancelledPayload(_Strict):
