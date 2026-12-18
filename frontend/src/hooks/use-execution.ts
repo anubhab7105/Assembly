@@ -399,6 +399,11 @@ export function applyProgressEvent(
           : "Execution failed before producing an answer.",
         "error",
       )
+      next.warnings.forEach((warning) => {
+        if (typeof warning === "string" && warning.trim()) {
+          pushFeed(warning.trim(), "warning")
+        }
+      })
       break
     }
     case "execution.cancelled":

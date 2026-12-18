@@ -933,6 +933,11 @@ function ChatWorkspaceContent() {
                 : isPartialFailure
             missingRoles = Array.isArray(eventData?.missing_roles) ? eventData.missing_roles : []
             warnings = Array.isArray(eventData?.warnings) ? eventData.warnings : []
+            warnings.forEach((warning) => {
+              if (typeof warning === "string" && warning.trim()) {
+                pushStreamFeed(warning.trim(), "warning", event.timestamp)
+              }
+            })
           }
           if (event.event_type === "run.finished" && Array.isArray(event.usage)) {
             void storage.setUsage(event.usage as UsageEntry[])
