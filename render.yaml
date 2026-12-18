@@ -4,7 +4,9 @@ services:
     runtime: python
     plan: free
     buildCommand: "pip install -r requirements.txt"
-    startCommand: "gunicorn src.main:app --worker-class uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT --workers 2 --timeout 120 --graceful-timeout 30"
+    # Single-worker topology: rate limits and active runs are process-local.
+    # gunicorn.conf.py sets workers = 1 and rejects multi-worker overrides.
+    startCommand: "gunicorn -c gunicorn.conf.py src.main:app"
     healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION

@@ -205,7 +205,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | D2 | Flood preflight or key-test endpoints | Web | 10 requests/min/IP each (`src/api/preflight.py`, `src/api/keys.py`). |
 | D3 | Huge request body | Both | 1 MiB generic body cap; 105 MiB `/api/run` cap; `Content-Length` validation plus streamed byte counting (`src/main.py`). Attachment validation separately caps 100 files, 10 MiB each, 50 MiB combined, and 24,000 characters of prompt context (`src/research/attachments.py`). |
 | D4 | Execution never terminates | Both | Hard time budget, `BudgetController`, token/search budgets, deadline checks, and SSE heartbeat. Web disconnect cancels the task. Desktop/dev records a local status and can replay events. |
-| D5 | Limiter/run-registry state lost on restart or not shared across workers | Web/desktop | In-memory per process; no Redis. A restart clears limits and TTL state. With multiple workers (the production `render.yaml` starts two), aggregate limits and the run registry are not shared, so the effective global caps are not cluster-wide. |
+| D5 | Limiter/run-registry state lost on restart or not shared across workers | Web/desktop | In-memory and intentionally process-local; no Redis. The supported topology is exactly one backend worker process, enforced at startup (`src/core/worker_topology.py`, `gunicorn.conf.py`) and by single-worker launch commands. A restart clears limits and active run state; active web SSE runs terminate and must be restarted. |
 | D6 | Attachment-validation CPU exhaustion | Web | Semaphore limits concurrent validations to 4 with at most 8 waiters; excess requests get 503 + `Retry-After`. Attachment attempts have their own 30/min/IP gate (same threshold as the invalid budget); validation failures also count against the invalid-request budget. |
 | D7 | IP-based limits bypassed by IP rotation, NAT, or spoofed forwarding headers | Web/desktop | Per-IP buckets are best-effort. `TRUSTED_PROXY_COUNT=0` ignores forwarded headers by default, so spoofing them does not change the bucket. A real client with many IPs can still multiply its budget; no account identity exists to bind usage. |
 | D8 | Provider free-tier quota exhaustion by one anonymous caller | Web | Per-IP request and concurrency limits plus capacity preflight. There is no per-user quota; a single IP can still consume its allowed share, and IP rotation can increase it. Accepted consequence of D8. |
@@ -252,7 +252,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 5. The browser/WebView is trusted to enforce same-origin policy. XSS in the frontend is a serious boundary failure: it can read saved provider keys and browser history whenever the workspace is open.
 6. Provider free tiers may retain or train on submitted data; users are told this and should not submit sensitive material without reviewing provider terms.
 7. The desktop Tauri shell is experimental. The threat model describes backend behaviour that exists in the repository; it is not a release certification of the installer or full UI.
-8. Rate limits are in-process and best-effort. They are not a security boundary against a distributed attacker or a multi-worker deployment with shared limits assumed.
+8. Rate limits are in-process and best-effort. They are not a security boundary against a distributed attacker. The supported topology is one backend worker process; startup fails closed if more than one worker is configured.
 
 ---
 
@@ -261,7 +261,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | ID | Limitation | Evidence / consequence |
 |---|---|---|
 | GAP-1 | No web user identity and no per-user server authorization | D8 by design. Abuse control is per-IP only; IP rotation, NAT, and shared networks weaken it. There is no server-side attribution or per-user quota. |
-| GAP-2 | In-memory limits and run state are per process | `src/core/rate_limit.py`, `src/api/run.py`; `render.yaml` runs two workers. Limits and `_runs` are not shared across workers or persisted across restarts. |
+| GAP-2 | In-memory limits and run state are per process | `src/core/rate_limit.py`, `src/api/run.py`; state is intentionally process-local. The supported single-worker topology is enforced at startup and in deployment configs; limits and `_runs` are not persisted across restarts. |
 | GAP-3 | Browser key storage is not encrypted at rest by Assembly | `frontend/src/lib/key-vault.ts`. Same-origin/XSS code or anyone with access to the browser profile/OS account can read locally stored keys. Existing encrypted records need a one-time passphrase migration or must be re-added. |
 | GAP-4 | Prompt-injection detection is a tripwire | `src/research/sanitize.py`. Paraphrased, obfuscated, or non-English instructions can evade patterns; the model can still be manipulated. |
 | GAP-5 | Browser history and settings are not encrypted | `frontend/src/lib/storage.ts`. They are readable by same-origin JavaScript and can be lost when site data is cleared. |
@@ -307,7 +307,7 @@ The historical audit remains available at [docs/audit.md](audit.md) behind its p
 
 | ID | Risk | Rationale |
 |---|---|---|
-| AR-1 | Rate-limiter and run-registry state lost on restart / not shared across workers | In-memory MVP; no Redis; production worker count must not be treated as a cluster-wide limiter. |
+| AR-1 | Rate-limiter and run-registry state lost on restart | In-memory MVP; no Redis. State is intentionally ephemeral and confined to one backend worker process, enforced at startup. Active runs terminate on restart. |
 | AR-2 | No WORM/signed audit log | No accounts and no server-side web history; desktop history is local and mutable. |
 | AR-3 | Prompt injection through novel paraphrases | Tripwire patterns plus delimiter/instruction layers; model behavior is not fully controllable. |
 | AR-4 | Desktop SQLite readable by a local administrator | OS ACLs only; single-user desktop assumption; no at-rest encryption. |
@@ -336,6 +336,6 @@ This revision was checked against:
 - `src/research/crawler.py`, `src/research/sanitize.py`, `src/research/attachments.py` — SSRF controls, prompt-injection defenses, attachment bounds.
 - `frontend/src/lib/key-vault.ts`, `frontend/src/lib/storage.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/hooks/use-execution.ts` — browser vault, IndexedDB/localStorage history, SSE and desktop WebSocket transport.
 - `desktop/src/main.ts`, `desktop/src-tauri/capabilities/default.json` — experimental shell token handoff and Tauri permissions.
-- `render.yaml`, `Dockerfile` — hosted `APP_MODE=web` + `APP_ENV=production`, no database; `render.yaml` starts two workers while the Dockerfile starts one.
+- `render.yaml`, `Procfile`, `Dockerfile`, `gunicorn.conf.py` — optional hosted `APP_MODE=web` + `APP_ENV=production`, no database; all launch one backend worker, and startup rejects multi-worker configuration.
 
 See also [architecture](architecture.md), [security](security.md), [privacy](privacy.md), and [PRD](PRD.md) §8.4 and §10.

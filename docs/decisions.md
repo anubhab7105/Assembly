@@ -784,3 +784,12 @@ Append-only log of significant technical and product decisions.
 **Decision.** Build each prompt block and its numbered source record from the same cleaned, budgeted excerpt. Use the selected answer's record for composition and completion-event metadata.
 
 **Consequences.** Both successful synthesis and fallback preserve the excerpt boundary, original URL, and source numbering. The citation remains unassessed.
+
+
+## 2026-12-18 — Enforce single-worker backend topology and document ephemeral state (Issue #191)
+
+**Context.** Rate-limit counters, per-IP/global execution counts, and the active web run registry live in process-local memory (`src/core/rate_limit.py`, `src/api/run.py`), while `render.yaml` and the `Procfile` started two gunicorn workers. Assembly's supported workflow is local-first, and the optional self-hosted web backend has no shared store. Two workers would enforce separate limits and hold separate in-flight runs.
+
+**Decision.** Declare one backend worker process as the supported topology for every mode (local dev, desktop sidecar, optional self-hosted web). Keep the in-memory state and add no Redis or shared service. Start gunicorn through `gunicorn.conf.py` (`workers = 1`, with `on_starting` rejecting multi-worker overrides) in `render.yaml` and `Procfile`; keep the `Dockerfile` at `uvicorn --workers 1`. Add `validate_single_worker_topology()` in `src/core/worker_topology.py`, called from the FastAPI lifespan, to fail closed when worker environment variables or `--workers`/`-w` arguments request more than one worker or an invalid count. Add `cancel_all_runs()` and call it from lifespan shutdown to cancel active web run tasks and clear the registry. Set Uvicorn's graceful-shutdown timeout to 5 seconds in the launch paths so active SSE streams reach lifespan shutdown before Gunicorn's graceful timeout.
+
+**Consequences.** A multi-worker deployment cannot start silently, so rate-limit and concurrency guarantees match the documented single-worker limits and no worker can lose access to another worker's run state. Active web SSE runs terminate on shutdown or crash with no resume endpoint; rate-limit counters and concurrency slots reset on restart and are documented as intentionally ephemeral in `docs/deploy.md` and `docs/WORKFLOW.md`. Offline tests in `tests/test_worker_topology.py` cover the startup guards, deployment configs, and restart cancellation. Supporting more workers later requires a shared-state design.

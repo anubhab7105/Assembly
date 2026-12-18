@@ -1,0 +1,218 @@
+"""Offline regression tests for the single-worker backend topology (Issue #191)."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+from collections.abc import Generator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import yaml
+
+from src.core.config import settings
+from src.core.worker_topology import (
+    SUPPORTED_WORKERS,
+    validate_single_worker_topology,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _clear_run_registry() -> Generator[None, None, None]:
+    import src.api.run as run_mod
+
+    run_mod._runs.clear()
+    yield
+    run_mod._runs.clear()
+
+
+def _load_gunicorn_config() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "assembly_gunicorn_config", ROOT / "gunicorn.conf.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_supported_topology_is_one_worker() -> None:
+    assert SUPPORTED_WORKERS == 1
+
+
+@pytest.mark.parametrize(
+    ("environ", "argv"),
+    [
+        ({}, []),
+        ({}, ["--workers", "1"]),
+        ({}, ["--workers=1"]),
+        ({}, ["-w", "1"]),
+        ({"WEB_CONCURRENCY": "1"}, []),
+        ({"GUNICORN_WORKERS": "1"}, []),
+        ({"UVICORN_WORKERS": "1"}, []),
+        ({"GUNICORN_CMD_ARGS": "--bind 0.0.0.0:8000 --workers 1"}, []),
+    ],
+)
+def test_single_worker_configuration_is_accepted(
+    environ: dict[str, str], argv: list[str]
+) -> None:
+    validate_single_worker_topology(environ=environ, argv=argv)
+
+
+@pytest.mark.parametrize(
+    ("environ", "argv"),
+    [
+        ({"WEB_CONCURRENCY": "2"}, []),
+        ({"GUNICORN_WORKERS": "2"}, []),
+        ({"UVICORN_WORKERS": "2"}, []),
+        ({}, ["--workers", "2"]),
+        ({}, ["--workers=2"]),
+        ({}, ["-w", "2"]),
+        ({}, ["-w2"]),
+        ({"GUNICORN_CMD_ARGS": "--workers 2"}, []),
+    ],
+)
+def test_multi_worker_configuration_is_rejected(
+    environ: dict[str, str], argv: list[str]
+) -> None:
+    with pytest.raises(RuntimeError, match="exactly one backend worker"):
+        validate_single_worker_topology(environ=environ, argv=argv)
+
+
+@pytest.mark.parametrize(
+    ("environ", "argv", "match"),
+    [
+        ({"WEB_CONCURRENCY": "0"}, [], "Invalid worker count"),
+        ({"GUNICORN_WORKERS": "two"}, [], "Invalid worker count"),
+        ({}, ["--workers"], "Missing worker count"),
+        ({"GUNICORN_CMD_ARGS": "--workers '2"}, [], "Invalid GUNICORN_CMD_ARGS"),
+    ],
+)
+def test_invalid_worker_configuration_fails_closed(
+    environ: dict[str, str], argv: list[str], match: str
+) -> None:
+    with pytest.raises(RuntimeError, match=match):
+        validate_single_worker_topology(environ=environ, argv=argv)
+
+
+def test_render_procfile_and_dockerfile_start_one_worker() -> None:
+    render = yaml.safe_load((ROOT / "render.yaml").read_text(encoding="utf-8"))
+    start_command = render["services"][0]["startCommand"]
+    procfile = (ROOT / "Procfile").read_text(encoding="utf-8").strip()
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+    assert start_command == "gunicorn -c gunicorn.conf.py src.main:app"
+    assert procfile == "web: gunicorn -c gunicorn.conf.py src.main:app"
+    assert "gunicorn.conf.py" in procfile
+    assert "--workers" not in start_command
+    assert "--workers" not in procfile
+    assert '"--workers", "1"' in dockerfile
+    assert '"--workers", "2"' not in dockerfile
+
+
+def test_gunicorn_config_enforces_one_worker() -> None:
+    config = _load_gunicorn_config()
+
+    assert config.workers == 1
+    assert config.worker_class == "uvicorn.workers.UvicornWorker"
+    assert 0 < config.GRACEFUL_SHUTDOWN_TIMEOUT < config.graceful_timeout
+
+    config.on_starting(SimpleNamespace(cfg=SimpleNamespace(workers=1)))
+    with pytest.raises(RuntimeError, match="exactly one backend worker"):
+        config.on_starting(SimpleNamespace(cfg=SimpleNamespace(workers=2)))
+
+    worker = SimpleNamespace(config=SimpleNamespace(timeout_graceful_shutdown=None))
+    config.post_fork(None, worker)
+    assert worker.config.timeout_graceful_shutdown == config.GRACEFUL_SHUTDOWN_TIMEOUT
+
+
+def test_launch_paths_set_graceful_shutdown_timeout() -> None:
+    config = _load_gunicorn_config()
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    main_py = (ROOT / "src/main.py").read_text(encoding="utf-8")
+    dev_web = (ROOT / "scripts/dev_web.py").read_text(encoding="utf-8")
+
+    assert '"--timeout-graceful-shutdown", "5"' in dockerfile
+    assert "timeout_graceful_shutdown=5" in main_py
+    assert '"--timeout-graceful-shutdown"' in dev_web
+    assert config.GRACEFUL_SHUTDOWN_TIMEOUT == 5
+
+
+def test_lifespan_refuses_multi_worker_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.main import app, lifespan
+
+    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+
+    async def _start() -> None:
+        async with lifespan(app):
+            pytest.fail("lifespan must not start with multiple workers")
+
+    with pytest.raises(RuntimeError, match="exactly one backend worker"):
+        asyncio.run(_start())
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_inflight_runs_and_clears_registry() -> None:
+    import src.api.run as run_mod
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def _work() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    entry = run_mod._RunEntry(
+        run_id="run-restart", created_at=run_mod._now(), ip="10.0.0.1"
+    )
+    entry.task = asyncio.create_task(_work())
+    run_mod._runs[entry.run_id] = entry
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+
+    assert await run_mod.cancel_all_runs() == 1
+    assert cancelled.is_set()
+    assert entry.task.cancelled()
+    assert run_mod._runs == {}
+
+
+@pytest.mark.asyncio
+async def test_graceful_lifespan_shutdown_cancels_active_web_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import src.api.run as run_mod
+    from src.main import app, lifespan
+
+    class _StubScheduler:
+        def start(self) -> None:
+            pass
+
+        async def stop(self) -> None:
+            pass
+
+    monkeypatch.setattr(settings, "app_env", "development")
+    monkeypatch.setattr(settings, "app_mode", "web")
+    monkeypatch.setattr("src.core.keystore.enforce_web_key_policy", lambda: None)
+    monkeypatch.setattr("src.providers.quota.get_quota_salt", lambda: "test-salt")
+    monkeypatch.setattr("src.providers.freshness.FreshnessScheduler", _StubScheduler)
+    monkeypatch.setenv("WEB_CONCURRENCY", "1")
+
+    entry = run_mod._RunEntry(run_id="run-lifespan", created_at=run_mod._now())
+    entry.task = asyncio.create_task(asyncio.sleep(60))
+    run_mod._runs[entry.run_id] = entry
+
+    async with lifespan(app):
+        assert entry.run_id in run_mod._runs
+        await asyncio.sleep(0)
+
+    assert entry.task.cancelled()
+    assert run_mod._runs == {}

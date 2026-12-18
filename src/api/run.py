@@ -1,7 +1,8 @@
 """Assembly — stateless web run (POST /api/run, SSE).
 
 Web mode stores nothing: no database file, no disk writes. Runs live in
-an in-memory registry with a TTL and global + per-IP concurrency caps. Keys,
+a process-local in-memory registry (single-worker topology) with a TTL and
+global + per-IP concurrency caps. Keys,
 questions and answers are held in memory for the run only and never
 stored; logs carry metadata (run prefix, tier, timings, counts) only.
 """
@@ -121,6 +122,27 @@ def _cancel_unfinished_run(entry: _RunEntry) -> None:
 
 _runs: dict[str, _RunEntry] = {}
 _runs_lock = asyncio.Lock()
+
+
+async def cancel_all_runs() -> int:
+    """Cancel every in-flight web run and clear the process-local registry.
+
+    Called during graceful shutdown and by restart-behavior tests. A backend
+    restart discards active runs: SSE clients lose the stream and must start a
+    new run because web mode has no re-attach or resume endpoint.
+    """
+    async with _runs_lock:
+        entries = list(_runs.values())
+        _runs.clear()
+    tasks: list[asyncio.Task] = []
+    for entry in entries:
+        if entry.task is not None and not entry.task.done():
+            entry.task.cancel()
+            tasks.append(entry.task)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    return len(tasks)
+
 
 MAX_CONCURRENT_ATTACHMENT_VALIDATIONS = 4
 MAX_ATTACHMENT_VALIDATION_WAITERS = 8

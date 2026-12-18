@@ -35,6 +35,7 @@ from src.api.preflight import router as preflight_router
 from src.api.run import router as run_router
 from src.core.config import Settings, settings
 from src.core.logging_config import logger
+from src.core.worker_topology import validate_single_worker_topology
 
 
 def require_cors_allow_list() -> None:
@@ -55,10 +56,12 @@ def require_cors_allow_list() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize storage on startup (desktop/dev only)."""
+    validate_single_worker_topology()
     logger.info("====================================================")
     logger.info("  Assembly -- Multi-Agent AI Consensus Platform")
     logger.info("====================================================")
     require_cors_allow_list()
+    logger.info("Server   │ Worker topology: single process (supported)")
     if settings.is_web:
         logger.info("Server   │ Mode: web (stateless — no database, no disk writes)")
     else:
@@ -128,6 +131,15 @@ async def lifespan(app: FastAPI):
         # Unregister and cancel in-flight executions even if scheduler
         # teardown raises — shutdown must always complete its cleanup.
         set_freshness_scheduler(None)
+
+    try:
+        from src.api.run import cancel_all_runs
+
+        cancelled_runs = await cancel_all_runs()
+        if cancelled_runs:
+            logger.info(f"Server   │ Cancelled {cancelled_runs} in-flight web run(s)")
+    except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
+        pass
 
     try:
         from src.api.executions import _orchestrator, _run_tasks
@@ -471,4 +483,5 @@ if __name__ == "__main__":
         host=host,
         port=port,
         reload=reload,
+        timeout_graceful_shutdown=5,
     )

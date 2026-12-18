@@ -1424,3 +1424,13 @@ Final composition records unassessed claim/source pairs and preserves citation n
   - CI Vitest suites (`final-answer.test.tsx`, `execution-timing.test.tsx`, `use-execution.test.ts`, `execution-timing.test.ts`, `theme-toggle.test.tsx`, `layout-wrapper.test.tsx`, `model-picker.test.tsx`, `provider-verification-store.test.ts`, `provider-verification-scheduler.test.ts`, `keys-manager.test.tsx`, plus `npm test`): all passed.
   - Playwright (`npx playwright test`) was not run locally; it ran and passed in clean CI run [`49841067538`](https://github.com/anubhab7105/Assembly/actions/runs/49841067538) (`build-and-test` in 2m33s, `backend-test` in 1m36s, 0 skipped checks).
 - Recorded the baseline decision in `docs/decisions.md`.
+
+
+## 2026-12-18 — Enforce single-worker topology and restart behavior (Issue #191)
+
+- Audited runtime modes and deployment configs: local dev/desktop and the optional self-hosted web backend keep rate-limit counters, execution counts, and the run registry in process-local memory; `render.yaml` and `Procfile` previously started two gunicorn workers while the `Dockerfile` started one.
+- Standardised `render.yaml` and `Procfile` on `gunicorn -c gunicorn.conf.py src.main:app`; `gunicorn.conf.py` sets `workers = 1` and rejects multi-worker overrides in `on_starting`.
+- Added `src/core/worker_topology.py` with `validate_single_worker_topology()`, called from the FastAPI lifespan, to reject multi-worker or invalid worker counts from `WEB_CONCURRENCY`, `GUNICORN_WORKERS`, `UVICORN_WORKERS`, `--workers`, and `-w`.
+- Added `cancel_all_runs()` in `src/api/run.py`, wired it into lifespan shutdown, and set a 5-second Uvicorn graceful-shutdown timeout across launch paths so graceful restarts close active SSE streams and cancel web run tasks before the registry is cleared.
+- Documented the single-worker topology, exact limit guarantees, and intentionally ephemeral state/restart behaviour in `docs/deploy.md`, `docs/WORKFLOW.md`, `docs/decisions.md`, and `docs/threat-model.md`.
+- Added offline regression tests in `tests/test_worker_topology.py` for accepted/rejected worker configs, deployment commands, gunicorn guard, lifespan startup guard, and shutdown cancellation.
