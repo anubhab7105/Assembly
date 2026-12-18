@@ -120,6 +120,21 @@ def _cancel_unfinished_run(entry: _RunEntry) -> None:
         entry.task.cancel()
 
 
+def _finish_stream_entry(entry: _RunEntry) -> None:
+    """Cancel an unfinished run and remove it once its task settles.
+
+    A cancelled task can still be closing provider transports. Keep the
+    registry entry until it finishes so a concurrent shutdown sweep can
+    await that cleanup instead of seeing an empty registry.
+    """
+    task = entry.task
+    if task is not None and not task.done():
+        task.cancel()
+        task.add_done_callback(lambda _task: _runs.pop(entry.run_id, None))
+    else:
+        _runs.pop(entry.run_id, None)
+
+
 _runs: dict[str, _RunEntry] = {}
 _runs_lock = asyncio.Lock()
 
@@ -676,9 +691,7 @@ async def start_run(req: RunRequest, request: Request):
             # Client disconnect cleanup is handled in finally for every exit path.
             raise
         finally:
-            _cancel_unfinished_run(entry)
-            async with _runs_lock:
-                _runs.pop(run_id, None)
+            _finish_stream_entry(entry)
             logger.info("Run     │ finished")
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

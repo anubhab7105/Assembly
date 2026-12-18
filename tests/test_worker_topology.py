@@ -191,6 +191,46 @@ def test_launch_paths_set_graceful_shutdown_timeout() -> None:
     assert config.GRACEFUL_SHUTDOWN_TIMEOUT == 5
 
 
+def test_stream_finalizer_keeps_unsettled_run_visible_to_shutdown_sweep() -> None:
+    import src.api.run as run_mod
+
+    async def _scenario() -> None:
+        released = asyncio.Event()
+
+        async def _work() -> None:
+            try:
+                await released.wait()
+            except asyncio.CancelledError:
+                await asyncio.sleep(0)
+                raise
+
+        entry = run_mod._RunEntry(
+            run_id="run-finalizer", created_at=run_mod._now(), ip="10.0.0.2"
+        )
+        entry.task = asyncio.create_task(_work())
+        run_mod._runs[entry.run_id] = entry
+        await asyncio.sleep(0)
+
+        run_mod._finish_stream_entry(entry)
+        assert entry.run_id in run_mod._runs
+
+        assert await run_mod.cancel_all_runs() == 1
+        with pytest.raises(asyncio.CancelledError):
+            await entry.task
+        await asyncio.sleep(0)
+        assert entry.run_id not in run_mod._runs
+
+    asyncio.run(_scenario())
+
+
+def test_deploy_docs_document_rollback_and_reload_topology() -> None:
+    deploy = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
+
+    assert "Rollback must preserve the one-worker launch" in deploy
+    assert "SIGHUP" in deploy
+    assert "Gunicorn 22" in deploy
+
+
 def test_lifespan_refuses_multi_worker_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

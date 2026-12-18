@@ -52,11 +52,13 @@ No shared store or Redis is used. Browser history and settings stay in IndexedDB
 
 Do not scale this stateless backend to multiple workers or multiple instances while state remains in memory. Supporting more than one worker would require a shared state design and is outside the supported architecture.
 
+Graceful worker reloads (`SIGHUP`) are not supported for deployments with active runs. Gunicorn 22 starts the replacement worker before it stops the old worker, so two workers run briefly with separate rate-limit counters and run registries. The graceful-shutdown timeout bounds this overlap to 5 seconds. Use a full restart instead of `SIGHUP`.
+
 ### 2.2 Restart behavior and intentionally ephemeral state
 
 Active runs and limiter state are intentionally ephemeral:
 
-- **Web runs:** each `POST /api/run` SSE stream is bound to the single backend worker. Launch paths set a 5-second graceful-shutdown timeout, so Uvicorn stops waiting for long-lived SSE streams, closes them, and reaches lifespan shutdown. The lifespan hook cancels active run tasks and clears the run registry (`cancel_all_runs()` in `src/api/run.py`). On a crash or forced kill, no cleanup runs and the state disappears with the process. In both cases the SSE connection closes, there is no web run re-attach or resume endpoint, and the browser must start a new run.
+- **Web runs:** each `POST /api/run` SSE stream is bound to the single backend worker. Launch paths set a 5-second graceful-shutdown timeout, so Uvicorn stops waiting for long-lived SSE streams, closes them, and reaches lifespan shutdown. When a stream closes before its run finishes, the stream finalizer cancels the task and keeps its registry entry until the task settles, so the lifespan sweep can await provider-transport cleanup. The lifespan hook cancels active run tasks and clears the run registry (`cancel_all_runs()` in `src/api/run.py`). On a crash or forced kill, no cleanup runs and the state disappears with the process. In both cases the SSE connection closes, there is no web run re-attach or resume endpoint, and the browser must start a new run.
 - **Local desktop/dev executions:** graceful shutdown requests cancellation of in-flight executions. Completed history remains in local SQLite, but an interrupted in-flight execution does not resume after restart.
 - **Rate limits and concurrency slots:** counters reset to zero on restart; they are not persisted across restarts.
 - **Browser data:** IndexedDB history and settings in the browser are unaffected by a backend restart.
@@ -90,3 +92,5 @@ For local R1 development, install root Python dependencies and `frontend/` npm d
 ## 6. Rollback
 
 Use the Vercel or Render dashboard to promote/redeploy a previous working deployment. The stateless web release has no database migration or database rollback step.
+
+Rollback must preserve the one-worker launch. Keep `gunicorn -c gunicorn.conf.py src.main:app` (or otherwise configure exactly one worker), and do not restore a pre-#191 `render.yaml` or `Procfile` that starts two workers without the new guard. Verify the rollback configuration requests one worker and the restored backend runs one worker process; a healthy `/health` response does not verify that topology. Rolling back to a release without the guard also removes startup rejection and the graceful-shutdown timeout.
