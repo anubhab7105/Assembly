@@ -79,17 +79,48 @@ def _requested_workers(
     return requested
 
 
+def _uvicorn_configured_workers() -> int | None:
+    """Read the resolved worker count from an active Uvicorn server, if any."""
+    try:
+        from uvicorn.config import Config as UvicornConfig
+    except ImportError:
+        return None
+
+    frame = sys._getframe(1)
+    while frame is not None:
+        candidate = frame.f_locals.get("self")
+        config = getattr(candidate, "config", None)
+        if isinstance(config, UvicornConfig):
+            workers = getattr(config, "workers", None)
+            if workers is not None:
+                return int(workers)
+        frame = frame.f_back
+    return None
+
+
 def validate_single_worker_topology(
     environ: Mapping[str, str] | None = None,
     argv: Sequence[str] | None = None,
+    uvicorn_workers: int | None = None,
 ) -> None:
     """Fail closed when a launcher is configured for more than one worker.
 
-    Reads common worker-count environment variables and command-line flags.
-    Optional arguments keep the check deterministic in tests.
+    Reads common worker-count environment variables, command-line flags, and
+    the resolved Uvicorn config (including the Python API). Optional arguments
+    keep the check deterministic in tests.
     """
     env = os.environ if environ is None else environ
     args = sys.argv[1:] if argv is None else argv
     for source, count in _requested_workers(env, args):
         if count != SUPPORTED_WORKERS:
             raise RuntimeError(_TOPOLOGY_ERROR.format(source=source, count=count))
+
+    resolved_uvicorn = (
+        _uvicorn_configured_workers() if uvicorn_workers is None else uvicorn_workers
+    )
+    if resolved_uvicorn is not None:
+        count = _positive_worker_count(str(resolved_uvicorn), "uvicorn config")
+        if count != SUPPORTED_WORKERS:
+            raise RuntimeError(
+                _TOPOLOGY_ERROR.format(source="uvicorn config", count=count)
+            )

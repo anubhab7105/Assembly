@@ -15,6 +15,7 @@ import yaml
 from src.core.config import settings
 from src.core.worker_topology import (
     SUPPORTED_WORKERS,
+    _uvicorn_configured_workers,
     validate_single_worker_topology,
 )
 
@@ -99,6 +100,28 @@ def test_invalid_worker_configuration_fails_closed(
         validate_single_worker_topology(environ=environ, argv=argv)
 
 
+def test_uvicorn_python_api_worker_count_is_accepted() -> None:
+    validate_single_worker_topology(environ={}, argv=[], uvicorn_workers=1)
+
+
+def test_uvicorn_python_api_multi_worker_is_rejected() -> None:
+    with pytest.raises(RuntimeError, match="exactly one backend worker"):
+        validate_single_worker_topology(environ={}, argv=[], uvicorn_workers=2)
+
+
+def test_uvicorn_python_api_resolved_worker_count_is_detected() -> None:
+    from uvicorn.config import Config
+
+    class _UvicornHolder:
+        def __init__(self) -> None:
+            self.config = Config(app=None, workers=2)
+
+        def read_workers(self) -> int | None:
+            return _uvicorn_configured_workers()
+
+    assert _UvicornHolder().read_workers() == 2
+
+
 def test_render_procfile_and_dockerfile_start_one_worker() -> None:
     render = yaml.safe_load((ROOT / "render.yaml").read_text(encoding="utf-8"))
     start_command = render["services"][0]["startCommand"]
@@ -121,9 +144,28 @@ def test_gunicorn_config_enforces_one_worker() -> None:
     assert config.worker_class == "uvicorn.workers.UvicornWorker"
     assert 0 < config.GRACEFUL_SHUTDOWN_TIMEOUT < config.graceful_timeout
 
-    config.on_starting(SimpleNamespace(cfg=SimpleNamespace(workers=1)))
+    config.on_starting(SimpleNamespace(cfg=SimpleNamespace(workers=1), num_workers=1))
     with pytest.raises(RuntimeError, match="exactly one backend worker"):
         config.on_starting(SimpleNamespace(cfg=SimpleNamespace(workers=2)))
+    with pytest.raises(RuntimeError, match="exactly one backend worker"):
+        config.on_starting(
+            SimpleNamespace(cfg=SimpleNamespace(workers=1), num_workers=2)
+        )
+
+    config.nworkers_changed(
+        SimpleNamespace(cfg=SimpleNamespace(workers=1), num_workers=1), 1, 1
+    )
+    config.nworkers_changed(
+        SimpleNamespace(cfg=SimpleNamespace(workers=1), num_workers=0), 0, 1
+    )
+    with pytest.raises(RuntimeError, match="exactly one backend worker"):
+        config.nworkers_changed(
+            SimpleNamespace(cfg=SimpleNamespace(workers=1), num_workers=2), 2, 1
+        )
+    with pytest.raises(RuntimeError, match="exactly one backend worker"):
+        config.pre_fork(
+            SimpleNamespace(cfg=SimpleNamespace(workers=1), num_workers=2), None
+        )
 
     worker = SimpleNamespace(config=SimpleNamespace(timeout_graceful_shutdown=None))
     config.post_fork(None, worker)
@@ -135,10 +177,17 @@ def test_launch_paths_set_graceful_shutdown_timeout() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     main_py = (ROOT / "src/main.py").read_text(encoding="utf-8")
     dev_web = (ROOT / "scripts/dev_web.py").read_text(encoding="utf-8")
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
 
     assert '"--timeout-graceful-shutdown", "5"' in dockerfile
     assert "timeout_graceful_shutdown=5" in main_py
     assert '"--timeout-graceful-shutdown"' in dev_web
+    assert (
+        "python -m uvicorn src.main:app --reload --timeout-graceful-shutdown 5"
+        in makefile
+    )
+    assert "uvicorn src.main:app --reload --timeout-graceful-shutdown 5" in agents
     assert config.GRACEFUL_SHUTDOWN_TIMEOUT == 5
 
 
@@ -148,6 +197,24 @@ def test_lifespan_refuses_multi_worker_environment(
     from src.main import app, lifespan
 
     monkeypatch.setenv("WEB_CONCURRENCY", "2")
+
+    async def _start() -> None:
+        async with lifespan(app):
+            pytest.fail("lifespan must not start with multiple workers")
+
+    with pytest.raises(RuntimeError, match="exactly one backend worker"):
+        asyncio.run(_start())
+
+
+def test_lifespan_refuses_uvicorn_python_api_multi_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.main import app, lifespan
+
+    monkeypatch.setenv("WEB_CONCURRENCY", "1")
+    monkeypatch.setattr(
+        "src.core.worker_topology._uvicorn_configured_workers", lambda: 2
+    )
 
     async def _start() -> None:
         async with lifespan(app):

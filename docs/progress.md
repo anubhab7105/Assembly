@@ -1429,8 +1429,8 @@ Final composition records unassessed claim/source pairs and preserves citation n
 ## 2026-12-18 — Enforce single-worker topology and restart behavior (Issue #191)
 
 - Audited runtime modes and deployment configs: local dev/desktop and the optional self-hosted web backend keep rate-limit counters, execution counts, and the run registry in process-local memory; `render.yaml` and `Procfile` previously started two gunicorn workers while the `Dockerfile` started one.
-- Standardised `render.yaml` and `Procfile` on `gunicorn -c gunicorn.conf.py src.main:app`; `gunicorn.conf.py` sets `workers = 1` and rejects multi-worker overrides in `on_starting`.
-- Added `src/core/worker_topology.py` with `validate_single_worker_topology()`, called from the FastAPI lifespan, to reject multi-worker or invalid worker counts from `WEB_CONCURRENCY`, `GUNICORN_WORKERS`, `UVICORN_WORKERS`, `--workers`, and `-w`.
+- Standardised `render.yaml` and `Procfile` on `gunicorn -c gunicorn.conf.py src.main:app`; `gunicorn.conf.py` sets `workers = 1` and rejects multi-worker overrides in `on_starting` plus runtime worker increases (including SIGTTIN) in `nworkers_changed`/`pre_fork`.
+- Added `src/core/worker_topology.py` with `validate_single_worker_topology()`, called from the FastAPI lifespan, to reject multi-worker or invalid worker counts from `WEB_CONCURRENCY`, `GUNICORN_WORKERS`, `UVICORN_WORKERS`, `--workers`, `-w`, and the resolved Uvicorn config (including the Python API).
 - Added `cancel_all_runs()` in `src/api/run.py`, wired it into lifespan shutdown, and set a 5-second Uvicorn graceful-shutdown timeout across launch paths so graceful restarts close active SSE streams and cancel web run tasks before the registry is cleared.
 - Documented the single-worker topology, exact limit guarantees, and intentionally ephemeral state/restart behaviour in `docs/deploy.md`, `docs/WORKFLOW.md`, `docs/decisions.md`, and `docs/threat-model.md`.
 - Added offline regression tests in `tests/test_worker_topology.py` for accepted/rejected worker configs, deployment commands, gunicorn guard, lifespan startup guard, and shutdown cancellation.

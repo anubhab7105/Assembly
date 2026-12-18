@@ -17,6 +17,25 @@ graceful_timeout = 30
 GRACEFUL_SHUTDOWN_TIMEOUT = 5
 
 
+def _reject_multi_worker(count: int, source: str) -> None:
+    if count > 1:
+        raise RuntimeError(
+            "Assembly supports exactly one backend worker process "
+            f"({source} requests {count}). Rate-limit counters "
+            "and active runs are process-local."
+        )
+
+
+def _effective_worker_count(server: Any, requested: int | None = None) -> int:
+    counts = [int(server.cfg.workers)]
+    current = getattr(server, "num_workers", None)
+    if current is not None:
+        counts.append(int(current))
+    if requested is not None:
+        counts.append(int(requested))
+    return max(counts)
+
+
 def on_starting(server: Any) -> None:
     """Refuse to start when the resolved configuration requests multiple workers."""
     configured = int(server.cfg.workers)
@@ -26,6 +45,20 @@ def on_starting(server: Any) -> None:
             f"(gunicorn config requests {configured}). Rate-limit counters "
             "and active runs are process-local."
         )
+    _reject_multi_worker(_effective_worker_count(server), "gunicorn effective config")
+
+
+def nworkers_changed(server: Any, new_value: int, old_value: int | None) -> None:
+    """Refuse runtime worker increases, including SIGTTIN, before spawning."""
+    _reject_multi_worker(
+        _effective_worker_count(server, requested=new_value),
+        "gunicorn effective config",
+    )
+
+
+def pre_fork(server: Any, worker: Any) -> None:
+    """Refuse to fork another worker when the effective count is above one."""
+    _reject_multi_worker(_effective_worker_count(server), "gunicorn effective config")
 
 
 def post_fork(server: Any, worker: Any) -> None:

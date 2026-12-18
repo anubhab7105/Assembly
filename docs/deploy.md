@@ -46,9 +46,9 @@ Assembly supports exactly **one backend worker process** per deployment in every
 
 No shared store or Redis is used. Browser history and settings stay in IndexedDB. With one worker, the documented limits and concurrency caps are exact for the deployment; with more than one worker, each process would enforce its own limits and hold its own in-flight runs, silently multiplying limits and splitting run state. Therefore multiple workers are rejected instead of silently tolerated:
 
-- `render.yaml` and `Procfile` start gunicorn with `-c gunicorn.conf.py`. That config sets `workers = 1` and makes `on_starting` raise if the resolved config requests more than one worker.
+- `render.yaml` and `Procfile` start gunicorn with `-c gunicorn.conf.py`. That config sets `workers = 1`, makes `on_starting` raise if the resolved config requests more than one worker, and rejects runtime worker increases (including SIGTTIN) before another worker starts.
 - `Dockerfile` starts uvicorn with `--workers 1`.
-- The FastAPI lifespan calls `validate_single_worker_topology()` (`src/core/worker_topology.py`) and refuses to start if `WEB_CONCURRENCY`, `GUNICORN_WORKERS`, `UVICORN_WORKERS`, or a `--workers`/`-w` argument requests more than one worker (or an invalid worker count).
+- The FastAPI lifespan calls `validate_single_worker_topology()` (`src/core/worker_topology.py`) and refuses to start if `WEB_CONCURRENCY`, `GUNICORN_WORKERS`, `UVICORN_WORKERS`, a `--workers`/`-w` argument, or the resolved Uvicorn config (including `uvicorn.run(..., workers=2)`) requests more than one worker (or an invalid worker count).
 
 Do not scale this stateless backend to multiple workers or multiple instances while state remains in memory. Supporting more than one worker would require a shared state design and is outside the supported architecture.
 
