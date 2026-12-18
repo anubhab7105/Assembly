@@ -133,7 +133,7 @@ def _finish_stream_entry(entry: _RunEntry) -> None:
         if not entry.cancelling:
             entry.cancelling = True
             task.cancel()
-        task.add_done_callback(lambda _task: _runs.pop(entry.run_id, None))
+            task.add_done_callback(lambda _task: _runs.pop(entry.run_id, None))
     else:
         _runs.pop(entry.run_id, None)
 
