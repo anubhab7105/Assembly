@@ -49,7 +49,10 @@ from src.core.desktop_auth import (
     verify_desktop_token,
 )
 from src.core.logging_config import logger
-from src.core.worker_topology import validate_single_worker_topology
+from src.core.worker_topology import (
+    install_uvicorn_topology_guard,
+    validate_single_worker_topology,
+)
 
 
 def require_cors_allow_list() -> None:
@@ -195,7 +198,9 @@ async def lifespan(app: FastAPI):
                     revoke_desktop_token()
 
 
-# Enforce single-worker topology on module import so lifespan="off" cannot bypass it.
+# Enforce single-worker topology on module import and when Uvicorn loads
+# the app so lifespan="off" and spawned workers cannot bypass it.
+install_uvicorn_topology_guard()
 validate_single_worker_topology()
 
 app = FastAPI(

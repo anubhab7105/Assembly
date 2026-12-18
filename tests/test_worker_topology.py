@@ -16,6 +16,7 @@ from src.core.config import settings
 from src.core.worker_topology import (
     SUPPORTED_WORKERS,
     _uvicorn_configured_workers,
+    install_uvicorn_topology_guard,
     validate_single_worker_topology,
 )
 
@@ -156,6 +157,32 @@ def test_uvicorn_spawned_single_worker_config_is_accepted(
     )
 
     validate_single_worker_topology(environ={}, argv=[])
+
+
+def test_uvicorn_config_load_rejects_multi_worker_before_serving() -> None:
+    from uvicorn.config import Config
+
+    install_uvicorn_topology_guard()
+    config = Config(app="src.main:app", workers=2, lifespan="off")
+
+    with pytest.raises(RuntimeError, match="exactly one backend worker"):
+        config.load()
+
+
+def test_uvicorn_spawned_config_load_fails_startup_even_without_lifespan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import src.core.worker_topology as worker_topology
+    from uvicorn.config import STARTUP_FAILURE, Config
+
+    install_uvicorn_topology_guard()
+    config = Config(app="src.main:app", workers=2, lifespan="off")
+    monkeypatch.setattr(worker_topology, "_spawned_process_config", lambda: config)
+
+    with pytest.raises(SystemExit) as exc_info:
+        config.load()
+
+    assert exc_info.value.code == STARTUP_FAILURE
 
 
 def test_render_procfile_and_dockerfile_start_one_worker() -> None:

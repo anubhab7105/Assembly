@@ -92,6 +92,40 @@ def _spawned_process_config() -> object | None:
     return kwargs.get("config")
 
 
+def install_uvicorn_topology_guard() -> None:
+    """Validate the resolved Uvicorn config when Uvicorn loads the app.
+
+    Spawned Uvicorn workers call ``Config.load()`` after multiprocessing
+    installs the worker config. The app module can already be imported by
+    then, so an import-time check alone can miss ``workers > 1`` when
+    ``lifespan="off"`` skips the lifespan check.
+    """
+    try:
+        from uvicorn.config import STARTUP_FAILURE, Config
+    except ImportError:
+        return
+    original_load = getattr(Config, "_assembly_original_load", None)
+    if original_load is not None:
+        return
+
+    def _load_with_topology_guard(self: object) -> None:
+        try:
+            validate_single_worker_topology(
+                uvicorn_workers=getattr(self, "workers", None)
+            )
+        except RuntimeError:
+            if _spawned_process_config() is self:
+                # Uvicorn's multiprocess supervisor stops the parent when a
+                # worker exits with STARTUP_FAILURE. A plain RuntimeError would
+                # make it respawn the worker forever.
+                raise SystemExit(STARTUP_FAILURE) from None
+            raise
+        original_load(self)
+
+    Config._assembly_original_load = original_load
+    Config.load = _load_with_topology_guard
+
+
 def _uvicorn_configured_workers() -> int | None:
     """Read the resolved worker count from an active Uvicorn server, if any.
 
