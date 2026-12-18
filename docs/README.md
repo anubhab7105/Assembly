@@ -46,7 +46,7 @@ behaviour.
 - [Early-finish analysis](early-finish-analysis.md) — point-in-time analysis.
 - [Fix backlog](fix-backlog.md) — undated task list; several items are now implemented.
 - [PRD gap report](prd-gap-report.md) — earlier gap analysis; recheck before relying on it.
-- [Documentation drift](doc-drift.md) — open/resolved drift tracker, rechecked 2026-11-28; #16 resolved 2026-12-01.
+- [Documentation drift](doc-drift.md) — open/resolved drift tracker, rechecked 2026-12-17 (#16 resolved 2026-12-01; #82 encryption wording superseded by PR #156, aligned in #199).
 
 ## Demo material
 
