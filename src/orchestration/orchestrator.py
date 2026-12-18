@@ -179,6 +179,19 @@ def _summarize_team_outcomes(
     outputs_by_id = {o.agent_id: o for o in (outputs or [])}
     valid_outputs = [o for o in (outputs or []) if _output_succeeded(o)]
     valid_ids = {o.agent_id for o in valid_outputs}
+    planned_ids = {getattr(a, "agent_id", "") for a in (agents or [])}
+    has_matching_ids = any(o.agent_id in planned_ids for o in (outputs or []))
+    if not has_matching_ids and valid_outputs:
+        synthetic_outcomes = [
+            {
+                "agent_id": o.agent_id,
+                "role": getattr(o, "agent_type", "") or "solver",
+                "outcome": (getattr(o, "outcome", "") or "").strip()
+                or "primary_success",
+            }
+            for o in valid_outputs
+        ]
+        return valid_outputs, [], synthetic_outcomes, True
 
     agent_outcomes: list[dict] = []
     planned_roles: list[str] = []
@@ -206,7 +219,13 @@ def _summarize_team_outcomes(
     valid_solvers = [
         o for o in valid_outputs if getattr(o, "agent_type", "") == "solver"
     ]
-    has_usable_solver = (not planned_solvers) or bool(valid_solvers)
+    planned_ids = {getattr(a, "agent_id", "") for a in (agents or [])}
+    has_matching_ids = any(o.agent_id in planned_ids for o in (outputs or []))
+    has_usable_solver = (
+        (not planned_solvers)
+        or bool(valid_solvers)
+        or (not has_matching_ids and bool(valid_outputs))
+    )
     return valid_outputs, missing_roles, agent_outcomes, has_usable_solver
 
 
