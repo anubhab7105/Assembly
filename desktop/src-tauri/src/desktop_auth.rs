@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use tauri::{path::BaseDirectory, AppHandle, Manager};
 
 const MAX_LOG_LINES: usize = 200;
 const MAX_HTTP_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
@@ -991,8 +992,8 @@ impl SidecarManager {
     }
 
     /// Start the packaged sidecar binary if not already running.
-    pub fn start_default(self: &Arc<Self>) -> Result<BackendInfo, String> {
-        let binary = resolve_sidecar_binary()?;
+    pub fn start_default(self: &Arc<Self>, app: &AppHandle) -> Result<BackendInfo, String> {
+        let binary = resolve_sidecar_binary(app)?;
         self.start_with_command(
             &binary,
             &["--token-stdin"],
@@ -1909,30 +1910,51 @@ fn redact_after_marker(input: &str, marker: &str) -> String {
     result
 }
 
-fn resolve_sidecar_binary() -> Result<PathBuf, String> {
-    let exe_path = std::env::current_exe()
-        .map_err(|err| format!("Failed to locate desktop executable: {err}"))?;
-    let exe_dir = exe_path
-        .parent()
-        .ok_or_else(|| "Desktop executable has no parent directory.".to_string())?;
-
-    let candidates: &[&str] = if cfg!(target_os = "windows") {
+fn sidecar_binary_candidates() -> &'static [&'static str] {
+    if cfg!(target_os = "windows") {
         &["backend.exe", "binaries/backend.exe"]
     } else {
         &["backend", "binaries/backend"]
-    };
+    }
+}
 
-    for rel in candidates {
-        let candidate = exe_dir.join(rel);
-        if candidate.is_file() {
-            return Ok(candidate);
+fn resolve_sidecar_binary_in_dirs(search_dirs: &[PathBuf]) -> Result<PathBuf, String> {
+    let candidates = sidecar_binary_candidates();
+    for dir in search_dirs {
+        for rel in candidates {
+            let candidate = dir.join(rel);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
         }
     }
 
     Err(
-        "Packaged desktop backend sidecar binary not found next to application executable."
+        "Packaged desktop backend sidecar binary not found in Tauri resource directory or next to application executable."
             .to_string(),
     )
+}
+
+fn resolve_sidecar_binary(app: &AppHandle) -> Result<PathBuf, String> {
+    let path_resolver = app.path();
+    for rel in sidecar_binary_candidates() {
+        if let Ok(candidate) = path_resolver.resolve(rel, BaseDirectory::Resource) {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    let mut search_dirs = Vec::new();
+    if let Ok(resource_dir) = path_resolver.resource_dir() {
+        search_dirs.push(resource_dir);
+    }
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            search_dirs.push(exe_dir.to_path_buf());
+        }
+    }
+    resolve_sidecar_binary_in_dirs(&search_dirs)
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -3605,5 +3627,32 @@ os._exit(0)
   102   100 S
 ";
         assert!(parse_ps_live_pgrp_descendant(live_descendant, 100, 100));
+    }
+
+    #[test]
+    fn resolve_sidecar_binary_in_dirs_checks_resource_and_exe_dirs() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "assembly-sidecar-resolve-{}",
+            std::process::id()
+        ));
+        let resource_dir = temp_root.join("resources");
+        let exe_dir = temp_root.join("bin");
+        std::fs::create_dir_all(resource_dir.join("binaries")).expect("create resource binaries");
+        std::fs::create_dir_all(&exe_dir).expect("create exe dir");
+
+        let sidecar_name = if cfg!(target_os = "windows") {
+            "backend.exe"
+        } else {
+            "backend"
+        };
+        let resource_sidecar = resource_dir.join("binaries").join(sidecar_name);
+        std::fs::write(&resource_sidecar, b"binary").expect("write mock sidecar");
+
+        let resolved =
+            resolve_sidecar_binary_in_dirs(&[resource_dir.clone(), exe_dir.clone()])
+                .expect("should resolve sidecar from resource dir");
+        assert_eq!(resolved, resource_sidecar);
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }

@@ -19,8 +19,9 @@ async fn start_desktop_backend(
     manager: State<'_, Arc<SidecarManager>>,
 ) -> Result<BackendInfo, String> {
     ensure_main_window(&window)?;
+    let app_handle = window.app_handle().clone();
     let mgr = Arc::clone(manager.inner());
-    tauri::async_runtime::spawn_blocking(move || mgr.start_default())
+    tauri::async_runtime::spawn_blocking(move || mgr.start_default(&app_handle))
         .await
         .map_err(|err| format!("Desktop backend startup task failed: {err}"))?
 }
