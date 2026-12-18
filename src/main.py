@@ -175,6 +175,12 @@ app = FastAPI(
 )
 
 
+@app.middleware("http")
+async def _enforce_single_worker_middleware(request: Request, call_next):
+    validate_single_worker_topology()
+    return await call_next(request)
+
+
 def configure_cors(target_app: FastAPI, target_settings: Settings) -> None:
     """Attach CORSMiddleware using the explicit allow-list for the active mode."""
     cors_origins = target_settings.cors_origins

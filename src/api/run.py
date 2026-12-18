@@ -232,9 +232,9 @@ async def _sweep_expired() -> None:
     now = _now()
     expired = [rid for rid, e in _runs.items() if now - e.created_at > ttl]
     for rid in expired:
-        entry = _runs.pop(rid, None)
-        if entry is not None and entry.task is not None and not entry.task.done():
-            entry.task.cancel()
+        entry = _runs.get(rid)
+        if entry is not None:
+            _finish_stream_entry(entry)
 
 
 async def _count_invalid_or_429(ip: str) -> JSONResponse | None:
