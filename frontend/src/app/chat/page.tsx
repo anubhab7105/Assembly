@@ -896,6 +896,11 @@ function ChatWorkspaceContent() {
             } else {
               pushStreamFeed("Execution completed. Final answer synthesised.", "success", event.timestamp)
             }
+            warnings.forEach((warning) => {
+              if (typeof warning === "string" && warning.trim()) {
+                pushStreamFeed(warning.trim(), "warning", event.timestamp)
+              }
+            })
             if (Array.isArray(eventData?.sources)) {
               const previousSourcesByUrl = new Map(sources.map((source) => [source.url, source]))
               sources = eventData.sources.map((source, index) => {

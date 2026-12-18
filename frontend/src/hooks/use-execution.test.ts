@@ -708,6 +708,32 @@ describe("useExecution hook", () => {
     )
   })
 
+  it("appends execution.completed warnings to the process trace feed", () => {
+    const { result } = renderHook(() => useExecution("exec_completed_warnings"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.completed",
+        execution_id: "exec_completed_warnings",
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        state: "completed",
+        data: {
+          answer: "4",
+          degraded: false,
+          warnings: ["Solver-family reuse: reduced model independence."],
+        },
+      })
+    })
+
+    expect(result.current.warnings).toEqual([
+      "Solver-family reuse: reduced model independence.",
+    ])
+    expect(result.current.feed.some((entry) =>
+      entry.message === "Solver-family reuse: reduced model independence." && entry.type === "warning"
+    )).toBe(true)
+  })
+
   it("recognizes an active countdown when timer events omit lifecycle state", () => {
     const { result } = renderHook(() => useExecution("exec_timer"))
 

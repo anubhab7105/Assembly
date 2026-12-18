@@ -361,6 +361,11 @@ export function applyProgressEvent(
       } else {
         pushFeed("Execution completed. Final answer synthesised.", "success")
       }
+      next.warnings.forEach((warning) => {
+        if (typeof warning === "string" && warning.trim()) {
+          pushFeed(warning.trim(), "warning")
+        }
+      })
       break
     }
     case "execution.failed_partial": {
