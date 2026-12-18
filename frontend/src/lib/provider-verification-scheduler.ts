@@ -212,7 +212,7 @@ async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshS
 }
 
 /**
- * Start one tab-lifetime scheduler after the encrypted vault is unlocked.
+ * Start one tab-lifetime scheduler after the local key store is ready (and any legacy encrypted records are migrated or forgotten).
  * The singleton survives client-side route changes and stops naturally when
  * the application tab closes. Every wake-up is cache-aware and checks only
  * stale/due records; hidden tabs do not issue provider requests.

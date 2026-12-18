@@ -23,11 +23,11 @@ import re
 import time
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from src.core.logging_config import logger
 from src.providers.base import AIProvider, ChatMessage, ProviderResponse
-from src.research.sanitize import UNTRUSTED_SYSTEM_NOTE
+from src.research.sanitize import UNTRUSTED_SYSTEM_NOTE, sanitize_search_results
 
 # reasoning_summary is a short digest, never a dumped chain-of-thought.
 # Longer text is truncated (not a retryable error) to avoid burning retries.
@@ -62,6 +62,32 @@ class SourceRef(BaseModel):
     snippet: str = ""
 
 
+FAILED_POSITION = "Unable to complete analysis due to an error."
+
+
+def is_successful_output(output: "AgentOutput | None") -> bool:
+    """True when an AgentOutput represents a genuine contribution, not an error sentinel."""
+    if output is None:
+        return False
+    outcome = (getattr(output, "outcome", "") or "").strip()
+    if outcome in ("failed", "not_run"):
+        return False
+    pos = (getattr(output, "position", "") or "").strip()
+    return bool(pos) and pos != FAILED_POSITION
+
+
+def numbered_source_block(
+    rows: list[dict[str, Any]],
+) -> tuple[str, dict[int, SourceRef]]:
+    """Pair the sanitized prompt block with precisely the slots it contains."""
+    bundle = sanitize_search_results(rows)
+    sources = {
+        index: SourceRef(title=source.title, url=source.url, snippet=source.text)
+        for index, source in bundle.numbered_sources.items()
+    }
+    return bundle.block, sources
+
+
 class AgentOutput(BaseModel):
     """Strict structured output from any agent.
 
@@ -88,6 +114,9 @@ class AgentOutput(BaseModel):
     remaining_uncertainty: list[str] = Field(default_factory=list)
     sources: list[SourceRef] = Field(default_factory=list)
 
+    # The prompt builder owns these slots. Private attributes stay off the wire.
+    _numbered_sources: dict[int, SourceRef] = PrivateAttr(default_factory=dict)
+
     # Per-call provenance (recorded by run(), never from the model)
     provider: str = ""
     model: str = ""
@@ -100,6 +129,8 @@ class AgentOutput(BaseModel):
     confidence_raw: float | None = None
     raw_content: str = ""
     failed_round: int | None = None  # debate carry-forward bookkeeping (Fix D)
+    # Explicit terminal outcome: primary_success | fallback_success | failed | not_run | ""
+    outcome: str = ""
 
     @property
     def calibrated_confidence(self) -> float:
@@ -236,6 +267,11 @@ class BaseAgent:
         """Build the user prompt. Override in subclasses."""
         return question
 
+    def _prepare_user_prompt(
+        self, question: str, context: dict[str, Any] | None
+    ) -> tuple[str, dict[int, SourceRef]]:
+        return self.build_user_prompt(question, context), {}
+
     async def run(
         self,
         question: str,
@@ -253,7 +289,7 @@ class BaseAgent:
         so AgentManager can retry them on a fallback model.
         """
         system_prompt = self.build_system_prompt()
-        user_prompt = self.build_user_prompt(question, context)
+        user_prompt, numbered_sources = self._prepare_user_prompt(question, context)
 
         messages = [
             ChatMessage(role="system", content=system_prompt),
@@ -284,6 +320,7 @@ class BaseAgent:
         valid_ids = self._valid_ids_from_context(context)
         try:
             output = self._parse_and_validate(response.content, valid_ids=valid_ids)
+            output.outcome = "primary_success"
         except AgentValidationError as first_error:
             logger.warning(
                 "Agent   │ %s — validation failed (type=%s); retrying once",
@@ -326,6 +363,7 @@ class BaseAgent:
                 provider_obj = None
             else:
                 provider_name = provider_obj.provider_name
+                output.outcome = "primary_success"
 
         if provider_obj is not None:
             output.provider = provider_name
@@ -336,6 +374,7 @@ class BaseAgent:
         output.output_tokens = response.output_tokens
         output.reasoning_tokens = getattr(response, "reasoning_tokens", 0) or 0
         output.latency_ms = latency_ms
+        output._numbered_sources = numbered_sources
         output.raw_content = response.content
         logger.info(
             f"Agent   │ {self.agent_id} → confidence: {output.confidence:.0%} "
@@ -382,6 +421,7 @@ class BaseAgent:
         output.provider = fallback.provider_name
         output.model = response.model or fallback.model
         output.family = getattr(fallback, "family", "")
+        output.outcome = "fallback_success"
         return output, response, latency_ms
 
     def _fallback_decision(self, error: Exception) -> Any:
@@ -464,6 +504,8 @@ class BaseAgent:
             raise AgentValidationError("agent reply JSON is not an object")
 
         data = dict(data)
+        if "outcome" in data:
+            raise AgentValidationError("agent reply must not specify 'outcome'")
         if "confidence" not in data:
             raise AgentValidationError("agent reply is missing 'confidence'")
         try:

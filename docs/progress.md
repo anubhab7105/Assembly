@@ -1,3 +1,26 @@
+## 2026-12-18 — Issue #180: Treat failed agents as missing contributions and report partial completion
+
+- **Outcome tracking & validation hardening (`src/agents/base_agent.py`, `src/orchestration/agent_manager.py`)**: Added server-owned `outcome` tracking (`primary_success`, `fallback_success`, `failed`, `not_run`) on `AgentOutput` across initial success, validation-family fallback, and manager-level transport fallback, while rejecting model-supplied `"outcome"` keys in `_parse_and_validate`.
+- **Failure-aware consensus, debate, and synthesis (`src/orchestration/consensus.py`, `src/orchestration/stagnation.py`, `src/orchestration/debate.py`, `src/orchestration/orchestrator.py`, `src/orchestration/composer.py`)**: Excluded failed placeholders from consensus evaluation, peer debate prompts, adversarial challenges, debate-skip checks, and synthesis via `is_successful_output()` + `planned_agent_count`. Applied the role-based policy (`0` valid solvers → `failed_partial` with empty answer; `>= 1` valid solver + missing non-solver role → `completed` with `degraded=True`, `missing_roles`, sanitized `warnings`, and confidence capped below `High`, preserving `research_degraded`).
+- **Events, UI & docs (`src/api/events.py`, `frontend/event-schema.json`, `frontend/src/lib/events.ts`, `frontend/src/hooks/use-execution.ts`, `frontend/src/components/final-answer.tsx`, `frontend/src/lib/storage.ts`, `frontend/src/app/chat/page.tsx`, `scripts/live_dummy_check.py`, `docs/WORKFLOW.md`, `docs/decisions.md`)**: Propagated and surfaced `degraded`, `missing_roles`, and `warnings` across live runs, failure banners, process trace, and browser history reload; updated `live_dummy_check.py` and workflow documentation.
+- **Validation**: Offline regression tests in `tests/test_failed_agent_missing_contributions.py` plus full `pytest`, `ruff`, `tsc`, `eslint`, `next build`, and Vitest suites green.
+
+## 2026-12-18 — Issue #181, citation destinations
+
+The shared fixture also covers a title with an unmatched backtick followed by a plain excerpt. Escaping the title backtick preserves both the citation anchor and the excerpt’s code span.
+
+The composer escapes parentheses and ampersands when writing a validated source URL into Markdown. The shared rendering fixture compares the answer and sidebar links with the original URL. All three duplicate-source synthesis cases also passed, including when the model returned an empty source list.
+
+## 2026-12-17 — Issue #181, Phase 1 review
+
+Numbered source records now retain the sanitized excerpt admitted to the prompt. Offline regressions cover per-source and total-budget cuts, a researcher retry, successful synthesis, and forced fallback. The composed citation and completion event carry the same bounded excerpt.
+
+Source entries now render retrieved snippets as literal excerpts. The composer and final-answer renderer share a regression fixture, and offline orchestration tests cover both synthesis and fallback. The workflow documents the legacy verification event, and the execution-hook regression checks that replaying it preserves the activity feed.
+
+## 2026-12-16 — Issue #181, Phase 1
+
+Final composition records unassessed claim/source pairs and preserves citation numbering. The backend reports zero supported sources and emits no verification event for citation inclusion. Live and saved runs display evidence as unassessed. Reopened runs omit legacy verification messages from the selected activity feed and preserve the other entries in order. Offline tests cover shared sources, renumbering, invalid references, legacy flags, and citation navigation. Mocked synthesis and fallback runs also verify source identity across duplicate URLs, reordered model replies, and gaps in the prompt budget. Semantic evaluation and detailed claim reporting await maintainer review.
+
 ## 2026-12-15 — Issue #39 (phase 1): backend freshness sweep, scheduler, and provider capability declarations
 
 - **Freshness sweep and background scheduler (`src/providers/freshness.py`, `src/main.py`)**: Added `sweep_freshness()` which classifies every catalog provider's quota metadata as fresh/stale/missing/invalid/incomplete/disabled by reusing the shared `provider_limits_issue` policy (router, catalog, and freshness can never disagree), plus a lightweight asyncio `FreshnessScheduler` started from the app lifespan: startup never blocks (first sweep runs in the background task), and checks repeat every 24h with ±10% jitter while the backend is active. The scheduler only observes `models.yaml` — it never edits it; refreshing stale metadata stays an operator action recorded as a reviewed configuration change.

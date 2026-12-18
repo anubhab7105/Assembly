@@ -13,7 +13,12 @@ import re
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
-from src.agents.base_agent import AgentOutput, AgentValidationError
+from src.agents.base_agent import (
+    AgentOutput,
+    FAILED_POSITION,
+    is_successful_output,
+    AgentValidationError,
+)
 from src.agents.synthesizer import SynthesizerAgent
 from src.api.events import (
     EventRecorder,
@@ -128,6 +133,8 @@ class ExecutionResult:
         warnings: list | None = None,
         verification: dict | None = None,
         call_log: list | None = None,
+        missing_roles: list[str] | None = None,
+        agent_outcomes: list[dict] | None = None,
     ):
         self.answer = answer
         self.sources = sources
@@ -150,15 +157,76 @@ class ExecutionResult:
         # provider/model/family, input/output/reasoning/total). Names and
         # counts only — never keys or prompt content.
         self.call_log = call_log or []
+        self.missing_roles = missing_roles or []
+        self.agent_outcomes = agent_outcomes or []
 
 
-_FAILED_POSITION = "Unable to complete analysis due to an error."
+_FAILED_POSITION = FAILED_POSITION
 
 
 def _output_succeeded(output: AgentOutput) -> bool:
     """True when an agent output carries a real, non-error position."""
-    pos = (getattr(output, "position", "") or "").strip()
-    return bool(pos) and pos != _FAILED_POSITION
+    return is_successful_output(output)
+
+
+def _summarize_team_outcomes(
+    agents: list, outputs: list[AgentOutput]
+) -> tuple[list[AgentOutput], list[str], list[dict], bool]:
+    """Compare planned agents with outputs to derive valid outputs and role coverage.
+
+    Returns (valid_outputs, missing_roles, agent_outcomes, has_usable_solver).
+    """
+    outputs_by_id = {o.agent_id: o for o in (outputs or [])}
+    valid_outputs = [o for o in (outputs or []) if _output_succeeded(o)]
+    valid_ids = {o.agent_id for o in valid_outputs}
+    planned_ids = {getattr(a, "agent_id", "") for a in (agents or [])}
+    has_matching_ids = any(o.agent_id in planned_ids for o in (outputs or []))
+    if not has_matching_ids and valid_outputs:
+        synthetic_outcomes = [
+            {
+                "agent_id": o.agent_id,
+                "role": getattr(o, "agent_type", "") or "solver",
+                "outcome": (getattr(o, "outcome", "") or "").strip()
+                or "primary_success",
+            }
+            for o in valid_outputs
+        ]
+        return valid_outputs, [], synthetic_outcomes, True
+
+    agent_outcomes: list[dict] = []
+    planned_roles: list[str] = []
+    succeeded_roles: set[str] = set()
+    for agent in agents or []:
+        aid = getattr(agent, "agent_id", "")
+        role = getattr(agent, "agent_type", "") or "solver"
+        if role not in planned_roles:
+            planned_roles.append(role)
+        out = outputs_by_id.get(aid)
+        if aid in valid_ids and out is not None:
+            outcome = (getattr(out, "outcome", "") or "").strip() or "primary_success"
+            succeeded_roles.add(role)
+        elif out is not None:
+            outcome = "failed"
+        else:
+            outcome = "not_run"
+        agent_outcomes.append({"agent_id": aid, "role": role, "outcome": outcome})
+
+    missing_roles = [role for role in planned_roles if role not in succeeded_roles]
+
+    planned_solvers = [
+        a for a in (agents or []) if getattr(a, "agent_type", "") == "solver"
+    ]
+    valid_solvers = [
+        o for o in valid_outputs if getattr(o, "agent_type", "") == "solver"
+    ]
+    planned_ids = {getattr(a, "agent_id", "") for a in (agents or [])}
+    has_matching_ids = any(o.agent_id in planned_ids for o in (outputs or []))
+    has_usable_solver = (
+        (not planned_solvers)
+        or bool(valid_solvers)
+        or (not has_matching_ids and bool(valid_outputs))
+    )
+    return valid_outputs, missing_roles, agent_outcomes, has_usable_solver
 
 
 def _research_degraded(agents: list, call_log: list[dict]) -> bool:
@@ -1046,6 +1114,54 @@ class Orchestrator:
             # manager retry path; surface any trips they caused.
             await emit_breaker_trips()
 
+            valid_outputs, missing_roles, agent_outcomes, has_usable_solver = (
+                _summarize_team_outcomes(agents, outputs)
+            )
+            if not has_usable_solver:
+                reason = (
+                    "No solver produced a valid contribution after retries/fallbacks. "
+                    f"Unavailable role(s): {', '.join(missing_roles) or 'solver'}. "
+                    "See server logs for details."
+                )
+                logger.warning("Exec    │ %s %s", execution_id[:8], reason)
+                partial_warnings = (
+                    [reason]
+                    + list(getattr(agent_manager.last_routing, "warnings", []) or [])
+                    + warnings
+                )
+                state_machine.transition(ExecState.FAILED_PARTIAL)
+                await emit_event(
+                    ProgressEventType.EXECUTION_FAILED_PARTIAL,
+                    {
+                        "status": "failed_partial",
+                        "reason": reason,
+                        "answer": "",
+                        "missing_roles": missing_roles,
+                        "warnings": partial_warnings,
+                    },
+                )
+                workspace.cleanup(execution_id)
+                if key_store is not None:
+                    key_store.clear()
+                return ExecutionResult(
+                    answer="",
+                    sources=[],
+                    consensus_score=0.0,
+                    problem_type=plan.problem_type,
+                    complexity=plan.complexity,
+                    agent_count=len(agents),
+                    debate_rounds=0,
+                    total_tokens=total_tokens,
+                    providers_used=providers_used,
+                    status="failed_partial",
+                    routing=agent_manager.get_agent_info(),
+                    degraded=True,
+                    warnings=partial_warnings,
+                    call_log=list(call_log),
+                    missing_roles=missing_roles,
+                    agent_outcomes=agent_outcomes,
+                )
+
             # ════════════════════════════════════════════════════════════
             # PHASE 5: DEBATE — Cross-agent critique rounds
             # ════════════════════════════════════════════════════════════
@@ -1053,13 +1169,14 @@ class Orchestrator:
             adversarial_done = False
             state_machine.transition(ExecState.EVALUATING)
             consensus_result = consensus_engine.evaluate(
-                outputs,
+                valid_outputs,
                 round_number,
                 time_for_round=budget.has_time_for_debate()
                 and deadline.can_start_round(AGENT_CALL_SECONDS),
                 # Token budget is the only quota signal the budget
                 # controller owns; treat near-exhaustion as quota pressure.
                 quota_ok=not budget.is_token_limited(),
+                planned_agent_count=len(agents),
             )
 
             await emit_consensus(consensus_result, round_number)
@@ -1100,33 +1217,40 @@ class Orchestrator:
                         warnings.append(note)
                     logger.info("Exec    │ debate stagnated — forcing final synthesis")
                     break
-                # FR-5: plain debate needs an open disagreement or thin
-                # evidence; otherwise skip (no extra LLM calls spent).
+                valid_outputs, missing_roles, agent_outcomes, has_usable_solver = (
+                    _summarize_team_outcomes(agents, outputs)
+                )
+                missing_agent_count = sum(
+                    1
+                    for o in agent_outcomes
+                    if o.get("outcome") in ("failed", "not_run")
+                )
+                # FR-5: plain debate needs an open disagreement, thin evidence,
+                # or missing planned contributions; otherwise skip.
                 if consensus_result.decision == "DEBATE" and not needs_debate(
-                    consensus_result
+                    consensus_result, missing_contributions=missing_agent_count
                 ):
                     logger.info(
                         "Exec    │ no open disagreement or missing evidence — "
                         "skipping further debate"
                     )
                     break
-                valid_outputs = [
-                    o
-                    for o in outputs
-                    if o.failed_round is None and _output_succeeded(o)
+                valid_round_outputs = [
+                    o for o in valid_outputs if o.failed_round is None
                 ]
                 all_mutually_supporting = (
                     round_number >= 2
-                    and len(valid_outputs) >= 2
+                    and len(valid_round_outputs) >= 2
                     and all(
                         bool(getattr(o, "supports", None))
                         and not getattr(o, "disagrees_with", None)
-                        for o in valid_outputs
+                        for o in valid_round_outputs
                     )
                 )
                 if (
                     plan.complexity == "low"
                     and not plan.needs_research
+                    and missing_agent_count == 0
                     and not consensus_result.open_disagreements
                     and consensus_result.factors.get("contradiction_ratio", 1.0) == 0.0
                     and consensus_result.average_confidence >= 0.75
@@ -1135,7 +1259,7 @@ class Orchestrator:
                     and (
                         all_mutually_supporting
                         or _low_complexity_positions_agree(
-                            valid_outputs,
+                            valid_round_outputs,
                             plan.problem_type,
                             consensus_result.factors.get("agreement", 0.0),
                         )
@@ -1297,17 +1421,21 @@ class Orchestrator:
                         ok=_output_succeeded(o),
                     )
 
-                # Re-evaluate consensus
+                # Re-evaluate consensus (valid outputs only)
+                valid_outputs, missing_roles, agent_outcomes, has_usable_solver = (
+                    _summarize_team_outcomes(agents, outputs)
+                )
                 force = budget.should_force_synthesis()
                 state_machine.transition(ExecState.EVALUATING)
                 consensus_result = consensus_engine.evaluate(
-                    outputs,
+                    valid_outputs,
                     round_number,
                     force_finalize=force,
                     time_for_round=budget.has_time_for_debate()
                     and deadline.can_start_round(AGENT_CALL_SECONDS),
                     quota_ok=not budget.is_token_limited(),
                     allow_adversarial=not adversarial_done,
+                    planned_agent_count=len(agents),
                 )
 
                 await emit_event(
@@ -1358,7 +1486,54 @@ class Orchestrator:
             # ════════════════════════════════════════════════════════════
             # PHASE 6: FINAL SYNTHESIS — Produce the answer
             # ════════════════════════════════════════════════════════════
-            has_team_sources = any(bool(o.sources) for o in outputs)
+            valid_outputs, missing_roles, agent_outcomes, has_usable_solver = (
+                _summarize_team_outcomes(agents, outputs)
+            )
+            if not has_usable_solver:
+                reason = (
+                    "No solver produced a valid contribution after retries/fallbacks. "
+                    f"Unavailable role(s): {', '.join(missing_roles) or 'solver'}. "
+                    "See server logs for details."
+                )
+                partial_warnings = (
+                    [reason]
+                    + list(getattr(agent_manager.last_routing, "warnings", []) or [])
+                    + warnings
+                )
+                state_machine.transition(ExecState.FAILED_PARTIAL)
+                await emit_event(
+                    ProgressEventType.EXECUTION_FAILED_PARTIAL,
+                    {
+                        "status": "failed_partial",
+                        "reason": reason,
+                        "answer": "",
+                        "missing_roles": missing_roles,
+                        "warnings": partial_warnings,
+                    },
+                )
+                workspace.cleanup(execution_id)
+                if key_store is not None:
+                    key_store.clear()
+                return ExecutionResult(
+                    answer="",
+                    sources=[],
+                    consensus_score=0.0,
+                    problem_type=plan.problem_type,
+                    complexity=plan.complexity,
+                    agent_count=len(agents),
+                    debate_rounds=round_number,
+                    total_tokens=total_tokens,
+                    providers_used=providers_used,
+                    status="failed_partial",
+                    routing=agent_manager.get_agent_info(),
+                    degraded=True,
+                    warnings=partial_warnings,
+                    call_log=list(call_log),
+                    missing_roles=missing_roles,
+                    agent_outcomes=agent_outcomes,
+                )
+
+            has_team_sources = any(bool(o.sources) for o in valid_outputs)
             final_consensus_score = effective_consensus_score(
                 consensus_result,
                 needs_research=bool(plan.needs_research),
@@ -1402,19 +1577,19 @@ class Orchestrator:
                 async with asyncio.timeout(deadline.synthesis_timeout()):
                     final_output = await synthesizer.synthesize(
                         question=question + attachment_context,
-                        agent_outputs=outputs,
+                        agent_outputs=valid_outputs,
                         consensus_score=final_consensus_score,
                         debate_rounds=round_number,
                         providers_used=providers_used,
                         attempt_timeout_s=attempt_timeout,
                     )
+                numbered_sources = final_output._numbered_sources
             except (
                 TimeoutError,
                 ProviderError,
                 AgentValidationError,
                 QuotaExhausted,
             ) as synth_exc:
-                valid_outputs = [o for o in outputs if _output_succeeded(o)]
                 if not valid_outputs:
                     raise
                 logger.warning(
@@ -1422,9 +1597,10 @@ class Orchestrator:
                     type(synth_exc).__name__,
                 )
                 best = max(valid_outputs, key=lambda o: o.calibrated_confidence)
+                numbered_sources = best._numbered_sources
                 uncertainties = list(best.remaining_uncertainty)
                 uncertainties.append(
-                    "Final synthesis timed out or failed; showing the strongest verified team position."
+                    "Final synthesis was unavailable. Showing the completed team position with the highest calibrated confidence."
                 )
                 synth_usage = getattr(synthesizer, "last_usage", {}) or {}
                 synth_provider = (
@@ -1476,27 +1652,26 @@ class Orchestrator:
             # ════════════════════════════════════════════════════════════
             # DONE — Compose the final answer and return the result
             # ════════════════════════════════════════════════════════════
-            candidate_sources = list(final_output.sources)
-            if not candidate_sources:
-                # Collect sources from all agents
-                for o in outputs:
-                    candidate_sources.extend(o.sources)
-
             output_families = {
                 str(o.family).strip()
-                for o in outputs
-                if _output_succeeded(o) and str(getattr(o, "family", "") or "").strip()
+                for o in valid_outputs
+                if str(getattr(o, "family", "") or "").strip()
             }
             family_degraded = (
                 bool(getattr(agent_manager.last_routing, "degraded", False))
                 or len(output_families) == 1
             )
+            role_degraded = bool(missing_roles)
+            is_degraded = (
+                bool(getattr(agent_manager.last_routing, "degraded", False))
+                or role_degraded
+            )
 
             composed = compose_final_answer(
-                agent_outputs=outputs,
+                agent_outputs=valid_outputs,
                 consensus_score=final_consensus_score,
                 open_disagreements=consensus_result.open_disagreements,
-                sources_pool=candidate_sources,
+                sources_pool=numbered_sources,
                 debate_rounds=round_number,
                 disagreements_resolved=disagreements_resolved,
                 agent_count=len(agents),
@@ -1511,9 +1686,31 @@ class Orchestrator:
                     for trip in agent_manager.breaker.trips
                 ],
                 family_degraded=family_degraded,
+                missing_roles=missing_roles,
+                role_degraded=role_degraded,
             )
             warnings.extend(composed.warnings)
             sources = [s.model_dump() for s in composed.sources]
+
+            # DEGRADED (single-family or missing-role) teams cannot claim High confidence.
+            raw_label = confidence_label(final_consensus_score)
+            completed_label = cap_label_for_degraded(
+                raw_label, family_degraded or role_degraded
+            )
+            if raw_label.lower() == "high" and completed_label.lower() in {
+                "moderate",
+                "medium",
+            }:
+                if role_degraded and not family_degraded:
+                    warnings.append(
+                        f"Incomplete team (unavailable role(s): {', '.join(missing_roles)}): "
+                        "confidence reduced from High to Moderate."
+                    )
+                else:
+                    warnings.append(
+                        "Single model family: no independent verification; "
+                        "confidence reduced from High to Moderate."
+                    )
 
             result = ExecutionResult(
                 answer=composed.answer_markdown,
@@ -1527,49 +1724,22 @@ class Orchestrator:
                 providers_used=providers_used,
                 status="completed",
                 routing=agent_manager.get_agent_info(),
-                degraded=bool(getattr(agent_manager.last_routing, "degraded", False)),
+                degraded=is_degraded,
                 warnings=list(getattr(agent_manager.last_routing, "warnings", []) or [])
                 + warnings,
                 verification=composed.verification.to_dict(),
                 call_log=list(call_log),
+                missing_roles=missing_roles,
+                agent_outcomes=agent_outcomes,
             )
 
             state_machine.transition(ExecState.COMPLETED)
-            for source in sources:
-                url = str(source.get("url", ""))
-                await emit_event(
-                    ProgressEventType.SOURCE_VERIFIED,
-                    {
-                        "title": str(source.get("title", "Untitled"))[:200],
-                        "domain": urlsplit(url).netloc,
-                        "url": url,
-                    },
-                )
-            # DEGRADED (single-family) teams cannot claim High confidence:
-            # one band down per WORKFLOW, with an explicit warning.
-            raw_label = confidence_label(final_consensus_score)
-            completed_label = cap_label_for_degraded(raw_label, family_degraded)
-            if raw_label.lower() == "high" and completed_label.lower() in {
-                "moderate",
-                "medium",
-            }:
-                result.warnings.append(
-                    "Single model family: no independent verification; "
-                    "confidence reduced from High to Moderate."
-                )
             await emit_event(
                 ProgressEventType.EXECUTION_COMPLETED,
                 {
                     "status": "completed",
                     "answer": result.answer,
-                    "sources": [
-                        {
-                            "title": str(source.get("title", ""))[:200],
-                            "url": str(source.get("url", "")),
-                            "snippet": str(source.get("snippet", ""))[:500],
-                        }
-                        for source in sources
-                    ],
+                    "sources": result.sources,
                     "confidence_label": completed_label,
                     "consensus_score": result.consensus_score,
                     "agent_count": result.agent_count,
@@ -1581,6 +1751,9 @@ class Orchestrator:
                         "disagreements_resolved"
                     ),
                     "verification": result.verification,
+                    "degraded": result.degraded,
+                    "warnings": result.warnings,
+                    "missing_roles": result.missing_roles,
                 },
             )
 
@@ -1800,6 +1973,7 @@ class Orchestrator:
                     round_number,
                     time_for_round=budget.has_time_for_debate(),
                     quota_ok=not budget.is_token_limited(),
+                    planned_agent_count=len(agents),
                 )
             else:
                 async with asyncio.timeout(timeout_s):
@@ -1810,6 +1984,7 @@ class Orchestrator:
                         round_number,
                         time_for_round=budget.has_time_for_debate(),
                         quota_ok=not budget.is_token_limited(),
+                        planned_agent_count=len(agents),
                     )
         except TimeoutError:
             # Let the caller route directly to synthesis; falling back to a

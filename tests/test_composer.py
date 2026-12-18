@@ -6,6 +6,7 @@ AgentOutput lists — no network, no real keys.
 
 import json
 import re
+from pathlib import Path
 
 from src.agents.base_agent import AgentOutput, EvidenceItem, SourceRef
 from src.orchestration.composer import (
@@ -16,7 +17,9 @@ from src.orchestration.composer import (
     compose_final_answer,
     confidence_label_for_score,
     evidence_referenced_indices,
+    format_source_entry,
     renumber_citations,
+    safe_source_url,
     split_footer,
 )
 
@@ -45,6 +48,30 @@ def _output(
 
 def _source(title="T", url="https://example.com/x", snippet="Excerpt."):
     return SourceRef(title=title, url=url, snippet=snippet)
+
+
+def test_source_entry_renders_a_normalized_literal_without_changing_metadata():
+    source = _source(url="https://example.test/source", snippet="A short\n  excerpt.")
+    original = source.model_dump()
+    assert (
+        format_source_entry(2, source)
+        == "2. [T](https://example.test/source) — ` A short excerpt. `"
+    )
+    assert source.model_dump() == original
+
+
+def test_source_entries_match_the_frontend_rendering_fixture() -> None:
+    path = Path(__file__).parent / "fixtures" / "source-snippet.json"
+    for fixture in json.loads(path.read_text(encoding="utf-8")):
+        for case in fixture["destinations"]:
+            url = case["url"]
+            source = _source(
+                title=fixture["title"], url=url, snippet=fixture["snippet"]
+            )
+            assert safe_source_url(url) == url
+            expected = fixture["markdown"].replace("{destination}", case["markdownUrl"])
+            assert format_source_entry(2, source) == expected
+            assert source.url == url
 
 
 # ── Confidence bands (WORKFLOW section 6) ────────────────────────────
@@ -300,7 +327,7 @@ def test_verification_summary_counts() -> None:
         "families": 2,
         "rounds": 3,
         "disagreements_resolved": 2,
-        "sources_verified": 1,
+        "sources_verified": 0,
         "citations_checked": 1,
         "citations_dropped": 0,
         "research_degraded": False,
@@ -386,7 +413,8 @@ async def test_orchestrator_answer_is_composed(orchestrator) -> None:
     assert "assembled by 2 AI agents" in result.answer
     assert result.verification["agents"] == 2
     assert result.verification["rounds"] >= 1
-    assert result.verification["sources_verified"] == len(result.sources)
+    assert result.verification["sources_verified"] == 0
+    assert not any(e["event_type"] == "source.verified" for e in events)
     completed = [e for e in events if e["event_type"] == "execution.completed"]
     assert len(completed) == 1
     assert completed[0]["data"]["verification"] == result.verification
@@ -408,7 +436,9 @@ async def test_orchestrator_low_band_answer_shape() -> None:
             "supports": [],
             "disagrees_with": disagrees,
             "remaining_uncertainty": ["Mock caveat."],
-            "sources": [],
+            "sources": [
+                {"title": "S1", "url": "https://example.com/1", "snippet": "s1"}
+            ],
         }
 
     providers = {
@@ -504,7 +534,13 @@ async def test_orchestrator_low_band_answer_shape() -> None:
 
     orch = Orchestrator()
     orch.router = RoleRouter()
+    events: list[dict] = []
+
+    async def collect(event: dict) -> None:
+        events.append(event)
+
     result = await orch.execute(
+        on_progress=collect,
         execution_id="test-exec-lowband",
         question="Which answer?",
         time_budget_minutes=3,
@@ -517,6 +553,12 @@ async def test_orchestrator_low_band_answer_shape() -> None:
     assert "### Sources" in result.answer
     assert "https://example.com/1" in result.answer
     assert result.verification["rounds"] >= 1
+    completed = next(
+        e["data"] for e in events if e["event_type"] == "execution.completed"
+    )
+    assert [s["url"] for s in completed["sources"]] == ["https://example.com/1"]
+    assert completed["verification"]["sources_verified"] == 0
+    assert all(e["event_type"] != "source.verified" for e in events)
 
 
 # ── Key-leak scan (AGENTS.md section 5) ──────────────────────────────
@@ -541,10 +583,50 @@ async def test_composed_output_leaks_no_keys(orchestrator, fake_key, caplog) -> 
             provider_keys={"groq": fake_key},
         )
 
-    assert result.status in ("completed", "failed", "cancelled")
+    assert result.status in ("completed", "failed", "failed_partial", "cancelled")
     assert fake_key not in (result.answer or "")
     assert fake_key not in json.dumps(result.sources)
     assert fake_key not in json.dumps(result.verification)
     assert fake_key not in json.dumps(getattr(result, "warnings", []))
     assert fake_key not in json.dumps(events)
     assert fake_key not in caplog.text
+
+
+def test_claim_assessments_keep_pool_identity_after_renumbering() -> None:
+    pool = [_source(str(i), f"https://source.test/{i}") for i in range(1, 5)]
+    evidence = [
+        EvidenceItem(claim=claim, source_id=ref)
+        for claim, ref in [
+            ("A", "[3]"),
+            ("A", "2"),
+            ("B", "[3]"),
+            ("A", "3"),
+            ("Missing", ""),
+            ("Malformed", "[1"),
+            ("Unknown", "[9]"),
+        ]
+    ]
+    result = compose_final_answer(
+        [],
+        0.8,
+        [],
+        pool,
+        1,
+        synth_position="See [3], [2], and [4].",
+        synth_evidence=evidence,
+    )
+    assert result.sources == [pool[2], pool[1], pool[3]]
+    assert result.citation_numbers == {"pool-3": 1, "pool-2": 2, "pool-4": 3}
+    assert result.answer_markdown.startswith("See [1], [2], and [3].")
+    assert [
+        result.sources[result.citation_numbers[a.source_id] - 1]
+        for a in result.assessments
+    ] == [pool[2], pool[1], pool[2]]
+    assert [(a.claim_id, a.claim, a.source_id) for a in result.assessments] == [
+        ("claim-1", "A", "pool-3"),
+        ("claim-1", "A", "pool-2"),
+        ("claim-2", "B", "pool-3"),
+    ]
+    assert all(a.status == "not_assessed" and a.reason for a in result.assessments)
+    assert result.verification.sources_verified == 0
+    assert any("2 evidence" in warning for warning in result.warnings)

@@ -3,6 +3,13 @@
 Append-only log of significant technical and product decisions.
 
 
+## 2026-12-18 — Issue #180: Role-based partial-completion policy and failed-agent exclusion
+
+- Context: Failed agent runs previously produced placeholder `AgentOutput` objects (`position=FAILED_POSITION`, `confidence=0.1`) that could enter consensus scoring, debate-skip checks, peer debate/adversarial prompts, and synthesis, while exhausted solver failures vs. non-solver failures were not distinguished cleanly across backend, events, and UI.
+- Decision: Track explicit terminal `outcome` (`primary_success | fallback_success | failed | not_run`) on server-owned `AgentOutput` (rejecting model-supplied `"outcome"` JSON keys). Exclude failed placeholders from `ConsensusEngine.evaluate()`, `select_adversarial_critic()`, `adversarial_round()`, `needs_debate()`, `DebateManager.run_debate_round()`, and synthesizer inputs while passing `planned_agent_count`. Enforce the role-based policy: `>= 1` valid solver with missing non-solver role produces a degraded `completed` answer (`degraded=True`, `missing_roles`, sanitized `warnings`, confidence capped below `High`, preserving existing `research_degraded` warning); `0` valid solvers emits `execution.failed_partial` (`status="failed_partial"`, `missing_roles`, `warnings`, empty `answer`). Persist and restore `degraded`, `missingRoles`, and `warnings` in browser history.
+- Consequences: Failed placeholders can never bias consensus or skip required debate; incomplete solverless runs cannot be mislabeled as completed answers; degraded runs remain clearly badged across live runs and browser-history reloads; and raw provider error text never leaks into events or warnings.
+
+
 ## 2026-12-15 — Issue #39: backend freshness checking is observe-only, local, and policy-shared
 
 - Context: Issue #39 requires automated quota-metadata verification, including a startup freshness check that must not block boot and periodic refreshes while the backend is active. The static catalog (`models.yaml`) is the reviewed source of truth, and the router already excludes providers whose quota metadata is missing or stale via `provider_limits_issue`/`QUOTA_METADATA_MAX_AGE_DAYS`. A prior frontend verification store/scheduler (browser IndexedDB) already handles key-scoped verification state.
@@ -761,6 +768,29 @@ Append-only log of significant technical and product decisions.
 - **Decision:** Keep the authoritative `frontend/package-lock.json`, `npm ci --legacy-peer-deps`, and the existing `.github/workflows/ci.yml` `build-and-test` workflow (which already includes `Production Build` via `npm run build` alongside `audit:high`, `audit:test`, `security:csp:test`, `lint`, `tsc --noEmit`, targeted Vitest suites, `npm test`, and Playwright). Record the verified baseline and any unrun local checks explicitly.
 - **Consequences:** No duplicate E2E infrastructure or lockfile churn is introduced, and the frontend quality gates are backed by both local verification and the required `build-and-test` CI job.
 
+## 2026-12-16 — Keep claim assessment in the backend (#181)
+
+**Context.** Final citation membership and independent domain counts previously triggered verification signals.
+
+**Decision.** Carry the numbered sources admitted to each prompt with its output. During composition, resolve evidence against the selected answer's prompt before assigning display numbers. Keep each assessment separate from model output. Use source discovery and final citation membership for navigation, and require a semantic assessment before reporting support.
+
+**Consequences.** Unassessed citations contribute zero to the verified-source count. Existing clients retain the completion payload shape. During history hydration, the UI ignores historical source verification flags and success entries beginning with the legacy `Verified source: ` prefix.
+
+## 2026-12-17 — Literal source excerpts and historical verification events
+
+**Context.** The composer includes retrieved snippets in the Sources section of a Markdown answer.
+
+**Decision.** Wrap each normalized excerpt in a code span whose delimiter is longer than any backtick run in the excerpt. Keep the original text in source metadata. Retain the historical `source.verified` identifier and payload for replay.
+
+**Consequences.** The renderer displays excerpt punctuation literally and preserves the numbered source link. Historical verification events leave the activity feed and claim-support indicators unchanged.
+
+## 2026-12-17 — Record the excerpt admitted to each numbered prompt slot
+
+**Context.** Reconstructing citations from retrieved rows let synthesis fallback publish text the selected researcher never received.
+
+**Decision.** Build each prompt block and its numbered source record from the same cleaned, budgeted excerpt. Use the selected answer's record for composition and completion-event metadata.
+
+**Consequences.** Both successful synthesis and fallback preserve the excerpt boundary, original URL, and source numbering. The citation remains unassessed.
 
 ## 2026-12-18 — Rust-owned desktop token handoff and scoped IPC trust boundary (Issue #190)
 

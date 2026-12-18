@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { renderHook, act, waitFor } from "@testing-library/react"
-import { useExecution, buildLiveRunExecutionState } from "./use-execution"
+import { useExecution, buildLiveRunExecutionState, executionStateFromHistory } from "./use-execution"
 import { env } from "@/lib/env"
 import { liveRun } from "@/lib/live-run"
-import type { ProgressEvent } from "@/lib/events"
+import type { ActivityFeedEntry, ProgressEvent } from "@/lib/events"
 
 // Mock WebSocket
 class MockWebSocket {
@@ -291,7 +291,7 @@ describe("useExecution hook", () => {
     expect(result.current.finalAnswer).toBe("The evidence supports option A.")
     expect(result.current.team).toHaveLength(1)
     expect(result.current.sources).toMatchObject([
-      { url: "https://example.com/source", verified: true },
+      { url: "https://example.com/source" },
     ])
     expect(result.current.disagreements).toMatchObject([{ id: "d1", resolved: true }])
     expect(result.current.summary).toMatchObject({
@@ -327,6 +327,7 @@ describe("useExecution hook", () => {
     const { storage } = await import("@/lib/storage")
     vi.mocked(storage.getHistory).mockResolvedValue({
       id: "local-reload",
+      feed: [{ id: "old", timestamp: "2026-01-01T00:00:00Z", message: "Working", type: "info" }],
       question: "Interrupted question",
       answer: "",
       status: "running",
@@ -336,7 +337,11 @@ describe("useExecution hook", () => {
 
     const { result } = renderHook(() => useExecution("local-reload"))
     await waitFor(() => expect(result.current.status).toBe("interrupted"))
-    expect(result.current.feed[0]?.message).toContain("cannot resume")
+    expect(result.current.feed).toEqual([expect.objectContaining({
+      id: "reload-unavailable",
+      type: "warning",
+      message: "This web run was interrupted by a page reload. Stateless streams cannot resume.",
+    })])
     expect(storage.saveHistory).toHaveBeenCalledWith(expect.objectContaining({
       id: "local-reload",
       status: "interrupted",
@@ -470,7 +475,9 @@ describe("useExecution hook", () => {
         timestamp: new Date().toISOString(),
         data: { title: "Retrieved but unused", url: "https://unused.test/article" },
       })
-      // The backend verification event identifies the source by URL, not ID.
+    })
+    const feedBeforeLegacyEvent = result.current.feed
+    act(() => {
       mockWs.mockMessage({
         event_type: "source.verified",
         execution_id: "exec_citations",
@@ -482,8 +489,9 @@ describe("useExecution hook", () => {
     })
 
     expect(result.current.sources).toHaveLength(2)
-    expect(result.current.sources[0].verified).toBe(true)
+    expect(result.current.sources[0].verified).toBeUndefined()
     expect(result.current.sources[1].verified).toBeUndefined()
+    expect(result.current.feed).toEqual(feedBeforeLegacyEvent)
 
     act(() => {
       mockWs.mockMessage({
@@ -512,10 +520,73 @@ describe("useExecution hook", () => {
         title: "Cited source",
         url: "https://cited.test/article",
         snippet: "The source excerpt.",
-        verified: true,
       },
     ])
+    expect(result.current.retrievedSources?.every((source) => !source.verified)).toBe(true)
     expect(result.current.sources.some((source) => source.title === "Retrieved but unused")).toBe(false)
+  })
+
+  describe("legacy activity feed hydration", () => {
+    const record = {
+      id: "local-legacy-feed",
+      question: "Q?",
+      answer: "A [1].",
+      status: "completed",
+      created_at: "2026-01-01T00:00:00Z",
+      minutes: 5,
+    }
+    function entry(id: number, message: string, type: ActivityFeedEntry["type"]): ActivityFeedEntry {
+      return { id: String(id), timestamp: `2026-01-01T00:00:0${id}Z`, message, type }
+    }
+    const url = "https://example.test/article"
+    const legacy = entry(2, `Verified source: ${url}`, "success")
+    const completed = entry(6, "Execution completed", "success")
+
+    it("restores a cited answer and only the unrelated activity from device history", async () => {
+      vi.useRealTimers()
+      const { storage } = await import("@/lib/storage")
+      const started = entry(0, "Investigation started", "info")
+      const searching = entry(1, `Searching: ${url}`, "info")
+      const resolved = entry(4, "A disagreement was resolved", "success")
+      const synthesis = entry(5, "Synthesis started", "info")
+      const feed = [
+        started, searching, legacy, entry(3, "Verified source: https://example.test/another", "success"),
+        resolved, synthesis, completed,
+      ]
+      const original = structuredClone(feed)
+      const source = { id: "source-1", url, title: "Article", snippet: "Evidence" }
+      vi.mocked(storage.getHistory).mockResolvedValue({
+        ...record, feed, sources: [{ ...source, verified: true }],
+      })
+
+      const { result } = renderHook(() => useExecution(record.id))
+      await waitFor(() => expect(result.current.status).toBe("completed"))
+      expect(result.current.feed).toEqual([started, searching, resolved, synthesis, completed])
+      expect(result.current.finalAnswer).toBe("A [1].")
+      expect(result.current.sources).toEqual([source])
+      expect(result.current.retrievedSources).toEqual([source])
+      expect(feed).toEqual(original)
+      expect(storage.saveHistory).not.toHaveBeenCalled()
+    })
+
+    it.each([{ feed: undefined }, { feed: [] }])("filters the fallback when the saved feed is $feed", ({ feed }) => {
+      const keep = [
+        entry(0, legacy.message, "warning"),
+        entry(1, legacy.message, "error"),
+        entry(3, legacy.message, "info"),
+        entry(4, "Log: Verified source: example", "success"),
+        entry(5, "Verified source:missing space", "success"),
+        completed,
+      ]
+      const fallback = [legacy, ...keep]
+      const original = structuredClone(fallback)
+      expect(executionStateFromHistory({ ...record, feed }, fallback).feed).toEqual(keep)
+      expect(fallback).toEqual(original)
+    })
+
+    it("keeps an empty result when every saved entry was a verification message", () => {
+      expect(executionStateFromHistory({ ...record, feed: [legacy] }, [completed]).feed).toEqual([])
+    })
   })
 
   it("hydrates confidence and summary from device history", async () => {
@@ -548,11 +619,11 @@ describe("useExecution hook", () => {
     await waitFor(() => {
       expect(result.current.confidence).toBe("Moderate")
     })
+    expect(result.current.sources[0].verified).toBeUndefined()
     expect(result.current.summary).toMatchObject({ agentCount: 3, tokens: 7000 })
     expect(result.current.sources).toMatchObject([{
       url: "https://example.com/article",
       title: "Stored citation",
-      verified: true,
     }])
   })
 
@@ -618,6 +689,34 @@ describe("useExecution hook", () => {
     expect(result.current.summary?.familyCount).toBeNull()
     expect(result.current.summary?.debateRounds).toBeNull()
     expect(result.current.summary?.resolvedDisagreementCount).toBeNull()
+    expect(result.current.degradedMode).toBe(false)
+    expect(result.current.missingRoles).toEqual([])
+    expect(result.current.warnings).toEqual([])
+  })
+
+  it("restores degraded metadata, missingRoles, and warnings from history", async () => {
+    vi.useRealTimers()
+    const { storage } = await import("@/lib/storage")
+    vi.mocked(storage.getHistory).mockResolvedValue({
+      id: "local-degraded-history",
+      question: "Q?",
+      answer: "Best-effort answer.",
+      status: "completed",
+      created_at: new Date().toISOString(),
+      minutes: 3,
+      degraded: true,
+      missingRoles: ["critic"],
+      warnings: ["Unavailable planned roles: critic."],
+    })
+
+    const { result } = renderHook(() => useExecution("local-degraded-history"))
+
+    await waitFor(() => {
+      expect(result.current.status).toBe("completed")
+    })
+    expect(result.current.degradedMode).toBe(true)
+    expect(result.current.missingRoles).toEqual(["critic"])
+    expect(result.current.warnings).toEqual(["Unavailable planned roles: critic."])
   })
   it.each([
     {
@@ -658,10 +757,61 @@ describe("useExecution hook", () => {
     if (event_type === "execution.failed_partial") {
       expect(result.current.feed[0]?.message).toBe(
         expected === "failed_partial"
-          ? "Execution ended with partial failures."
+          ? "Execution ended with partial failures — Some agents failed."
           : "Execution failed before producing an answer.",
       )
     }
+  })
+
+  it("surfaces missing_roles in execution.failed_partial feed entry", () => {
+    const { result } = renderHook(() => useExecution("exec_failed_roles"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.failed_partial",
+        execution_id: "exec_failed_roles",
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        state: "failed_partial",
+        data: {
+          status: "failed_partial",
+          missing_roles: ["solver", "critic"],
+          reason: "No valid solver contribution",
+        },
+      })
+    })
+
+    expect(result.current.status).toBe("failed_partial")
+    expect(result.current.missingRoles).toEqual(["solver", "critic"])
+    expect(result.current.feed[0]?.message).toBe(
+      "Execution ended with partial failures (unavailable role(s): solver, critic) — No valid solver contribution.",
+    )
+  })
+
+  it("appends execution.completed warnings to the process trace feed", () => {
+    const { result } = renderHook(() => useExecution("exec_completed_warnings"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.completed",
+        execution_id: "exec_completed_warnings",
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        state: "completed",
+        data: {
+          answer: "4",
+          degraded: false,
+          warnings: ["Solver-family reuse: reduced model independence."],
+        },
+      })
+    })
+
+    expect(result.current.warnings).toEqual([
+      "Solver-family reuse: reduced model independence.",
+    ])
+    expect(result.current.feed.some((entry) =>
+      entry.message === "Solver-family reuse: reduced model independence." && entry.type === "warning"
+    )).toBe(true)
   })
 
   it("recognizes an active countdown when timer events omit lifecycle state", () => {
@@ -1106,6 +1256,35 @@ describe("useExecution hook", () => {
       delete (window as unknown as { __TAURI__?: unknown }).__TAURI__
       vi.useRealTimers()
     }
+  })
+
+  it("marks degradedMode and missingRoles on degraded execution.completed", () => {
+    const { result } = renderHook(() => useExecution("exec_degraded"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.completed",
+        execution_id: "exec_degraded",
+        seq: 1,
+        state: null,
+        timestamp: new Date().toISOString(),
+        data: {
+          status: "completed",
+          answer: "Best-effort answer",
+          confidence_label: "Moderate",
+          degraded: true,
+          missing_roles: ["critic"],
+          warnings: ["Degraded execution: unavailable role(s): critic."],
+        },
+      })
+    })
+
+    expect(result.current.status).toBe("completed")
+    expect(result.current.degradedMode).toBe(true)
+    expect(result.current.missingRoles).toEqual(["critic"])
+    expect(result.current.warnings).toEqual(["Degraded execution: unavailable role(s): critic."])
+    expect(result.current.confidence).toBe("Moderate")
+    expect(result.current.feed[0]?.type).toBe("warning")
   })
 
 })

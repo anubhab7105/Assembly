@@ -25,6 +25,7 @@ import {
   type RoundData,
   type ActivityFeedEntry,
 } from "@/lib/events"
+import { citationMetadata } from "@/lib/events"
 
 export interface AgentInfo {
   id: string
@@ -51,6 +52,8 @@ export interface ExecutionState {
   attachments: Array<{ filename: string; media_type: string; size_bytes: number }>
   round: number
   degradedMode: boolean
+  missingRoles?: string[]
+  warnings?: string[]
   quotaWarning: string | null
   feed: ActivityFeedEntry[]
   // Frozen post-run summary (from device history for local runs).
@@ -107,6 +110,8 @@ export const initialState: ExecutionState = {
   attachments: [],
   round: 0,
   degradedMode: false,
+  missingRoles: [],
+  warnings: [],
   quotaWarning: null,
   feed: [],
   summary: null,
@@ -117,6 +122,7 @@ export function executionStateFromHistory(
   fallbackFeed: ActivityFeedEntry[] = [],
   wasActive = false,
 ): ExecutionState {
+  const feed = Array.isArray(h.feed) && h.feed.length > 0 ? h.feed : fallbackFeed
   return {
     ...initialState,
     status: wasActive ? "interrupted" : h.status,
@@ -127,9 +133,7 @@ export function executionStateFromHistory(
           message: "This web run was interrupted by a page reload. Stateless streams cannot resume.",
           type: "warning" as const,
         }]
-      : Array.isArray(h.feed) && h.feed.length > 0
-        ? h.feed
-        : fallbackFeed,
+      : feed.filter((entry) => !(entry.type === "success" && entry.message.startsWith("Verified source: "))),
     team: Array.isArray(h.team) ? h.team : [],
     finalAnswer: h.answer || null,
     question: h.question,
@@ -137,12 +141,15 @@ export function executionStateFromHistory(
     consensusScore: h.consensus ?? null,
     confidence: normalizeConfidenceLabel(h.confidence),
     disagreements: Array.isArray(h.disagreements) ? h.disagreements : [],
-    sources: Array.isArray(h.sources) ? h.sources : [],
+    sources: Array.isArray(h.sources) ? h.sources.map(citationMetadata) : [],
     retrievedSources: Array.isArray(h.retrievedSources)
-      ? h.retrievedSources
+      ? h.retrievedSources.map(citationMetadata)
       : Array.isArray(h.sources)
-        ? h.sources
+        ? h.sources.map(citationMetadata)
         : [],
+    degradedMode: h.degraded === true,
+    missingRoles: Array.isArray(h.missingRoles) ? h.missingRoles : [],
+    warnings: Array.isArray(h.warnings) ? h.warnings : [],
     summary: {
       agentCount: h.verification?.agents ?? h.agentCount ?? null,
       providers: h.providers ?? null,
@@ -169,8 +176,11 @@ export function applyProgressEvent(
   const next = { ...prev }
   if (event.state) next.status = event.state
 
+  let feedSeq = 0
   const pushFeed = (msg: string, type: ActivityFeedEntry["type"] = "info") => {
-    next.feed = [{ id: `${event.seq}`, timestamp: event.timestamp, message: msg, type }, ...next.feed].slice(0, 50)
+    const id = feedSeq === 0 ? `${event.seq}` : `${event.seq}-${feedSeq}`
+    feedSeq += 1
+    next.feed = [{ id, timestamp: event.timestamp, message: msg, type }, ...next.feed].slice(0, 50)
   }
 
   switch (event.event_type) {
@@ -246,7 +256,7 @@ export function applyProgressEvent(
       break
     }
     case "source.found": {
-      const source = event.data as SourceData
+      const source = citationMetadata(event.data as SourceData)
       const nextEntry = { ...source, id: source.id || `search-${event.seq}` }
       next.sources = [...prev.sources, nextEntry]
       const prevRetrieved = prev.retrievedSources ?? prev.sources
@@ -254,22 +264,6 @@ export function applyProgressEvent(
         ? prevRetrieved
         : [...prevRetrieved, nextEntry]
       pushFeed(`Searching: ${source.url}`, "info")
-      break
-    }
-    case "source.verified": {
-      const verifiedData = event.data as SourceData
-      const markVerified = (list: SourceData[]) =>
-        list.map((source) =>
-          (verifiedData.id && source.id === verifiedData.id) ||
-          (verifiedData.url && source.url === verifiedData.url)
-            ? { ...source, verified: true }
-            : source,
-        )
-      next.sources = markVerified(prev.sources)
-      if (prev.retrievedSources) {
-        next.retrievedSources = markVerified(prev.retrievedSources)
-      }
-      pushFeed(`Verified source: ${(event.data as SourceData).url}`, "success")
       break
     }
     case "quota.warning": {
@@ -305,11 +299,8 @@ export function applyProgressEvent(
         next.sources = compData.sources.map((source, index) => {
           const previous = previousSourcesByUrl.get(source.url)
           return {
-            ...source,
+            ...citationMetadata(source),
             id: source.id || previous?.id || `source-${index + 1}`,
-            ...(source.verified === undefined && previous?.verified !== undefined
-              ? { verified: previous.verified }
-              : {}),
           }
         })
         const existingRetrieved = prev.retrievedSources ?? prev.sources
@@ -317,7 +308,7 @@ export function applyProgressEvent(
         const mergedRetrieved = existingRetrieved.map((source) => {
           const cited = citedByUrl.get(source.url)
           return cited
-            ? { ...source, ...cited, verified: cited.verified ?? true }
+            ? { ...source, ...cited }
             : source
         })
         next.sources.forEach((cited) => {
@@ -330,6 +321,11 @@ export function applyProgressEvent(
       next.confidence = normalizeConfidenceLabel(compData.confidence_label ?? compData.confidence)
       next.uncertaintyNote = compData.uncertainty_note || null
       next.question = compData.question || null
+      if (compData.degraded) {
+        next.degradedMode = true
+      }
+      next.missingRoles = Array.isArray(compData.missing_roles) ? compData.missing_roles : []
+      next.warnings = Array.isArray(compData.warnings) ? compData.warnings : []
       next.summary = {
         agentCount: compData.agent_count ?? null,
         providers: compData.providers_used ?? null,
@@ -344,23 +340,55 @@ export function applyProgressEvent(
           null,
         verification: compData.verification ?? null,
       }
-      pushFeed("Execution completed. Final answer synthesised.", "success")
+      if (next.degradedMode) {
+        const missingLabel =
+          next.missingRoles.length > 0
+            ? ` (missing role(s): ${next.missingRoles.join(", ")})`
+            : ""
+        pushFeed(`Execution completed in degraded mode${missingLabel}.`, "warning")
+      } else {
+        pushFeed("Execution completed. Final answer synthesised.", "success")
+      }
+      next.warnings.forEach((warning) => {
+        if (typeof warning === "string" && warning.trim()) {
+          pushFeed(warning.trim(), "warning")
+        }
+      })
       break
     }
     case "execution.failed_partial": {
       const failureData = event.data as ExecutionFailedPartialData
       const isPartialFailure = failureData.status === "failed_partial"
       next.status = isPartialFailure ? "failed_partial" : "failed"
+      next.degradedMode =
+        typeof failureData.degraded === "boolean"
+          ? failureData.degraded
+          : isPartialFailure
+      next.missingRoles = Array.isArray(failureData.missing_roles) ? failureData.missing_roles : []
+      next.warnings = Array.isArray(failureData.warnings) ? failureData.warnings : []
       if (startedAt !== null && (next.summary?.elapsedSeconds ?? null) === null) {
         const elapsedSeconds = Math.max(0, Math.round((Date.now() - startedAt) / 1000))
         next.summary = withElapsedSummary(next, elapsedSeconds)
       }
+      const missingSuffix =
+        next.missingRoles.length > 0
+          ? ` (unavailable role(s): ${next.missingRoles.join(", ")})`
+          : ""
+      const reasonText =
+        typeof failureData.reason === "string" && failureData.reason.trim()
+          ? ` — ${failureData.reason.trim().replace(/\.$/, "")}`
+          : ""
       pushFeed(
         isPartialFailure
-          ? "Execution ended with partial failures."
+          ? `Execution ended with partial failures${missingSuffix}${reasonText}.`
           : "Execution failed before producing an answer.",
         "error",
       )
+      next.warnings.forEach((warning) => {
+        if (typeof warning === "string" && warning.trim()) {
+          pushFeed(warning.trim(), "warning")
+        }
+      })
       break
     }
     case "execution.cancelled":
