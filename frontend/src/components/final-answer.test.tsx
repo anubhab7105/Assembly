@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { render, screen, fireEvent } from "@testing-library/react"
 import { FinalAnswer } from "./final-answer"
 import { ProcessSidebar } from "./process-sidebar"
-import sourceSnippet from "../../../tests/fixtures/source-snippet.json"
+import sourceEntries from "../../../tests/fixtures/source-snippet.json"
 import type { ExecutionState } from "@/hooks/use-execution"
 
 vi.mock("@/components/ui/toast", () => ({
@@ -33,10 +33,13 @@ function makeState(confidence: ExecutionState["confidence"]): ExecutionState {
 }
 
 describe("FinalAnswer confidence display", () => {
-  it.each(sourceSnippet.destinations)("preserves $url in the answer and sidebar", ({ url, markdownUrl }) => {
+  const cases = sourceEntries.flatMap((source) =>
+    source.destinations.map((destination) => ({ ...destination, source })),
+  )
+  it.each(cases)("preserves $url in the answer and sidebar", ({ url, markdownUrl, source }) => {
     const state = makeState("High")
-    state.sources = [{ id: "s1", title: sourceSnippet.title, url, verified: false }]
-    state.finalAnswer = `## Sources\n\n${sourceSnippet.markdown.replace("{destination}", markdownUrl)}`
+    state.sources = [{ id: "s1", title: source.title, url, verified: false }]
+    state.finalAnswer = `## Sources\n\n${source.markdown.replace("{destination}", markdownUrl)}`
     const { container } = render(
       <>
         <FinalAnswer state={state} />
@@ -52,13 +55,13 @@ describe("FinalAnswer confidence display", () => {
     const entry = list!.querySelector("li")!
     expect(Array.from(entry.children, (node) => node.tagName)).toEqual(["A", "CODE"])
     expect(container.querySelectorAll(".assembly-answer-prose a")).toHaveLength(1)
-    expect(entry.firstElementChild?.textContent).toBe(sourceSnippet.title)
+    expect(entry.firstElementChild?.textContent).toBe(source.title)
     const sidebarHref = container.querySelector(".ag-source-row a")?.getAttribute("href")
     expect(sidebarHref).toBe(url)
     expect(entry.firstElementChild?.getAttribute("href")).toBe(sidebarHref)
     const excerpt = entry.querySelector("code")!
     expect(excerpt.childElementCount).toBe(0)
-    expect(excerpt.textContent).toBe(sourceSnippet.snippet.split(/\s+/).join(" "))
+    expect(excerpt.textContent).toBe(source.snippet.split(/\s+/).join(" "))
   })
 
   it.each([

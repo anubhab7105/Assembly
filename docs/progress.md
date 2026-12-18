@@ -1,5 +1,7 @@
 ## 2026-12-18 — Issue #181, citation destinations
 
+The shared fixture also covers a title with an unmatched backtick followed by a plain excerpt. Escaping the title backtick preserves both the citation anchor and the excerpt’s code span.
+
 The composer escapes parentheses and ampersands when writing a validated source URL into Markdown. The shared rendering fixture compares the answer and sidebar links with the original URL. All three duplicate-source synthesis cases also passed, including when the model returned an empty source list.
 
 ## 2026-12-17 — Issue #181, Phase 1 review

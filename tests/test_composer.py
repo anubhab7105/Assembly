@@ -62,14 +62,16 @@ def test_source_entry_renders_a_normalized_literal_without_changing_metadata():
 
 def test_source_entries_match_the_frontend_rendering_fixture() -> None:
     path = Path(__file__).parent / "fixtures" / "source-snippet.json"
-    fixture = json.loads(path.read_text(encoding="utf-8"))
-    for case in fixture["destinations"]:
-        url = case["url"]
-        source = _source(title=fixture["title"], url=url, snippet=fixture["snippet"])
-        assert safe_source_url(url) == url
-        expected = fixture["markdown"].replace("{destination}", case["markdownUrl"])
-        assert format_source_entry(2, source) == expected
-        assert source.url == url
+    for fixture in json.loads(path.read_text(encoding="utf-8")):
+        for case in fixture["destinations"]:
+            url = case["url"]
+            source = _source(
+                title=fixture["title"], url=url, snippet=fixture["snippet"]
+            )
+            assert safe_source_url(url) == url
+            expected = fixture["markdown"].replace("{destination}", case["markdownUrl"])
+            assert format_source_entry(2, source) == expected
+            assert source.url == url
 
 
 # ── Confidence bands (WORKFLOW section 6) ────────────────────────────

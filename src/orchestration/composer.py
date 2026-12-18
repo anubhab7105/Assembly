@@ -189,6 +189,7 @@ def format_source_entry(number: int, source: SourceRef) -> str:
     slash = chr(92)
     title = (
         title_text.replace(slash, slash * 2)
+        .replace("`", slash + "`")
         .replace("[", slash + "[")
         .replace("]", slash + "]")
     )
