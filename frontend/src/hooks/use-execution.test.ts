@@ -680,6 +680,34 @@ describe("useExecution hook", () => {
     expect(result.current.summary?.familyCount).toBeNull()
     expect(result.current.summary?.debateRounds).toBeNull()
     expect(result.current.summary?.resolvedDisagreementCount).toBeNull()
+    expect(result.current.degradedMode).toBe(false)
+    expect(result.current.missingRoles).toEqual([])
+    expect(result.current.warnings).toEqual([])
+  })
+
+  it("restores degraded metadata, missingRoles, and warnings from history", async () => {
+    vi.useRealTimers()
+    const { storage } = await import("@/lib/storage")
+    vi.mocked(storage.getHistory).mockResolvedValue({
+      id: "local-degraded-history",
+      question: "Q?",
+      answer: "Best-effort answer.",
+      status: "completed",
+      created_at: new Date().toISOString(),
+      minutes: 3,
+      degraded: true,
+      missingRoles: ["critic"],
+      warnings: ["Unavailable planned roles: critic."],
+    })
+
+    const { result } = renderHook(() => useExecution("local-degraded-history"))
+
+    await waitFor(() => {
+      expect(result.current.status).toBe("completed")
+    })
+    expect(result.current.degradedMode).toBe(true)
+    expect(result.current.missingRoles).toEqual(["critic"])
+    expect(result.current.warnings).toEqual(["Unavailable planned roles: critic."])
   })
   it.each([
     {
@@ -720,10 +748,61 @@ describe("useExecution hook", () => {
     if (event_type === "execution.failed_partial") {
       expect(result.current.feed[0]?.message).toBe(
         expected === "failed_partial"
-          ? "Execution ended with partial failures."
+          ? "Execution ended with partial failures — Some agents failed."
           : "Execution failed before producing an answer.",
       )
     }
+  })
+
+  it("surfaces missing_roles in execution.failed_partial feed entry", () => {
+    const { result } = renderHook(() => useExecution("exec_failed_roles"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.failed_partial",
+        execution_id: "exec_failed_roles",
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        state: "failed_partial",
+        data: {
+          status: "failed_partial",
+          missing_roles: ["solver", "critic"],
+          reason: "No valid solver contribution",
+        },
+      })
+    })
+
+    expect(result.current.status).toBe("failed_partial")
+    expect(result.current.missingRoles).toEqual(["solver", "critic"])
+    expect(result.current.feed[0]?.message).toBe(
+      "Execution ended with partial failures (unavailable role(s): solver, critic) — No valid solver contribution.",
+    )
+  })
+
+  it("appends execution.completed warnings to the process trace feed", () => {
+    const { result } = renderHook(() => useExecution("exec_completed_warnings"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.completed",
+        execution_id: "exec_completed_warnings",
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        state: "completed",
+        data: {
+          answer: "4",
+          degraded: false,
+          warnings: ["Solver-family reuse: reduced model independence."],
+        },
+      })
+    })
+
+    expect(result.current.warnings).toEqual([
+      "Solver-family reuse: reduced model independence.",
+    ])
+    expect(result.current.feed.some((entry) =>
+      entry.message === "Solver-family reuse: reduced model independence." && entry.type === "warning"
+    )).toBe(true)
   })
 
   it("recognizes an active countdown when timer events omit lifecycle state", () => {
@@ -979,6 +1058,35 @@ describe("useExecution hook", () => {
     } finally {
       ;(env as { apiUrl: string }).apiUrl = previousApiUrl
     }
+  })
+
+  it("marks degradedMode and missingRoles on degraded execution.completed", () => {
+    const { result } = renderHook(() => useExecution("exec_degraded"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.completed",
+        execution_id: "exec_degraded",
+        seq: 1,
+        state: null,
+        timestamp: new Date().toISOString(),
+        data: {
+          status: "completed",
+          answer: "Best-effort answer",
+          confidence_label: "Moderate",
+          degraded: true,
+          missing_roles: ["critic"],
+          warnings: ["Degraded execution: unavailable role(s): critic."],
+        },
+      })
+    })
+
+    expect(result.current.status).toBe("completed")
+    expect(result.current.degradedMode).toBe(true)
+    expect(result.current.missingRoles).toEqual(["critic"])
+    expect(result.current.warnings).toEqual(["Degraded execution: unavailable role(s): critic."])
+    expect(result.current.confidence).toBe("Moderate")
+    expect(result.current.feed[0]?.type).toBe("warning")
   })
 
 })

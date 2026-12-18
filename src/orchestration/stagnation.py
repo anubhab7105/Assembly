@@ -199,12 +199,15 @@ def compute_round_delta(
     return delta
 
 
-def needs_debate(report: object) -> bool:
-    """True when a plain debate round is warranted (open disagreement or thin evidence).
+def needs_debate(report: object, missing_contributions: int = 0) -> bool:
+    """True when a plain debate round is warranted (open disagreement, thin evidence, or missing roles).
 
-    Uses the consensus report we already have: open disagreements, or
-    evidence quality below the configured floor. No extra LLM calls.
+    Uses the consensus report we already have: missing planned contributions,
+    open disagreements, or evidence quality below the configured floor.
+    No extra LLM calls.
     """
+    if missing_contributions > 0:
+        return True
     open_dis = list(getattr(report, "open_disagreements", []) or [])
     if open_dis:
         return True

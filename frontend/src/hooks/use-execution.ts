@@ -48,6 +48,8 @@ export interface ExecutionState {
   attachments: Array<{ filename: string; media_type: string; size_bytes: number }>
   round: number
   degradedMode: boolean
+  missingRoles?: string[]
+  warnings?: string[]
   quotaWarning: string | null
   feed: ActivityFeedEntry[]
   // Frozen post-run summary (from device history for local runs).
@@ -104,6 +106,8 @@ export const initialState: ExecutionState = {
   attachments: [],
   round: 0,
   degradedMode: false,
+  missingRoles: [],
+  warnings: [],
   quotaWarning: null,
   feed: [],
   summary: null,
@@ -139,6 +143,9 @@ export function executionStateFromHistory(
       : Array.isArray(h.sources)
         ? h.sources.map(citationMetadata)
         : [],
+    degradedMode: h.degraded === true,
+    missingRoles: Array.isArray(h.missingRoles) ? h.missingRoles : [],
+    warnings: Array.isArray(h.warnings) ? h.warnings : [],
     summary: {
       agentCount: h.verification?.agents ?? h.agentCount ?? null,
       providers: h.providers ?? null,
@@ -165,8 +172,11 @@ export function applyProgressEvent(
   const next = { ...prev }
   if (event.state) next.status = event.state
 
+  let feedSeq = 0
   const pushFeed = (msg: string, type: ActivityFeedEntry["type"] = "info") => {
-    next.feed = [{ id: `${event.seq}`, timestamp: event.timestamp, message: msg, type }, ...next.feed].slice(0, 50)
+    const id = feedSeq === 0 ? `${event.seq}` : `${event.seq}-${feedSeq}`
+    feedSeq += 1
+    next.feed = [{ id, timestamp: event.timestamp, message: msg, type }, ...next.feed].slice(0, 50)
   }
 
   switch (event.event_type) {
@@ -307,6 +317,11 @@ export function applyProgressEvent(
       next.confidence = normalizeConfidenceLabel(compData.confidence_label ?? compData.confidence)
       next.uncertaintyNote = compData.uncertainty_note || null
       next.question = compData.question || null
+      if (compData.degraded) {
+        next.degradedMode = true
+      }
+      next.missingRoles = Array.isArray(compData.missing_roles) ? compData.missing_roles : []
+      next.warnings = Array.isArray(compData.warnings) ? compData.warnings : []
       next.summary = {
         agentCount: compData.agent_count ?? null,
         providers: compData.providers_used ?? null,
@@ -321,23 +336,55 @@ export function applyProgressEvent(
           null,
         verification: compData.verification ?? null,
       }
-      pushFeed("Execution completed. Final answer synthesised.", "success")
+      if (next.degradedMode) {
+        const missingLabel =
+          next.missingRoles.length > 0
+            ? ` (missing role(s): ${next.missingRoles.join(", ")})`
+            : ""
+        pushFeed(`Execution completed in degraded mode${missingLabel}.`, "warning")
+      } else {
+        pushFeed("Execution completed. Final answer synthesised.", "success")
+      }
+      next.warnings.forEach((warning) => {
+        if (typeof warning === "string" && warning.trim()) {
+          pushFeed(warning.trim(), "warning")
+        }
+      })
       break
     }
     case "execution.failed_partial": {
       const failureData = event.data as ExecutionFailedPartialData
       const isPartialFailure = failureData.status === "failed_partial"
       next.status = isPartialFailure ? "failed_partial" : "failed"
+      next.degradedMode =
+        typeof failureData.degraded === "boolean"
+          ? failureData.degraded
+          : isPartialFailure
+      next.missingRoles = Array.isArray(failureData.missing_roles) ? failureData.missing_roles : []
+      next.warnings = Array.isArray(failureData.warnings) ? failureData.warnings : []
       if (startedAt !== null && (next.summary?.elapsedSeconds ?? null) === null) {
         const elapsedSeconds = Math.max(0, Math.round((Date.now() - startedAt) / 1000))
         next.summary = withElapsedSummary(next, elapsedSeconds)
       }
+      const missingSuffix =
+        next.missingRoles.length > 0
+          ? ` (unavailable role(s): ${next.missingRoles.join(", ")})`
+          : ""
+      const reasonText =
+        typeof failureData.reason === "string" && failureData.reason.trim()
+          ? ` — ${failureData.reason.trim().replace(/\.$/, "")}`
+          : ""
       pushFeed(
         isPartialFailure
-          ? "Execution ended with partial failures."
+          ? `Execution ended with partial failures${missingSuffix}${reasonText}.`
           : "Execution failed before producing an answer.",
         "error",
       )
+      next.warnings.forEach((warning) => {
+        if (typeof warning === "string" && warning.trim()) {
+          pushFeed(warning.trim(), "warning")
+        }
+      })
       break
     }
     case "execution.cancelled":

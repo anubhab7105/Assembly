@@ -66,7 +66,9 @@ CREATED → CAPACITY_CHECK → PLANNING → TEAM_READY → SOLVING
 | EVALUATING | Compute consensus score and open disagreements | Decision: finalize, debate, or adversarial |
 | DEBATING | One targeted round | Round finished or round timeout |
 | SYNTHESIZING | Final answer built | Answer validated |
-| FAILED_PARTIAL | Too many failures to continue | Best-effort answer with a clear warning |
+| FAILED_PARTIAL | No usable solver succeeded after retries/fallbacks | Emits `execution.failed_partial` (`status: failed_partial`, `missing_roles`, `warnings`, empty `answer`) |
+
+> Note: When at least one valid solver succeeds but a non-solver role (critic or optional researcher) fails, the run still finishes as `COMPLETED` with `degraded: true`, `missing_roles`, sanitized `warnings`, and confidence capped below `High`.
 
 Every state change is published as a progress event (section 8).
 
@@ -208,8 +210,8 @@ Final answer wording:
 | `quota.warning` | provider, remaining |
 | `timer.tick` | seconds remaining |
 | `synthesis.started` | none |
-| `execution.completed` | answer, final cited-source list, confidence label, summary stats |
-| `execution.failed_partial` | reason, best-effort answer |
+| `execution.completed` | answer, final cited-source list, confidence label, summary stats, `degraded`, `missing_roles`, `warnings` |
+| `execution.failed_partial` | `status` (`failed_partial` \| `failed`), `reason`, `missing_roles`, `warnings`, empty `answer` when no solver succeeds |
 
 New Phase 1 runs emit `source.found` on discovery. A discovered source may be absent from the final cited-source list in `execution.completed`. Citation inclusion alone does not establish semantic support for a claim.
 

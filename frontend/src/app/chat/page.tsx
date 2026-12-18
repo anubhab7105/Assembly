@@ -618,6 +618,9 @@ function ChatWorkspaceContent() {
     let retrievedSources: SourceData[] = []
     let team: HistoryTeamMember[] = []
     let feed: ActivityFeedEntry[] = []
+    let degradedMode = false
+    let missingRoles: string[] = []
+    let warnings: string[] = []
     let feedSeq = 0
     const pushStreamFeed = (message: string, type: ActivityFeedEntry["type"] = "info", ts?: unknown) => {
       feedSeq += 1
@@ -765,6 +768,7 @@ function ChatWorkspaceContent() {
         },
         (event: RunStreamEvent) => {
           const eventData = event.data as {
+            status?: string
             answer?: string
             consensus_score?: number
             confidence_label?: "High" | "Moderate" | "Low"
@@ -774,6 +778,9 @@ function ChatWorkspaceContent() {
             tokens_used?: number
             elapsed_seconds?: number
             sources?: SourceData[]
+            degraded?: boolean
+            missing_roles?: string[]
+            warnings?: string[]
             verification?: {
               agents?: number
               families?: number
@@ -857,12 +864,32 @@ function ChatWorkspaceContent() {
             debateRounds = eventData?.debate_rounds ?? eventData?.verification?.rounds ?? null
             tokens = eventData?.tokens_used ?? null
             elapsedSeconds = eventData?.elapsed_seconds ?? null
+            degradedMode = Boolean(eventData?.degraded)
+            missingRoles = Array.isArray(eventData?.missing_roles) ? eventData.missing_roles : []
+            warnings = Array.isArray(eventData?.warnings) ? eventData.warnings : []
             team = team.map((member) =>
               member.state === "idle" || member.state === "working"
                 ? { ...member, state: "done", activity: "Completed" }
                 : member,
             )
-            pushStreamFeed("Execution completed. Final answer synthesised.", "success", event.timestamp)
+            if (degradedMode) {
+              const missingLabel =
+                missingRoles.length > 0
+                  ? ` (missing role(s): ${missingRoles.join(", ")})`
+                  : ""
+              pushStreamFeed(
+                `Execution completed in degraded mode${missingLabel}.`,
+                "warning",
+                event.timestamp,
+              )
+            } else {
+              pushStreamFeed("Execution completed. Final answer synthesised.", "success", event.timestamp)
+            }
+            warnings.forEach((warning) => {
+              if (typeof warning === "string" && warning.trim()) {
+                pushStreamFeed(warning.trim(), "warning", event.timestamp)
+              }
+            })
             if (Array.isArray(eventData?.sources)) {
               const previousSourcesByUrl = new Map(sources.map((source) => [source.url, source]))
               sources = eventData.sources.map((source, index) => {
@@ -883,6 +910,20 @@ function ChatWorkspaceContent() {
                 }
               })
             }
+          }
+          if (event.event_type === "execution.failed_partial") {
+            const isPartialFailure = eventData?.status === "failed_partial"
+            degradedMode =
+              typeof eventData?.degraded === "boolean"
+                ? eventData.degraded
+                : isPartialFailure
+            missingRoles = Array.isArray(eventData?.missing_roles) ? eventData.missing_roles : []
+            warnings = Array.isArray(eventData?.warnings) ? eventData.warnings : []
+            warnings.forEach((warning) => {
+              if (typeof warning === "string" && warning.trim()) {
+                pushStreamFeed(warning.trim(), "warning", event.timestamp)
+              }
+            })
           }
           if (event.event_type === "run.finished" && Array.isArray(event.usage)) {
             void storage.setUsage(event.usage as UsageEntry[])
@@ -934,6 +975,9 @@ function ChatWorkspaceContent() {
           team,
           feed,
           attachments: historyAttachments,
+          degraded: degradedMode,
+          missingRoles,
+          warnings,
         })
         liveRun.clear(runId)
         if (isCurrentLaunch()) {
@@ -965,6 +1009,9 @@ function ChatWorkspaceContent() {
         team,
         feed,
         attachments: historyAttachments,
+        degraded: degradedMode,
+        missingRoles,
+        warnings,
       })
       liveRun.clear(runId)
       if (isCurrentLaunch()) {
@@ -1006,6 +1053,9 @@ function ChatWorkspaceContent() {
               media_type: media_type && media_type.length <= 100 ? media_type : "text/plain",
               size_bytes: size,
             })),
+            degraded: degradedMode,
+            missingRoles,
+            warnings,
           }
           const finalSnapshot = executionStateFromHistory(failedRecord)
           setSessionTurns((prev) =>
@@ -1442,7 +1492,13 @@ function ChatWorkspaceContent() {
                             <span>
                               {turnState.status === "cancelled"
                                 ? "This run was stopped before synthesis completed."
-                                : "This run stopped before producing a final answer. Check keys or process trace on the right."}
+                                : turnState.status === "failed_partial"
+                                  ? `No usable solver completed before synthesis${
+                                      (turnState.missingRoles?.length ?? 0) > 0
+                                        ? ` (unavailable role(s): ${turnState.missingRoles?.join(", ")})`
+                                        : ""
+                                    }. Check keys or process trace on the right.`
+                                  : "This run stopped before producing a final answer. Check keys or process trace on the right."}
                             </span>
                           </div>
                         )}

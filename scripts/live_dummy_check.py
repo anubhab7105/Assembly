@@ -83,7 +83,7 @@ def main() -> int:
     if status == "completed" and answer_len > 0:
         print(f"RESULT: PASS — real answer ({answer_len} chars)")
         return 0
-    if status in ("failed", "cancelled") and finished.get("message"):
+    if status in ("failed", "failed_partial", "cancelled") and finished.get("message"):
         print(
             "RESULT: PASS — clear actionable failure "
             f"(stage={finished.get('stage')} code={finished.get('error_code')})"

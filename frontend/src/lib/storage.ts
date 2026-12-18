@@ -81,6 +81,12 @@ export interface HistoryRecord {
   feed?: ActivityFeedEntry[]
   /** Display-only metadata; file content is deliberately never persisted. */
   attachments?: Array<{ filename: string; media_type: string; size_bytes: number }>
+  /** True when at least one solver succeeded but another planned role failed. */
+  degraded?: boolean
+  /** Planned roles that failed or did not contribute to the final answer. */
+  missingRoles?: string[]
+  /** Sanitized degradation warnings emitted for the run. */
+  warnings?: string[]
 }
 
 export interface UsageRecord {
@@ -513,6 +519,21 @@ function normalizeHistory(
     if (validAttachments) {
       record.attachments = normalizedAttachments
     }
+  }
+  if (typeof value.degraded === "boolean") {
+    record.degraded = value.degraded
+  }
+  if (
+    Array.isArray(value.missingRoles) &&
+    value.missingRoles.every((item) => typeof item === "string")
+  ) {
+    record.missingRoles = [...new Set(value.missingRoles)]
+  }
+  if (
+    Array.isArray(value.warnings) &&
+    value.warnings.every((item) => typeof item === "string")
+  ) {
+    record.warnings = [...new Set(value.warnings)]
   }
   return record
 }
