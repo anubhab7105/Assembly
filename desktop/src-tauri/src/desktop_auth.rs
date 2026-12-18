@@ -447,6 +447,46 @@ fn linux_has_live_pgrp_descendant(pgid: libc::pid_t, leader_pid: libc::pid_t) ->
     Some(false)
 }
 
+#[cfg(any(all(unix, not(target_os = "linux")), all(unix, test)))]
+fn parse_ps_live_pgrp_descendant(
+    output: &str,
+    pgid: libc::pid_t,
+    leader_pid: libc::pid_t,
+) -> bool {
+    for line in output.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(pid) = fields.next().and_then(|val| val.parse::<libc::pid_t>().ok()) else {
+            continue;
+        };
+        if pid == leader_pid {
+            continue;
+        }
+        let Some(proc_pgid) = fields.next().and_then(|val| val.parse::<libc::pid_t>().ok()) else {
+            continue;
+        };
+        let Some(stat) = fields.next() else {
+            continue;
+        };
+        if proc_pgid == pgid && !stat.starts_with(['Z', 'X', 'x']) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn unix_ps_has_live_pgrp_descendant(pgid: libc::pid_t, leader_pid: libc::pid_t) -> Option<bool> {
+    let output = Command::new("ps")
+        .args(["-Ao", "pid=,pgid=,stat="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Some(parse_ps_live_pgrp_descendant(&stdout, pgid, leader_pid))
+}
+
 #[derive(Debug)]
 struct SupervisedChild {
     child: Child,
@@ -555,6 +595,12 @@ impl SupervisedChild {
                 return alive;
             }
         }
+        #[cfg(all(unix, not(target_os = "linux")))]
+        {
+            if let Some(alive) = unix_ps_has_live_pgrp_descendant(self.pgid, self.leader_pid) {
+                return alive;
+            }
+        }
         let rc = unsafe { libc::kill(-self.pgid, 0) };
         if rc == 0 {
             return true;
@@ -621,15 +667,37 @@ impl SupervisedChild {
                     }
                     #[cfg(not(target_os = "linux"))]
                     {
-                        if !self.leader_exited() {
-                            while Instant::now() < kill_deadline {
-                                if self.leader_exited() {
-                                    break;
-                                }
-                                std::thread::sleep(Duration::from_millis(25));
+                        while Instant::now() < kill_deadline {
+                            if self.leader_exited()
+                                && matches!(
+                                    unix_ps_has_live_pgrp_descendant(target_pgid, self.leader_pid),
+                                    Some(false)
+                                )
+                            {
+                                self.reap_leader();
+                                return Ok(());
                             }
+                            if !self.leader_exited() {
+                                std::thread::sleep(Duration::from_millis(25));
+                                continue;
+                            }
+                            if unix_ps_has_live_pgrp_descendant(target_pgid, self.leader_pid)
+                                .is_none()
+                            {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(25));
                         }
                         if self.leader_exited() {
+                            if matches!(
+                                unix_ps_has_live_pgrp_descendant(target_pgid, self.leader_pid),
+                                Some(true)
+                            ) {
+                                self.pgid = 0;
+                                return Err(format!(
+                                    "Desktop backend process group {target_pgid} did not exit after forced termination."
+                                ));
+                            }
                             self.reap_leader();
                         } else {
                             self.pgid = 0;
@@ -3520,5 +3588,22 @@ os._exit(0)
 
         manager.shutdown();
         fixture2.wait_worker_exited(Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_ps_live_pgrp_descendant_excludes_leader_and_zombies() {
+        let leader_only_zombie = "\
+  100   100 Z
+  101   100 Z+
+  200   200 S
+";
+        assert!(!parse_ps_live_pgrp_descendant(leader_only_zombie, 100, 100));
+
+        let live_descendant = "\
+  100   100 Z
+  102   100 S
+";
+        assert!(parse_ps_live_pgrp_descendant(live_descendant, 100, 100));
     }
 }
