@@ -1431,3 +1431,12 @@ Final composition records unassessed claim/source pairs and preserves citation n
   - CI Vitest suites (`final-answer.test.tsx`, `execution-timing.test.tsx`, `use-execution.test.ts`, `execution-timing.test.ts`, `theme-toggle.test.tsx`, `layout-wrapper.test.tsx`, `model-picker.test.tsx`, `provider-verification-store.test.ts`, `provider-verification-scheduler.test.ts`, `keys-manager.test.tsx`, plus `npm test`): all passed.
   - Playwright (`npx playwright test`) was not run locally; it ran and passed in clean CI run [`49841067538`](https://github.com/anubhab7105/Assembly/actions/runs/49841067538) (`build-and-test` in 2m33s, `backend-test` in 1m36s, 0 skipped checks).
 - Recorded the baseline decision in `docs/decisions.md`.
+
+
+## 2026-12-18 — Remove desktop token from stdout and frontend URL with Rust-owned trust boundary (#190)
+
+- Added `src/core/desktop_auth.py` with `--token-stdin` private startup token reading, constant-time `verify_desktop_token()` (failing closed on empty/revoked tokens), single-use 30s scope-bound tickets (`run_stream`, `execution_ws`), and `revoke_desktop_token()` cleanup on `/shutdown` and FastAPI lifespan teardown.
+- Removed `ASSEMBLY_TOKEN=` stdout output from `src/main.py`, added desktop-only master-token-gated `POST /api/desktop/tickets`, updated `src/api/executions.py` WebSocket auth and shutdown socket cleanup, and extended `src/core/logging_config.py` to scrub `X-Assembly-Token`, `ASSEMBLY_TOKEN`, and active runtime desktop tokens/tickets.
+- Implemented Rust-owned sidecar supervision, OS CSPRNG token generation (`getrandom = "0.3"` from existing `Cargo.lock`), private stdin delivery, log sanitization, loopback-only allow-listed `desktop_backend_request`, scoped ticket minting (`mint_desktop_run_ticket`, `mint_desktop_ws_ticket`), and `RunEvent::Exit` shutdown/zeroing in `desktop/src-tauri/src/desktop_auth.rs` and `desktop/src-tauri/src/lib.rs` (with no generic token getter).
+- Updated `desktop/src/main.ts` to launch via Rust IPC and navigate cleanly to `/frontend/index.html` without `?token=`, removed `window.ASSEMBLY_TOKEN` / `env.desktopToken` from `frontend/src/lib/env.ts`, and added module-scoped `frontend/src/lib/desktop-auth.ts` wired into `api-client.ts` and `use-execution.ts`.
+- Added regression tests across Python (`tests/test_desktop.py`, `tests/test_exe.py`), Rust (`cargo test --lib`), desktop config (`desktop/scripts/desktop-config.test.mjs`), and frontend Vitest (`desktop-auth.test.ts`, `use-execution.test.ts`), and updated `docs/threat-model.md` and `docs/decisions.md`.

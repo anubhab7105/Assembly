@@ -5,8 +5,10 @@ Web mode stores nothing server-side. Desktop/dev keep local SQLite.
 
 # ruff: noqa: E402
 
+import asyncio
 import os
 import signal
+import socket
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -17,11 +19,12 @@ START_TIME = time.time()
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from fastapi import FastAPI, HTTPException, Request, WebSocketException
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocketException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.api.catalog import router as catalog_router
@@ -34,6 +37,16 @@ from src.api.keys import router as keys_router
 from src.api.preflight import router as preflight_router
 from src.api.run import router as run_router
 from src.core.config import Settings, settings
+from src.core.desktop_auth import (
+    DesktopTicketScope,
+    compute_desktop_identity_proof,
+    configure_desktop_token,
+    consume_scoped_ticket,
+    mint_scoped_ticket,
+    read_desktop_token_from_stdin,
+    revoke_desktop_token,
+    verify_desktop_token,
+)
 from src.core.logging_config import logger
 
 
@@ -62,9 +75,15 @@ async def lifespan(app: FastAPI):
     if settings.is_web:
         logger.info("Server   │ Mode: web (stateless — no database, no disk writes)")
     else:
+        from src.api.executions import reconcile_interrupted_executions
         from src.database.base import init_db
 
         init_db()
+        reconciled = reconcile_interrupted_executions()
+        if reconciled:
+            logger.warning(
+                f"Server   │ Reconciled {reconciled} interrupted execution(s) from prior run"
+            )
         logger.info("Server   │ Mode: desktop/dev (local SQLite)")
     logger.info(f"Server   │ Environment: {settings.app_env}")
     logger.info(
@@ -119,29 +138,46 @@ async def lifespan(app: FastAPI):
     freshness_scheduler.start()
     logger.info("Server   │ Freshness scheduler started (background, non-blocking)")
 
-    yield
-    logger.info("Server   │ Shutting down")
-
     try:
-        await freshness_scheduler.stop()
+        yield
     finally:
-        # Unregister and cancel in-flight executions even if scheduler
-        # teardown raises — shutdown must always complete its cleanup.
-        set_freshness_scheduler(None)
+        logger.info("Server   │ Shutting down")
 
-    try:
-        from src.api.executions import _orchestrator, _run_tasks
+        try:
+            try:
+                await freshness_scheduler.stop()
+            finally:
+                # Unregister even if scheduler teardown raises — shutdown must
+                # always complete its cleanup.
+                set_freshness_scheduler(None)
+        finally:
+            try:
+                from src.api.executions import (
+                    _orchestrator,
+                    _run_tasks,
+                    close_all_websockets,
+                )
 
-        tasks = list(_run_tasks.items())
-        for exec_id, task in tasks:
-            logger.info(
-                f"Server   │ Canceling execution {exec_id} for graceful shutdown"
-            )
-            _orchestrator.request_cancel(exec_id)
-            if not task.done():
-                task.cancel()
-    except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
-        pass
+                try:
+                    tasks = list(_run_tasks.items())
+                    pending_tasks: list = []
+                    for exec_id, task in tasks:
+                        logger.info(
+                            f"Server   │ Canceling execution {exec_id} for graceful shutdown"
+                        )
+                        _orchestrator.request_cancel(exec_id)
+                        if not task.done():
+                            task.cancel()
+                            pending_tasks.append(task)
+                    if pending_tasks:
+                        await asyncio.wait(pending_tasks, timeout=1.0)
+                finally:
+                    await close_all_websockets(reason="Server shutting down")
+            except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
+                pass
+            finally:
+                if settings.app_mode == "desktop":
+                    revoke_desktop_token()
 
 
 app = FastAPI(
@@ -184,6 +220,16 @@ def configure_cors(target_app: FastAPI, target_settings: Settings) -> None:
     )
 
 
+def _extract_desktop_token(request: Request) -> str:
+    """Extract the desktop auth token from Authorization Bearer or X-Assembly-Token."""
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header.removeprefix("Bearer ").strip()
+        if token:
+            return token
+    return request.headers.get("X-Assembly-Token", "").strip()
+
+
 @app.middleware("http")
 async def desktop_token_middleware(request: Request, call_next):
     if (
@@ -196,10 +242,14 @@ async def desktop_token_middleware(request: Request, call_next):
         ]
         and not request.url.path.startswith("/ws/")
     ):
-        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
-        if not token:
-            token = request.headers.get("X-Assembly-Token", "")
-        if token != settings.desktop_token:
+        token = _extract_desktop_token(request)
+        # Match exact canonical /api/run so a trailing-slash 307 redirect never
+        # burns a single-use run_stream ticket before the redirected POST.
+        is_run_stream = request.method == "POST" and request.url.path == "/api/run"
+        authorized = verify_desktop_token(token) or (
+            is_run_stream and consume_scoped_ticket(token, scope="run_stream")
+        )
+        if not authorized:
             return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
     return await call_next(request)
 
@@ -384,8 +434,16 @@ async def serve_frontend():
 
 
 @app.get("/health")
-async def health_check():
+async def health_check(request: Request, response: Response):
     """Health check. Web: no DB probe (stateless). Desktop: SQLite probe."""
+    if settings.app_mode == "desktop":
+        challenge = request.headers.get("X-Assembly-Challenge", "").strip()
+        if challenge:
+            proof = compute_desktop_identity_proof(challenge)
+            if proof:
+                response.headers["X-Assembly-Identity"] = proof
+                response.headers["Cache-Control"] = "no-store"
+
     if settings.is_web:
         return {
             "status": "healthy",
@@ -427,48 +485,130 @@ async def ready_check():
     }
 
 
+_uvicorn_server = None
+
+
+class DesktopTicketRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope: DesktopTicketScope
+    execution_id: str | None = None
+
+
+@app.post("/api/desktop/tickets")
+async def create_desktop_ticket(request: Request) -> JSONResponse:
+    """Mint a single-use, short-lived scoped ticket for desktop streaming/WS.
+
+    Protected by ``desktop_token_middleware`` with the master desktop token only.
+    Returns 404 outside desktop mode before validating any request payload.
+    """
+    if settings.app_mode != "desktop":
+        return JSONResponse(status_code=404, content={"detail": "Not found"})
+    try:
+        raw_body = await request.json()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid JSON request body."
+        ) from exc
+    try:
+        body = DesktopTicketRequest.model_validate(raw_body)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid desktop ticket request."
+        ) from exc
+    try:
+        ticket, expires_in = mint_scoped_ticket(
+            scope=body.scope,
+            execution_id=body.execution_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=401, detail="Unauthorized") from exc
+    return JSONResponse(
+        content={
+            "ticket": ticket,
+            "expires_in": expires_in,
+            "scope": body.scope,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.post("/shutdown")
 async def shutdown(request: Request):
     """Graceful shutdown for desktop app."""
     if settings.app_mode == "desktop":
-        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
-        if not token:
-            token = request.headers.get("X-Assembly-Token", "")
-        if token != settings.desktop_token:
+        token = _extract_desktop_token(request)
+        if not verify_desktop_token(token):
             return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
 
+        revoke_desktop_token()
         logger.info("Server   │ Shutdown requested via API")
-        os.kill(os.getpid(), signal.SIGINT)
+        if _uvicorn_server is not None:
+            # Cooperative exit lets Uvicorn flush the HTTP 200 response and run
+            # ASGI lifespan cleanup cleanly on both Windows and POSIX.
+            _uvicorn_server.should_exit = True
+        else:
+            os.kill(os.getpid(), signal.SIGINT)
         return {"detail": "Shutting down"}
     return JSONResponse(status_code=404, content={"detail": "Not found"})
 
 
+def _parse_cli_args(argv: list[str] | None = None) -> tuple[bool]:
+    """Parse minimal desktop sidecar startup flags without logging secrets."""
+    args = sys.argv[1:] if argv is None else argv
+    return ("--token-stdin" in args,)
+
+
+def prepare_desktop_startup(
+    *, token_stdin: bool = False
+) -> tuple[str, int, socket.socket]:
+    """Provision desktop token (if stdin mode) and reserve a loopback listener socket.
+
+    Keeps the bound listening socket open through handoff so another local process
+    cannot bind the advertised port before Uvicorn starts serving.
+    Never writes the desktop token to stdout, stderr, or application logs.
+    """
+    if token_stdin:
+        configure_desktop_token(read_desktop_token_from_stdin())
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(128)
+        port = sock.getsockname()[1]
+    except Exception:
+        sock.close()
+        raise
+
+    print(f"ASSEMBLY_PORT={port}", flush=True)
+    return "127.0.0.1", port, sock
+
+
 # ── Run ──────────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    import socket
-
     import uvicorn
 
     if settings.app_mode == "desktop":
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-        s.close()
-
-        print(f"ASSEMBLY_PORT={port}")
-        print(f"ASSEMBLY_TOKEN={settings.desktop_token}")
-
-        host = "127.0.0.1"
-        reload = False
-
+        (token_stdin,) = _parse_cli_args()
+        host, port, listener_sock = prepare_desktop_startup(token_stdin=token_stdin)
+        try:
+            config = uvicorn.Config(app, host=host, port=port, reload=False)
+            server = uvicorn.Server(config)
+            _uvicorn_server = server
+            server.run(sockets=[listener_sock])
+        finally:
+            listener_sock.close()
     else:
         port = int(os.environ.get("PORT", settings.port))
         host = "127.0.0.1" if settings.app_mode == "dev" else "0.0.0.0"
         reload = settings.debug
-
-    uvicorn.run(
-        app if getattr(sys, "frozen", False) or not reload else "src.main:app",
-        host=host,
-        port=port,
-        reload=reload,
-    )
+        uvicorn.run(
+            app if getattr(sys, "frozen", False) or not reload else "src.main:app",
+            host=host,
+            port=port,
+            reload=reload,
+        )

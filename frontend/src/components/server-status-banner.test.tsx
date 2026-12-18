@@ -14,4 +14,20 @@ describe("ServerStatusBanner", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
+
+  it("shows desktop backend messaging without the browser fallback URL when desktop is true", () => {
+    const onRetry = vi.fn()
+    const { rerender } = render(
+      <ServerStatusBanner desktop url={null} onRetry={onRetry} />,
+    )
+    const banner = screen.getByTestId("server-unreachable-banner")
+    expect(banner.textContent).toContain("Can't reach the local desktop backend")
+    expect(banner.textContent).not.toContain("localhost:8000")
+
+    rerender(
+      <ServerStatusBanner desktop url="http://127.0.0.1:47777" onRetry={onRetry} />,
+    )
+    expect(banner.textContent).toContain("http://127.0.0.1:47777")
+    expect(banner.textContent).not.toContain("localhost:8000")
+  })
 })

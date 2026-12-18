@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { globalVault } from "@/lib/key-vault"
 import { ApiClient, type Catalog, type UsageEntry, type RunStreamEvent } from "@/lib/api-client"
+import { getDesktopBackendDisplayUrl, isDesktopTauriRuntime } from "@/lib/desktop-auth"
 import {
   normalizeAgentState,
   normalizeConfidenceLabel,
@@ -200,6 +201,8 @@ function ChatWorkspaceContent() {
   const [selection, setSelection] = useState<ModelSelection>({ selected: [], pins: {} })
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [catalogFailed, setCatalogFailed] = useState(false)
+  const [catalogFailureDesktop, setCatalogFailureDesktop] = useState(false)
+  const [desktopBackendUrl, setDesktopBackendUrl] = useState<string | null>(null)
   const [catalogTick, setCatalogTick] = useState(0)
   const [showModelSettings, setShowModelSettings] = useState(false)
   const [enabledIds, setEnabledIds] = useState<string[]>([])
@@ -463,15 +466,30 @@ function ChatWorkspaceContent() {
   }, [])
 
   useEffect(() => {
+    let cancelled = false
     ApiClient.catalog()
       .then((c) => {
+        if (cancelled) return
         setCatalog(c)
         setCatalogFailed(false)
+        setCatalogFailureDesktop(false)
       })
       .catch(() => {
+        if (cancelled) return
         setCatalog(null)
         setCatalogFailed(true)
+        const desktop = isDesktopTauriRuntime()
+        setCatalogFailureDesktop(desktop)
+        if (desktop) {
+          setDesktopBackendUrl(null)
+          void getDesktopBackendDisplayUrl().then((endpoint) => {
+            if (!cancelled) setDesktopBackendUrl(endpoint)
+          })
+        }
       })
+    return () => {
+      cancelled = true
+    }
   }, [catalogTick])
 
   useEffect(() => {
@@ -1354,7 +1372,11 @@ function ChatWorkspaceContent() {
 
         {catalogFailed && (
           <div>
-            <ServerStatusBanner url={env.apiUrl} onRetry={() => setCatalogTick((t) => t + 1)} />
+            <ServerStatusBanner
+              desktop={catalogFailureDesktop}
+              url={catalogFailureDesktop ? desktopBackendUrl : env.apiUrl}
+              onRetry={() => setCatalogTick((t) => t + 1)}
+            />
           </div>
         )}
       </div>

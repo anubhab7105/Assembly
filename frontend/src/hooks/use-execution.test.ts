@@ -40,7 +40,7 @@ function mockSocket(): MockWebSocket {
 }
 
 vi.mock("@/lib/env", () => ({
-  env: { apiUrl: "http://localhost:8000", NEXT_PUBLIC_APP_MODE: "dev", desktopToken: "" },
+  env: { apiUrl: "http://localhost:8000", NEXT_PUBLIC_APP_MODE: "dev" },
 }))
 
 vi.mock("@/lib/storage", () => ({
@@ -192,7 +192,7 @@ describe("useExecution hook", () => {
     expect(secondSocket.url).toContain("/exec_second")
   })
 
-  it("retries unexpected disconnects and falls back to polling after the maximum", () => {
+  it("retries unexpected disconnects, marks disconnected after the maximum, and supports Retry", () => {
     const { result } = renderHook(() => useExecution("exec_retries"))
     let socket = mockSocket()
 
@@ -205,7 +205,16 @@ describe("useExecution hook", () => {
     }
 
     act(() => socket.onclose?.())
-    expect(result.current.connectionState).toBe("polling")
+    expect(result.current.connectionState).toBe("disconnected")
+
+    // Clicking Retry resets the reconnect budget and opens a fresh WebSocket.
+    act(() => {
+      result.current.retryConnection()
+    })
+    const retried = mockSocket()
+    expect(retried).not.toBe(socket)
+    act(() => retried.onopen?.())
+    expect(result.current.connectionState).toBe("connected")
   })
 
   it("subscribes to the active web SSE run without opening a second transport", () => {
@@ -1057,6 +1066,195 @@ describe("useExecution hook", () => {
       unmount()
     } finally {
       ;(env as { apiUrl: string }).apiUrl = previousApiUrl
+    }
+  })
+
+  it("authenticates desktop WebSocket with a single-use execution-scoped ticket and no URL token", async () => {
+    vi.useRealTimers()
+    const sendSpy = vi.spyOn(MockWebSocket.prototype, "send")
+    const previousMode = env.NEXT_PUBLIC_APP_MODE
+    ;(env as { NEXT_PUBLIC_APP_MODE: string }).NEXT_PUBLIC_APP_MODE = "desktop"
+
+    const singleUseWsTicket = "ws-single-use-ticket-000000000000"
+    const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "mint_desktop_ws_ticket") {
+        expect(args).toEqual({ executionId: "exec_desktop_1" })
+        return {
+          ticket: singleUseWsTicket,
+          expires_in: 30,
+          scope: "execution_ws",
+          api_url: "http://127.0.0.1:47777",
+        }
+      }
+      throw new Error(`Unexpected IPC command: ${cmd}`)
+    })
+    ;(window as unknown as { __TAURI__?: { core?: { invoke?: unknown } } }).__TAURI__ = {
+      core: { invoke: invokeMock },
+    }
+
+    try {
+      const { unmount } = renderHook(() => useExecution("exec_desktop_1"))
+      await waitFor(() => {
+        expect((globalThis as GlobalWithMockSocket).mockWs).toBeDefined()
+      })
+      const ws = mockSocket()
+      expect(ws.url).toBe("ws://127.0.0.1:47777/api/executions/ws/exec_desktop_1")
+      expect(ws.url).not.toContain("token=")
+      expect(ws.url).not.toContain(singleUseWsTicket)
+
+      act(() => {
+        ws.onopen?.()
+      })
+
+      await waitFor(() => {
+        expect(sendSpy).toHaveBeenCalledWith(
+          JSON.stringify({ type: "auth", token: singleUseWsTicket }),
+        )
+        expect(sendSpy).toHaveBeenCalledWith("ping")
+      })
+      expect("ASSEMBLY_TOKEN" in window).toBe(false)
+      unmount()
+    } finally {
+      ;(env as { NEXT_PUBLIC_APP_MODE: string }).NEXT_PUBLIC_APP_MODE = previousMode
+      delete (window as unknown as { __TAURI__?: unknown }).__TAURI__
+    }
+  })
+
+  it("counts failed desktop WS auth attempts against the reconnect limit and transitions to disconnected", async () => {
+    vi.useFakeTimers()
+    const previousMode = env.NEXT_PUBLIC_APP_MODE
+    ;(env as { NEXT_PUBLIC_APP_MODE: string }).NEXT_PUBLIC_APP_MODE = "desktop"
+
+    const invokeMock = vi.fn(async (cmd: string) => {
+      if (cmd === "mint_desktop_ws_ticket") {
+        return {
+          ticket: "ws-rejected-ticket-00000000",
+          expires_in: 30,
+          scope: "execution_ws",
+          api_url: "http://127.0.0.1:47778",
+        }
+      }
+      throw new Error(`Unexpected IPC command: ${cmd}`)
+    })
+    ;(window as unknown as { __TAURI__?: { core?: { invoke?: unknown } } }).__TAURI__ = {
+      core: { invoke: invokeMock },
+    }
+
+    try {
+      const { result, unmount } = renderHook(() => useExecution("exec_desktop_fail"))
+
+      // Flush initial + 5 reconnect attempts where the server rejects auth by closing the socket.
+      for (let attempt = 0; attempt < 6; attempt++) {
+        await act(async () => {
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+        const ws = mockSocket()
+        act(() => {
+          ws.onopen?.()
+          ws.onclose?.()
+        })
+        await act(async () => {
+          vi.advanceTimersByTime(15_000)
+          await Promise.resolve()
+        })
+      }
+
+      expect(result.current.connectionState).toBe("disconnected")
+      unmount()
+    } finally {
+      ;(env as { NEXT_PUBLIC_APP_MODE: string }).NEXT_PUBLIC_APP_MODE = previousMode
+      delete (window as unknown as { __TAURI__?: unknown }).__TAURI__
+      vi.useRealTimers()
+    }
+  })
+
+  it("retries desktop ticket/destination pair failures and refreshes the destination on Retry", async () => {
+    vi.useFakeTimers()
+    const previousMode = env.NEXT_PUBLIC_APP_MODE
+    ;(env as { NEXT_PUBLIC_APP_MODE: string }).NEXT_PUBLIC_APP_MODE = "desktop"
+
+    let backendReady = false
+    let port = 47779
+    let ticketNum = 1
+    const sendSpy = vi.spyOn(MockWebSocket.prototype, "send")
+    const invokeMock = vi.fn(async (cmd: string) => {
+      if (cmd === "mint_desktop_ws_ticket") {
+        if (!backendReady) {
+          throw new Error("Desktop backend is starting")
+        }
+        return {
+          ticket: `ws-recovery-ticket-${ticketNum}`,
+          expires_in: 30,
+          scope: "execution_ws",
+          api_url: `http://127.0.0.1:${port}`,
+        }
+      }
+      throw new Error(`Unexpected IPC command: ${cmd}`)
+    })
+    ;(window as unknown as { __TAURI__?: { core?: { invoke?: unknown } } }).__TAURI__ = {
+      core: { invoke: invokeMock },
+    }
+
+    try {
+      const { result, unmount } = renderHook(() => useExecution("exec_desktop_lookup_fail"))
+
+      // Exhaust initial + 5 bounded reconnect attempts while acquireExecutionWsTicket() rejects.
+      for (let attempt = 0; attempt < 6; attempt++) {
+        await act(async () => {
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+        await act(async () => {
+          vi.advanceTimersByTime(15_000)
+          await Promise.resolve()
+        })
+      }
+
+      expect(result.current.connectionState).toBe("disconnected")
+      expect(invokeMock).toHaveBeenCalledTimes(6)
+
+      // Once backend recovers on port 47779, Retry opens socket to 47779 with ticket 1.
+      backendReady = true
+      act(() => {
+        result.current.retryConnection()
+      })
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const ws1 = mockSocket()
+      expect(ws1.url).toBe("ws://127.0.0.1:47779/api/executions/ws/exec_desktop_lookup_fail")
+      act(() => {
+        ws1.onopen?.()
+        ws1.onmessage?.({ data: "pong" } as MessageEvent)
+      })
+      expect(result.current.connectionState).toBe("connected")
+      expect(sendSpy).toHaveBeenCalledWith(JSON.stringify({ type: "auth", token: "ws-recovery-ticket-1" }))
+
+      // Simulate a sidecar replacement moving to a new port (48880) and closing the old socket.
+      port = 48880
+      ticketNum = 2
+      act(() => {
+        ws1.onclose?.()
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(2_000)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const ws2 = mockSocket()
+      expect(ws2.url).toBe("ws://127.0.0.1:48880/api/executions/ws/exec_desktop_lookup_fail")
+      act(() => {
+        ws2.onopen?.()
+        ws2.onmessage?.({ data: "pong" } as MessageEvent)
+      })
+      expect(sendSpy).toHaveBeenCalledWith(JSON.stringify({ type: "auth", token: "ws-recovery-ticket-2" }))
+      unmount()
+    } finally {
+      ;(env as { NEXT_PUBLIC_APP_MODE: string }).NEXT_PUBLIC_APP_MODE = previousMode
+      delete (window as unknown as { __TAURI__?: unknown }).__TAURI__
+      vi.useRealTimers()
     }
   })
 
