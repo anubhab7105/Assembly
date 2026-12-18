@@ -15,6 +15,8 @@ At runtime the orchestrator emits an explicit researcher status when the search 
 
 ## Claim support in Phase 1
 
+The shared `tests/fixtures/source-snippet.json` fixture connects the Python composer test to the FinalAnswer rendering test. It checks the rendered citation and sidebar destinations against the original URL, including literal parentheses, entity references and percent escapes. The answer must contain exactly one link and display the excerpt as literal text.
+
 Each numbered slot records the cleaned title, original URL, and exact excerpt admitted to the agent's prompt. The title appears in the block heading. The excerpt contains up to 1,500 cleaned characters, followed by `…[truncated]` if cut. The 6,000-character web-content budget includes block wrappers and separators. If the first admitted excerpt needs a shorter cut, the marker and both delimiters must still fit. Later sources that exceed the remaining space leave gaps in the numbering.
 
 The offline regression captures the prompts sent to the researcher, its validation retry, and the synthesizer. It compares the excerpt with the literal citation in the answer and the source metadata in both the execution result and completion event. When synthesis times out, those checks use the selected researcher's source mapping. A marker beyond the cutoff in the original retrieved row must be absent throughout.

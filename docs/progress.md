@@ -1,3 +1,7 @@
+## 2026-12-18 — Issue #181, citation destinations
+
+The composer escapes parentheses and ampersands when writing a validated source URL into Markdown. The shared rendering fixture compares the answer and sidebar links with the original URL. All three duplicate-source synthesis cases also passed, including when the model returned an empty source list.
+
 ## 2026-12-17 — Issue #181, Phase 1 review
 
 Numbered source records now retain the sanitized excerpt admitted to the prompt. Offline regressions cover per-source and total-budget cuts, a researcher retry, successful synthesis, and forced fallback. The composed citation and completion event carry the same bounded excerpt.
