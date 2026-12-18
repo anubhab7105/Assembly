@@ -156,6 +156,9 @@ async def lifespan(app: FastAPI):
         pass
 
 
+# Enforce single-worker topology on module import so lifespan="off" cannot bypass it.
+validate_single_worker_topology()
+
 app = FastAPI(
     title="Assembly",
     description="Multi-Agent AI Consensus Platform",
