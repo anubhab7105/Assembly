@@ -122,6 +122,42 @@ def test_uvicorn_python_api_resolved_worker_count_is_detected() -> None:
     assert _UvicornHolder().read_workers() == 2
 
 
+def test_uvicorn_spawned_worker_config_is_detected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import multiprocessing
+
+    from uvicorn.config import Config
+
+    config = Config(app=None, workers=2)
+    monkeypatch.setattr(
+        multiprocessing,
+        "current_process",
+        lambda: SimpleNamespace(_kwargs={"config": config}),
+    )
+
+    assert _uvicorn_configured_workers() == 2
+    with pytest.raises(RuntimeError, match="exactly one backend worker"):
+        validate_single_worker_topology(environ={}, argv=[])
+
+
+def test_uvicorn_spawned_single_worker_config_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import multiprocessing
+
+    from uvicorn.config import Config
+
+    config = Config(app=None, workers=1)
+    monkeypatch.setattr(
+        multiprocessing,
+        "current_process",
+        lambda: SimpleNamespace(_kwargs={"config": config}),
+    )
+
+    validate_single_worker_topology(environ={}, argv=[])
+
+
 def test_render_procfile_and_dockerfile_start_one_worker() -> None:
     render = yaml.safe_load((ROOT / "render.yaml").read_text(encoding="utf-8"))
     start_command = render["services"][0]["startCommand"]

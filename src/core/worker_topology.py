@@ -79,12 +79,37 @@ def _requested_workers(
     return requested
 
 
+def _spawned_process_config() -> object | None:
+    """Return the Uvicorn config passed to a spawned multiprocessing worker."""
+    try:
+        import multiprocessing
+    except ImportError:
+        return None
+    process = multiprocessing.current_process()
+    kwargs = getattr(process, "_kwargs", None)
+    if not isinstance(kwargs, Mapping):
+        return None
+    return kwargs.get("config")
+
+
 def _uvicorn_configured_workers() -> int | None:
-    """Read the resolved worker count from an active Uvicorn server, if any."""
+    """Read the resolved worker count from an active Uvicorn server, if any.
+
+    Uvicorn spawns worker processes with its config in the multiprocessing
+    process kwargs. Check that first: an app module imported before
+    ``uvicorn.run`` is cached in spawned children before any server frame
+    exists, so the frame walk alone can miss the worker count there.
+    """
     try:
         from uvicorn.config import Config as UvicornConfig
     except ImportError:
         return None
+
+    process_config = _spawned_process_config()
+    if isinstance(process_config, UvicornConfig):
+        workers = getattr(process_config, "workers", None)
+        if workers is not None:
+            return int(workers)
 
     frame = sys._getframe(1)
     while frame is not None:
