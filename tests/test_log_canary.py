@@ -155,6 +155,8 @@ async def test_canary_absent_in_failure_path_events(caplog) -> None:
             result.answer
             == "An error occurred while processing your question. Please try again."
         )
+    else:
+        assert result.answer == ""
     assert CANARY not in caplog.text
     assert CANARY not in json.dumps(events)
     error_events = [e for e in events if e["event_type"] == "execution.failed_partial"]
