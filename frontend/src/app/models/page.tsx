@@ -7,7 +7,21 @@ import {
   recordProviderVerification,
   startProviderVerificationScheduler,
 } from "@/lib/provider-verification-scheduler"
-import { globalVault } from "@/lib/key-vault"
+import { get } from "idb-keyval"
+import { globalVault, KEYS_STORE_KEY } from "@/lib/key-vault"
+
+const LS_FALLBACK_KEY = "assembly:keys_local_v4"
+
+async function hasExistingLocalKeyStore(): Promise<boolean> {
+  try {
+    if (typeof indexedDB !== "undefined" && (await get<unknown>(KEYS_STORE_KEY)) !== undefined) {
+      return true
+    }
+    return typeof window !== "undefined" && Boolean(window.localStorage.getItem(LS_FALLBACK_KEY))
+  } catch {
+    return false
+  }
+}
 import { useToast } from "@/components/ui/toast"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
@@ -97,11 +111,12 @@ export default function ModelsPage() {
     setTesting(true)
     setMessage(null)
     if (!globalVault.isUnlocked()) {
-      const hasLegacy = await globalVault.hasLegacyEncrypted().catch(() => false)
+      const hasLocalStore = await hasExistingLocalKeyStore()
+      const requiresLegacyMigration = !hasLocalStore && (await globalVault.hasLegacyEncrypted().catch(() => false))
       setTesting(false)
       setMessageTone("warning")
       setMessage(
-        hasLegacy
+        requiresLegacyMigration
           ? "Open Settings to migrate or forget your existing encrypted keys before saving new provider keys."
           : "Open Settings to initialize local key storage before saving provider keys.",
       )
