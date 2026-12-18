@@ -25,7 +25,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from src.core.config import settings
-from src.core.keystore import KeyringAccessError, clean_key, get_keystore, reveal
+from src.core.keystore import KeyringAccessError, clean_key, get_keystore
 from src.core.logging_config import logger
 from src.core.rate_limit import check_rate_limit, client_ip
 from src.providers.config import load_models_config, provider_limits_issue
@@ -1017,13 +1017,32 @@ async def verify_all_keys(request: Request) -> VerifyAllResponse:
     # Catalog first: an unreadable catalog makes the catalog-filtered
     # keyring enumeration read as empty, which must surface as a
     # retryable error — never as "no keys stored".
-    catalog_providers = set(_load_catalog_or_retryable_error().providers)
+    catalog = _load_catalog_or_retryable_error()
+    catalog_providers = set(catalog.providers)
     store = get_keystore()
     # Only provider *names* are snapshotted here for planning and the
     # ``skipped`` report; the credentials themselves are re-read inside
     # each queued task (see _one) so a key replaced or deleted while the
     # sweep is queued is never sent stale (issue #39 review).
-    held = {provider_id for provider_id, raw in store.get_keys().items() if reveal(raw)}
+    # Enumerate via strict per-provider reads against this validated
+    # catalog, never via KeyringKeyStore.get_keys(): that helper re-loads
+    # the catalog internally and silently yields an empty map when the
+    # catalog or keyring misbehaves, which would report every stored key
+    # as "skipped" with a misleading 200 instead of a retryable error.
+    held: set[str] = set()
+    for provider_id in catalog_providers:
+        try:
+            if store.get_key_strict(provider_id):
+                held.add(provider_id)
+        except KeyringAccessError as exc:
+            logger.error(f"OS keyring read failed for {provider_id!r}: {exc}")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "The OS keyring is unavailable (locked or access denied); "
+                    "try again shortly."
+                ),
+            ) from exc
     semaphore = asyncio.Semaphore(_VERIFY_ALL_CONCURRENCY)
 
     async def _one(provider_id: str) -> KeyTestResponse:

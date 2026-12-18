@@ -681,11 +681,20 @@ def test_verify_all_skips_key_removed_mid_sweep(
     no credential leaves the machine and the report says why."""
 
     class _VanishingStore(FakeKeyStore):
+        """Enumeration (first read) sees the key; the execution-time
+        re-read does not — exactly a delete-during-sweep."""
+
         def __init__(self) -> None:
             super().__init__()
+            self._reads = 0
             self._keys["groq"] = "sk-DELETED-BEFORE-DISPATCH"
 
         def get_key_strict(self, provider: str) -> str | None:
+            if provider != "groq":
+                return None
+            self._reads += 1
+            if self._reads == 1:
+                return "sk-DELETED-BEFORE-DISPATCH"
             return None  # deleted between enumeration and execution
 
     monkeypatch.setattr(keys_mod, "get_keystore", lambda: _VanishingStore())
@@ -694,6 +703,25 @@ def test_verify_all_skips_key_removed_mid_sweep(
     assert verify_calls == []  # nothing was dispatched
     assert "removed during the sweep" in response.text
     assert "sk-DELETED-BEFORE-DISPATCH" not in response.text
+
+
+def test_verify_all_locked_keyring_is_503_not_silent_skip(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    verify_calls: list[tuple[str, str]],
+) -> None:
+    """A locked OS keyring during verify-all enumeration answers a
+    retryable 503 — never a misleading 200 that silently reports every
+    stored key as skipped (issue #39 review: strict enumeration)."""
+
+    class _LockedAllStore(FakeKeyStore):
+        def get_key_strict(self, provider: str) -> str | None:
+            raise KeyringAccessError("OS keyring is locked")
+
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: _LockedAllStore())
+    response = desktop_client.post("/api/keys/verify-all")
+    assert response.status_code == 503
+    assert verify_calls == []  # no credential left the machine
 
 
 def test_verify_all_revalidates_catalog_before_sending_credentials(
