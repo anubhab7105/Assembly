@@ -11,6 +11,7 @@ import signal
 import socket
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -214,7 +215,10 @@ app = FastAPI(
 
 
 @app.middleware("http")
-async def _enforce_single_worker_middleware(request: Request, call_next):
+async def _enforce_single_worker_middleware(
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]],
+) -> Response:
     validate_single_worker_topology()
     return await call_next(request)
 
@@ -619,7 +623,13 @@ if __name__ == "__main__":
         (token_stdin,) = _parse_cli_args()
         host, port, listener_sock = prepare_desktop_startup(token_stdin=token_stdin)
         try:
-            config = uvicorn.Config(app, host=host, port=port, reload=False)
+            config = uvicorn.Config(
+                app,
+                host=host,
+                port=port,
+                reload=False,
+                timeout_graceful_shutdown=2,
+            )
             server = uvicorn.Server(config)
             _uvicorn_server = server
             server.run(sockets=[listener_sock])
