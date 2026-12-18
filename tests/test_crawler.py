@@ -451,6 +451,11 @@ async def test_pinned_backend_falls_back_on_connect_timeout_and_matches_idn_host
         "93.184.216.34",
         "93.184.216.35",
     ]
+    await crawler._validate_public_url("https://faß.de/page")
+    assert crawler._pinned_ips[("xn--fa-hia.de", 443)] == [
+        "93.184.216.34",
+        "93.184.216.35",
+    ]
 
     class _TimeoutFirstBackend(_RecordingBackend):
         async def connect_tcp(

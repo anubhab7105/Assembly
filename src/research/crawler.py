@@ -203,8 +203,8 @@ def _pin_host_key(host: str) -> str:
     """Normalize a hostname to the ASCII IDNA form used by HTTPX/httpcore."""
     lowered = host.lower()
     try:
-        return lowered.encode("idna").decode("ascii")
-    except UnicodeError:
+        return httpx.URL(f"https://{lowered}").raw_host.decode("ascii").lower()
+    except (httpx.InvalidURL, UnicodeError):
         return lowered
 
 
