@@ -102,6 +102,13 @@ def _safe_failure_message(stage: str, code: str) -> str:
     )
 
 
+#: Bound for a cancelled run task to finish provider teardown. A stalled
+#: provider close must not hold request credentials or registry entries forever.
+RUN_TEARDOWN_TIMEOUT_SECONDS = 5.0
+#: Extra grace after re-cancelling a task that missed the teardown bound.
+RUN_TEARDOWN_GRACE_SECONDS = 1.0
+
+
 @dataclass
 class _RunEntry:
     run_id: str
@@ -113,6 +120,16 @@ class _RunEntry:
     #: Peer IP owning the run (per-IP concurrency cap; names only, no keys).
     ip: str = ""
     cancelling: bool = False
+    #: Mutable request key maps owned by this run; cleared on forced teardown.
+    secret_maps: list[dict[str, str]] = field(default_factory=list)
+    #: Watchdog task that bounds provider teardown after cancellation.
+    teardown_task: asyncio.Task | None = None
+
+
+def _clear_run_secrets(entry: _RunEntry) -> None:
+    """Wipe request key maps that a stalled run task still references."""
+    for secret_map in entry.secret_maps:
+        secret_map.clear()
 
 
 def _cancel_unfinished_run(entry: _RunEntry) -> None:
@@ -121,12 +138,40 @@ def _cancel_unfinished_run(entry: _RunEntry) -> None:
         entry.task.cancel()
 
 
+async def _bound_teardown(entry: _RunEntry) -> None:
+    """Keep cancelled-run teardown bounded without waiting for another event."""
+    task = entry.task
+    if task is None:
+        return
+    try:
+        done, _ = await asyncio.wait({task}, timeout=RUN_TEARDOWN_TIMEOUT_SECONDS)
+        if done:
+            return
+        # Provider close is still stalled: drop request credentials now, then
+        # interrupt an interruptible close await and bound the final grace.
+        _clear_run_secrets(entry)
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=RUN_TEARDOWN_GRACE_SECONDS)
+        if not done and _runs.get(entry.run_id) is entry:
+            _runs.pop(entry.run_id, None)
+    except asyncio.CancelledError:
+        raise
+
+
+def _ensure_teardown_bound(entry: _RunEntry) -> None:
+    """Start the teardown watchdog once per cancelling entry."""
+    if entry.teardown_task is not None and not entry.teardown_task.done():
+        return
+    entry.teardown_task = asyncio.create_task(_bound_teardown(entry))
+
+
 def _finish_stream_entry(entry: _RunEntry) -> None:
     """Cancel an unfinished run and remove it once its task settles.
 
     A cancelled task can still be closing provider transports. Keep the
     registry entry until it finishes so a concurrent shutdown sweep can
-    await that cleanup instead of seeing an empty registry.
+    await that cleanup instead of seeing an empty registry. A watchdog bounds
+    teardown independently of later requests or stream disconnects.
     """
     task = entry.task
     if task is not None and not task.done():
@@ -134,6 +179,7 @@ def _finish_stream_entry(entry: _RunEntry) -> None:
             entry.cancelling = True
             task.cancel()
             task.add_done_callback(lambda _task: _runs.pop(entry.run_id, None))
+        _ensure_teardown_bound(entry)
     else:
         _runs.pop(entry.run_id, None)
 
@@ -158,9 +204,17 @@ async def cancel_all_runs() -> int:
             if not entry.cancelling:
                 entry.cancelling = True
                 entry.task.cancel()
+            _ensure_teardown_bound(entry)
             tasks.append(entry.task)
     if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True),
+                timeout=RUN_TEARDOWN_TIMEOUT_SECONDS + RUN_TEARDOWN_GRACE_SECONDS,
+            )
+        except TimeoutError:
+            for entry in entries:
+                _clear_run_secrets(entry)
     return len(tasks)
 
 
@@ -631,7 +685,16 @@ async def start_run(req: RunRequest, request: Request):
                 },
             )
         run_id = f"run-{uuid.uuid4().hex[:12]}"
-        entry = _RunEntry(run_id=run_id, created_at=_now(), ip=ip)
+        search_keys = (
+            dict(req.search_keys) if req.search_keys is not None else None
+        )
+        entry = _RunEntry(
+            run_id=run_id,
+            created_at=_now(),
+            ip=ip,
+            secret_maps=[verified_keys]
+            + ([search_keys] if search_keys is not None else []),
+        )
         _runs[run_id] = entry
 
     # Family-diversity gate for this run's keys + selection (metadata only).
@@ -665,9 +728,7 @@ async def start_run(req: RunRequest, request: Request):
             pins,
             [u.model_dump() for u in (req.usage_snapshot or [])],
             entry,
-            search_keys=(
-                dict(req.search_keys) if req.search_keys is not None else None
-            ),
+            search_keys=search_keys,
             router_override=ctx.router,
             attachment_context=attachment_data.block,
         )

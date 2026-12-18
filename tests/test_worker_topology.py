@@ -223,6 +223,49 @@ def test_stream_finalizer_keeps_unsettled_run_visible_to_shutdown_sweep() -> Non
     asyncio.run(_scenario())
 
 
+def test_expired_run_teardown_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.api.run as run_mod
+
+    monkeypatch.setattr(run_mod, "RUN_TEARDOWN_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(run_mod, "RUN_TEARDOWN_GRACE_SECONDS", 0.02)
+
+    async def _scenario() -> None:
+        cleanup_started = asyncio.Event()
+        secret = {"groq": "TEST-ONLY-TEARDOWN-KEY"}
+
+        async def _work() -> None:
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cleanup_started.set()
+                await asyncio.sleep(60)  # stalled provider close
+                raise
+
+        entry = run_mod._RunEntry(
+            run_id="run-teardown",
+            created_at=run_mod._now() - 10_000,
+            ip="10.0.0.4",
+            secret_maps=[secret],
+        )
+        entry.task = asyncio.create_task(_work())
+        run_mod._runs[entry.run_id] = entry
+        await asyncio.sleep(0)
+
+        await run_mod._sweep_expired()
+        await asyncio.wait_for(cleanup_started.wait(), timeout=1.0)
+        assert entry.run_id in run_mod._runs
+
+        # The watchdog re-cancels the stalled close await after the bound,
+        # clears request secrets, and settles without another event.
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(entry.task, timeout=1.0)
+        await asyncio.sleep(0)
+        assert secret == {}
+        assert entry.run_id not in run_mod._runs
+
+    asyncio.run(_scenario())
+
+
 def test_deploy_docs_document_rollback_and_reload_topology() -> None:
     deploy = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
 
