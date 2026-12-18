@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.agents.base_agent import AgentOutput, SourceRef
+from src.agents.base_agent import AgentOutput, SourceRef, is_successful_output
 
 # Score bands for confidence labeling:
 #   score >= 0.80 → High, 0.50–0.79 → Moderate, < 0.50 → Low.
@@ -336,6 +336,8 @@ def compose_final_answer(
     research_failures: int = 0,
     circuit_breaker_trips: list[str] | tuple[str, ...] | None = None,
     family_degraded: bool = False,
+    missing_roles: list[str] | tuple[str, ...] | None = None,
+    role_degraded: bool = False,
 ) -> ComposedAnswer:
     """Assemble the final Markdown answer with validated citations.
 
@@ -361,9 +363,12 @@ def compose_final_answer(
         family_degraded: true when the team's outputs lacked cross-family
             diversity (single model family), capping High to Moderate.
     """
+    valid_outputs = [o for o in (agent_outputs or []) if is_successful_output(o)]
     score = min(1.0, max(0.0, consensus_score or 0.0))
     label = confidence_label_for_score(score)
-    if family_degraded and label == LABEL_HIGH:
+    if (
+        family_degraded or role_degraded or bool(missing_roles)
+    ) and label == LABEL_HIGH:
         label = "Moderate"
     pool = (
         sources_pool
@@ -436,27 +441,41 @@ def compose_final_answer(
             f"({max(0, research_failures)} failed researcher call(s)); "
             "the answer reports reduced research."
         )
+    missing_role_list = [str(r) for r in (missing_roles or []) if str(r).strip()]
+    non_research_missing = [
+        r for r in missing_role_list if not (research_degraded and r == "researcher")
+    ]
+    if non_research_missing:
+        roles_str = ", ".join(non_research_missing)
+        uncertainties.append(
+            f"Incomplete team: unavailable role(s): {roles_str}. "
+            "This best-effort answer was produced from the remaining valid contributions."
+        )
+        warnings.append(
+            f"Degraded execution: unavailable role(s): {roles_str}; "
+            "answer reflects partial team coverage."
+        )
     if label == LABEL_HIGH and not uncertainties:
         uncertainty_note = ""
     elif label == LABEL_HIGH:
         uncertainty_note = "\n".join(f"- {line}" for line in uncertainties)
     else:
-        confidences = [o.confidence or 0.0 for o in agent_outputs or []]
+        confidences = [o.confidence or 0.0 for o in valid_outputs]
         average = sum(confidences) / len(confidences) if confidences else 0.0
         uncertainty_note = build_uncertainty_note(
             uncertainties, open_disagreements or [], average
         )
 
     if score < MODERATE_BAND:
-        alternatives_note = build_alternatives_note(agent_outputs)
+        alternatives_note = build_alternatives_note(valid_outputs)
     else:
         alternatives_note = ""
 
-    families = {o.family for o in agent_outputs or [] if o.family}
+    families = {o.family for o in valid_outputs if o.family}
     resolved = max(0, disagreements_resolved or 0)
     external_sources_used = bool(final_sources)
     verification = VerificationSummary(
-        agents=len(agent_outputs or []),
+        agents=len(valid_outputs),
         families=len(families),
         rounds=max(0, debate_rounds or 0),
         disagreements_resolved=resolved,

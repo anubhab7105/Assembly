@@ -48,7 +48,7 @@ This document describes the architecture that exists in the repository. It does 
 | **Questions, prompts, attachments, agent outputs, and final answers** | Held in backend memory for the active web run only and streamed to the browser over SSE. Desktop/dev persist execution and event history in local SQLite. | **High** |
 | **Browser history and settings** | Client-owned IndexedDB records with a localStorage fallback (`frontend/src/lib/storage.ts`). History is not application-level encrypted; same-origin JavaScript can read it. Clearing browser/site data can erase it. | **High** |
 | **Desktop local history** | Local SQLite database under the user's application-data directory (or a temporary fallback). Contains questions, answers, events, model/provider names, and token counts. No key column and no user table. Not encrypted at rest by Assembly. | **High** |
-| **Desktop local token** | `Settings.desktop_token` defaults to `secrets.token_hex(32)` generated at module load, so it rotates per backend launch unless `DESKTOP_TOKEN` is set in the environment or `.env` (`src/core/config.py`). A fixed override does not rotate, and an empty override lets non-health HTTP requests without a token pass the middleware comparison; the WebSocket still rejects an empty configured token. By default, required on non-health local HTTP requests and as the first WebSocket message. It only limits other local programs from calling the sidecar. | **High** |
+| **Desktop local token** | Per-launch 256-bit OS CSPRNG token generated in Tauri Rust (`desktop/src-tauri/src/desktop_auth.rs`) and delivered once to the Python sidecar over private `stdin` (`--token-stdin`; standalone launches fall back to an in-memory `secrets.token_hex(32)` in `src/core/config.py`). Never printed to stdout/stderr, placed in URLs, or exposed to WebView JS via `window`, browser storage, or a generic token-retrieval IPC command. Empty or revoked tokens fail closed on HTTP middleware, `/shutdown`, and WebSockets (`src/core/desktop_auth.py`), and the token plus all outstanding scoped tickets are revoked on shutdown/lifespan teardown. | **High** |
 | **Execution events** | Intermediate agent reasoning, positions, debate transcripts, and progress events. Web: in memory/SSE only. Desktop/dev: local SQLite event log. | **Medium** |
 | **Model routing telemetry** | Provider names, model names, family tags, token counts, timings, and run prefixes. No key values. | **Low** |
 
@@ -86,18 +86,22 @@ There is no JWT secret, no user-session store, no password hash, and no server-s
 ### 3.2 Desktop and development mode
 
 ```text
-[Tauri WebView or local browser]
-   |
-   |  loopback HTTP + WebSocket
-   |  desktop: X-Assembly-Token / first-message auth token
-   |  dev HTTP: no token; dev WS: exact configured Origin; loopback only
+[Tauri WebView (untrusted/same-origin JS)]
+   |  Tauri IPC (main window only, no raw token getter):
+   |    - desktop_backend_request (allow-listed JSON operations)
+   |    - mint_desktop_run_ticket / mint_desktop_ws_ticket (single-use 30s tickets)
    v
-[Python sidecar / local backend]  <-- TB4
+[Tauri Rust host (SidecarManager)]  <-- holds master 256-bit desktop token
+   |  private stdin pipe (--token-stdin) + loopback 127.0.0.1 HTTP (X-Assembly-Token)
+   v
+[Python sidecar / local backend]  <-- TB4 (loopback 127.0.0.1:<random-port>)
    |
    +--> [Local SQLite history]  <-- TB5
    |
    +--> [Model and search provider APIs]  <-- TB3
 ```
+
+For browser-native streaming (`POST /api/run` SSE and `WS /api/executions/ws/{id}`), the WebView obtains a single-use, 30-second, scope-bound ticket from Rust right before opening the request/socket (passed in `X-Assembly-Token` or the first WS auth frame, never in URLs or browser storage). Dev mode remains loopback-only with no HTTP token and exact-Origin WebSocket checks.
 
 The hosted web backend is not on this path. Desktop/dev requests go directly from the local backend to the provider.
 
@@ -108,7 +112,7 @@ The hosted web backend is not on this path. Desktop/dev requests go directly fro
 | **TB1 — Internet to hosted FastAPI** | TLS is terminated at the hosting platform for HTTPS API URLs. Browser requests follow the configured API URL, and the frontend does not enforce HTTPS for remote URLs; remote use must be configured with HTTPS. Production CORS allow-list; Origin check for `/api/run` and `/api/executions/ws` when an Origin header is present; per-IP rate limits; body-size limits. **No user authentication and no per-user authorization.** |
 | **TB2 — Browser to client storage** | Same-origin browser APIs. Provider keys, history, settings and usage are not encrypted by Assembly. Same-origin JavaScript, including injected code in an XSS incident, can read saved keys and browser data while the workspace is open. |
 | **TB3 — Assembly backend to external APIs** | HTTPS in hosted deployments and normally in desktop/dev. Provider keys travel in headers or request bodies, never in the provider URL. Assembly cannot control provider logging, retention, or training. |
-| **TB4 — Desktop WebView to sidecar** | Loopback `127.0.0.1` with a random port. Desktop mode requires the local token on non-health HTTP requests and in the first WebSocket message; the token is per-launch by default but may be a fixed override (an empty override disables the HTTP check, while the WebSocket rejects an empty token). Development HTTP has no token; the dev WebSocket has no token only with `APP_MODE=dev` + `APP_ENV=development`, an exact non-wildcard frontend Origin, and a loopback-bound listener. Dev mode is a single-user local workflow, not a remote-access mode. |
+| **TB4 — Desktop Rust host / WebView to sidecar** | Loopback `127.0.0.1` with a random port. The master per-launch desktop token lives exclusively in Tauri Rust state and the Python sidecar (provisioned once via `--token-stdin`, never printed to stdout/stderr or embedded in URLs, and never exposed to JS via `window` or a generic token IPC command). Allow-listed JSON API operations execute from Rust over `127.0.0.1` with `X-Assembly-Token`; `POST /api/run` SSE and `WS /api/executions/ws/{id}` use single-use, 30s-TTL, scope-bound tickets minted by Rust via `POST /api/desktop/tickets` (master-token-only). Constant-time checks fail closed on empty/revoked tokens, and `/shutdown` plus lifespan teardown revoke the master token and all tickets. Development HTTP has no token; the dev WebSocket has no token only with `APP_MODE=dev` + `APP_ENV=development`, an exact non-wildcard frontend Origin, and a loopback-bound listener. |
 | **TB5 — Sidecar to local SQLite** | Local file under the user's application-data directory. OS file ACLs only; Assembly does not encrypt the database. |
 | **TB6 — Dev WebSocket exception** | `/api/executions/ws/{execution_id}` is local-only. Hosted `APP_MODE=web` closes the handshake before execution lookup. A no-token handshake is allowed only in `APP_MODE=dev` with `APP_ENV=development` and an exact configured Origin; the listener must be loopback-bound. This is a single-user development convenience, not remote authentication. |
 
@@ -125,7 +129,8 @@ These are the surfaces verified in `src/main.py`, `src/api/run.py`, `src/api/pre
 | `GET /api/providers/status` | Web + local modes | Provider/family/capacity metadata for the current mode's key set; no key values. |
 | `POST /api/executions/` | Desktop/dev only | 5 requests/min/IP; 50 concurrent executions globally per process and 2 per IP via `ExecutionTracker`; local SQLite history. In web mode the route is not reachable, but the current response is 500 rather than 404 because the `get_db` dependency rejects the stateless request before `_require_desktop()` runs; no data is accessed. |
 | `POST /api/executions/{id}/cancel`, `GET /api/executions/{id}`, `GET /api/executions/{id}/events` | Desktop/dev only | Registered with local SQLite. In web mode these return 500 for the same dependency-order reason, before any execution lookup; no data is accessed. No per-user ownership check exists because there are no users. Desktop HTTP uses the local token; dev HTTP is token-free and relies on loopback-only exposure. |
-| `WS /api/executions/ws/{id}` | Desktop/dev only | Web closes with 4004; desktop requires first-message `{"type":"auth","token":"..."}` before lookup; dev requires exact Origin and local-development mode; maximum 20 sockets per execution; unknown IDs close generically. |
+| `POST /api/desktop/tickets` | Desktop only | Returns 404 outside desktop mode; requires master `desktop_token` (scoped tickets cannot mint new tickets); issues single-use, 30s-TTL tickets scoped to `run_stream` or a specific `execution_id` with `Cache-Control: no-store`. |
+| `WS /api/executions/ws/{id}` | Desktop/dev only | Web closes with 4004; desktop requires first-message `{"type":"auth","token":"..."}` (master token or single-use `execution_ws` ticket bound to `id`) before lookup; dev requires exact Origin and local-development mode; maximum 20 sockets per execution; unknown IDs close generically. |
 | `POST /api/keys`, `GET /api/keys`, `DELETE /api/keys/{provider}`, `DELETE /api/keys` | Desktop only | Return 400 outside desktop mode; local keyring adapter (not the primary Settings path). |
 | `GET`/`POST /api/executions/preflight` | Any mode | Returns HTTP 410; use `POST /api/preflight`. |
 | `GET /health`, `GET /ready` | Any mode | Unauthenticated health/readiness probes. |
@@ -266,7 +271,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | GAP-4 | Prompt-injection detection is a tripwire | `src/research/sanitize.py`. Paraphrased, obfuscated, or non-English instructions can evade patterns; the model can still be manipulated. |
 | GAP-5 | Browser history and settings are not encrypted | `frontend/src/lib/storage.ts`. They are readable by same-origin JavaScript and can be lost when site data is cleared. |
 | GAP-6 | Desktop SQLite is not encrypted at rest | `src/core/config.py`, `src/database/models.py`. OS ACLs are the only barrier; a local administrator can read or modify history. |
-| GAP-7 | Desktop local token is exposed to local observers | The backend prints it to sidecar stdout; `desktop/src/main.ts` reads it and places it in the frontend URL. This is a local-only token, not web auth, but it can be captured by a local process or WebView history. |
+| GAP-7 | *(Mitigated in #190)* Desktop local token stdout/URL exposure | Resolved by Rust-owned per-launch token generation, private `--token-stdin` sidecar handoff, allow-listed Rust IPC operations (`desktop_backend_request`), single-use 30s scoped SSE/WS tickets, removal of `ASSEMBLY_TOKEN` from stdout/URLs/`window`, log redaction, and shutdown revocation. Residual boundary: desktop mode remains single-user against local administrators or memory-debugging processes. |
 | GAP-8 | SSRF protection has a DNS-rebinding TOCTOU window | `src/research/crawler.py` validates resolved public IPs, but the HTTP client resolves the host again when connecting. No egress firewall or connection-time IP pinning was verified. |
 | GAP-9 | No WORM/signed audit trail | Web has no durable record; desktop SQLite is mutable. Accepted for the MVP. |
 | GAP-10 | Provider-side handling is outside Assembly's control | Provider free tiers may retain or train on inputs; hosting/proxy logs may retain metadata. Assembly cannot guarantee deletion or confidentiality at those layers. |

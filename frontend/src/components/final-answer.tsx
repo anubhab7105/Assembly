@@ -301,6 +301,17 @@ export function FinalAnswer({ state, runId, onCitationClick }: FinalAnswerProps)
               Confidence: {conf}
               <Info className="ml-1 size-3" aria-hidden />
             </button>
+            {state.degradedMode && (
+              <span
+                data-testid="degraded-warning"
+                className="inline-flex items-center gap-1.5 rounded-full border border-warning/30 bg-warning/15 px-2.5 py-1 text-xs font-semibold text-warning"
+              >
+                <ShieldAlert className="size-3.5" aria-hidden />
+                {(state.missingRoles?.length ?? 0) > 0
+                  ? `Degraded (missing: ${(state.missingRoles ?? []).join(", ")})`
+                  : "Degraded mode"}
+              </span>
+            )}
             <span className="cin-chip">
               <CheckCircle2 className="size-3.5" aria-hidden />
               {resolvedDisagreementCount === null
