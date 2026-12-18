@@ -491,6 +491,30 @@ def test_insecure_catalog_url_never_receives_the_key(
     assert fake_key not in response.text
 
 
+def test_malformed_catalog_url_is_unreachable_not_500(
+    tmp_path: Path,
+    desktop_client: TestClient,
+    fake_store: FakeKeyStore,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_key: str,
+) -> None:
+    """A catalog URL too malformed to re-parse (`http://[invalid/v1`) is
+    rejected by the guard and must still report unreachable — the host
+    extraction for the log line must never raise out of the handler."""
+
+    config = load_models_config(_catalog_with_url(tmp_path, "http://[invalid/v1"))
+    monkeypatch.setattr(keys_mod, "load_models_config", lambda: config)
+    response = desktop_client.post(
+        "/api/keys", json={"provider": "groq", "key": fake_key}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["verification"]["error_code"] == "unreachable"
+    assert body["verification"]["valid"] is False
+    assert fake_store.get_keys()["groq"] == fake_key
+    assert fake_key not in response.text
+
+
 # ── Unreadable catalog variants stay retryable ────────────────────────
 
 

@@ -425,8 +425,14 @@ async def _list_openai(
     """GET {base}/models once; retain only safe, allowlisted metadata."""
     if not _is_safe_catalog_url(base_url):
         # Refuse before any transport: a misconfigured cleartext catalog
-        # URL must never receive the Authorization header.
-        host = urlparse(base_url).hostname or "unknown-host"
+        # URL must never receive the Authorization header. The host is
+        # only for the log line, so a URL too malformed to parse again
+        # (the guard already rejected it) logs a fixed placeholder — a
+        # broken catalog entry reports unreachable, never a 500.
+        try:
+            host = urlparse(base_url).hostname or "unknown-host"
+        except ValueError:
+            host = "malformed-catalog-url"
         logger.error(
             f"Refusing key check over insecure transport to {host!r}: "
             "catalog base url must be HTTPS or loopback HTTP"
