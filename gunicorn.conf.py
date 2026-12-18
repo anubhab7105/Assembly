@@ -18,7 +18,7 @@ GRACEFUL_SHUTDOWN_TIMEOUT = 5
 
 
 def _reject_multi_worker(count: int, source: str) -> None:
-    if count > 1:
+    if count != 1:
         raise RuntimeError(
             "Assembly supports exactly one backend worker process "
             f"({source} requests {count}). Rate-limit counters "
@@ -49,7 +49,13 @@ def on_starting(server: Any) -> None:
 
 
 def nworkers_changed(server: Any, new_value: int, old_value: int | None) -> None:
-    """Refuse runtime worker increases, including SIGTTIN, before spawning."""
+    """Refuse any runtime worker change that is not exactly one."""
+    if int(new_value) != 1:
+        raise RuntimeError(
+            "Assembly supports exactly one backend worker process "
+            f"(gunicorn runtime worker target requests {new_value}). "
+            "Rate-limit counters and active runs are process-local."
+        )
     _reject_multi_worker(
         _effective_worker_count(server, requested=new_value),
         "gunicorn effective config",

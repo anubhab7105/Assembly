@@ -52,6 +52,7 @@ from src.core.logging_config import logger
 from src.core.worker_topology import (
     install_uvicorn_topology_guard,
     validate_single_worker_topology,
+    validate_single_worker_topology_on_import,
 )
 
 
@@ -201,7 +202,7 @@ async def lifespan(app: FastAPI):
 # Enforce single-worker topology on module import and when Uvicorn loads
 # the app so lifespan="off" and spawned workers cannot bypass it.
 install_uvicorn_topology_guard()
-validate_single_worker_topology()
+validate_single_worker_topology_on_import()
 
 app = FastAPI(
     title="Assembly",

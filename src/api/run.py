@@ -208,13 +208,16 @@ async def cancel_all_runs() -> int:
             tasks.append(entry.task)
     if tasks:
         try:
-            await asyncio.wait_for(
-                asyncio.gather(*tasks, return_exceptions=True),
+            # asyncio.wait returns at the deadline even when a task suppresses
+            # cancellation. wait_for would keep waiting for child cancellation.
+            await asyncio.wait(
+                tasks,
                 timeout=RUN_TEARDOWN_TIMEOUT_SECONDS + RUN_TEARDOWN_GRACE_SECONDS,
             )
-        except TimeoutError:
-            for entry in entries:
-                _clear_run_secrets(entry)
+        finally:
+            if any(not task.done() for task in tasks):
+                for entry in entries:
+                    _clear_run_secrets(entry)
     return len(tasks)
 
 

@@ -92,6 +92,37 @@ def _spawned_process_config() -> object | None:
     return kwargs.get("config")
 
 
+def _raise_startup_failure_if_spawned(config: object | None = None) -> None:
+    """Exit with Uvicorn's startup-failure code inside a spawned worker.
+
+    The multiprocess supervisor respawns a worker that dies with an ordinary
+    error. Exit code ``STARTUP_FAILURE`` tells it to stop the parent instead,
+    because the same configuration would fail on every respawn.
+    """
+    process_config = _spawned_process_config()
+    if process_config is None:
+        return
+    if config is not None and process_config is not config:
+        return
+    from uvicorn.config import STARTUP_FAILURE
+
+    raise SystemExit(STARTUP_FAILURE)
+
+
+def validate_single_worker_topology_on_import() -> None:
+    """Validate topology at app import and fail startup in spawned workers.
+
+    A spawned Uvicorn worker can first import the app inside ``Config.load()``.
+    The module-level check runs there, so it must use the startup-failure exit
+    too instead of leaking a plain RuntimeError to the supervisor.
+    """
+    try:
+        validate_single_worker_topology()
+    except RuntimeError:
+        _raise_startup_failure_if_spawned()
+        raise
+
+
 def install_uvicorn_topology_guard() -> None:
     """Validate the resolved Uvicorn config when Uvicorn loads the app.
 
@@ -101,7 +132,7 @@ def install_uvicorn_topology_guard() -> None:
     ``lifespan="off"`` skips the lifespan check.
     """
     try:
-        from uvicorn.config import STARTUP_FAILURE, Config
+        from uvicorn.config import Config
     except ImportError:
         return
     if getattr(Config, "_assembly_original_load", None) is not None:
@@ -114,11 +145,10 @@ def install_uvicorn_topology_guard() -> None:
                 uvicorn_workers=getattr(self, "workers", None)
             )
         except RuntimeError:
-            if _spawned_process_config() is self:
-                # Uvicorn's multiprocess supervisor stops the parent when a
-                # worker exits with STARTUP_FAILURE. A plain RuntimeError would
-                # make it respawn the worker forever.
-                raise SystemExit(STARTUP_FAILURE) from None
+            # Uvicorn's multiprocess supervisor stops the parent when a
+            # worker exits with STARTUP_FAILURE. A plain RuntimeError would
+            # make it respawn the worker forever.
+            _raise_startup_failure_if_spawned(self)
             raise
         original_load(self)
 

@@ -18,6 +18,7 @@ from src.core.worker_topology import (
     _uvicorn_configured_workers,
     install_uvicorn_topology_guard,
     validate_single_worker_topology,
+    validate_single_worker_topology_on_import,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -169,6 +170,37 @@ def test_uvicorn_config_load_rejects_multi_worker_before_serving() -> None:
         config.load()
 
 
+def test_spawned_import_time_topology_rejection_uses_startup_failure_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import src.core.worker_topology as worker_topology
+    from uvicorn.config import STARTUP_FAILURE, Config
+
+    config = Config(app="src.main:app", workers=2, lifespan="off")
+    monkeypatch.setattr(worker_topology, "_spawned_process_config", lambda: config)
+
+    with pytest.raises(SystemExit) as exc_info:
+        validate_single_worker_topology_on_import()
+
+    assert exc_info.value.code == STARTUP_FAILURE
+
+
+def test_non_spawned_import_time_topology_rejection_still_raises_runtime_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import src.core.worker_topology as worker_topology
+    from uvicorn.config import Config
+
+    config = Config(app="src.main:app", workers=2, lifespan="off")
+    monkeypatch.setattr(worker_topology, "_uvicorn_configured_workers", lambda: 2)
+    monkeypatch.setattr(worker_topology, "_spawned_process_config", lambda: None)
+
+    with pytest.raises(RuntimeError, match="exactly one backend worker"):
+        validate_single_worker_topology_on_import()
+
+    assert config.workers == 2
+
+
 def test_uvicorn_config_load_still_loads_single_worker_app() -> None:
     from uvicorn.config import Config
 
@@ -229,9 +261,10 @@ def test_gunicorn_config_enforces_one_worker() -> None:
     config.nworkers_changed(
         SimpleNamespace(cfg=SimpleNamespace(workers=1), num_workers=1), 1, 1
     )
-    config.nworkers_changed(
-        SimpleNamespace(cfg=SimpleNamespace(workers=1), num_workers=0), 0, 1
-    )
+    with pytest.raises(RuntimeError, match="exactly one backend worker"):
+        config.nworkers_changed(
+            SimpleNamespace(cfg=SimpleNamespace(workers=1), num_workers=0), 0, 1
+        )
     with pytest.raises(RuntimeError, match="exactly one backend worker"):
         config.nworkers_changed(
             SimpleNamespace(cfg=SimpleNamespace(workers=1), num_workers=2), 2, 1
@@ -293,6 +326,47 @@ def test_stream_finalizer_keeps_unsettled_run_visible_to_shutdown_sweep() -> Non
             await entry.task
         await asyncio.sleep(0)
         assert entry.run_id not in run_mod._runs
+
+    asyncio.run(_scenario())
+
+
+def test_cancel_all_runs_stops_waiting_at_deadline_when_task_suppresses_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import src.api.run as run_mod
+
+    monkeypatch.setattr(run_mod, "RUN_TEARDOWN_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(run_mod, "RUN_TEARDOWN_GRACE_SECONDS", 0.02)
+
+    async def _scenario() -> None:
+        release = asyncio.Event()
+        secret = {"groq": "TEST-ONLY-CANCEL-ALL-KEY"}
+
+        async def _stubborn() -> None:
+            while not release.is_set():
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    continue
+
+        entry = run_mod._RunEntry(
+            run_id="run-stubborn",
+            created_at=run_mod._now(),
+            ip="10.0.0.5",
+            secret_maps=[secret],
+        )
+        entry.task = asyncio.create_task(_stubborn())
+        run_mod._runs[entry.run_id] = entry
+        await asyncio.sleep(0)
+
+        cancelled = await asyncio.wait_for(run_mod.cancel_all_runs(), timeout=1.0)
+        assert cancelled == 1
+        assert secret == {}
+        assert run_mod._runs == {}
+
+        release.set()
+        entry.task.cancel()
+        await asyncio.wait_for(entry.task, timeout=1.0)
 
     asyncio.run(_scenario())
 
