@@ -52,7 +52,7 @@ No shared store or Redis is used. Browser history and settings stay in IndexedDB
 
 Do not scale this stateless backend to multiple workers or multiple instances while state remains in memory. Supporting more than one worker would require a shared state design and is outside the supported architecture.
 
-Graceful worker reloads (`SIGHUP`) are not supported for deployments with active runs. Gunicorn 22 starts the replacement worker before it stops the old worker, so two workers run briefly with separate rate-limit counters and run registries. The graceful-shutdown timeout bounds this overlap to 5 seconds. Use a full restart instead of `SIGHUP`.
+Graceful worker reloads (`SIGHUP`) are not supported for deployments with active runs. Gunicorn 22 starts the replacement worker before it stops the old worker, so two workers run briefly with separate rate-limit counters and run registries. Uvicorn drains connections for up to 5 seconds, and Gunicorn sends SIGKILL to the old worker after `graceful_timeout` (30 seconds). Use a full restart instead of `SIGHUP`.
 
 ### 2.2 Restart behavior and intentionally ephemeral state
 

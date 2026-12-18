@@ -112,6 +112,7 @@ class _RunEntry:
     usage: list[dict] = field(default_factory=list)
     #: Peer IP owning the run (per-IP concurrency cap; names only, no keys).
     ip: str = ""
+    cancelling: bool = False
 
 
 def _cancel_unfinished_run(entry: _RunEntry) -> None:
@@ -129,7 +130,9 @@ def _finish_stream_entry(entry: _RunEntry) -> None:
     """
     task = entry.task
     if task is not None and not task.done():
-        task.cancel()
+        if not entry.cancelling:
+            entry.cancelling = True
+            task.cancel()
         task.add_done_callback(lambda _task: _runs.pop(entry.run_id, None))
     else:
         _runs.pop(entry.run_id, None)
@@ -152,7 +155,9 @@ async def cancel_all_runs() -> int:
     tasks: list[asyncio.Task] = []
     for entry in entries:
         if entry.task is not None and not entry.task.done():
-            entry.task.cancel()
+            if not entry.cancelling:
+                entry.cancelling = True
+                entry.task.cancel()
             tasks.append(entry.task)
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
