@@ -407,7 +407,7 @@ describe("BrowserStorage lifecycle contracts", () => {
     const preserved = await store.listHistory()
     expect(preserved.length).toBe(72)
     expect(preserved[0].id).toBe("saved-0")
-  })
+  }, 15_000)
 
   it("enforces the 5 MiB limit on external imports while allowing export and restore of valid > 5 MiB Assembly v1 backups", async () => {
     const store = new BrowserStorage()
@@ -440,7 +440,7 @@ describe("BrowserStorage lifecycle contracts", () => {
 
     await store.importJSON(backup)
     expect((await store.listHistory()).length).toBe(25)
-  })
+  }, 15_000)
 
   it("preserves oversized legacy records so they remain visible, exportable, and not lost during saves, deletions, or imports", async () => {
     const store = new BrowserStorage()

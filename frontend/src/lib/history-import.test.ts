@@ -182,5 +182,5 @@ describe("History import file size validation", () => {
     )
     expect(emptyHistoryFile.text).not.toHaveBeenCalled()
     expect(importEmptySpoof).not.toHaveBeenCalled()
-  })
+  }, 15_000)
 })

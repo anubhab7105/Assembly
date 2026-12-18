@@ -215,14 +215,15 @@ Insight Mode is Optional and not built: there is no extra stream or toggle — t
 
 ## 9. Key (BYOK) flow
 
-**Desktop**
+**Experimental desktop shell (when web frontend is integrated)**
 ```text
-Settings: new keys are stored in the embedded WebView browser profile using IndexedDB/localStorage without application-level encryption or a vault password
+Planned desktop flow (Tauri shell is experimental and not yet wired to web Settings):
+WebView Settings stores new keys in the embedded WebView browser profile using IndexedDB/localStorage without application-level encryption or a vault password
 Preflight, test and run requests send keys from the WebView to the local backend over loopback
 Local backend uses the submitted keys to authenticate with the selected provider
 ```
 
-The current Settings save path does not use the Windows Credential Manager adapter as its primary key store. New WebView key values are not encrypted by Assembly; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. Existing encrypted records can be migrated once with the previous passphrase or forgotten and re-added.
+The experimental Tauri shell is not yet integrated with the web Settings flow, and the current Settings save path does not use the Windows Credential Manager adapter as its primary key store. New browser/WebView key values are not encrypted by Assembly; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. Existing encrypted records can be migrated once with the previous passphrase or forgotten and re-added.
 
 **Hosted website** (`POST /api/run`, SSE, stateless)
 ```text

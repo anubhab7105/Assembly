@@ -26,6 +26,7 @@
 ## Review checklist
 
 - [ ] The change is focused and has a clear rationale.
+- [ ] CodeRabbit and Codex have reviewed the latest revision, or a maintainer has approved an alternative review path if either tool is unavailable or unsuitable; actionable findings are addressed or technically explained, and the required reviews are rerun after changes.
 - [ ] If this PR addresses an existing issue, that issue was assigned to me by a maintainer before I began implementation.
 - [ ] I added or updated regression tests when behavior changed.
 - [ ] I updated relevant docs or configuration examples.
