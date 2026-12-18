@@ -126,6 +126,16 @@ class ConsensusEngine:
 
         Failed or error-placeholder outputs are excluded from all metrics,
         disagreement checks, and position history.
+
+        Args:
+            outputs: current round's agent outputs.
+            round_number: 1-based round (1 = independent solve).
+            force_finalize: time budget expired — synthesize now.
+            time_for_round: room for another round plus synthesis.
+            quota_ok: quota not nearly exhausted.
+            allow_adversarial: False once an adversarial round already ran.
+            verification: optional claim-support results. Domain counts alone
+                do not establish support.
         """
         factors: dict[str, float] = {}
         valid_outputs = [o for o in (outputs or []) if is_successful_output(o)]
@@ -459,8 +469,7 @@ class ConsensusEngine:
     ) -> float:
         """Claims with sources score best; bare claims still count.
 
-        A claim the CitationManager cross-verified (2+ independent
-        domains) adds +0.15, capped at +0.3 per output. Without a
+        A claim explicitly marked supported in the verification map adds +0.15, capped at +0.3 per output. Without a
         verification map the score is exactly the legacy value.
         """
         if not outputs:

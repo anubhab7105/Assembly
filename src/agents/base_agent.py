@@ -23,11 +23,11 @@ import re
 import time
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from src.core.logging_config import logger
 from src.providers.base import AIProvider, ChatMessage, ProviderResponse
-from src.research.sanitize import UNTRUSTED_SYSTEM_NOTE
+from src.research.sanitize import UNTRUSTED_SYSTEM_NOTE, sanitize_search_results
 
 # reasoning_summary is a short digest, never a dumped chain-of-thought.
 # Longer text is truncated (not a retryable error) to avoid burning retries.
@@ -76,6 +76,18 @@ def is_successful_output(output: "AgentOutput | None") -> bool:
     return bool(pos) and pos != FAILED_POSITION
 
 
+def numbered_source_block(
+    rows: list[dict[str, Any]],
+) -> tuple[str, dict[int, SourceRef]]:
+    """Pair the sanitized prompt block with precisely the slots it contains."""
+    bundle = sanitize_search_results(rows)
+    sources = {
+        index: SourceRef(title=source.title, url=source.url, snippet=source.text)
+        for index, source in bundle.numbered_sources.items()
+    }
+    return bundle.block, sources
+
+
 class AgentOutput(BaseModel):
     """Strict structured output from any agent.
 
@@ -101,6 +113,9 @@ class AgentOutput(BaseModel):
     disagrees_with: list[str] = Field(default_factory=list)
     remaining_uncertainty: list[str] = Field(default_factory=list)
     sources: list[SourceRef] = Field(default_factory=list)
+
+    # The prompt builder owns these slots. Private attributes stay off the wire.
+    _numbered_sources: dict[int, SourceRef] = PrivateAttr(default_factory=dict)
 
     # Per-call provenance (recorded by run(), never from the model)
     provider: str = ""
@@ -252,6 +267,11 @@ class BaseAgent:
         """Build the user prompt. Override in subclasses."""
         return question
 
+    def _prepare_user_prompt(
+        self, question: str, context: dict[str, Any] | None
+    ) -> tuple[str, dict[int, SourceRef]]:
+        return self.build_user_prompt(question, context), {}
+
     async def run(
         self,
         question: str,
@@ -269,7 +289,7 @@ class BaseAgent:
         so AgentManager can retry them on a fallback model.
         """
         system_prompt = self.build_system_prompt()
-        user_prompt = self.build_user_prompt(question, context)
+        user_prompt, numbered_sources = self._prepare_user_prompt(question, context)
 
         messages = [
             ChatMessage(role="system", content=system_prompt),
@@ -354,6 +374,7 @@ class BaseAgent:
         output.output_tokens = response.output_tokens
         output.reasoning_tokens = getattr(response, "reasoning_tokens", 0) or 0
         output.latency_ms = latency_ms
+        output._numbered_sources = numbered_sources
         output.raw_content = response.content
         logger.info(
             f"Agent   │ {self.agent_id} → confidence: {output.confidence:.0%} "

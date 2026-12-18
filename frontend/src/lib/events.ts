@@ -9,6 +9,7 @@ export type ProgressEventType =
   | "disagreement.opened"
   | "disagreement.resolved"
   | "source.found"
+  // Historical streams only. This event conveys no assessment of claim support.
   | "source.verified"
   | "consensus.updated"
   | "quota.warning"
@@ -59,6 +60,14 @@ export interface SourceData {
   snippet?: string
   verified?: boolean
 }
+
+// Legacy source-level booleans carry no claim assessment.
+export function citationMetadata(source: SourceData): SourceData {
+  const metadata = { ...source }
+  delete metadata.verified
+  return metadata
+}
+
 
 export interface ConsensusData {
   score: number

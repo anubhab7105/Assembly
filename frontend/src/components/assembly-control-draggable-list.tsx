@@ -13,7 +13,7 @@ export const CONTROL_ITEMS = [
   {
     icon: LockKeyhole,
     title: "Your credentials",
-    description: "Bring your own provider keys. Saved keys use a passphrase-protected browser vault.",
+    description: "Bring your own provider keys. Saved keys are stored locally in this browser profile without a passphrase.",
   },
   {
     icon: Timer,

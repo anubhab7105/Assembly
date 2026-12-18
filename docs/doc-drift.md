@@ -1,4 +1,4 @@
-# Documentation drift (rechecked 2026-12-01; #16 resolved)
+# Documentation drift (rechecked 2026-12-17; #16 resolved, #199 aligned)
 
 Statements in tracked documentation that contradict the current code or the
 current PRD ([`docs/PRD.md`](PRD.md), v1.4, 2026-11-28). Re-verified against
@@ -16,14 +16,17 @@ duplicated.
 
 ## Resolved in this PR
 
-- **#82 encryption wording.** The browser vault now encrypts saved keys
-  (`frontend/src/lib/key-vault.ts`: AES-256-GCM, PBKDF2-HMAC-SHA-256, 600,000
-  iterations, `assembly_keys_encrypted_v3`), and Settings has create/unlock/lock
-  UI. Corrected in `README.md`, `docs/architecture.md`,
-  `docs/security.md`, `docs/privacy.md`, `docs/PRD.md`, `docs/WORKFLOW.md`,
-  `docs/TECH_STACK.md`, `docs/threat-model.md`, `docs/windows-release.md`, the
-  consent copy in `frontend/src/lib/privacy-notice.ts`, and the public privacy
-  page. This item previously read "not encrypted at rest / tracked in #82".
+- **#82 encryption wording (historical — superseded by [PR #156](https://github.com/anubhab7105/Assembly/pull/156), aligned in #199).**
+  On 2026-12-01, docs and UI were updated for the earlier #82 passphrase-derived
+  AES-256-GCM vault (`assembly_keys_encrypted_v3`) and create/unlock/lock
+  Settings UI. **PR #156** later superseded that policy: newly saved provider
+  and search keys are stored locally in the browser profile using IndexedDB with
+  a `localStorage` fallback, without application-level encryption or a vault
+  passphrase (`frontend/src/lib/key-vault.ts`). Existing passphrase-encrypted
+  v3/v2 records retain a one-time migration path with the previous passphrase (or
+  can be forgotten and re-added); browser-profile/OS-account access and
+  same-origin JavaScript remain active exposure boundaries. Separate policy
+  reassessment is tracked in [#186](https://github.com/anubhab7105/Assembly/issues/186).
 - **`docs/Assembly — Product Requirements Document v1.0.md`** — added a
   superseded banner pointing at `docs/PRD.md` v1.4 (2026-11-28). (The old note here said
   "Superseded by PRD v1.1", which is also out of date.)
@@ -65,17 +68,32 @@ duplicated.
   from the repository. Ownership labels here follow the issue scope, not a live
   issue lookup.
 
-## Resolved — public copy, privacy, and local-first product (2026-12-01)
+## Resolved — public copy, privacy, and local-first product (2026-12-01; key-storage wording superseded by PR #156)
 
 - Reconciled the public site, setup guide, homepage FAQ, hero/rotating feature
   labels, metadata, and footer with the hosted-introduction/local-workspace
   architecture. Optional `APP_MODE=web` remains documented as an optional
   self-hosted backend; the Tauri shell is explicitly experimental.
-- Corrected key vault copy to AES-256-GCM with PBKDF2-HMAC-SHA-256 at 600,000
-  iterations, passphrase create/unlock/lock, IndexedDB plus localStorage
-  fallback, legacy-plaintext migration/cleanup caveat, lost-passphrase limit,
-  and same-origin JavaScript access while unlocked. Corrected the distinction
-  between encrypted credentials and unencrypted browser history/settings.
+- *(Historical — superseded by PR #156, aligned in #199)* On 2026-12-01, key
+  vault copy described the earlier AES-256-GCM / PBKDF2-HMAC-SHA-256 (600,000
+  iterations) passphrase create/unlock/lock flow. Under PR #156, newly saved
+  keys are stored in IndexedDB with a `localStorage` fallback without
+  application-level encryption or a passphrase, and passphrase prompts apply
+  only to one-time migration of legacy v3/v2 encrypted records.
+
+## Resolved — passwordless key-storage alignment (2026-12-17, #199)
+
+- Aligned remaining active documentation and frontend UI copy (`AGENTS.md`,
+  `desktop/README.md`, `frontend/src/components/assembly-control-draggable-list.tsx`,
+  `frontend/src/app/cookies/page.tsx`, `frontend/src/app/models/page.tsx`,
+  `frontend/src/lib/provider-verification-scheduler.ts`, `docs/architecture.md`,
+  `docs/PRD.md`, `docs/TECH_STACK.md`, `docs/WORKFLOW.md`,
+  `docs/hosted-rehearsal.md`, `docs/doc-drift.md`, and `docs/README.md`) with
+  the passwordless IndexedDB/`localStorage` storage and legacy v3/v2 migration
+  behavior introduced in PR #156, while clarifying that the experimental Tauri
+  shell does not yet integrate the web Settings flow or use Windows Credential
+  Manager as its primary Settings store. Open policy reassessment in #186
+  remains separate.
 - Corrected request-path disclosures: preflight/run send all saved model keys,
   key tests send the tested key, and Tavily is attached only when Web Sources
   is active. Full investigation questions may be sent to active search

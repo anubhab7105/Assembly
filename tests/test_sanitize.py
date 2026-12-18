@@ -149,6 +149,28 @@ def test_budget_overflow_drops_tail_sources() -> None:
     assert bundle.truncated is True
 
 
+def test_total_budget_keeps_excerpt_and_delimiters_together() -> None:
+    row = {
+        "title": "<b>Title</b>",
+        "url": "https://example.test/",
+        "snippet": "abcdefghij" * 20,
+    }
+    header = f"{UNTRUSTED_OPEN} [1] title=Title>\nURL: https://example.test/\n"
+    footer = f"\n{UNTRUSTED_CLOSE}"
+    excerpt = "abcdefg…[truncated]"
+    budget = len(header + excerpt + footer)
+    bundle = sanitize_search_results([row], per_source_chars=80, total_chars=budget)
+    assert bundle.block == header + excerpt + footer
+    assert bundle.numbered_sources[1].text == excerpt
+    assert bundle.numbered_sources[1].title == "Title"
+    assert bundle.truncated
+
+    tiny = sanitize_search_results([row], total_chars=len(header + footer) - 1)
+    assert tiny.block == ""
+    assert tiny.numbered_sources == {}
+    assert tiny.sources_dropped == 1
+
+
 def test_all_system_prompts_carry_the_standing_note() -> None:
     agents = [
         SolverAgent(agent_id="a1", provider=MockProvider(), model="m"),

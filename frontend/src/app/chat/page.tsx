@@ -15,6 +15,7 @@ import {
   type AgentStatusData,
   type SourceData,
 } from "@/lib/events"
+import { citationMetadata } from "@/lib/events"
 import { requiresCapacityConfirmation } from "@/lib/capacity-confirmation"
 import { storage, type HistoryRecord, type HistoryTeamMember } from "@/lib/storage"
 import { liveRun } from "@/lib/live-run"
@@ -842,18 +843,6 @@ function ChatWorkspaceContent() {
             }
             pushStreamFeed(`Searching: ${eventRecord.url}`, "info", event.timestamp)
           }
-          if (event.event_type === "source.verified" && eventRecord && typeof eventRecord.url === "string") {
-            const markVerified = (list: SourceData[]) =>
-              list.map((source) =>
-                source.url === eventRecord.url ||
-                (typeof eventRecord.id === "string" && source.id === eventRecord.id)
-                  ? { ...source, verified: true }
-                  : source,
-              )
-            sources = markVerified(sources)
-            retrievedSources = markVerified(retrievedSources)
-            pushStreamFeed(`Verified source: ${eventRecord.url}`, "success", event.timestamp)
-          }
           if (event.event_type === "disagreement.opened" && eventRecord) {
             const item = normalizeDisagreement(eventRecord)
             if (item) {
@@ -906,17 +895,14 @@ function ChatWorkspaceContent() {
               sources = eventData.sources.map((source, index) => {
                 const previous = previousSourcesByUrl.get(source.url)
                 return {
-                  ...source,
+                  ...citationMetadata(source),
                   id: source.id || previous?.id || `source-${index + 1}`,
-                  ...(source.verified === undefined && previous?.verified !== undefined
-                    ? { verified: previous.verified }
-                    : {}),
                 }
               })
               const citedByUrl = new Map(sources.map((source) => [source.url, source]))
               retrievedSources = retrievedSources.map((source) => {
                 const cited = citedByUrl.get(source.url)
-                return cited ? { ...source, ...cited, verified: cited.verified ?? true } : source
+                return cited ? { ...source, ...cited } : source
               })
               sources.forEach((cited) => {
                 if (!retrievedSources.some((item) => item.url === cited.url)) {

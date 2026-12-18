@@ -1557,6 +1557,7 @@ class Orchestrator:
                         providers_used=providers_used,
                         attempt_timeout_s=attempt_timeout,
                     )
+                numbered_sources = final_output._numbered_sources
             except (
                 TimeoutError,
                 ProviderError,
@@ -1570,9 +1571,10 @@ class Orchestrator:
                     type(synth_exc).__name__,
                 )
                 best = max(valid_outputs, key=lambda o: o.calibrated_confidence)
+                numbered_sources = best._numbered_sources
                 uncertainties = list(best.remaining_uncertainty)
                 uncertainties.append(
-                    "Final synthesis timed out or failed; showing the strongest verified team position."
+                    "Final synthesis was unavailable. Showing the completed team position with the highest calibrated confidence."
                 )
                 synth_usage = getattr(synthesizer, "last_usage", {}) or {}
                 synth_provider = (
@@ -1624,12 +1626,6 @@ class Orchestrator:
             # ════════════════════════════════════════════════════════════
             # DONE — Compose the final answer and return the result
             # ════════════════════════════════════════════════════════════
-            candidate_sources = list(final_output.sources)
-            if not candidate_sources:
-                # Collect sources from valid agents only
-                for o in valid_outputs:
-                    candidate_sources.extend(o.sources)
-
             output_families = {
                 str(o.family).strip()
                 for o in valid_outputs
@@ -1649,7 +1645,7 @@ class Orchestrator:
                 agent_outputs=valid_outputs,
                 consensus_score=final_consensus_score,
                 open_disagreements=consensus_result.open_disagreements,
-                sources_pool=candidate_sources,
+                sources_pool=numbered_sources,
                 debate_rounds=round_number,
                 disagreements_resolved=disagreements_resolved,
                 agent_count=len(agents),
@@ -1712,29 +1708,24 @@ class Orchestrator:
             )
 
             state_machine.transition(ExecState.COMPLETED)
-            for source in sources:
-                url = str(source.get("url", ""))
-                await emit_event(
-                    ProgressEventType.SOURCE_VERIFIED,
-                    {
-                        "title": str(source.get("title", "Untitled"))[:200],
-                        "domain": urlsplit(url).netloc,
-                        "url": url,
-                    },
+            # DEGRADED (single-family) teams cannot claim High confidence:
+            # one band down per WORKFLOW, with an explicit warning.
+            raw_label = confidence_label(final_consensus_score)
+            completed_label = cap_label_for_degraded(raw_label, family_degraded)
+            if raw_label.lower() == "high" and completed_label.lower() in {
+                "moderate",
+                "medium",
+            }:
+                result.warnings.append(
+                    "Single model family: no independent verification; "
+                    "confidence reduced from High to Moderate."
                 )
             await emit_event(
                 ProgressEventType.EXECUTION_COMPLETED,
                 {
                     "status": "completed",
                     "answer": result.answer,
-                    "sources": [
-                        {
-                            "title": str(source.get("title", ""))[:200],
-                            "url": str(source.get("url", "")),
-                            "snippet": str(source.get("snippet", ""))[:500],
-                        }
-                        for source in sources
-                    ],
+                    "sources": result.sources,
                     "confidence_label": completed_label,
                     "consensus_score": result.consensus_score,
                     "agent_count": result.agent_count,
