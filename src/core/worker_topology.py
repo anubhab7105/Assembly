@@ -104,9 +104,9 @@ def install_uvicorn_topology_guard() -> None:
         from uvicorn.config import STARTUP_FAILURE, Config
     except ImportError:
         return
-    original_load = getattr(Config, "_assembly_original_load", None)
-    if original_load is not None:
+    if getattr(Config, "_assembly_original_load", None) is not None:
         return
+    original_load = Config.load
 
     def _load_with_topology_guard(self: object) -> None:
         try:

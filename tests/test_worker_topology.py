@@ -169,6 +169,17 @@ def test_uvicorn_config_load_rejects_multi_worker_before_serving() -> None:
         config.load()
 
 
+def test_uvicorn_config_load_still_loads_single_worker_app() -> None:
+    from uvicorn.config import Config
+
+    install_uvicorn_topology_guard()
+    config = Config(app=object(), workers=1, lifespan="off")
+
+    config.load()
+
+    assert config.loaded
+
+
 def test_uvicorn_spawned_config_load_fails_startup_even_without_lifespan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
