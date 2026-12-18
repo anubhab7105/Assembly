@@ -195,7 +195,9 @@ def format_source_entry(number: int, source: SourceRef) -> str:
     url = safe_source_url(source.url)
     snippet = _literal_snippet(source.snippet)
     if url:
-        line = f"{number}. [{title}]({url})"
+        # CommonMark consumes these escapes when parsing the destination.
+        destination = url.replace("&", r"\&").replace("(", r"\(").replace(")", r"\)")
+        line = f"{number}. [{title}]({destination})"
     else:
         line = f"{number}. {title}"
     if snippet:

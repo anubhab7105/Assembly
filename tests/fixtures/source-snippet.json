@@ -1,4 +1,23 @@
 {
   "snippet": "``note`` [guide](https://example.test/guide) ![map](https://example.test/map) \nhttps://example.test www.example.test <https://example.test> team@example.test **bold** _em_ ~~del~~ $x$ [^1] <b>text</b> \\(end\\) `",
-  "markdown": "2. [T](https://example.test/source) — ``` ``note`` [guide](https://example.test/guide) ![map](https://example.test/map) https://example.test www.example.test <https://example.test> team@example.test **bold** _em_ ~~del~~ $x$ [^1] <b>text</b> \\(end\\) ` ```"
+  "markdown": "2. [Reference\\](other) \\[more\\]]({destination}) — ``` ``note`` [guide](https://example.test/guide) ![map](https://example.test/map) https://example.test www.example.test <https://example.test> team@example.test **bold** _em_ ~~del~~ $x$ [^1] <b>text</b> \\(end\\) ` ```",
+  "title": "Reference](other) [more]",
+  "destinations": [
+    {
+      "url": "https://example.test/a)b",
+      "markdownUrl": "https://example.test/a\\)b"
+    },
+    {
+      "url": "https://example.test/a(b",
+      "markdownUrl": "https://example.test/a\\(b"
+    },
+    {
+      "url": "https://example.test/(a(b)c)?q=%2F&v=&copy;&amp;#part(2)",
+      "markdownUrl": "https://example.test/\\(a\\(b\\)c\\)?q=%2F\\&v=\\&copy;\\&amp;#part\\(2\\)"
+    },
+    {
+      "url": "https://example.test/a?literal=&#x20;",
+      "markdownUrl": "https://example.test/a?literal=\\&#x20;"
+    }
+  ]
 }

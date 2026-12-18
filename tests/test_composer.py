@@ -19,6 +19,7 @@ from src.orchestration.composer import (
     evidence_referenced_indices,
     format_source_entry,
     renumber_citations,
+    safe_source_url,
     split_footer,
 )
 
@@ -59,11 +60,16 @@ def test_source_entry_renders_a_normalized_literal_without_changing_metadata():
     assert source.model_dump() == original
 
 
-def test_literal_snippet_matches_the_frontend_rendering_fixture():
+def test_source_entries_match_the_frontend_rendering_fixture() -> None:
     path = Path(__file__).parent / "fixtures" / "source-snippet.json"
     fixture = json.loads(path.read_text(encoding="utf-8"))
-    source = _source(url="https://example.test/source", snippet=fixture["snippet"])
-    assert format_source_entry(2, source) == fixture["markdown"]
+    for case in fixture["destinations"]:
+        url = case["url"]
+        source = _source(title=fixture["title"], url=url, snippet=fixture["snippet"])
+        assert safe_source_url(url) == url
+        expected = fixture["markdown"].replace("{destination}", case["markdownUrl"])
+        assert format_source_entry(2, source) == expected
+        assert source.url == url
 
 
 # ── Confidence bands (WORKFLOW section 6) ────────────────────────────

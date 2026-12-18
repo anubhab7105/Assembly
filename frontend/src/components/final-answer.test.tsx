@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { render, screen, fireEvent } from "@testing-library/react"
 import { FinalAnswer } from "./final-answer"
+import { ProcessSidebar } from "./process-sidebar"
 import sourceSnippet from "../../../tests/fixtures/source-snippet.json"
 import type { ExecutionState } from "@/hooks/use-execution"
 
@@ -32,15 +33,29 @@ function makeState(confidence: ExecutionState["confidence"]): ExecutionState {
 }
 
 describe("FinalAnswer confidence display", () => {
-  it("renders the composer's source link and treats the whole excerpt as literal text", () => {
+  it.each(sourceSnippet.destinations)("preserves $url in the answer and sidebar", ({ url, markdownUrl }) => {
     const state = makeState("High")
-    state.finalAnswer = `## Sources\n\n${sourceSnippet.markdown}`
-    const { container } = render(<FinalAnswer state={state} />)
+    state.sources = [{ id: "s1", title: sourceSnippet.title, url, verified: false }]
+    state.finalAnswer = `## Sources\n\n${sourceSnippet.markdown.replace("{destination}", markdownUrl)}`
+    const { container } = render(
+      <>
+        <FinalAnswer state={state} />
+        <ProcessSidebar
+          sessionKey="session"
+          activeRunId="run"
+          runs={[{ runId: "run", question: "Question?", state }]}
+        />
+      </>,
+    )
     const list = container.querySelector(".assembly-answer-prose ol")
     expect(list?.getAttribute("start")).toBe("2")
     const entry = list!.querySelector("li")!
     expect(Array.from(entry.children, (node) => node.tagName)).toEqual(["A", "CODE"])
-    expect(entry.firstElementChild?.getAttribute("href")).toBe("https://example.test/source")
+    expect(container.querySelectorAll(".assembly-answer-prose a")).toHaveLength(1)
+    expect(entry.firstElementChild?.textContent).toBe(sourceSnippet.title)
+    const sidebarHref = container.querySelector(".ag-source-row a")?.getAttribute("href")
+    expect(sidebarHref).toBe(url)
+    expect(entry.firstElementChild?.getAttribute("href")).toBe(sidebarHref)
     const excerpt = entry.querySelector("code")!
     expect(excerpt.childElementCount).toBe(0)
     expect(excerpt.textContent).toBe(sourceSnippet.snippet.split(/\s+/).join(" "))
