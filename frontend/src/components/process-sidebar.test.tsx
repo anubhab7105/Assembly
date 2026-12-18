@@ -108,6 +108,10 @@ describe("ProcessSidebar", () => {
       <ProcessSidebar sessionKey="sess-3" activeRunId="run-b" runs={runs} />,
     )
 
+    expect(screen.getAllByRole("region", { name: "Sources and research" }).length).toBeGreaterThan(0)
+    expect(screen.getAllByText("Not assessed").length).toBeGreaterThan(0)
+    expect(container.querySelector(".ag-source-row .text-success")).toBeNull()
+
     // Collapse the sidebar, then trigger a citation request targeting run-a's first source.
     fireEvent.click(screen.getByTestId("toggle-details-sidebar"))
     expect(screen.getByTestId("details-collapsed-rail")).toBeDefined()
