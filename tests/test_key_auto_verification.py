@@ -125,20 +125,28 @@ def test_save_auto_verifies_and_returns_result(
 
 
 def test_save_with_failing_verification_still_stores(
-    desktop_client: TestClient, fake_store: FakeKeyStore, monkeypatch, fake_key: str
+    desktop_client: TestClient,
+    fake_store: FakeKeyStore,
+    monkeypatch,
+    fake_key: str,
+    caplog,
 ) -> None:
-    """An invalid key is reported but never lost."""
+    """An invalid key is reported but never lost — and never leaked."""
 
     async def _rejected(provider: str, key: str, **_: Any) -> KeyTestResponse:
         return _bad(provider)
 
     monkeypatch.setattr(keys_mod, "verify_provider_key", _rejected)
-    response = desktop_client.post(
-        "/api/keys", json={"provider": "groq", "key": fake_key}
-    )
+    with caplog.at_level(logging.INFO, logger="assembly"):
+        response = desktop_client.post(
+            "/api/keys", json={"provider": "groq", "key": fake_key}
+        )
     assert response.status_code == 200
     assert response.json()["verification"]["valid"] is False
     assert fake_store.get_keys()["groq"] == fake_key
+    # Key-leak scan: the rejected-key path logs provider state, never the key.
+    assert fake_key not in caplog.text
+    assert fake_key not in response.text
 
 
 def test_save_survives_verification_crash(
