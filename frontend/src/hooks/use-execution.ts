@@ -172,8 +172,11 @@ export function applyProgressEvent(
   const next = { ...prev }
   if (event.state) next.status = event.state
 
+  let feedSeq = 0
   const pushFeed = (msg: string, type: ActivityFeedEntry["type"] = "info") => {
-    next.feed = [{ id: `${event.seq}`, timestamp: event.timestamp, message: msg, type }, ...next.feed].slice(0, 50)
+    const id = feedSeq === 0 ? `${event.seq}` : `${event.seq}-${feedSeq}`
+    feedSeq += 1
+    next.feed = [{ id, timestamp: event.timestamp, message: msg, type }, ...next.feed].slice(0, 50)
   }
 
   switch (event.event_type) {
