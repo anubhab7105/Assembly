@@ -263,6 +263,15 @@ async def _run_orchestrator_scenario(
         "ModelRouter",
         lambda *a, **k: orch.router,
     )
+    monkeypatch.setattr(
+        orch_mod,
+        "SearchRouter",
+        lambda *a, **k: SimpleNamespace(
+            providers=["offline"],
+            last_providers_used=["offline"],
+            search=AsyncMock(return_value=[]),
+        ),
+    )
 
     events: list[dict] = []
 
@@ -374,7 +383,7 @@ async def test_missing_solver_reports_failed_partial(
 
 
 async def test_missing_critic_marks_degraded_warns_and_caps_high_confidence(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     solver = _make_agent("solver_1", "solver", family="openai")
     critic = _make_agent(
@@ -403,7 +412,7 @@ async def test_missing_critic_marks_degraded_warns_and_caps_high_confidence(
 
 
 async def test_researcher_failure_preserves_research_warning_and_completes_degraded(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     solver = _make_agent("solver_1", "solver", family="openai")
     critic = _make_agent("critic_1", "critic", family="anthropic")
@@ -428,7 +437,7 @@ async def test_researcher_failure_preserves_research_warning_and_completes_degra
 
 
 async def test_multiple_failures_with_valid_solver_reports_all_missing_roles(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     solver = _make_agent("solver_1", "solver", family="openai")
     critic = _make_agent(
@@ -702,3 +711,72 @@ async def test_base_agent_initial_success_records_primary_success() -> None:
     )
     out = await agent.run("What is 2+2?")
     assert out.outcome == "primary_success"
+
+
+async def test_adversarial_round_excludes_failed_peers_from_challenge() -> None:
+    captured_others: list[list[AgentOutput]] = []
+
+    class _ChallengeCritic:
+        agent_id = "critic_1"
+        agent_type = "critic"
+        family = "anthropic"
+
+        async def adversarial_challenge(
+            self,
+            question: str,
+            others: list[AgentOutput],
+            round_number: int,
+        ) -> AgentOutput:
+            captured_others.append(list(others))
+            return AgentOutput(
+                agent_id=self.agent_id,
+                agent_type=self.agent_type,
+                position="Challenge position",
+                confidence=0.8,
+                confidence_raw=0.8,
+                provider="anthropic",
+                model="claude-test",
+                family="anthropic",
+                outcome="primary_success",
+            )
+
+    valid_solver = AgentOutput(
+        agent_id="solver_1",
+        agent_type="solver",
+        position="4",
+        confidence=0.9,
+        confidence_raw=0.9,
+        family="openai",
+        outcome="primary_success",
+    )
+    failed_solver = AgentOutput(
+        agent_id="solver_2",
+        agent_type="solver",
+        position=FAILED_POSITION,
+        confidence=0.1,
+        confidence_raw=0.1,
+        family="gemini",
+        outcome="failed",
+    )
+    critic_out = AgentOutput(
+        agent_id="critic_1",
+        agent_type="critic",
+        position="4",
+        confidence=0.85,
+        confidence_raw=0.85,
+        family="anthropic",
+        outcome="primary_success",
+    )
+
+    engine = ConsensusEngine()
+    res = await engine.adversarial_round(
+        critic=_ChallengeCritic(),
+        question="What is 2+2?",
+        outputs=[valid_solver, failed_solver, critic_out],
+        round_number=2,
+        planned_agent_count=3,
+    )
+    assert res is not None
+    assert len(captured_others) == 1
+    assert [o.agent_id for o in captured_others[0]] == ["solver_1"]
+    assert all(o.position != FAILED_POSITION for o in captured_others[0])

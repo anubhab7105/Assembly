@@ -267,7 +267,13 @@ class ConsensusEngine:
         """
         if critic is None:
             return None
-        others = [o for o in outputs if o.agent_id != critic.agent_id]
+        others = [
+            o
+            for o in outputs
+            if o.agent_id != critic.agent_id and is_successful_output(o)
+        ]
+        if not others:
+            return None
         challenge_fn = getattr(critic, "adversarial_challenge", None)
         if challenge_fn is None:
             challenge_fn = critic.critique
