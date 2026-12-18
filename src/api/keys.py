@@ -1075,7 +1075,7 @@ async def verify_all_keys(request: Request) -> VerifyAllResponse:
                     rate_limited=False,
                     error_code="error",
                     message=(
-                        "Provider is no longer in the catalog; " "no check was sent."
+                        "Provider is no longer in the catalog; no check was sent."
                     ),
                 )
             try:
