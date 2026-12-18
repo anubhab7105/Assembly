@@ -1129,6 +1129,7 @@ class Orchestrator:
                     + list(getattr(agent_manager.last_routing, "warnings", []) or [])
                     + warnings
                 )
+                state_machine.transition(ExecState.FAILED_PARTIAL)
                 await emit_event(
                     ProgressEventType.EXECUTION_FAILED_PARTIAL,
                     {
@@ -1249,7 +1250,7 @@ class Orchestrator:
                 if (
                     plan.complexity == "low"
                     and not plan.needs_research
-                    and not missing_roles
+                    and missing_agent_count == 0
                     and not consensus_result.open_disagreements
                     and consensus_result.factors.get("contradiction_ratio", 1.0) == 0.0
                     and consensus_result.average_confidence >= 0.75
@@ -1499,6 +1500,7 @@ class Orchestrator:
                     + list(getattr(agent_manager.last_routing, "warnings", []) or [])
                     + warnings
                 )
+                state_machine.transition(ExecState.FAILED_PARTIAL)
                 await emit_event(
                     ProgressEventType.EXECUTION_FAILED_PARTIAL,
                     {
@@ -1732,18 +1734,6 @@ class Orchestrator:
             )
 
             state_machine.transition(ExecState.COMPLETED)
-            # DEGRADED (single-family) teams cannot claim High confidence:
-            # one band down per WORKFLOW, with an explicit warning.
-            raw_label = confidence_label(final_consensus_score)
-            completed_label = cap_label_for_degraded(raw_label, family_degraded)
-            if raw_label.lower() == "high" and completed_label.lower() in {
-                "moderate",
-                "medium",
-            }:
-                result.warnings.append(
-                    "Single model family: no independent verification; "
-                    "confidence reduced from High to Moderate."
-                )
             await emit_event(
                 ProgressEventType.EXECUTION_COMPLETED,
                 {
