@@ -3,6 +3,13 @@
 Append-only log of significant technical and product decisions.
 
 
+## 2026-12-18 — Issue #180: Role-based partial-completion policy and failed-agent exclusion
+
+- Context: Failed agent runs previously produced placeholder `AgentOutput` objects (`position=FAILED_POSITION`, `confidence=0.1`) that could enter consensus scoring, debate-skip checks, peer debate/adversarial prompts, and synthesis, while exhausted solver failures vs. non-solver failures were not distinguished cleanly across backend, events, and UI.
+- Decision: Track explicit terminal `outcome` (`primary_success | fallback_success | failed | not_run`) on server-owned `AgentOutput` (rejecting model-supplied `"outcome"` JSON keys). Exclude failed placeholders from `ConsensusEngine.evaluate()`, `select_adversarial_critic()`, `adversarial_round()`, `needs_debate()`, `DebateManager.run_debate_round()`, and synthesizer inputs while passing `planned_agent_count`. Enforce the role-based policy: `>= 1` valid solver with missing non-solver role produces a degraded `completed` answer (`degraded=True`, `missing_roles`, sanitized `warnings`, confidence capped below `High`, preserving existing `research_degraded` warning); `0` valid solvers emits `execution.failed_partial` (`status="failed_partial"`, `missing_roles`, `warnings`, empty `answer`). Persist and restore `degraded`, `missingRoles`, and `warnings` in browser history.
+- Consequences: Failed placeholders can never bias consensus or skip required debate; incomplete solverless runs cannot be mislabeled as completed answers; degraded runs remain clearly badged across live runs and browser-history reloads; and raw provider error text never leaks into events or warnings.
+
+
 ## 2026-12-15 — Issue #39: backend freshness checking is observe-only, local, and policy-shared
 
 - Context: Issue #39 requires automated quota-metadata verification, including a startup freshness check that must not block boot and periodic refreshes while the backend is active. The static catalog (`models.yaml`) is the reviewed source of truth, and the router already excludes providers whose quota metadata is missing or stale via `provider_limits_issue`/`QUOTA_METADATA_MAX_AGE_DAYS`. A prior frontend verification store/scheduler (browser IndexedDB) already handles key-scoped verification state.

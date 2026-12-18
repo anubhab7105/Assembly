@@ -1057,6 +1057,9 @@ function ChatWorkspaceContent() {
               media_type: media_type && media_type.length <= 100 ? media_type : "text/plain",
               size_bytes: size,
             })),
+            degraded: degradedMode,
+            missingRoles,
+            warnings,
           }
           const finalSnapshot = executionStateFromHistory(failedRecord)
           setSessionTurns((prev) =>
@@ -1493,7 +1496,13 @@ function ChatWorkspaceContent() {
                             <span>
                               {turnState.status === "cancelled"
                                 ? "This run was stopped before synthesis completed."
-                                : "This run stopped before producing a final answer. Check keys or process trace on the right."}
+                                : turnState.status === "failed_partial"
+                                  ? `No usable solver completed before synthesis${
+                                      (turnState.missingRoles?.length ?? 0) > 0
+                                        ? ` (unavailable role(s): ${turnState.missingRoles?.join(", ")})`
+                                        : ""
+                                    }. Check keys or process trace on the right.`
+                                  : "This run stopped before producing a final answer. Check keys or process trace on the right."}
                             </span>
                           </div>
                         )}

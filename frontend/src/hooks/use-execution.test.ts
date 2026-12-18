@@ -677,10 +677,35 @@ describe("useExecution hook", () => {
     if (event_type === "execution.failed_partial") {
       expect(result.current.feed[0]?.message).toBe(
         expected === "failed_partial"
-          ? "Execution ended with partial failures."
+          ? "Execution ended with partial failures — Some agents failed."
           : "Execution failed before producing an answer.",
       )
     }
+  })
+
+  it("surfaces missing_roles in execution.failed_partial feed entry", () => {
+    const { result } = renderHook(() => useExecution("exec_failed_roles"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.failed_partial",
+        execution_id: "exec_failed_roles",
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        state: "failed_partial",
+        data: {
+          status: "failed_partial",
+          missing_roles: ["solver", "critic"],
+          reason: "No valid solver contribution",
+        },
+      })
+    })
+
+    expect(result.current.status).toBe("failed_partial")
+    expect(result.current.missingRoles).toEqual(["solver", "critic"])
+    expect(result.current.feed[0]?.message).toBe(
+      "Execution ended with partial failures (unavailable role(s): solver, critic) — No valid solver contribution.",
+    )
   })
 
   it("recognizes an active countdown when timer events omit lifecycle state", () => {

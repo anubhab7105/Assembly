@@ -367,14 +367,27 @@ export function applyProgressEvent(
       const failureData = event.data as ExecutionFailedPartialData
       const isPartialFailure = failureData.status === "failed_partial"
       next.status = isPartialFailure ? "failed_partial" : "failed"
+      next.degradedMode =
+        typeof failureData.degraded === "boolean"
+          ? failureData.degraded
+          : isPartialFailure
       next.missingRoles = Array.isArray(failureData.missing_roles) ? failureData.missing_roles : []
+      next.warnings = Array.isArray(failureData.warnings) ? failureData.warnings : []
       if (startedAt !== null && (next.summary?.elapsedSeconds ?? null) === null) {
         const elapsedSeconds = Math.max(0, Math.round((Date.now() - startedAt) / 1000))
         next.summary = withElapsedSummary(next, elapsedSeconds)
       }
+      const missingSuffix =
+        next.missingRoles.length > 0
+          ? ` (unavailable role(s): ${next.missingRoles.join(", ")})`
+          : ""
+      const reasonText =
+        typeof failureData.reason === "string" && failureData.reason.trim()
+          ? ` — ${failureData.reason.trim().replace(/\.$/, "")}`
+          : ""
       pushFeed(
         isPartialFailure
-          ? "Execution ended with partial failures."
+          ? `Execution ended with partial failures${missingSuffix}${reasonText}.`
           : "Execution failed before producing an answer.",
         "error",
       )

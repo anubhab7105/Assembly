@@ -129,7 +129,9 @@ export interface ExecutionFailedPartialData {
   status?: "failed" | "failed_partial"
   reason?: string
   answer?: string
+  degraded?: boolean
   missing_roles?: string[]
+  warnings?: string[]
 }
 
 export interface ProgressEvent extends BaseEvent {
