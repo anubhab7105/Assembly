@@ -1200,10 +1200,15 @@ class Orchestrator:
                 valid_outputs, missing_roles, agent_outcomes, has_usable_solver = (
                     _summarize_team_outcomes(agents, outputs)
                 )
+                missing_agent_count = sum(
+                    1
+                    for o in agent_outcomes
+                    if o.get("outcome") in ("failed", "not_run")
+                )
                 # FR-5: plain debate needs an open disagreement, thin evidence,
                 # or missing planned contributions; otherwise skip.
                 if consensus_result.decision == "DEBATE" and not needs_debate(
-                    consensus_result, missing_contributions=len(missing_roles)
+                    consensus_result, missing_contributions=missing_agent_count
                 ):
                     logger.info(
                         "Exec    │ no open disagreement or missing evidence — "
