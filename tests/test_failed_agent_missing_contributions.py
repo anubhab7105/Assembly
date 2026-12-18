@@ -784,3 +784,46 @@ async def test_adversarial_round_excludes_failed_peers_from_challenge() -> None:
     assert len(captured_others) == 1
     assert [o.agent_id for o in captured_others[0]] == ["solver_1"]
     assert all(o.position != FAILED_POSITION for o in captured_others[0])
+
+
+def test_summarize_team_outcomes_aggregates_by_role() -> None:
+    s1 = _make_agent("solver_1", "solver", family="openai")
+    s2 = _make_agent("solver_2", "solver", family="gemini")
+    c1 = _make_agent("critic_1", "critic", family="anthropic")
+
+    valid_s1 = AgentOutput(
+        agent_id="solver_1",
+        agent_type="solver",
+        position="4",
+        confidence=0.9,
+        confidence_raw=0.9,
+        outcome="primary_success",
+    )
+    failed_s2 = AgentOutput(
+        agent_id="solver_2",
+        agent_type="solver",
+        position=FAILED_POSITION,
+        confidence=0.1,
+        confidence_raw=0.1,
+        outcome="failed",
+    )
+    valid_c1 = AgentOutput(
+        agent_id="critic_1",
+        agent_type="critic",
+        position="4",
+        confidence=0.85,
+        confidence_raw=0.85,
+        outcome="primary_success",
+    )
+
+    valid, missing_roles, outcomes, has_solver = _summarize_team_outcomes(
+        [s1, s2, c1], [valid_s1, failed_s2, valid_c1]
+    )
+    assert len(valid) == 2
+    assert missing_roles == []
+    assert has_solver is True
+    assert [o["outcome"] for o in outcomes] == [
+        "primary_success",
+        "failed",
+        "primary_success",
+    ]

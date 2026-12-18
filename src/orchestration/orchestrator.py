@@ -181,22 +181,24 @@ def _summarize_team_outcomes(
     valid_ids = {o.agent_id for o in valid_outputs}
 
     agent_outcomes: list[dict] = []
-    missing_roles: list[str] = []
+    planned_roles: list[str] = []
+    succeeded_roles: set[str] = set()
     for agent in agents or []:
         aid = getattr(agent, "agent_id", "")
         role = getattr(agent, "agent_type", "") or "solver"
+        if role not in planned_roles:
+            planned_roles.append(role)
         out = outputs_by_id.get(aid)
         if aid in valid_ids and out is not None:
             outcome = (getattr(out, "outcome", "") or "").strip() or "primary_success"
+            succeeded_roles.add(role)
         elif out is not None:
             outcome = "failed"
-            if role not in missing_roles:
-                missing_roles.append(role)
         else:
             outcome = "not_run"
-            if role not in missing_roles:
-                missing_roles.append(role)
         agent_outcomes.append({"agent_id": aid, "role": role, "outcome": outcome})
+
+    missing_roles = [role for role in planned_roles if role not in succeeded_roles]
 
     planned_solvers = [
         a for a in (agents or []) if getattr(a, "agent_type", "") == "solver"
