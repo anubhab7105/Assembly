@@ -20,6 +20,7 @@ from html.parser import HTMLParser
 from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
+import httpcore
 import httpx
 
 USER_AGENT = "AssemblyCrawler/1.0 (+https://github.com/anubhab7105/Assembly)"
@@ -28,6 +29,7 @@ DEFAULT_MAX_DEPTH = 1
 DEFAULT_TIMEOUT_SECONDS = 10.0
 DEFAULT_TOTAL_TIMEOUT_SECONDS = 8.0
 DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+_STAGGER_DELAY_SECONDS = 0.25
 MAX_EXTRACTED_CHARS = 12_000
 MAX_REDIRECTS = 5
 ROBOTS_MAX_BYTES = 100_000
@@ -197,6 +199,166 @@ def normalize_url(url: str) -> str:
     return normalized
 
 
+def _pin_host_key(host: str) -> str:
+    """Normalize a hostname to the ASCII IDNA form used by HTTPX/httpcore."""
+    lowered = host.lower()
+    try:
+        return httpx.URL(f"https://{lowered}").raw_host.decode("ascii").lower()
+    except (httpx.InvalidURL, UnicodeError):
+        return lowered
+
+
+class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
+    """Connect only to pre-validated public IPs, closing DNS-rebinding TOCTOU."""
+
+    def __init__(
+        self,
+        inner: httpcore.AsyncNetworkBackend,
+        pinned_ips: dict[tuple[str, int], list[str]],
+    ) -> None:
+        self._inner = inner
+        self._pinned_ips = pinned_ips
+
+    async def _connect_single(
+        self,
+        ip_str: str,
+        port: int,
+        timeout: float | None,
+        local_address: str | None,
+        socket_options: object,
+    ) -> httpcore.AsyncNetworkStream:
+        return await self._inner.connect_tcp(
+            host=ip_str,
+            port=port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: object = None,
+    ) -> httpcore.AsyncNetworkStream:
+        try:
+            literal = ipaddress.ip_address(host)
+        except ValueError:
+            targets = self._pinned_ips.get((_pin_host_key(host), port))
+            if not targets:
+                raise httpcore.ConnectError(
+                    f"Unvalidated host connection blocked: {host}"
+                )
+        else:
+            if not literal.is_global:
+                raise httpcore.ConnectError(f"Non-public IP connection blocked: {host}")
+            targets = [str(literal)]
+
+        validated_targets: list[str] = []
+        for ip_str in targets:
+            try:
+                ip = ipaddress.ip_address(ip_str)
+            except ValueError as exc:
+                raise httpcore.ConnectError(
+                    f"Invalid pinned IP address: {ip_str}"
+                ) from exc
+            if not ip.is_global:
+                raise httpcore.ConnectError(f"Non-public pinned IP blocked: {ip_str}")
+            validated_targets.append(ip_str)
+
+        if len(validated_targets) == 1:
+            return await self._connect_single(
+                validated_targets[0], port, timeout, local_address, socket_options
+            )
+
+        # Happy Eyeballs-style staggered attempts across validated public IPs
+        # so an unresponsive first address does not stall the remaining ones.
+        pending: set[asyncio.Task[httpcore.AsyncNetworkStream]] = set()
+        last_exc: Exception | None = None
+        next_idx = 0
+
+        try:
+            while next_idx < len(validated_targets) or pending:
+                if next_idx < len(validated_targets):
+                    ip_str = validated_targets[next_idx]
+                    next_idx += 1
+                    pending.add(
+                        asyncio.create_task(
+                            self._connect_single(
+                                ip_str, port, timeout, local_address, socket_options
+                            )
+                        )
+                    )
+
+                wait_timeout = (
+                    _STAGGER_DELAY_SECONDS
+                    if next_idx < len(validated_targets)
+                    else None
+                )
+                done, pending = await asyncio.wait(
+                    pending,
+                    timeout=wait_timeout,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                winner: httpcore.AsyncNetworkStream | None = None
+                opened: list[httpcore.AsyncNetworkStream] = []
+                try:
+                    for task in done:
+                        try:
+                            stream = task.result()
+                        except (
+                            httpcore.ConnectError,
+                            httpcore.ConnectTimeout,
+                            OSError,
+                        ) as exc:
+                            last_exc = exc
+                        else:
+                            opened.append(stream)
+                    if opened:
+                        winner = opened.pop(0)
+                        while opened:
+                            extra = opened.pop(0)
+                            await extra.aclose()
+                        selected = winner
+                        winner = None
+                        return selected
+                finally:
+                    if winner is not None:
+                        try:
+                            await winner.aclose()
+                        except Exception:
+                            pass
+                    for extra in opened:
+                        try:
+                            await extra.aclose()
+                        except Exception:
+                            pass
+
+            assert last_exc is not None
+            raise last_exc
+        finally:
+            for task in pending:
+                task.cancel()
+            if pending:
+                results = await asyncio.gather(*pending, return_exceptions=True)
+                for res in results:
+                    if isinstance(res, httpcore.AsyncNetworkStream):
+                        await res.aclose()
+
+    async def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: object = None,
+    ) -> httpcore.AsyncNetworkStream:
+        raise httpcore.ConnectError("Unix socket connections are not allowed")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
 class WebCrawler:
     """Conservative same-origin crawler with robots and outbound-IP checks."""
 
@@ -219,6 +381,7 @@ class WebCrawler:
         )
         self._resolver = resolver
         self._client: httpx.AsyncClient | None = None
+        self._pinned_ips: dict[tuple[str, int], list[str]] = {}
         self._robots: dict[str, RobotFileParser | None] = {}
         self._last_request_at: dict[str, float] = {}
 
@@ -247,6 +410,13 @@ class WebCrawler:
                     follow_redirects=False,
                     timeout=self.request_timeout_seconds,
                 ) as client:
+                    if isinstance(client._transport, httpx.AsyncHTTPTransport):
+                        client._transport._pool._network_backend = (
+                            _PinnedPublicNetworkBackend(
+                                client._transport._pool._network_backend,
+                                self._pinned_ips,
+                            )
+                        )
                     self._client = client
                     for index, seed in enumerate(seeds):
                         raw_url = seed.get("url", "")
@@ -299,6 +469,7 @@ class WebCrawler:
             return output
         finally:
             self._client = None
+            self._pinned_ips.clear()
         return output
 
     async def _resolve_ips(self, host: str, port: int) -> list[str]:
@@ -316,6 +487,7 @@ class WebCrawler:
         parts = urlsplit(normalized)
         host = parts.hostname or ""
         port = parts.port or _ALLOWED_PORTS[parts.scheme]
+        canonical_host = _pin_host_key(host)
         try:
             literal = ipaddress.ip_address(host)
         except ValueError:
@@ -324,7 +496,7 @@ class WebCrawler:
                 (".localhost", ".local", ".internal")
             ):
                 raise UnsafeURL("Local and internal hosts are not allowed")
-            addresses = await self._resolve_ips(host, port)
+            addresses = await self._resolve_ips(canonical_host, port)
         else:
             addresses = [str(literal)]
         if not addresses:
@@ -338,6 +510,7 @@ class WebCrawler:
                 raise UnsafeURL(
                     "Private, reserved, and non-public IP addresses are blocked"
                 )
+        self._pinned_ips[(canonical_host, port)] = list(addresses)
         return normalized
 
     async def _pace_host(self, origin: str) -> None:
