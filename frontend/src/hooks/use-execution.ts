@@ -21,6 +21,7 @@ import {
   type RoundData,
   type ActivityFeedEntry,
 } from "@/lib/events"
+import { citationMetadata } from "@/lib/events"
 
 export interface AgentInfo {
   id: string
@@ -113,6 +114,7 @@ export function executionStateFromHistory(
   fallbackFeed: ActivityFeedEntry[] = [],
   wasActive = false,
 ): ExecutionState {
+  const feed = Array.isArray(h.feed) && h.feed.length > 0 ? h.feed : fallbackFeed
   return {
     ...initialState,
     status: wasActive ? "interrupted" : h.status,
@@ -123,9 +125,7 @@ export function executionStateFromHistory(
           message: "This web run was interrupted by a page reload. Stateless streams cannot resume.",
           type: "warning" as const,
         }]
-      : Array.isArray(h.feed) && h.feed.length > 0
-        ? h.feed
-        : fallbackFeed,
+      : feed.filter((entry) => !(entry.type === "success" && entry.message.startsWith("Verified source: "))),
     team: Array.isArray(h.team) ? h.team : [],
     finalAnswer: h.answer || null,
     question: h.question,
@@ -133,11 +133,11 @@ export function executionStateFromHistory(
     consensusScore: h.consensus ?? null,
     confidence: normalizeConfidenceLabel(h.confidence),
     disagreements: Array.isArray(h.disagreements) ? h.disagreements : [],
-    sources: Array.isArray(h.sources) ? h.sources : [],
+    sources: Array.isArray(h.sources) ? h.sources.map(citationMetadata) : [],
     retrievedSources: Array.isArray(h.retrievedSources)
-      ? h.retrievedSources
+      ? h.retrievedSources.map(citationMetadata)
       : Array.isArray(h.sources)
-        ? h.sources
+        ? h.sources.map(citationMetadata)
         : [],
     summary: {
       agentCount: h.verification?.agents ?? h.agentCount ?? null,
@@ -242,7 +242,7 @@ export function applyProgressEvent(
       break
     }
     case "source.found": {
-      const source = event.data as SourceData
+      const source = citationMetadata(event.data as SourceData)
       const nextEntry = { ...source, id: source.id || `search-${event.seq}` }
       next.sources = [...prev.sources, nextEntry]
       const prevRetrieved = prev.retrievedSources ?? prev.sources
@@ -250,22 +250,6 @@ export function applyProgressEvent(
         ? prevRetrieved
         : [...prevRetrieved, nextEntry]
       pushFeed(`Searching: ${source.url}`, "info")
-      break
-    }
-    case "source.verified": {
-      const verifiedData = event.data as SourceData
-      const markVerified = (list: SourceData[]) =>
-        list.map((source) =>
-          (verifiedData.id && source.id === verifiedData.id) ||
-          (verifiedData.url && source.url === verifiedData.url)
-            ? { ...source, verified: true }
-            : source,
-        )
-      next.sources = markVerified(prev.sources)
-      if (prev.retrievedSources) {
-        next.retrievedSources = markVerified(prev.retrievedSources)
-      }
-      pushFeed(`Verified source: ${(event.data as SourceData).url}`, "success")
       break
     }
     case "quota.warning": {
@@ -301,11 +285,8 @@ export function applyProgressEvent(
         next.sources = compData.sources.map((source, index) => {
           const previous = previousSourcesByUrl.get(source.url)
           return {
-            ...source,
+            ...citationMetadata(source),
             id: source.id || previous?.id || `source-${index + 1}`,
-            ...(source.verified === undefined && previous?.verified !== undefined
-              ? { verified: previous.verified }
-              : {}),
           }
         })
         const existingRetrieved = prev.retrievedSources ?? prev.sources
@@ -313,7 +294,7 @@ export function applyProgressEvent(
         const mergedRetrieved = existingRetrieved.map((source) => {
           const cited = citedByUrl.get(source.url)
           return cited
-            ? { ...source, ...cited, verified: cited.verified ?? true }
+            ? { ...source, ...cited }
             : source
         })
         next.sources.forEach((cited) => {

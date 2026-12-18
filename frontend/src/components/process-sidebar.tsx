@@ -95,15 +95,11 @@ function ProcessRunBlock({
     setPrevActive(false)
   }
 
-  const verifiedSources = state.sources.filter((source) => source.verified).length
   const allRetrievedSources = state.retrievedSources ?? state.sources
   const citedUrls = new Set(state.sources.map((source) => source.url))
   const retrievedOnly = allRetrievedSources.filter((source) => !citedUrls.has(source.url))
   const resolvedDisagreements = state.disagreements.filter((item) => item.resolved).length
 
-  const evidenceValue = state.sources.length
-    ? verifiedSources / state.sources.length
-    : 0
   const confidenceValue =
     state.confidence === "High"
       ? 1
@@ -181,15 +177,7 @@ function ProcessRunBlock({
             )}
             <span className="ag-meta-pill">
               Evidence{" "}
-              <b>
-                {evidenceValue >= 0.6
-                  ? "Good"
-                  : evidenceValue > 0
-                    ? "Partial"
-                    : retrievedOnly.length > 0
-                      ? `${retrievedOnly.length} searched`
-                      : "Thin"}
-              </b>
+              <b>Not assessed</b>
             </span>
             {state.summary?.tokens !== null && state.summary?.tokens !== undefined && (
               <span className="ag-meta-pill">
@@ -206,7 +194,6 @@ function ProcessRunBlock({
           {/* Slim consensus and evidence meters */}
           <div className="ag-meters">
             {[
-              { label: "Evidence", value: evidenceValue },
               { label: "Confidence", value: confidenceValue },
               { label: "Contradictions", value: contradictionValue },
               { label: "New info", value: newInfoValue },
@@ -280,14 +267,14 @@ function ProcessRunBlock({
           </section>
 
           {/* Sources & Research (cited + retrieved) */}
-          <section className="ag-section" aria-label="Verified sources">
+          <section className="ag-section" aria-label="Sources and research">
             <div className="ag-section-head">
               <span>
                 <LinkIcon className="size-3.5" aria-hidden />
                 Sources &amp; Research
               </span>
               <small>
-                {verifiedSources}/{state.sources.length} cited
+                {state.sources.length} {state.status === "completed" ? "cited" : "found"}
                 {retrievedOnly.length > 0 ? ` · ${retrievedOnly.length} searched` : ""}
               </small>
             </div>
@@ -303,11 +290,7 @@ function ProcessRunBlock({
                     id={sourceAnchorId(sIdx + 1, entry.runId)}
                     className="ag-source-row"
                   >
-                    {source.verified ? (
-                      <CheckCircle2 className="size-3.5 shrink-0 text-success" aria-hidden />
-                    ) : (
-                      <span className="ag-spin-dot shrink-0" aria-hidden />
-                    )}
+                    <LinkIcon className="size-3.5 shrink-0" aria-hidden />
                     <div className="min-w-0 flex-1">
                       <ExternalLink
                         href={source.url}

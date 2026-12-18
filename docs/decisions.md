@@ -760,3 +760,27 @@ Append-only log of significant technical and product decisions.
 - **Context:** Audit finding F-009 (`ASM-FE-001`) noted that the audit environment lacked `frontend/node_modules` and could not complete frontend checks, and called for verifying the CI baseline including production `next build`.
 - **Decision:** Keep the authoritative `frontend/package-lock.json`, `npm ci --legacy-peer-deps`, and the existing `.github/workflows/ci.yml` `build-and-test` workflow (which already includes `Production Build` via `npm run build` alongside `audit:high`, `audit:test`, `security:csp:test`, `lint`, `tsc --noEmit`, targeted Vitest suites, `npm test`, and Playwright). Record the verified baseline and any unrun local checks explicitly.
 - **Consequences:** No duplicate E2E infrastructure or lockfile churn is introduced, and the frontend quality gates are backed by both local verification and the required `build-and-test` CI job.
+
+## 2026-12-16 — Keep claim assessment in the backend (#181)
+
+**Context.** Final citation membership and independent domain counts previously triggered verification signals.
+
+**Decision.** Carry the numbered sources admitted to each prompt with its output. During composition, resolve evidence against the selected answer's prompt before assigning display numbers. Keep each assessment separate from model output. Use source discovery and final citation membership for navigation, and require a semantic assessment before reporting support.
+
+**Consequences.** Unassessed citations contribute zero to the verified-source count. Existing clients retain the completion payload shape. During history hydration, the UI ignores historical source verification flags and success entries beginning with the legacy `Verified source: ` prefix.
+
+## 2026-12-17 — Literal source excerpts and historical verification events
+
+**Context.** The composer includes retrieved snippets in the Sources section of a Markdown answer.
+
+**Decision.** Wrap each normalized excerpt in a code span whose delimiter is longer than any backtick run in the excerpt. Keep the original text in source metadata. Retain the historical `source.verified` identifier and payload for replay.
+
+**Consequences.** The renderer displays excerpt punctuation literally and preserves the numbered source link. Historical verification events leave the activity feed and claim-support indicators unchanged.
+
+## 2026-12-17 — Record the excerpt admitted to each numbered prompt slot
+
+**Context.** Reconstructing citations from retrieved rows let synthesis fallback publish text the selected researcher never received.
+
+**Decision.** Build each prompt block and its numbered source record from the same cleaned, budgeted excerpt. Use the selected answer's record for composition and completion-event metadata.
+
+**Consequences.** Both successful synthesis and fallback preserve the excerpt boundary, original URL, and source numbering. The citation remains unassessed.

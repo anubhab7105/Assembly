@@ -49,6 +49,7 @@ class ProgressEventType(str, Enum):
     DISAGREEMENT_OPENED = "disagreement.opened"
     DISAGREEMENT_RESOLVED = "disagreement.resolved"
     SOURCE_FOUND = "source.found"
+    # Historical payloads only. New runs do not emit a semantic verification event.
     SOURCE_VERIFIED = "source.verified"
     CONSENSUS_UPDATED = "consensus.updated"
     QUOTA_WARNING = "quota.warning"

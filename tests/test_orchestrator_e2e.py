@@ -280,6 +280,10 @@ async def test_synthesizer_total_timeout_rescues_strongest_team_output(
     )
     assert result.status == "completed"
     assert result.answer != ""
+    assert (
+        "completed team position with the highest calibrated confidence"
+        in result.answer
+    )
     assert any("Synthesis timed out" in w for w in (result.warnings or []))
 
 

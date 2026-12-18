@@ -215,20 +215,24 @@ def test_single_domain_claim_is_not_verified() -> None:
     assert status["domains"] == ["reuters.com"]
 
 
-def test_two_independent_domains_verify_a_claim() -> None:
+def test_two_independent_domains_leave_claim_unassessed() -> None:
     manager = _manager()
     manager.add_source("A", "https://reuters.com/a")
     manager.add_source("B", "https://apnews.com/b")
     manager.add_source("C", "https://random.example/c")
     manager.cite("verified claim", ["https://reuters.com/a", "https://apnews.com/b"])
     manager.cite("lone claim", ["https://random.example/c"])
-    assert manager.verification_for("verified claim")["verified"] is True
+    assert manager.verification_for("verified claim")["domains"] == [
+        "apnews.com",
+        "reuters.com",
+    ]
+    assert manager.verification_for("verified claim")["verified"] is False
     assert manager.verification_for("lone claim")["verified"] is False
     assert manager.verified_claims() == {
-        "verified claim": True,
+        "verified claim": False,
         "lone claim": False,
     }
-    assert manager.cross_verified_ratio() == 0.5
+    assert manager.cross_verified_ratio() == 0.0
 
 
 def test_same_org_subdomains_are_not_independent() -> None:
@@ -295,4 +299,4 @@ def test_end_to_end_manager_to_consensus() -> None:
     boosted = engine.evaluate(
         list(outputs), 1, verification=manager.verified_claims()
     ).factors["evidence_quality"]
-    assert boosted > plain
+    assert boosted == plain

@@ -1,7 +1,7 @@
 """
 Assembly — Citation Manager
 
-Tracks, deduplicates, ranks, and cross-verifies sources for the final
+Tracks, deduplicates, and ranks sources for the final
 answer (PRD Section 11).
 
 Dedupe: sources merge when their canonical URLs match (scheme case,
@@ -24,10 +24,7 @@ The table is deliberately small and legible: edit the constants below
 when the benchmark shows a ranking mistake. Rank order for output is
 official > academic > reputable_media > vendor > community > unknown.
 
-Cross-verification: a claim cited to sources on 2+ independent
-(registrable) domains counts as verified. ``verified_claims()`` returns
-the claim → verified map that ``ConsensusEngine._calculate_evidence_quality``
-accepts as its ``verification`` input for a higher evidence_quality.
+Domain diversity describes the source set. Claim support requires a separate assessment.
 """
 
 import difflib
@@ -449,18 +446,14 @@ class CitationManager:
         )
 
     def verification_for(self, claim: str) -> dict[str, object]:
-        """Cross-verification status of one claim.
-
-        Verified when cited known sources span 2+ independent
-        registrable domains.
-        """
+        """Source association and domain diversity for an unassessed claim."""
         records = self.sources_for_claim(claim)
         domains = sorted(
             {registrable_domain(r["domain"]) for r in records if r["domain"]}
         )
         return {
             "claim": claim,
-            "verified": len(domains) >= 2,
+            "verified": False,
             "domains": domains,
             "source_count": len(records),
         }
@@ -473,7 +466,7 @@ class CitationManager:
         }
 
     def cross_verified_ratio(self) -> float:
-        """Share of cited claims backed by 2+ independent domains."""
+        """Share of cited claims with established semantic support."""
         if not self._claims:
             return 0.0
         verified = sum(

@@ -130,8 +130,8 @@ class ConsensusEngine:
             time_for_round: room for another round plus synthesis.
             quota_ok: quota not nearly exhausted.
             allow_adversarial: False once an adversarial round already ran.
-            verification: claim → cross-verified map from CitationManager
-                (claims backed by 2+ independent domains score higher).
+            verification: optional claim-support results. Domain counts alone
+                do not establish support.
         """
         factors: dict[str, float] = {}
         if not outputs:
@@ -439,8 +439,7 @@ class ConsensusEngine:
     ) -> float:
         """Claims with sources score best; bare claims still count.
 
-        A claim the CitationManager cross-verified (2+ independent
-        domains) adds +0.15, capped at +0.3 per output. Without a
+        A claim explicitly marked supported in the verification map adds +0.15, capped at +0.3 per output. Without a
         verification map the score is exactly the legacy value.
         """
         if not outputs:
