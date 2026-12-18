@@ -410,11 +410,52 @@ mod win_job {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn linux_has_live_pgrp_descendant(pgid: libc::pid_t, leader_pid: libc::pid_t) -> Option<bool> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<libc::pid_t>().ok())
+        else {
+            continue;
+        };
+        if pid == leader_pid {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some(rparen) = stat.rfind(')') else {
+            continue;
+        };
+        let mut fields = stat[rparen + 1..].split_whitespace();
+        let Some(state) = fields.next() else {
+            continue;
+        };
+        let Some(_ppid) = fields.next() else {
+            continue;
+        };
+        let Some(pgrp) = fields.next().and_then(|val| val.parse::<libc::pid_t>().ok()) else {
+            continue;
+        };
+        if pgrp == pgid && !matches!(state, "Z" | "X" | "x") {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 #[derive(Debug)]
 struct SupervisedChild {
     child: Child,
     #[cfg(unix)]
+    leader_pid: libc::pid_t,
+    #[cfg(unix)]
     pgid: libc::pid_t,
+    #[cfg(unix)]
+    leader_reaped: bool,
     #[cfg(windows)]
     job: win_job::JobHandle,
 }
@@ -423,8 +464,13 @@ impl SupervisedChild {
     fn from_spawned(#[cfg_attr(not(windows), allow(unused_mut))] mut child: Child) -> Result<Self, String> {
         #[cfg(unix)]
         {
-            let pgid = child.id() as libc::pid_t;
-            Ok(Self { child, pgid })
+            let leader_pid = child.id() as libc::pid_t;
+            Ok(Self {
+                child,
+                leader_pid,
+                pgid: leader_pid,
+                leader_reaped: false,
+            })
         }
         #[cfg(windows)]
         {
@@ -452,69 +498,161 @@ impl SupervisedChild {
         }
     }
 
-    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-        self.child.try_wait()
+    #[cfg(unix)]
+    fn leader_exited(&mut self) -> bool {
+        if self.leader_reaped || self.leader_pid <= 0 {
+            return true;
+        }
+        // Poll child state with WNOWAIT so the leader stays unreaped as a zombie,
+        // pinning PID/PGID lifetime in the kernel until group cleanup finishes.
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.leader_pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 {
+                return unsafe { info.si_pid() == self.leader_pid };
+            }
+            let err = std::io::Error::last_os_error().raw_os_error();
+            if err == Some(libc::EINTR) {
+                continue;
+            }
+            if err == Some(libc::ECHILD) {
+                self.leader_reaped = true;
+                return true;
+            }
+            return matches!(self.child.try_wait(), Ok(Some(_)));
+        }
     }
 
     #[cfg(unix)]
-    fn process_group_alive(&mut self) -> bool {
+    fn reap_leader(&mut self) {
+        // Clear pgid before releasing the leader PID so the stored PGID can never be reused
+        // after the kernel frees leader_pid.
+        self.pgid = 0;
+        if !self.leader_reaped {
+            let _ = self.child.wait();
+            self.leader_reaped = true;
+        }
+    }
+
+    #[cfg(unix)]
+    fn has_live_group_members(&mut self) -> bool {
+        if !self.leader_exited() {
+            return true;
+        }
         if self.pgid <= 0 {
             return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(alive) = linux_has_live_pgrp_descendant(self.pgid, self.leader_pid) {
+                return alive;
+            }
         }
         let rc = unsafe { libc::kill(-self.pgid, 0) };
         if rc == 0 {
             return true;
         }
-        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) {
-            return true;
-        }
-        self.pgid = 0;
-        false
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 
-    fn is_alive(&mut self) -> bool {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            return true;
-        }
+    fn has_live_members(&mut self) -> bool {
         #[cfg(unix)]
         {
-            self.process_group_alive()
+            self.has_live_group_members()
         }
         #[cfg(windows)]
         {
-            win_job::active_process_count(&self.job) > 0
+            matches!(self.child.try_wait(), Ok(None)) || win_job::active_process_count(&self.job) > 0
         }
         #[cfg(not(any(unix, windows)))]
         {
-            false
+            matches!(self.child.try_wait(), Ok(None))
         }
     }
 
-    fn terminate_and_reap(mut self) {
+    fn terminate_and_reap(mut self) -> Result<(), String> {
         #[cfg(unix)]
         {
             if self.pgid > 0 {
+                if !self.has_live_group_members() {
+                    self.reap_leader();
+                    return Ok(());
+                }
                 // Signal the process group first so a parent/bootloader can clean up its child & temp dir.
                 unsafe {
                     libc::kill(-self.pgid, libc::SIGTERM);
                 }
                 let grace_deadline = Instant::now() + Duration::from_millis(1500);
                 while Instant::now() < grace_deadline {
-                    if !self.is_alive() {
-                        break;
+                    if !self.has_live_group_members() {
+                        self.reap_leader();
+                        return Ok(());
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 }
-                if self.pgid > 0 {
+
+                // Escalate while the leader PID is still pinned (unreaped) so PGID cannot be reused.
+                if self.pgid > 0 && self.has_live_group_members() {
+                    let target_pgid = self.pgid;
                     unsafe {
-                        libc::kill(-self.pgid, libc::SIGKILL);
+                        libc::kill(-target_pgid, libc::SIGKILL);
+                    }
+                    let kill_deadline = Instant::now() + Duration::from_secs(2);
+                    #[cfg(target_os = "linux")]
+                    {
+                        while Instant::now() < kill_deadline {
+                            if !self.has_live_group_members() {
+                                self.reap_leader();
+                                return Ok(());
+                            }
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        self.pgid = 0;
+                        return Err(format!(
+                            "Desktop backend process group {target_pgid} did not exit after forced termination."
+                        ));
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        if !self.leader_exited() {
+                            while Instant::now() < kill_deadline {
+                                if self.leader_exited() {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(25));
+                            }
+                        }
+                        if self.leader_exited() {
+                            self.reap_leader();
+                        } else {
+                            self.pgid = 0;
+                            return Err(format!(
+                                "Desktop backend process group {target_pgid} did not exit after forced termination."
+                            ));
+                        }
+                        while Instant::now() < kill_deadline {
+                            let alive = unsafe { libc::kill(-target_pgid, 0) } == 0
+                                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                            if !alive {
+                                return Ok(());
+                            }
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        return Err(format!(
+                            "Desktop backend process group {target_pgid} still existed after forced termination."
+                        ));
                     }
                 }
             }
-            if matches!(self.child.try_wait(), Ok(None)) {
-                let _ = self.child.kill();
-            }
-            let _ = self.child.wait();
+            self.reap_leader();
+            Ok(())
         }
         #[cfg(windows)]
         {
@@ -537,11 +675,19 @@ impl SupervisedChild {
             while win_job::active_process_count(&self.job) > 0 && Instant::now() < job_deadline {
                 std::thread::sleep(Duration::from_millis(25));
             }
+            if win_job::active_process_count(&self.job) > 0 {
+                return Err(
+                    "Desktop backend Windows Job Object still has active processes after forced termination."
+                        .to_string(),
+                );
+            }
+            Ok(())
         }
         #[cfg(not(any(unix, windows)))]
         {
             let _ = self.child.kill();
             let _ = self.child.wait();
+            Ok(())
         }
     }
 }
@@ -563,6 +709,9 @@ enum Lifecycle {
         child: Option<SupervisedChild>,
     },
     ShuttingDown,
+    CleanupFailed {
+        reason: String,
+    },
 }
 
 #[derive(Debug)]
@@ -587,7 +736,7 @@ impl SidecarState {
         match &self.lifecycle {
             Lifecycle::Starting { token, .. } => token.as_ref().map(SecretToken::as_str),
             Lifecycle::Running { token, .. } => Some(token.as_str()),
-            Lifecycle::Stopped | Lifecycle::ShuttingDown => None,
+            Lifecycle::Stopped | Lifecycle::ShuttingDown | Lifecycle::CleanupFailed { .. } => None,
         }
     }
 
@@ -599,24 +748,19 @@ impl SidecarState {
         self.logs.push_back(sanitized);
     }
 
-    /// Reap and invalidate `Running` state if its supervised process group has exited.
-    fn invalidate_if_exited_locked(&mut self) -> bool {
-        let exited = match &mut self.lifecycle {
-            Lifecycle::Running {
-                child: Some(child_proc),
-                ..
-            } => !child_proc.is_alive(),
-            _ => false,
-        };
-        if exited {
-            self.lifecycle = Lifecycle::Stopped;
-            return true;
+    fn transition_after_cleanup_locked(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.lifecycle = Lifecycle::Stopped;
+            }
+            Err(reason) => {
+                self.push_log_locked(&reason);
+                self.lifecycle = Lifecycle::CleanupFailed { reason };
+            }
         }
-        false
     }
 
-    fn running_info_locked(&mut self) -> Option<BackendInfo> {
-        self.invalidate_if_exited_locked();
+    fn running_info_locked(&self) -> Option<BackendInfo> {
         match &self.lifecycle {
             Lifecycle::Running { port, .. } => Some(BackendInfo {
                 running: true,
@@ -640,10 +784,17 @@ impl Default for SidecarManager {
 }
 
 fn premature_exit_message(child_ref: &mut SupervisedChild, phase: &str) -> String {
-    match child_ref.try_wait() {
-        Ok(Some(exit_status)) => format!("Backend exited prematurely {phase} ({exit_status})."),
-        _ => format!("Backend exited prematurely {phase}."),
+    #[cfg(unix)]
+    {
+        if child_ref.leader_exited() {
+            return format!("Backend exited prematurely {phase}.");
+        }
     }
+    #[cfg(not(unix))]
+    if let Ok(Some(exit_status)) = child_ref.child.try_wait() {
+        return format!("Backend exited prematurely {phase} ({exit_status}).");
+    }
+    format!("Backend exited prematurely {phase}.")
 }
 
 impl SidecarManager {
@@ -654,25 +805,110 @@ impl SidecarManager {
         }
     }
 
-    pub fn info(&self) -> BackendInfo {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let invalidated = guard.invalidate_if_exited_locked();
-        if invalidated {
-            self.state_changed.notify_all();
+    /// Inspect `Running` state and verify endpoint readiness if the bootloader leader has
+    /// already exited, invalidating dead/zombie endpoints while keeping group cleanup intact.
+    fn resolve_running_endpoint(&self) -> Option<(u16, SecretToken)> {
+        enum Probe {
+            Ready(u16, SecretToken),
+            CheckHealth {
+                launch_id: u64,
+                port: u16,
+                token: SecretToken,
+            },
+            NotRunning,
         }
-        match &guard.lifecycle {
-            Lifecycle::Running { port, .. } => BackendInfo {
+
+        let probe = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match &mut guard.lifecycle {
+                Lifecycle::Running {
+                    launch_id,
+                    port,
+                    token,
+                    child,
+                } => {
+                    let leader_done = match child.as_mut() {
+                        #[cfg(unix)]
+                        Some(child_ref) => child_ref.leader_exited(),
+                        #[cfg(not(unix))]
+                        Some(child_ref) => !matches!(child_ref.child.try_wait(), Ok(None)),
+                        None => false,
+                    };
+                    if leader_done {
+                        Probe::CheckHealth {
+                            launch_id: *launch_id,
+                            port: *port,
+                            token: token.clone(),
+                        }
+                    } else {
+                        Probe::Ready(*port, token.clone())
+                    }
+                }
+                _ => Probe::NotRunning,
+            }
+        };
+
+        let (launch_id, port, token) = match probe {
+            Probe::Ready(port, token) => return Some((port, token)),
+            Probe::NotRunning => return None,
+            Probe::CheckHealth {
+                launch_id,
+                port,
+                token,
+            } => (launch_id, port, token),
+        };
+
+        if verify_endpoint_health(port, token.as_str(), Duration::from_millis(500)) {
+            return Some((port, token));
+        }
+
+        let cleanup_child = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match &guard.lifecycle {
+                Lifecycle::Running { launch_id: id, .. } if *id == launch_id => {
+                    let prev = std::mem::replace(&mut guard.lifecycle, Lifecycle::ShuttingDown);
+                    self.state_changed.notify_all();
+                    match prev {
+                        Lifecycle::Running {
+                            token: owned_token,
+                            child,
+                            ..
+                        } => {
+                            drop(owned_token);
+                            child
+                        }
+                        _ => None,
+                    }
+                }
+                Lifecycle::Running { port, token, .. } => {
+                    return Some((*port, token.clone()));
+                }
+                _ => return None,
+            }
+        };
+
+        let cleanup_result = match cleanup_child {
+            Some(child_proc) => reap_child(child_proc),
+            None => Ok(()),
+        };
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.transition_after_cleanup_locked(cleanup_result);
+        self.state_changed.notify_all();
+        None
+    }
+
+    pub fn info(&self) -> BackendInfo {
+        match self.resolve_running_endpoint() {
+            Some((port, _)) => BackendInfo {
                 running: true,
-                port: Some(*port),
+                port: Some(port),
                 api_url: Some(format!("http://127.0.0.1:{port}")),
             },
-            Lifecycle::Stopped | Lifecycle::Starting { .. } | Lifecycle::ShuttingDown => {
-                BackendInfo {
-                    running: false,
-                    port: None,
-                    api_url: None,
-                }
-            }
+            None => BackendInfo {
+                running: false,
+                port: None,
+                api_url: None,
+            },
         }
     }
 
@@ -682,15 +918,8 @@ impl SidecarManager {
     }
 
     fn active_endpoint(&self) -> Result<(u16, SecretToken), String> {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let invalidated = guard.invalidate_if_exited_locked();
-        if invalidated {
-            self.state_changed.notify_all();
-        }
-        match &guard.lifecycle {
-            Lifecycle::Running { port, token, .. } => Ok((*port, token.clone())),
-            _ => Err("Desktop backend is not running.".to_string()),
-        }
+        self.resolve_running_endpoint()
+            .ok_or_else(|| "Desktop backend is not running.".to_string())
     }
 
     /// Start the packaged sidecar binary if not already running.
@@ -714,50 +943,74 @@ impl SidecarManager {
         health_timeout: Duration,
     ) -> Result<BackendInfo, String> {
         // Reserve `Starting` atomically before spawning any child process.
-        let launch_id = {
+        let launch_id = loop {
+            if let Some((port, _)) = self.resolve_running_endpoint() {
+                return Ok(BackendInfo {
+                    running: true,
+                    port: Some(port),
+                    api_url: Some(format!("http://127.0.0.1:{port}")),
+                });
+            }
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                if let Some(info) = guard.running_info_locked() {
-                    return Ok(info);
-                }
-                match &guard.lifecycle {
-                    Lifecycle::Stopped => {
-                        guard.next_launch_id += 1;
-                        let id = guard.next_launch_id;
-                        guard.logs.clear();
-                        guard.lifecycle = Lifecycle::Starting {
-                            launch_id: id,
-                            port: None,
-                            token: None,
-                            child: None,
-                            cancel_requested: false,
-                        };
-                        self.state_changed.notify_all();
-                        break id;
-                    }
-                    Lifecycle::Starting { .. } => {
-                        // Coalesce concurrent start calls on the in-progress launch.
-                        guard = self
-                            .state_changed
-                            .wait(guard)
-                            .unwrap_or_else(|e| e.into_inner());
-                        if let Some(info) = guard.running_info_locked() {
+            match &guard.lifecycle {
+                Lifecycle::Running { .. } => {
+                    if let Some(info) = guard.running_info_locked() {
+                        drop(guard);
+                        if self.resolve_running_endpoint().is_some() {
                             return Ok(info);
                         }
-                        if !matches!(guard.lifecycle, Lifecycle::Starting { .. }) {
-                            return Err(
-                                "Concurrent desktop backend startup did not become ready."
-                                    .to_string(),
-                            );
+                    }
+                }
+                Lifecycle::Stopped => {
+                    guard.next_launch_id += 1;
+                    let id = guard.next_launch_id;
+                    guard.logs.clear();
+                    guard.lifecycle = Lifecycle::Starting {
+                        launch_id: id,
+                        port: None,
+                        token: None,
+                        child: None,
+                        cancel_requested: false,
+                    };
+                    self.state_changed.notify_all();
+                    break id;
+                }
+                Lifecycle::CleanupFailed { reason } => {
+                    return Err(reason.clone());
+                }
+                Lifecycle::Starting { .. } => {
+                    // Coalesce concurrent start calls on the in-progress launch.
+                    guard = self
+                        .state_changed
+                        .wait(guard)
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(info) = guard.running_info_locked() {
+                        drop(guard);
+                        if let Some((port, _)) = self.resolve_running_endpoint() {
+                            return Ok(BackendInfo {
+                                running: true,
+                                port: Some(port),
+                                api_url: Some(format!("http://127.0.0.1:{port}")),
+                            });
                         }
+                        let _ = info;
+                        continue;
                     }
-                    Lifecycle::ShuttingDown => {
-                        guard = self
-                            .state_changed
-                            .wait(guard)
-                            .unwrap_or_else(|e| e.into_inner());
+                    if let Lifecycle::CleanupFailed { reason } = &guard.lifecycle {
+                        return Err(reason.clone());
                     }
-                    Lifecycle::Running { .. } => unreachable!(),
+                    if !matches!(guard.lifecycle, Lifecycle::Starting { .. }) {
+                        return Err(
+                            "Concurrent desktop backend startup did not become ready."
+                                .to_string(),
+                        );
+                    }
+                }
+                Lifecycle::ShuttingDown => {
+                    guard = self
+                        .state_changed
+                        .wait(guard)
+                        .unwrap_or_else(|e| e.into_inner());
                 }
             }
         };
@@ -808,7 +1061,16 @@ impl SidecarManager {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
+            // Start the sidecar in its own session and process group (sid = pgid = pid)
+            // so unrelated processes in the parent session cannot join its process group.
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::setsid() < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
         }
 
         let raw_child = cmd
@@ -821,7 +1083,7 @@ impl SidecarManager {
             let mut stdin = match child.child.stdin.take() {
                 Some(s) => s,
                 None => {
-                    reap_child(child);
+                    let _ = reap_child(child);
                     return Err(
                         "Failed to open private stdin pipe for backend sidecar.".to_string()
                     );
@@ -832,7 +1094,7 @@ impl SidecarManager {
                 .and_then(|_| stdin.flush())
             {
                 drop(stdin);
-                reap_child(child);
+                let _ = reap_child(child);
                 return Err(sanitize_log_line(
                     &format!("Failed to write desktop token to sidecar stdin: {err}"),
                     Some(secret.as_str()),
@@ -843,14 +1105,14 @@ impl SidecarManager {
         let stdout = match child.child.stdout.take() {
             Some(s) => s,
             None => {
-                reap_child(child);
+                let _ = reap_child(child);
                 return Err("Failed to capture backend stdout.".to_string());
             }
         };
         let stderr = match child.child.stderr.take() {
             Some(s) => s,
             None => {
-                reap_child(child);
+                let _ = reap_child(child);
                 return Err("Failed to capture backend stderr.".to_string());
             }
         };
@@ -869,7 +1131,7 @@ impl SidecarManager {
                 } if *current_id == launch_id => {
                     if *cancel_requested {
                         drop(guard);
-                        reap_child(child);
+                        let _ = reap_child(child);
                         return Err(
                             "Desktop backend startup was cancelled by shutdown.".to_string()
                         );
@@ -879,7 +1141,7 @@ impl SidecarManager {
                 }
                 _ => {
                     drop(guard);
-                    reap_child(child);
+                    let _ = reap_child(child);
                     return Err("Desktop backend startup was superseded.".to_string());
                 }
             }
@@ -914,15 +1176,19 @@ impl SidecarManager {
                     }
                 }
             }
-            // Stdout reached EOF: wake port waiters and invalidate dead Running state if exited.
-            let mut guard = manager_stdout.state.lock().unwrap_or_else(|e| e.into_inner());
-            if matches!(
-                &guard.lifecycle,
-                Lifecycle::Running { launch_id: id, .. } if *id == launch_id
-            ) {
-                guard.invalidate_if_exited_locked();
+            // Stdout reached EOF: wake port waiters and invalidate dead Running endpoints.
+            let is_this_running = {
+                let guard = manager_stdout.state.lock().unwrap_or_else(|e| e.into_inner());
+                let matched = matches!(
+                    &guard.lifecycle,
+                    Lifecycle::Running { launch_id: id, .. } if *id == launch_id
+                );
+                manager_stdout.state_changed.notify_all();
+                matched
+            };
+            if is_this_running {
+                let _ = manager_stdout.resolve_running_endpoint();
             }
-            manager_stdout.state_changed.notify_all();
         });
 
         // Drain stderr in background with redaction scoped to this launch_id.
@@ -964,7 +1230,7 @@ impl SidecarManager {
                             break p;
                         }
                         if let Some(child_ref) = child.as_mut() {
-                            if !child_ref.is_alive() {
+                            if !child_ref.has_live_members() {
                                 return Err(premature_exit_message(
                                     child_ref,
                                     "before reporting port",
@@ -1007,7 +1273,7 @@ impl SidecarManager {
                     ..
                 } = &mut guard.lifecycle
                 {
-                    if *id == launch_id && !child_ref.is_alive() {
+                    if *id == launch_id && !child_ref.has_live_members() {
                         return Err(premature_exit_message(child_ref, "during health check"));
                     }
                 }
@@ -1016,30 +1282,13 @@ impl SidecarManager {
             if remaining.is_zero() {
                 break;
             }
-            let challenge_nonce = generate_desktop_token()?;
-            let expected_proof = hmac_sha256_hex(
-                secret.as_str().as_bytes(),
-                format!("{DESKTOP_IDENTITY_DOMAIN}:{challenge_nonce}").as_bytes(),
-            );
-            if let Ok(resp) = loopback_http_request_with_headers(
+            if verify_endpoint_health(
                 port,
-                "GET",
-                "/health",
-                None,
-                Some(&challenge_nonce),
-                None,
+                secret.as_str(),
                 remaining.min(Duration::from_millis(500)),
             ) {
-                let verified = (200..300).contains(&resp.status)
-                    && resp
-                        .identity_proof
-                        .as_deref()
-                        .map(|proof| constant_time_eq(proof.as_bytes(), expected_proof.as_bytes()))
-                        .unwrap_or(false);
-                if verified {
-                    healthy = true;
-                    break;
-                }
+                healthy = true;
+                break;
             }
             let wait_for = health_deadline
                 .saturating_duration_since(Instant::now())
@@ -1069,45 +1318,132 @@ impl SidecarManager {
         }
 
         // Publish `Running` ONLY after health succeeds, child is alive, and no shutdown arrived.
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let lifecycle = std::mem::replace(&mut guard.lifecycle, Lifecycle::Stopped);
-        match lifecycle {
-            Lifecycle::Starting {
-                launch_id: id,
-                token: Some(tok),
-                child: mut maybe_child,
-                cancel_requested: false,
-                ..
-            } if id == launch_id => {
-                let alive = match maybe_child.as_mut() {
-                    Some(c) => c.is_alive(),
-                    None => false,
-                };
-                if !alive {
-                    if let Some(c) = maybe_child {
-                        reap_child(c);
+        // Never hold `self.state` across blocking TCP health checks or process-group reaping.
+        #[cfg_attr(not(unix), allow(unused_mut, unused_variables))]
+        let mut verified_after_leader_exit = false;
+        let (dead_token, dead_child) = loop {
+            enum PromotionAction {
+                VerifyPostLeaderExit(SecretToken),
+                ReapDeadChild(Option<SecretToken>, Option<SupervisedChild>),
+                Done(Result<BackendInfo, String>),
+            }
+
+            let action = {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                match &mut guard.lifecycle {
+                    Lifecycle::Starting {
+                        launch_id: id,
+                        token,
+                        child,
+                        cancel_requested: false,
+                        ..
+                    } if *id == launch_id && token.is_some() => {
+                        let has_live = child
+                            .as_mut()
+                            .is_some_and(SupervisedChild::has_live_members);
+                        #[cfg(unix)]
+                        let needs_post_leader_verify = !verified_after_leader_exit
+                            && child.as_mut().is_some_and(SupervisedChild::leader_exited);
+                        #[cfg(not(unix))]
+                        let needs_post_leader_verify = false;
+
+                        if !has_live {
+                            let prev =
+                                std::mem::replace(&mut guard.lifecycle, Lifecycle::ShuttingDown);
+                            self.state_changed.notify_all();
+                            match prev {
+                                Lifecycle::Starting { token, child, .. } => {
+                                    PromotionAction::ReapDeadChild(token, child)
+                                }
+                                _ => unreachable!(),
+                            }
+                        } else if needs_post_leader_verify {
+                            let tok_clone = token.as_ref().unwrap().clone();
+                            PromotionAction::VerifyPostLeaderExit(tok_clone)
+                        } else {
+                            let prev =
+                                std::mem::replace(&mut guard.lifecycle, Lifecycle::Stopped);
+                            match prev {
+                                Lifecycle::Starting {
+                                    launch_id: id,
+                                    token: Some(tok),
+                                    child,
+                                    ..
+                                } => {
+                                    guard.lifecycle = Lifecycle::Running {
+                                        launch_id: id,
+                                        port,
+                                        token: tok,
+                                        child,
+                                    };
+                                    self.state_changed.notify_all();
+                                    PromotionAction::Done(Ok(BackendInfo {
+                                        running: true,
+                                        port: Some(port),
+                                        api_url: Some(format!("http://127.0.0.1:{port}")),
+                                    }))
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
                     }
-                    self.state_changed.notify_all();
-                    return Err("Backend exited before becoming ready.".to_string());
+                    _ => PromotionAction::Done(Err(
+                        "Desktop backend startup was cancelled by shutdown.".to_string(),
+                    )),
                 }
-                guard.lifecycle = Lifecycle::Running {
-                    launch_id: id,
-                    port,
-                    token: tok,
-                    child: maybe_child,
-                };
-                self.state_changed.notify_all();
-                Ok(BackendInfo {
-                    running: true,
-                    port: Some(port),
-                    api_url: Some(format!("http://127.0.0.1:{port}")),
-                })
+            };
+
+            match action {
+                PromotionAction::VerifyPostLeaderExit(tok_clone) => {
+                    let ok = verify_endpoint_health(
+                        port,
+                        tok_clone.as_str(),
+                        Duration::from_millis(250),
+                    );
+                    drop(tok_clone);
+                    if !ok {
+                        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        match &guard.lifecycle {
+                            Lifecycle::Starting {
+                                launch_id: id,
+                                cancel_requested: false,
+                                ..
+                            } if *id == launch_id => {
+                                let prev = std::mem::replace(
+                                    &mut guard.lifecycle,
+                                    Lifecycle::ShuttingDown,
+                                );
+                                self.state_changed.notify_all();
+                                match prev {
+                                    Lifecycle::Starting { token, child, .. } => {
+                                        break (token, child);
+                                    }
+                                    _ => unreachable!(),
+                                }
+                            }
+                            _ => {
+                                return Err(
+                                    "Desktop backend startup was cancelled by shutdown.".to_string(),
+                                );
+                            }
+                        }
+                    }
+                    verified_after_leader_exit = true;
+                }
+                PromotionAction::ReapDeadChild(tok, maybe_child) => break (tok, maybe_child),
+                PromotionAction::Done(res) => return res,
             }
-            other => {
-                guard.lifecycle = other;
-                Err("Desktop backend startup was cancelled by shutdown.".to_string())
-            }
-        }
+        };
+
+        drop(dead_token);
+        let cleanup = match dead_child {
+            Some(c) => reap_child(c),
+            None => Ok(()),
+        };
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.transition_after_cleanup_locked(cleanup);
+        self.state_changed.notify_all();
+        Err("Backend exited before becoming ready.".to_string())
     }
 
     fn is_startup_cancelled(&self, launch_id: u64) -> bool {
@@ -1144,12 +1480,13 @@ impl SidecarManager {
         // Never send HTTP /shutdown or the master token during aborted startup:
         // the listener has not been identity-verified. Clean up via the owned child handle.
         drop(token);
-        if let Some(child_proc) = child {
-            reap_child(child_proc);
-        }
+        let cleanup_result = match child {
+            Some(child_proc) => reap_child(child_proc),
+            None => Ok(()),
+        };
 
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.lifecycle = Lifecycle::Stopped;
+        guard.transition_after_cleanup_locked(cleanup_result);
         self.state_changed.notify_all();
     }
 
@@ -1252,7 +1589,7 @@ impl SidecarManager {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 match &mut guard.lifecycle {
-                    Lifecycle::Stopped => return,
+                    Lifecycle::Stopped | Lifecycle::CleanupFailed { .. } => return,
                     Lifecycle::Starting {
                         cancel_requested, ..
                     } => {
@@ -1284,10 +1621,10 @@ impl SidecarManager {
             }
         };
 
-        stop_process_and_token(to_stop.0, to_stop.1, to_stop.2);
+        let cleanup_result = stop_process_and_token(to_stop.0, to_stop.1, to_stop.2);
 
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.lifecycle = Lifecycle::Stopped;
+        guard.transition_after_cleanup_locked(cleanup_result);
         self.state_changed.notify_all();
     }
 
@@ -1306,17 +1643,17 @@ impl SidecarManager {
     }
 }
 
-fn reap_child(child_proc: SupervisedChild) {
-    child_proc.terminate_and_reap();
+fn reap_child(child_proc: SupervisedChild) -> Result<(), String> {
+    child_proc.terminate_and_reap()
 }
 
 fn stop_process_and_token(
     port: Option<u16>,
     token: Option<SecretToken>,
     mut child: Option<SupervisedChild>,
-) {
+) -> Result<(), String> {
     let should_send_http = match child.as_mut() {
-        Some(c) => c.is_alive(),
+        Some(c) => c.has_live_members(),
         None => true,
     };
     if should_send_http {
@@ -1335,17 +1672,21 @@ fn stop_process_and_token(
     if let Some(mut child_proc) = child {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            if !child_proc.is_alive() {
+            if !child_proc.has_live_members() {
+                #[cfg(unix)]
+                child_proc.reap_leader();
+                #[cfg(not(unix))]
+                let _ = child_proc.child.wait();
                 break;
             }
             if Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(50));
             } else {
-                reap_child(child_proc);
-                break;
+                return reap_child(child_proc);
             }
         }
     }
+    Ok(())
     // `token` drops here and `SecretToken::drop` zeroes its bytes.
 }
 
@@ -1920,6 +2261,35 @@ fn loopback_http_request_with_headers(
     )?;
 
     Ok(read_http_response_from_stream(&mut stream, deadline, true)?.response)
+}
+
+fn verify_endpoint_health(port: u16, token: &str, timeout: Duration) -> bool {
+    let Ok(challenge_nonce) = generate_desktop_token() else {
+        return false;
+    };
+    let expected_proof = hmac_sha256_hex(
+        token.as_bytes(),
+        format!("{DESKTOP_IDENTITY_DOMAIN}:{challenge_nonce}").as_bytes(),
+    );
+    match loopback_http_request_with_headers(
+        port,
+        "GET",
+        "/health",
+        None,
+        Some(&challenge_nonce),
+        None,
+        timeout,
+    ) {
+        Ok(resp) => {
+            (200..300).contains(&resp.status)
+                && resp
+                    .identity_proof
+                    .as_deref()
+                    .map(|proof| constant_time_eq(proof.as_bytes(), expected_proof.as_bytes()))
+                    .unwrap_or(false)
+        }
+        Err(_) => false,
+    }
 }
 
 /// Authenticate the connected peer on the same keep-alive `TcpStream` via `/health`
@@ -2735,7 +3105,25 @@ while True:
         bootloader_pid: libc::pid_t,
         worker_pid: libc::pid_t,
         exit_bootloader_flag: PathBuf,
+        crash_worker_flag: PathBuf,
         http_shutdown_marker: PathBuf,
+        bootloader_exit_rx: std::sync::mpsc::Receiver<()>,
+        worker_exit_rx: std::sync::mpsc::Receiver<()>,
+    }
+
+    #[cfg(unix)]
+    impl BootloaderFixture {
+        fn wait_bootloader_exited(&self, timeout: Duration) {
+            self.bootloader_exit_rx
+                .recv_timeout(timeout)
+                .expect("bootloader process should exit and close its exit-observer socket");
+        }
+
+        fn wait_worker_exited(&self, timeout: Duration) {
+            self.worker_exit_rx
+                .recv_timeout(timeout)
+                .expect("worker process should exit and close its exit-observer socket");
+        }
     }
 
     #[cfg(unix)]
@@ -2760,36 +3148,90 @@ while True:
         manager: &Arc<SidecarManager>,
         name: &str,
         allow_http_shutdown: bool,
+        ignore_sigterm: bool,
         exit_during_startup: bool,
     ) -> (BackendInfo, BootloaderFixture) {
+        use std::io::{BufRead, BufReader, Read};
+        use std::os::unix::net::UnixListener;
+
         let unique = format!(
-            "assembly-{name}-{}-{}",
+            "asm-{name}-{}-{}",
             std::process::id(),
-            Instant::now().elapsed().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
         );
         let marker_dir = std::env::temp_dir().join(unique);
         std::fs::create_dir_all(&marker_dir).expect("create marker dir");
 
+        let sock_path = marker_dir.join("exit.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind exit observer socket");
+        let (boot_tx, bootloader_exit_rx) = std::sync::mpsc::channel();
+        let (worker_tx, worker_exit_rx) = std::sync::mpsc::channel();
+        let (boot_seen_tx, boot_seen_rx) = std::sync::mpsc::channel();
+        let (worker_seen_tx, worker_seen_rx) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                let b_tx = boot_tx.clone();
+                let w_tx = worker_tx.clone();
+                let bs_tx = boot_seen_tx.clone();
+                let ws_tx = worker_seen_tx.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream);
+                    let mut role = String::new();
+                    if reader.read_line(&mut role).is_ok() {
+                        let role = role.trim();
+                        if role == "bootloader" {
+                            let _ = bs_tx.send(());
+                        } else if role == "worker" {
+                            let _ = ws_tx.send(());
+                        }
+                        let mut buf = [0u8; 64];
+                        while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}
+                        if role == "bootloader" {
+                            let _ = b_tx.send(());
+                        } else if role == "worker" {
+                            let _ = w_tx.send(());
+                        }
+                    }
+                });
+            }
+        });
+
         let dir_str = marker_dir.to_string_lossy().replace('\\', "\\\\");
+        let sock_str = sock_path.to_string_lossy().replace('\\', "\\\\");
         let bootloader_pid_file = marker_dir.join("bootloader.pid");
         let worker_pid_file = marker_dir.join("worker.pid");
         let exit_bootloader_flag = marker_dir.join("exit_bootloader");
+        let crash_worker_flag = marker_dir.join("crash_worker");
         let http_shutdown_marker = marker_dir.join("http_shutdown");
         let allow_flag = if allow_http_shutdown { "True" } else { "False" };
+        let ignore_term_flag = if ignore_sigterm { "True" } else { "False" };
         let startup_delay = if exit_during_startup { "0.15" } else { "0.0" };
         let exit_immediately = if exit_during_startup { "True" } else { "False" };
 
         let worker_script = format!(
             r#"
-import hashlib, hmac, http.server, os, shutil, signal, socketserver, sys, threading, time
+import hashlib, hmac, http.server, os, shutil, signal, socket, socketserver, sys, threading, time
 token = sys.stdin.readline().strip()
 allow_http_shutdown = {allow_flag}
 
-def _on_term(signum, frame):
-    shutil.rmtree("{dir_str}", ignore_errors=True)
-    os._exit(0)
+_exit_watch = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+_exit_watch.connect("{sock_str}")
+_exit_watch.sendall(b"worker\n")
 
-signal.signal(signal.SIGTERM, _on_term)
+if {ignore_term_flag}:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+else:
+    def _on_term(signum, frame):
+        shutil.rmtree("{dir_str}", ignore_errors=True)
+        os._exit(0)
+    signal.signal(signal.SIGTERM, _on_term)
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -2843,6 +3285,12 @@ os.replace("{dir_str}/worker.port.tmp", "{dir_str}/worker.port")
 with open("{dir_str}/worker.pid.tmp", "w", encoding="utf-8") as fh:
     fh.write(str(os.getpid()))
 os.replace("{dir_str}/worker.pid.tmp", "{dir_str}/worker.pid")
+def _watch_crash():
+    while not os.path.exists("{dir_str}/crash_worker"):
+        time.sleep(0.02)
+    server.server_close()
+    os._exit(1)
+threading.Thread(target=_watch_crash, daemon=True).start()
 if {startup_delay} > 0:
     time.sleep({startup_delay})
 server.serve_forever()
@@ -2851,8 +3299,11 @@ server.serve_forever()
 
         let bootloader_script = format!(
             r#"
-import os, subprocess, sys, time
+import os, socket, subprocess, sys, time
 token = sys.stdin.readline().strip()
+_exit_watch = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+_exit_watch.connect("{sock_str}")
+_exit_watch.sendall(b"bootloader\n")
 with open("{dir_str}/bootloader.pid.tmp", "w", encoding="utf-8") as fh:
     fh.write(str(os.getpid()))
 os.replace("{dir_str}/bootloader.pid.tmp", "{dir_str}/bootloader.pid")
@@ -2889,6 +3340,13 @@ os._exit(0)
             )
             .expect("start bootloader+worker fixture");
 
+        boot_seen_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("bootloader exit-observer registered");
+        worker_seen_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("worker exit-observer registered");
+
         let wait_pid = |path: &Path| -> libc::pid_t {
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {
@@ -2909,25 +3367,12 @@ os._exit(0)
             bootloader_pid,
             worker_pid,
             exit_bootloader_flag,
+            crash_worker_flag,
             http_shutdown_marker,
+            bootloader_exit_rx,
+            worker_exit_rx,
         };
         (info, fixture)
-    }
-
-    #[cfg(unix)]
-    fn wait_until_pid_reaped(manager: &SidecarManager, pid: libc::pid_t) {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            let _ = manager.info();
-            if unsafe { libc::kill(pid, 0) } != 0 {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for pid {pid} to exit and be reaped"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
     }
 
     #[cfg(unix)]
@@ -2935,12 +3380,12 @@ os._exit(0)
     fn bootloader_exit_while_worker_alive_preserves_running_and_cooperative_shutdown() {
         let manager = Arc::new(SidecarManager::new());
         let (info, fixture) =
-            start_bootloader_and_worker_fixture(&manager, "coop-bootloader-exit", true, false);
+            start_bootloader_and_worker_fixture(&manager, "coop-boot-exit", true, false, false);
         assert!(info.running);
 
         // Trigger bootloader exit (closing stdout/stderr) while worker stays alive in same pgid.
         std::fs::write(&fixture.exit_bootloader_flag, "exit").expect("write exit flag");
-        wait_until_pid_reaped(&manager, fixture.bootloader_pid);
+        fixture.wait_bootloader_exited(Duration::from_secs(3));
         // Allow stdout/stderr EOF threads to run after bootloader exits.
         std::thread::sleep(Duration::from_millis(50));
 
@@ -2970,8 +3415,7 @@ os._exit(0)
             "cooperative shutdown took too long ({shutdown_elapsed:?}); should not wait for reap fallback"
         );
 
-        let worker_alive = unsafe { libc::kill(fixture.worker_pid, 0) } == 0;
-        assert!(!worker_alive, "worker process should have exited cooperatively");
+        fixture.wait_worker_exited(Duration::from_secs(2));
     }
 
     #[cfg(unix)]
@@ -2979,11 +3423,11 @@ os._exit(0)
     fn bootloader_exit_while_worker_alive_still_reaps_unresponsive_worker_on_shutdown() {
         let manager = Arc::new(SidecarManager::new());
         let (info, fixture) =
-            start_bootloader_and_worker_fixture(&manager, "reap-bootloader-exit", false, false);
+            start_bootloader_and_worker_fixture(&manager, "reap-boot-exit", false, false, false);
         assert!(info.running);
 
         std::fs::write(&fixture.exit_bootloader_flag, "exit").expect("write exit flag");
-        wait_until_pid_reaped(&manager, fixture.bootloader_pid);
+        fixture.wait_bootloader_exited(Duration::from_secs(3));
         std::thread::sleep(Duration::from_millis(50));
 
         assert!(manager.info().running);
@@ -2992,12 +3436,7 @@ os._exit(0)
         manager.shutdown();
         assert!(!manager.info().running);
 
-        let worker_alive = unsafe { libc::kill(fixture.worker_pid, 0) } == 0;
-        assert!(
-            !worker_alive,
-            "surviving worker {} must be reaped by process-group shutdown",
-            fixture.worker_pid
-        );
+        fixture.wait_worker_exited(Duration::from_secs(2));
         assert!(
             !fixture.marker_dir.exists(),
             "worker SIGTERM cleanup should remove marker_dir before SIGKILL"
@@ -3006,12 +3445,32 @@ os._exit(0)
 
     #[cfg(unix)]
     #[test]
+    fn bootloader_exit_while_worker_ignores_sigterm_escalates_to_sigkill_and_confirms_exit() {
+        let manager = Arc::new(SidecarManager::new());
+        let (info, fixture) =
+            start_bootloader_and_worker_fixture(&manager, "kill-boot-exit", false, true, false);
+        assert!(info.running);
+
+        std::fs::write(&fixture.exit_bootloader_flag, "exit").expect("write exit flag");
+        fixture.wait_bootloader_exited(Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(manager.info().running);
+
+        // Worker refuses HTTP /shutdown AND ignores SIGTERM; shutdown must escalate to SIGKILL
+        // while keeping pgid pinned and confirm exit before publishing Stopped.
+        manager.shutdown();
+        assert!(!manager.info().running);
+        fixture.wait_worker_exited(Duration::from_millis(250));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn bootloader_exit_during_startup_promotes_to_running_while_worker_alive() {
         let manager = Arc::new(SidecarManager::new());
         let (info, fixture) =
-            start_bootloader_and_worker_fixture(&manager, "startup-bootloader-exit", true, true);
+            start_bootloader_and_worker_fixture(&manager, "start-boot-exit", true, false, true);
         assert!(info.running);
-        wait_until_pid_reaped(&manager, fixture.bootloader_pid);
+        fixture.wait_bootloader_exited(Duration::from_secs(3));
 
         assert!(manager.info().running);
         let resp = manager
@@ -3022,7 +3481,44 @@ os._exit(0)
         manager.shutdown();
         assert!(!manager.info().running);
         assert!(fixture.http_shutdown_marker.exists());
-        let worker_alive = unsafe { libc::kill(fixture.worker_pid, 0) } == 0;
-        assert!(!worker_alive, "worker process should have exited cleanly");
+        fixture.wait_worker_exited(Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bootloader_exit_followed_by_worker_exit_invalidates_running_and_allows_restart() {
+        let manager = Arc::new(SidecarManager::new());
+        let (info, fixture) =
+            start_bootloader_and_worker_fixture(&manager, "dead-after-boot", true, false, false);
+        assert!(info.running);
+
+        std::fs::write(&fixture.exit_bootloader_flag, "exit").expect("write exit flag");
+        fixture.wait_bootloader_exited(Duration::from_secs(3));
+        assert!(manager.info().running);
+
+        // Crash worker after bootloader already exited; endpoint is now dead even though
+        // bootloader remained unreaped as zombie / pgid pinned. info() must invalidate to Stopped.
+        std::fs::write(&fixture.crash_worker_flag, "crash").expect("write crash flag");
+        fixture.wait_worker_exited(Duration::from_secs(3));
+
+        let after_worker_crash = manager.info();
+        assert!(
+            !after_worker_crash.running,
+            "dead worker after bootloader exit must invalidate Running instead of serving dead port"
+        );
+        assert!(manager.execute_operation(DesktopOperation::Catalog).is_err());
+
+        // Starting again must spawn a new working backend rather than returning the dead port.
+        let (restarted, fixture2) =
+            start_bootloader_and_worker_fixture(&manager, "restart-after-dead", true, false, false);
+        assert!(restarted.running);
+        assert_ne!(restarted.port, info.port);
+        let resp = manager
+            .execute_operation(DesktopOperation::Catalog)
+            .expect("restarted backend should serve catalog");
+        assert_eq!(resp.status, 200);
+
+        manager.shutdown();
+        fixture2.wait_worker_exited(Duration::from_secs(2));
     }
 }

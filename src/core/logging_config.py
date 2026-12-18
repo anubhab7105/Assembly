@@ -29,6 +29,8 @@ from collections import deque
 
 MASK = "***"
 _RUNTIME_SECRET_MIN_LEN = 12
+# Bounded FIFO/MRU exact-mask history for recently spent/expired single-use tickets
+# (replay is rejected once consumed/expired, and memory stays bounded across runs).
 _SPENT_TICKET_HISTORY_MAX = 64
 _runtime_secrets_lock = threading.Lock()
 _master_secrets: set[str] = set()

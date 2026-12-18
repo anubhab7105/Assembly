@@ -25,7 +25,11 @@ from dataclasses import dataclass
 from typing import Literal, TextIO
 
 from src.core.config import settings
-from src.core.logging_config import register_master_secret, register_runtime_secret
+from src.core.logging_config import (
+    register_master_secret,
+    register_runtime_secret,
+    spend_runtime_secret,
+)
 
 DesktopTicketScope = Literal["run_stream", "execution_ws"]
 
@@ -132,6 +136,7 @@ def _prune_expired_locked(now: float) -> None:
     expired = [key for key, record in _tickets.items() if record.expires_at <= now]
     for key in expired:
         del _tickets[key]
+        spend_runtime_secret(key)
 
 
 def mint_scoped_ticket(
@@ -164,12 +169,13 @@ def mint_scoped_ticket(
         if len(_tickets) >= MAX_ACTIVE_TICKETS:
             oldest_key = min(_tickets, key=lambda key: _tickets[key].expires_at)
             del _tickets[oldest_key]
+            spend_runtime_secret(oldest_key)
         _tickets[ticket] = _ScopedTicket(
             scope=scope,
             execution_id=bound_execution_id,
             expires_at=now + ttl_seconds,
         )
-        register_runtime_secret(ticket)
+        register_runtime_secret(ticket, ttl_seconds=ttl_seconds)
 
     return ticket, max(1, int(ttl_seconds))
 
@@ -197,17 +203,25 @@ def consume_scoped_ticket(
         if matched_key is None:
             return False
         del _tickets[matched_key]
+        spend_runtime_secret(matched_key)
         return True
 
 
 def revoke_desktop_token() -> None:
     """Revoke the active master desktop token and all outstanding scoped tickets."""
+    now = time.monotonic()
     with _lock:
         current = settings.desktop_token
         if current:
             register_master_secret(current)
-        for ticket in _tickets:
-            register_runtime_secret(ticket)
+        _prune_expired_locked(now)
+        for ticket, record in _tickets.items():
+            # Preserve TTL-bounded masks in _live_ticket_secrets for still-unexpired
+            # tickets instead of flushing spent-ticket history out of the deque.
+            register_runtime_secret(
+                ticket,
+                ttl_seconds=max(0.0, record.expires_at - now),
+            )
         settings.desktop_token = ""
         _tickets.clear()
 

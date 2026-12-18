@@ -5,6 +5,7 @@ Web mode stores nothing server-side. Desktop/dev keep local SQLite.
 
 # ruff: noqa: E402
 
+import asyncio
 import os
 import signal
 import socket
@@ -74,9 +75,15 @@ async def lifespan(app: FastAPI):
     if settings.is_web:
         logger.info("Server   │ Mode: web (stateless — no database, no disk writes)")
     else:
+        from src.api.executions import reconcile_interrupted_executions
         from src.database.base import init_db
 
         init_db()
+        reconciled = reconcile_interrupted_executions()
+        if reconciled:
+            logger.warning(
+                f"Server   │ Reconciled {reconciled} interrupted execution(s) from prior run"
+            )
         logger.info("Server   │ Mode: desktop/dev (local SQLite)")
     logger.info(f"Server   │ Environment: {settings.app_env}")
     logger.info(
@@ -151,15 +158,21 @@ async def lifespan(app: FastAPI):
                     close_all_websockets,
                 )
 
-                tasks = list(_run_tasks.items())
-                for exec_id, task in tasks:
-                    logger.info(
-                        f"Server   │ Canceling execution {exec_id} for graceful shutdown"
-                    )
-                    _orchestrator.request_cancel(exec_id)
-                    if not task.done():
-                        task.cancel()
-                await close_all_websockets(reason="Server shutting down")
+                try:
+                    tasks = list(_run_tasks.items())
+                    pending_tasks: list = []
+                    for exec_id, task in tasks:
+                        logger.info(
+                            f"Server   │ Canceling execution {exec_id} for graceful shutdown"
+                        )
+                        _orchestrator.request_cancel(exec_id)
+                        if not task.done():
+                            task.cancel()
+                            pending_tasks.append(task)
+                    if pending_tasks:
+                        await asyncio.wait(pending_tasks, timeout=1.0)
+                finally:
+                    await close_all_websockets(reason="Server shutting down")
             except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
                 pass
             finally:

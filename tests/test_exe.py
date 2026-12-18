@@ -23,6 +23,35 @@ def _resolve_packaged_exe() -> Path:
     return PACKAGED_EXE_PATH
 
 
+def _join_readers_and_close_pipes(
+    process: subprocess.Popen[str],
+    stdout_thread: threading.Thread,
+    stderr_thread: threading.Thread,
+    reader_errors: list[BaseException],
+) -> None:
+    """Terminate if needed, join stdout/stderr readers to EOF, then close pipes."""
+    try:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        if process.stdin is not None and not process.stdin.closed:
+            process.stdin.close()
+        stdout_thread.join(timeout=5)
+        stderr_thread.join(timeout=5)
+    finally:
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            if pipe is not None and not pipe.closed:
+                pipe.close()
+
+    assert not stdout_thread.is_alive(), "Timed out draining packaged stdout before EOF"
+    assert not stderr_thread.is_alive(), "Timed out draining packaged stderr before EOF"
+    assert not reader_errors, f"Stream reader raised an error: {reader_errors!r}"
+
+
 @pytest.mark.skipif(
     sys.platform != "win32",
     reason="Packaged Windows executable tests only run on win32",
@@ -51,21 +80,28 @@ def test_executable() -> None:
 
     stdout_lines: list[str] = []
     stderr_lines: list[str] = []
+    reader_errors: list[BaseException] = []
     port_holder: dict[str, str | None] = {"port": None}
     port_ready = threading.Event()
 
     def _drain_stdout() -> None:
-        assert process.stdout is not None
-        for line in process.stdout:
-            stdout_lines.append(line)
-            if port_holder["port"] is None and line.startswith("ASSEMBLY_PORT="):
-                port_holder["port"] = line.strip().split("=", 1)[1]
-                port_ready.set()
+        try:
+            assert process.stdout is not None
+            for line in process.stdout:
+                stdout_lines.append(line)
+                if port_holder["port"] is None and line.startswith("ASSEMBLY_PORT="):
+                    port_holder["port"] = line.strip().split("=", 1)[1]
+                    port_ready.set()
+        except BaseException as exc:  # noqa: BLE001 — surfaced after join
+            reader_errors.append(exc)
 
     def _drain_stderr() -> None:
-        assert process.stderr is not None
-        for line in process.stderr:
-            stderr_lines.append(line)
+        try:
+            assert process.stderr is not None
+            for line in process.stderr:
+                stderr_lines.append(line)
+        except BaseException as exc:  # noqa: BLE001 — surfaced after join
+            reader_errors.append(exc)
 
     stdout_thread = threading.Thread(target=_drain_stdout, daemon=True)
     stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
@@ -119,18 +155,9 @@ def test_executable() -> None:
         process.wait(timeout=10)
         print(f"Process exited with code: {process.returncode}")
     finally:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-        for pipe in (process.stdin, process.stdout, process.stderr):
-            if pipe is not None and not pipe.closed:
-                pipe.close()
-        stdout_thread.join(timeout=5)
-        stderr_thread.join(timeout=5)
+        _join_readers_and_close_pipes(
+            process, stdout_thread, stderr_thread, reader_errors
+        )
 
     full_stdout = "".join(stdout_lines)
     full_stderr = "".join(stderr_lines)
@@ -145,8 +172,12 @@ def test_executable() -> None:
     sys.platform != "win32",
     reason="Packaged Windows executable tests only run on win32",
 )
-def test_executable_cancel_before_port_reaps_process_tree() -> None:
-    """Verify cancelling the packaged executable before ASSEMBLY_PORT reaps the tree."""
+def test_executable_taskkill_smoke_no_token_leak() -> None:
+    """Smoke-test taskkill /T on packaged exe before ASSEMBLY_PORT and assert no leak.
+
+    Rust SidecarManager supervisor cancellation/shutdown is covered separately in
+    desktop/src-tauri/src/desktop_auth.rs.
+    """
     exe_path = _resolve_packaged_exe()
 
     token = secrets.token_hex(32)
@@ -163,12 +194,16 @@ def test_executable_cancel_before_port_reaps_process_tree() -> None:
 
     stdout_lines: list[str] = []
     stderr_lines: list[str] = []
+    reader_errors: list[BaseException] = []
 
     def _drain(pipe, sink: list[str]) -> None:
-        if pipe is None:
-            return
-        for line in pipe:
-            sink.append(line)
+        try:
+            if pipe is None:
+                return
+            for line in pipe:
+                sink.append(line)
+        except BaseException as exc:  # noqa: BLE001 — surfaced after join
+            reader_errors.append(exc)
 
     stdout_thread = threading.Thread(
         target=_drain, args=(process.stdout, stdout_lines), daemon=True
@@ -186,7 +221,7 @@ def test_executable_cancel_before_port_reaps_process_tree() -> None:
         process.stdin.close()
 
         # Give the one-file bootloader a brief moment to unpack/spawn its Python child,
-        # then cancel before ASSEMBLY_PORT= is emitted.
+        # then issue a taskkill /T smoke termination before ASSEMBLY_PORT= is emitted.
         time.sleep(0.35)
 
         if sys.platform == "win32":
@@ -199,14 +234,9 @@ def test_executable_cancel_before_port_reaps_process_tree() -> None:
             process.terminate()
         process.wait(timeout=10)
     finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait(timeout=5)
-        for pipe in (process.stdin, process.stdout, process.stderr):
-            if pipe is not None and not pipe.closed:
-                pipe.close()
-        stdout_thread.join(timeout=5)
-        stderr_thread.join(timeout=5)
+        _join_readers_and_close_pipes(
+            process, stdout_thread, stderr_thread, reader_errors
+        )
 
     full_stdout = "".join(stdout_lines)
     full_stderr = "".join(stderr_lines)
@@ -217,4 +247,4 @@ def test_executable_cancel_before_port_reaps_process_tree() -> None:
 
 if __name__ == "__main__":
     test_executable()
-    test_executable_cancel_before_port_reaps_process_tree()
+    test_executable_taskkill_smoke_no_token_leak()

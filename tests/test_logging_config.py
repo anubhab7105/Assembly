@@ -52,6 +52,13 @@ def test_live_desktop_ticket_stays_masked_after_newer_tickets_minted_and_consume
     assert live_ticket not in redacted
     assert "***" in redacted
 
+    # Consuming the old live ticket must refresh it in spent-ticket masking history
+    # rather than losing exact redaction upon removal from the active ticket table.
+    assert consume_scoped_ticket(live_ticket, scope="run_stream")
+    redacted_after_consume = mask_text(f"git log commit {live_ticket} deployed")
+    assert live_ticket not in redacted_after_consume
+    assert "***" in redacted_after_consume
+
 
 def test_live_ticket_masks_persist_until_expiry_independently_of_spent_history(
     monkeypatch: pytest.MonkeyPatch,
@@ -80,3 +87,32 @@ def test_live_ticket_masks_persist_until_expiry_independently_of_spent_history(
     now = 1031.0
     assert mask_text(f"expired {live_ticket} here") == f"expired {live_ticket} here"
     assert live_ticket not in _live_ticket_secrets
+
+
+def test_revoke_desktop_token_keeps_unexpired_masks_without_evicting_spent_history() -> (
+    None
+):
+    master = secrets.token_hex(32)
+    configure_desktop_token(master)
+
+    spent_tickets: list[str] = []
+    for _ in range(_SPENT_TICKET_HISTORY_MAX):
+        spent, _ = mint_scoped_ticket("run_stream", ttl_seconds=120.0)
+        assert consume_scoped_ticket(spent, scope="run_stream")
+        spent_tickets.append(spent)
+
+    outstanding = [
+        mint_scoped_ticket("run_stream", ttl_seconds=120.0)[0] for _ in range(10)
+    ]
+
+    revoke_desktop_token()
+
+    # All previously spent tickets remain in the bounded deque, and all
+    # revoked unexpired tickets stay masked via _live_ticket_secrets.
+    assert len(_ticket_secrets) == _SPENT_TICKET_HISTORY_MAX
+    assert spent_tickets[0] in _ticket_secrets
+    for ticket in outstanding:
+        assert ticket in _live_ticket_secrets
+        redacted = mask_text(f"git log commit {ticket} deployed")
+        assert ticket not in redacted
+        assert "***" in redacted

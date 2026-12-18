@@ -47,8 +47,39 @@ _ws_connections: dict[str, list[WebSocket]] = {}
 _ws_seq: dict[int, int] = {}
 _run_tasks: dict[str, asyncio.Task] = {}
 MAX_WS_CONNECTIONS_PER_EXEC: int = 20
+_TERMINAL_EXECUTION_STATUSES = ("completed", "failed", "failed_partial", "cancelled")
 
 _orchestrator = Orchestrator()
+
+
+def reconcile_interrupted_executions() -> int:
+    """Mark any active SQLite execution rows without live tasks as failed."""
+    if settings.is_web:
+        return 0
+    db = SessionLocal()
+    try:
+        stale_rows = (
+            db.query(Execution)
+            .filter(
+                (Execution.status.is_(None))
+                | Execution.status.notin_(_TERMINAL_EXECUTION_STATUSES)
+            )
+            .all()
+        )
+        now = datetime.now(timezone.utc)
+        reconciled = 0
+        for row in stale_rows:
+            if row.id in _run_tasks:
+                continue
+            row.status = "failed"
+            if row.completed_at is None:
+                row.completed_at = now
+            reconciled += 1
+        if reconciled:
+            db.commit()
+        return reconciled
+    finally:
+        db.close()
 
 
 async def close_all_websockets(
@@ -258,14 +289,19 @@ async def cancel_execution(execution_id: str, db: Session = Depends(get_db)):
     execution = db.query(Execution).filter(Execution.id == execution_id).first()
     if not execution:
         raise HTTPException(status_code=404, detail="Execution not found.")
-    if execution.status in ("completed", "failed", "failed_partial", "cancelled"):
+    if execution.status in _TERMINAL_EXECUTION_STATUSES:
         return ExecutionCancelResponse(id=execution_id, status=execution.status)
     _orchestrator.request_cancel(execution_id)
     task = _run_tasks.get(execution_id)
     if task is not None and not task.done():
         _cancel_task(task)
         logger.info(f"Exec    │ Cancel delivered to {execution_id[:8]}...")
-    return ExecutionCancelResponse(id=execution_id, status="cancelling")
+        return ExecutionCancelResponse(id=execution_id, status="cancelling")
+    execution.status = "cancelled"
+    if execution.completed_at is None:
+        execution.completed_at = datetime.now(timezone.utc)
+    db.commit()
+    return ExecutionCancelResponse(id=execution_id, status="cancelled")
 
 
 @router.get("/preflight")
