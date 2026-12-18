@@ -15,10 +15,15 @@ import pytest
 import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 import src.api.keys as keys_mod
 from src.api.keys import KeyTestResponse
 from src.core.config import settings
+from src.core.keystore import KeyringAccessError
+from src.database.base import Base, get_db
 from src.providers.config import load_models_config
 
 #: Providers the fake catalog knows about.
@@ -46,6 +51,11 @@ class FakeKeyStore:
 
     def has(self, provider: str) -> bool:
         return provider in self._keys
+
+    def get_key_strict(self, provider: str) -> str | None:
+        """Same contract as KeyStore.get_key_strict: None = absent."""
+        value = self._keys.get(provider)
+        return value or None
 
     def delete(self, provider: str) -> None:
         self._keys.pop(provider, None)
@@ -539,3 +549,178 @@ def test_locked_catalog_permission_error_is_503_not_500(
     response = desktop_client.post("/api/keys/groq/verify")
     assert response.status_code == 503
     assert "catalog is unavailable" in response.json()["detail"]
+
+
+# ── Review round: credential freshness, destination revalidation, ────
+# ── keyring failure honesty, and DB-write leak scans ──────────────────
+
+
+@pytest.fixture()
+def desktop_app_with_db(
+    monkeypatch: pytest.MonkeyPatch, fake_store: FakeKeyStore
+) -> tuple[FastAPI, Any]:
+    """Desktop app with a real in-memory SQLite database bound, so DB
+    leak scans have actual tables to inspect."""
+    monkeypatch.setattr(settings, "app_mode", "desktop")
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: fake_store)
+    monkeypatch.setattr(
+        keys_mod, "load_models_config", lambda: _FakeCatalog(CATALOG_PROVIDERS)
+    )
+
+    async def _no_limit(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(keys_mod, "check_rate_limit", _no_limit)
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    app = FastAPI()
+    app.include_router(keys_mod.router)
+
+    def _db() -> Any:
+        session = sessionmaker(bind=engine)()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    app.dependency_overrides[get_db] = _db
+    return app, engine
+
+
+def test_failure_paths_write_no_key_to_any_database_row(
+    monkeypatch: pytest.MonkeyPatch,
+    desktop_app_with_db: tuple[FastAPI, Any],
+    fake_store: FakeKeyStore,
+    fake_key: str,
+) -> None:
+    """Issue #39 review: leak assertions must cover DB writes too. After
+    a save whose verification crashes and a verify-all sweep whose
+    provider probe fails, no row in any table holds the raw key."""
+    app, engine = desktop_app_with_db
+
+    async def _crashing(provider: str, key: str, **_: Any) -> KeyTestResponse:
+        raise RuntimeError("probe exploded")
+
+    monkeypatch.setattr(keys_mod, "verify_provider_key", _crashing)
+    with TestClient(app) as client:
+        save = client.post("/api/keys", json={"provider": "groq", "key": fake_key})
+        assert save.status_code == 200
+        assert fake_key not in save.text
+        sweep = client.post("/api/keys/verify-all")
+        assert sweep.status_code == 200
+        assert fake_key not in sweep.text
+
+    hits: list[str] = []
+    with engine.connect() as conn:
+        for table in Base.metadata.sorted_tables:
+            for row in conn.execute(select(table)):
+                for column, value in zip(table.columns.keys(), row, strict=True):
+                    if fake_key in str(value):
+                        hits.append(f"{table.name}.{column}")
+    assert hits == []
+    # Store-first still holds: the key lives only in the (fake) keyring.
+    assert fake_store.get_keys()["groq"] == fake_key
+
+
+def test_locked_keyring_is_503_not_false_404(
+    desktop_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable OS keyring must answer a retryable 503 — never the
+    misleading "no stored key" 404 (issue #39 review)."""
+
+    class _LockedStore(FakeKeyStore):
+        def get_key_strict(self, provider: str) -> str | None:
+            raise KeyringAccessError("OS keyring is locked")
+
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: _LockedStore())
+    response = desktop_client.post("/api/keys/groq/verify")
+    assert response.status_code == 503
+    assert "keyring" in response.json()["detail"].lower()
+
+
+# ── Review round: stale-credential and destination revalidation ──────
+
+
+def test_verify_all_re_reads_replaced_key_at_task_time(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    verify_calls: list[tuple[str, str]],
+) -> None:
+    """A key replaced while the sweep is queued must be verified by its
+    latest value, never the one snapshotted at dispatch (issue #39
+    review: queued tasks must not act on stale credentials)."""
+
+    class _SwappingStore(FakeKeyStore):
+        """Enumeration sees the OLD key; execution-time read sees the
+        NEW key — exactly a replace-during-sweep."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._keys["groq"] = "sk-OLD-REPLACED-MEANWHILE"
+
+        def get_key_strict(self, provider: str) -> str | None:
+            return "sk-NEW-CURRENT-VALUE" if provider == "groq" else None
+
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: _SwappingStore())
+    response = desktop_client.post("/api/keys/verify-all")
+    assert response.status_code == 200
+    assert verify_calls == [("groq", "sk-NEW-CURRENT-VALUE")]
+    assert "sk-OLD-REPLACED-MEANWHILE" not in response.text
+
+
+def test_verify_all_skips_key_removed_mid_sweep(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    verify_calls: list[tuple[str, str]],
+) -> None:
+    """A key deleted while its task was queued sends nothing at all —
+    no credential leaves the machine and the report says why."""
+
+    class _VanishingStore(FakeKeyStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self._keys["groq"] = "sk-DELETED-BEFORE-DISPATCH"
+
+        def get_key_strict(self, provider: str) -> str | None:
+            return None  # deleted between enumeration and execution
+
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: _VanishingStore())
+    response = desktop_client.post("/api/keys/verify-all")
+    assert response.status_code == 200
+    assert verify_calls == []  # nothing was dispatched
+    assert "removed during the sweep" in response.text
+    assert "sk-DELETED-BEFORE-DISPATCH" not in response.text
+
+
+def test_verify_all_revalidates_catalog_before_sending_credentials(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_store: FakeKeyStore,
+    verify_calls: list[tuple[str, str]],
+) -> None:
+    """A provider removed from the catalog between dispatch and task
+    execution is never probed with the stored credential (issue #39
+    review: destination revalidation)."""
+    fake_store.set_key("groq", "sk-KEEP-ME")
+    fake_store.set_key("gemini", "sk-REMOVED-PROVIDER")
+
+    # First load (sweep start) knows both providers; every later load
+    # (inside the queued task) no longer knows gemini.
+    remaining = ["groq", "openrouter", "mistral", "nvidia"]
+    calls = {"count": 0}
+
+    def _shrinking() -> Any:
+        calls["count"] += 1
+        providers = CATALOG_PROVIDERS if calls["count"] == 1 else remaining
+        return _FakeCatalog(providers)
+
+    monkeypatch.setattr(keys_mod, "load_models_config", _shrinking)
+    response = desktop_client.post("/api/keys/verify-all")
+    assert response.status_code == 200
+    assert [pid for pid, _ in verify_calls] == ["groq"]
+    assert "no longer in the catalog" in response.text
+    assert "sk-REMOVED-PROVIDER" not in response.text

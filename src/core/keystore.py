@@ -63,6 +63,15 @@ def wrap_keys(raw: Mapping[str, KeyValue]) -> KeyMap:
     return wrapped
 
 
+class KeyringAccessError(RuntimeError):
+    """The OS keyring itself could not be read (locked, denied, unavailable).
+
+    Deliberately distinct from a genuinely absent key: API surfaces must
+    answer a retryable "keyring access failed" instead of a misleading
+    "no stored key" (issue #39 review: missing key ≠ keyring failure).
+    """
+
+
 class KeyStore(ABC):
     """Key storage backend interface."""
 
@@ -81,6 +90,17 @@ class KeyStore(ABC):
     def providers(self) -> list[str]:
         """Ids with a usable key, sorted. Names only — never values."""
         return sorted(self.get_keys())
+
+    def get_key_strict(self, provider: str) -> str | None:
+        """Current value for one provider, with explicit OS-failure semantics.
+
+        Returns None when no usable key is stored. Backends backed by an
+        OS service (keyring) override this to raise KeyringAccessError
+        when the service itself fails, so callers can distinguish a
+        genuinely absent key from an unreadable key store.
+        """
+        value = clean_key(self.get_keys().get(provider))
+        return value or None
 
     @abstractmethod
     def clear(self) -> None:
@@ -162,6 +182,23 @@ class KeyringKeyStore(KeyStore):
             return bool(self._backend().get_password(self._service, provider))
         except Exception:  # noqa: BLE001 — an unreadable keyring reads as "no key"
             return False
+
+    def get_key_strict(self, provider: str) -> str | None:
+        """One credential, failing loudly when the OS keyring itself fails.
+
+        None means the entry genuinely does not exist; KeyringAccessError
+        means the keyring could not be read (locked, access denied, or the
+        backend library is missing) — callers must never confuse the two.
+        """
+        try:
+            backend = self._backend()
+        except RuntimeError as exc:
+            raise KeyringAccessError(str(exc)) from exc
+        try:
+            value = backend.get_password(self._service, provider)
+        except Exception as exc:  # noqa: BLE001 — the OS service failed, not us
+            raise KeyringAccessError(f"OS keyring read failed: {exc}") from exc
+        return clean_key(value) if value else None
 
     def clear(self) -> None:
         for provider in self._catalog_ids():

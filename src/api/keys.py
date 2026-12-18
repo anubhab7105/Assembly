@@ -25,7 +25,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from src.core.config import settings
-from src.core.keystore import clean_key, get_keystore, reveal
+from src.core.keystore import KeyringAccessError, clean_key, get_keystore, reveal
 from src.core.logging_config import logger
 from src.core.rate_limit import check_rate_limit, client_ip
 from src.providers.config import load_models_config, provider_limits_issue
@@ -967,12 +967,20 @@ async def verify_stored_key(provider: str, request: Request) -> KeyTestResponse:
     # enumeration would otherwise misreport a stored key as absent.
     _load_catalog_or_retryable_error()
     store = get_keystore()
-    if not store.has(provider):
+    # Strict read: an unreadable OS keyring must surface as a retryable
+    # error (503), never as a false "no stored key" (404). Only a
+    # genuinely absent entry is a 404 (issue #39 review).
+    try:
+        key = store.get_key_strict(provider)
+    except KeyringAccessError as exc:
+        logger.error(f"OS keyring read failed for {provider!r}: {exc}")
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No stored key for provider: {provider}",
-        )
-    key = reveal(store.get_keys().get(provider, ""))
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "The OS keyring is unavailable (locked or access denied); "
+                "try again shortly."
+            ),
+        ) from exc
     if not key:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1011,15 +1019,65 @@ async def verify_all_keys(request: Request) -> VerifyAllResponse:
     # retryable error — never as "no keys stored".
     catalog_providers = set(_load_catalog_or_retryable_error().providers)
     store = get_keystore()
-    revealed: dict[str, str] = {}
-    for provider_id, raw in store.get_keys().items():
-        value = reveal(raw)
-        if value:
-            revealed[provider_id] = value
+    # Only provider *names* are snapshotted here for planning and the
+    # ``skipped`` report; the credentials themselves are re-read inside
+    # each queued task (see _one) so a key replaced or deleted while the
+    # sweep is queued is never sent stale (issue #39 review).
+    held = {provider_id for provider_id, raw in store.get_keys().items() if reveal(raw)}
     semaphore = asyncio.Semaphore(_VERIFY_ALL_CONCURRENCY)
 
-    async def _one(provider_id: str, key: str) -> KeyTestResponse:
+    async def _one(provider_id: str) -> KeyTestResponse:
         async with semaphore:
+            # 1) Fresh credential read at execution time: the sweep never
+            #    acts on a value captured before this task's turn arrived.
+            try:
+                key = store.get_key_strict(provider_id)
+            except KeyringAccessError as exc:
+                logger.error(f"OS keyring read failed for {provider_id!r}: {exc}")
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="error",
+                    message=(
+                        "The OS keyring is unavailable (locked or access "
+                        "denied); try again shortly."
+                    ),
+                )
+            if not key:
+                # The key was deleted or emptied while this task was queued.
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="error",
+                    message="Stored key was removed during the sweep; no check was sent.",
+                )
+            # 2) Destination revalidation: the catalog entry is re-read and
+            #    confirmed before any credential leaves the machine, so a
+            #    provider removed between dispatch and execution is never
+            #    probed with stored credentials.
+            try:
+                live_catalog = load_models_config()
+            except (OSError, ValueError, TypeError) as exc:
+                logger.error(f"Catalog unavailable during verify-all: {exc}")
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="error",
+                    message="Server catalog is unavailable; try again shortly.",
+                )
+            if provider_id not in live_catalog.providers:
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="error",
+                    message=(
+                        "Provider is no longer in the catalog; " "no check was sent."
+                    ),
+                )
             try:
                 return await asyncio.wait_for(
                     verify_provider_key(provider_id, key),
@@ -1043,10 +1101,8 @@ async def verify_all_keys(request: Request) -> VerifyAllResponse:
                     message="Verification failed unexpectedly; try again.",
                 )
 
-    results = await asyncio.gather(
-        *(_one(provider_id, key) for provider_id, key in revealed.items())
-    )
-    skipped = sorted(pid for pid in catalog_providers if pid not in revealed)
+    results = await asyncio.gather(*(_one(pid) for pid in sorted(held)))
+    skipped = sorted(catalog_providers - held)
     return VerifyAllResponse(results=list(results), skipped=skipped)
 
 
