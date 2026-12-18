@@ -685,9 +685,7 @@ async def start_run(req: RunRequest, request: Request):
                 },
             )
         run_id = f"run-{uuid.uuid4().hex[:12]}"
-        search_keys = (
-            dict(req.search_keys) if req.search_keys is not None else None
-        )
+        search_keys = dict(req.search_keys) if req.search_keys is not None else None
         entry = _RunEntry(
             run_id=run_id,
             created_at=_now(),
