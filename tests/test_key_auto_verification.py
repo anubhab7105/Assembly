@@ -7,15 +7,19 @@ response body.
 """
 
 import logging
+from datetime import date
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import src.api.keys as keys_mod
 from src.api.keys import KeyTestResponse
 from src.core.config import settings
+from src.providers.config import load_models_config
 
 #: Providers the fake catalog knows about.
 CATALOG_PROVIDERS = ["groq", "openrouter", "gemini", "mistral", "nvidia"]
@@ -407,3 +411,99 @@ def test_web_mode_rejects_key_lifecycle_endpoints(
     assert client.post("/api/keys/verify-all").status_code == 400
     assert fake_store.get_keys() == {}
     assert fake_key not in repr(fake_store)
+
+
+# ── Insecure catalog URLs never receive the key ──────────────────────
+
+
+def _catalog_with_url(tmp_path: Path, url: str) -> Path:
+    """Write a one-provider tmp models.yaml whose base url is controlled."""
+    doc: dict[str, Any] = {
+        "providers": {
+            "groq": {
+                "base": "openai-compatible",
+                "url": url,
+                "enabled": True,
+                "quota_source": "https://console.example/limits",
+                "quota_last_verified": date.today().isoformat(),
+                "models": [
+                    {
+                        "id": "groq-model",
+                        "family": "llama",
+                        "roles": ["solver"],
+                        "scope": "model",
+                        "limits": {
+                            "rpm": 30,
+                            "rpd": 1000,
+                            "tpm": 8000,
+                            "context_tokens": 128000,
+                        },
+                    }
+                ],
+            }
+        }
+    }
+    path = tmp_path / "models.yaml"
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def test_catalog_url_guard_accepts_only_https_or_loopback() -> None:
+    """The guard mirrors real transports: HTTPS anywhere, HTTP only for
+    loopback (local dev), everything else refused before connecting."""
+    assert keys_mod._is_safe_catalog_url("https://api.groq.com/openai/v1") is True
+    assert keys_mod._is_safe_catalog_url("http://127.0.0.1:9/v1") is True
+    assert keys_mod._is_safe_catalog_url("http://localhost:8000/v1") is True
+    assert keys_mod._is_safe_catalog_url("http://[::1]:9/v1") is True
+    assert keys_mod._is_safe_catalog_url("http://remote.example/v1") is False
+    assert keys_mod._is_safe_catalog_url("ftp://api.example/v1") is False
+    assert keys_mod._is_safe_catalog_url("") is False
+    assert keys_mod._is_safe_catalog_url("not a url") is False
+
+
+def test_insecure_catalog_url_never_receives_the_key(
+    tmp_path: Path,
+    desktop_client: TestClient,
+    fake_store: FakeKeyStore,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_key: str,
+) -> None:
+    """A remote cleartext catalog URL must fail closed before any
+    transport. respx asserts the request is never dispatched: without
+    the URL guard the probe would reach this mock (leaking the Bearer
+    key over cleartext transport) and the assertions below fail."""
+    import respx
+
+    config = load_models_config(_catalog_with_url(tmp_path, "http://remote.example/v1"))
+    monkeypatch.setattr(keys_mod, "load_models_config", lambda: config)
+    with respx.mock:
+        route = respx.get("http://remote.example/v1/models")
+        response = desktop_client.post(
+            "/api/keys", json={"provider": "groq", "key": fake_key}
+        )
+        assert route.called is False
+    assert response.status_code == 200
+    body = response.json()
+    assert body["verification"]["error_code"] == "unreachable"
+    assert body["verification"]["valid"] is False
+    # Store-first still holds: a retryable check never loses the key.
+    assert fake_store.get_keys()["groq"] == fake_key
+    assert fake_key not in response.text
+
+
+# ── Unreadable catalog variants stay retryable ────────────────────────
+
+
+def test_locked_catalog_permission_error_is_503_not_500(
+    desktop_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A locked models.yaml (PermissionError) answers the same retryable
+    503 as a missing file — not an unhandled 500."""
+
+    def _locked() -> Any:
+        raise PermissionError("models.yaml locked by another process")
+
+    monkeypatch.setattr(keys_mod, "load_models_config", _locked)
+    response = desktop_client.post("/api/keys/groq/verify")
+    assert response.status_code == 503
+    assert "catalog is unavailable" in response.json()["detail"]

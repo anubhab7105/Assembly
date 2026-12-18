@@ -18,6 +18,7 @@
 
 import asyncio
 from datetime import UTC, datetime
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, status
@@ -398,10 +399,39 @@ def _provider_invalid_key_signal(response: httpx.Response) -> bool:
     return False
 
 
+def _is_safe_catalog_url(base_url: str) -> bool:
+    """True only for HTTPS transport, or loopback HTTP for local setups.
+
+    A catalog entry whose URL would send the user's Bearer key over
+    remote cleartext must never be probed: the check reads as
+    unreachable instead of leaking the credential on the wire.
+    """
+    try:
+        parsed = urlparse(base_url)
+    except ValueError:
+        return False
+    if parsed.scheme == "https":
+        return True
+    return parsed.scheme == "http" and (parsed.hostname or "") in {
+        "127.0.0.1",
+        "::1",
+        "localhost",
+    }
+
+
 async def _list_openai(
     base_url: str, key: str, extra_headers: dict[str, str]
 ) -> tuple[int | None, list[str], bool, dict[str, dict[str, int]], dict[str, str]]:
     """GET {base}/models once; retain only safe, allowlisted metadata."""
+    if not _is_safe_catalog_url(base_url):
+        # Refuse before any transport: a misconfigured cleartext catalog
+        # URL must never receive the Authorization header.
+        host = urlparse(base_url).hostname or "unknown-host"
+        logger.error(
+            f"Refusing key check over insecure transport to {host!r}: "
+            "catalog base url must be HTTPS or loopback HTTP"
+        )
+        return None, [], False, {}, {}
     try:
         async with httpx.AsyncClient(timeout=_LIST_TIMEOUT_SECONDS) as client:
             response = await client.get(
@@ -901,7 +931,10 @@ def _load_catalog_or_retryable_error():
     """
     try:
         return load_models_config()
-    except (FileNotFoundError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
+        # OSError covers every unreadable-catalog variant a local run can
+        # hit (missing file, PermissionError) so each surfaces as the
+        # retryable 503 below instead of an unhandled 500.
         logger.error(f"Server catalog unavailable during key handling: {exc}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
