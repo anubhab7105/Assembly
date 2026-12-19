@@ -293,6 +293,7 @@ class AgentManager:
                         reasoning_summary="Agent run failed; see server logs.",
                         confidence=0.1,
                         confidence_raw=0.1,
+                        outcome="failed",
                     )
                 )
             else:
@@ -353,9 +354,13 @@ class AgentManager:
         )
         try:
             if attempt_cap is None:
-                return await agent.run(question)
-            async with asyncio.timeout(attempt_cap):
-                return await agent.run(question)
+                out = await agent.run(question)
+            else:
+                async with asyncio.timeout(attempt_cap):
+                    out = await agent.run(question)
+            if not getattr(out, "outcome", ""):
+                out.outcome = "primary_success"
+            return out
         except RETRYABLE_ERRORS as e:
             self.breaker.record_failure(agent.model, agent.agent_type)
             cross_run_health().record_failure(agent.model, agent.agent_type)
@@ -383,7 +388,9 @@ class AgentManager:
             self.agents[agent.agent_id] = retry_agent
             self._decisions[agent.agent_id] = fallback
             try:
-                return await retry_agent.run(question)
+                out = await retry_agent.run(question)
+                out.outcome = "fallback_success"
+                return out
             except RETRYABLE_ERRORS as retry_error:
                 self.breaker.record_failure(fallback.model, agent.agent_type)
                 cross_run_health().record_failure(fallback.model, agent.agent_type)

@@ -1,0 +1,215 @@
+"""Regression tests for execution WebSocket tracking and shutdown cleanup."""
+
+import asyncio
+from collections.abc import Generator
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import WebSocketDisconnect, status
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import src.api.executions as exec_mod
+import src.core.rate_limit as rl
+from src.core.config import settings
+from src.database.base import Base
+from src.database.models import Execution
+
+
+class _FakeWebSocket:
+    """Minimal async WebSocket test double matching FastAPI/Starlette usage."""
+
+    def __init__(self, origin: str = "http://localhost:3000") -> None:
+        self.headers = {"origin": origin}
+        self.query_params: dict[str, str] = {}
+        self.accepted = asyncio.Event()
+        self.sent_texts: list[str] = []
+        self.closed = False
+        self.close_code: int | None = None
+        self.close_reason: str | None = None
+        self._recv_queue: asyncio.Queue[str | BaseException] = asyncio.Queue()
+
+    async def accept(self) -> None:
+        self.accepted.set()
+
+    async def send_text(self, data: str) -> None:
+        if self.closed:
+            raise RuntimeError("WebSocket is closed")
+        self.sent_texts.append(data)
+
+    async def receive_text(self) -> str:
+        item = await self._recv_queue.get()
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    async def close(
+        self, code: int = status.WS_1000_NORMAL_CLOSURE, reason: str | None = None
+    ) -> None:
+        if not self.closed:
+            self.closed = True
+            self.close_code = code
+            self.close_reason = reason
+            await self._recv_queue.put(WebSocketDisconnect(code=code))
+
+    async def push_client_text(self, text: str) -> None:
+        await self._recv_queue.put(text)
+
+    async def disconnect_client(
+        self, code: int = status.WS_1000_NORMAL_CLOSURE
+    ) -> None:
+        await self._recv_queue.put(WebSocketDisconnect(code=code))
+
+
+def _make_result() -> SimpleNamespace:
+    return SimpleNamespace(
+        status="completed",
+        answer="done",
+        sources=[],
+        consensus_score=0.95,
+        problem_type="general",
+        complexity="low",
+        agent_count=1,
+        debate_rounds=1,
+        total_tokens=10,
+        routing=[],
+    )
+
+
+@pytest.fixture()
+def ws_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[sessionmaker[Session], None, None]:
+    """Provide isolated SQLite DB and clean WebSocket registry state."""
+    monkeypatch.setattr(settings, "app_mode", "dev")
+    monkeypatch.setattr(settings, "app_env", "development")
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    testing_session: sessionmaker[Session] = sessionmaker(bind=engine)
+    Base.metadata.create_all(bind=engine)
+    monkeypatch.setattr(exec_mod, "SessionLocal", testing_session)
+
+    exec_mod._ws_connections.clear()
+    exec_mod._ws_seq.clear()
+    exec_mod._run_tasks.clear()
+    try:
+        yield testing_session
+    finally:
+        exec_mod._ws_connections.clear()
+        exec_mod._ws_seq.clear()
+        exec_mod._run_tasks.clear()
+        Base.metadata.drop_all(bind=engine)
+
+
+def _create_execution_row(
+    session_factory: sessionmaker[Session],
+    execution_id: str,
+    status_val: str = "running",
+) -> None:
+    db = session_factory()
+    try:
+        db.add(
+            Execution(
+                id=execution_id,
+                question="Test WS shutdown",
+                time_budget_minutes=3,
+                status=status_val,
+                started_at=datetime.now(timezone.utc),
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_close_all_websockets_closes_sockets_after_execution_completes(
+    ws_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sockets parked in receive_text after _run_execution finishes remain closable on shutdown."""
+    execution_id = "exec-ws-shutdown-1"
+    ip = "127.0.0.1"
+    _create_execution_row(ws_env, execution_id)
+
+    exec_started = asyncio.Event()
+    exec_release = asyncio.Event()
+
+    async def fake_execute(*, on_progress: Any, **kwargs: Any) -> SimpleNamespace:
+        exec_started.set()
+        await exec_release.wait()
+        await on_progress(
+            {"event_type": "execution.completed", "seq": 1, "state": "completed"}
+        )
+        return _make_result()
+
+    monkeypatch.setattr(exec_mod._orchestrator, "execute", fake_execute)
+
+    await rl.execution_tracker.acquire(ip)
+    run_task = asyncio.create_task(
+        exec_mod._run_execution(
+            execution_id=execution_id,
+            question="Test WS shutdown",
+            time_budget_minutes=3,
+            ip=ip,
+        )
+    )
+    await asyncio.wait_for(exec_started.wait(), timeout=2.0)
+
+    ws = _FakeWebSocket()
+    ws_task = asyncio.create_task(exec_mod.websocket_progress(ws, execution_id))  # type: ignore[arg-type]
+    await asyncio.wait_for(ws.accepted.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+    assert ws in exec_mod._ws_connections.get(execution_id, [])
+
+    # Finish _run_execution while the WebSocket handler stays open waiting for frames.
+    exec_release.set()
+    await asyncio.wait_for(run_task, timeout=2.0)
+
+    assert any("execution.completed" in msg for msg in ws.sent_texts)
+    assert ws in exec_mod._ws_connections.get(execution_id, [])
+
+    # Confirm the handler is still alive and parked on receive_text().
+    await ws.push_client_text("ping")
+    await asyncio.sleep(0.05)
+    assert "pong" in ws.sent_texts
+
+    # Shutdown must still reach and close the live socket so its handler exits cleanly.
+    await exec_mod.close_all_websockets(reason="Server shutting down")
+    await asyncio.wait_for(ws_task, timeout=2.0)
+
+    assert ws.closed is True
+    assert ws.close_code == status.WS_1001_GOING_AWAY
+    assert ws.close_reason == "Server shutting down"
+    assert exec_mod._ws_connections == {}
+    assert exec_mod._ws_seq == {}
+    assert rl._global_executions == 0
+
+
+@pytest.mark.asyncio
+async def test_cleanup_ws_pops_empty_execution_entry_on_disconnect(
+    ws_env: sessionmaker[Session],
+) -> None:
+    """Normal client disconnect removes empty execution entries from _ws_connections."""
+    execution_id = "exec-ws-disconnect-1"
+    _create_execution_row(ws_env, execution_id, status_val="completed")
+
+    ws = _FakeWebSocket()
+    ws_task = asyncio.create_task(exec_mod.websocket_progress(ws, execution_id))  # type: ignore[arg-type]
+    await asyncio.wait_for(ws.accepted.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+
+    assert ws in exec_mod._ws_connections.get(execution_id, [])
+    assert id(ws) in exec_mod._ws_seq
+
+    await ws.disconnect_client()
+    await asyncio.wait_for(ws_task, timeout=2.0)
+
+    assert execution_id not in exec_mod._ws_connections
+    assert id(ws) not in exec_mod._ws_seq

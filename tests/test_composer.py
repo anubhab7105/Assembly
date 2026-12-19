@@ -583,7 +583,7 @@ async def test_composed_output_leaks_no_keys(orchestrator, fake_key, caplog) -> 
             provider_keys={"groq": fake_key},
         )
 
-    assert result.status in ("completed", "failed", "cancelled")
+    assert result.status in ("completed", "failed", "failed_partial", "cancelled")
     assert fake_key not in (result.answer or "")
     assert fake_key not in json.dumps(result.sources)
     assert fake_key not in json.dumps(result.verification)

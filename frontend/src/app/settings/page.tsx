@@ -6,18 +6,24 @@ import { KeysManager } from "@/components/keys-manager";
 import { PrivacySection } from "@/components/privacy-section";
 import { ServerStatusBanner } from "@/components/server-status-banner";
 import { ApiClient } from "@/lib/api-client";
+import { getDesktopBackendDisplayUrl, isDesktopTauriRuntime } from "@/lib/desktop-auth";
 import { env } from "@/lib/env";
 import { X } from "lucide-react";
 
 export default function SetupPage() {
   const [notes, setNotes] = useState<{ id: string; privacy_note?: string | null }[]>([]);
   const [catalogFailed, setCatalogFailed] = useState(false);
+  const [catalogFailureDesktop, setCatalogFailureDesktop] = useState(false);
+  const [desktopBackendUrl, setDesktopBackendUrl] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
+    let cancelled = false;
     ApiClient.catalog()
       .then((c) => {
+        if (cancelled) return;
         setCatalogFailed(false);
+        setCatalogFailureDesktop(false);
         setNotes(
           c.providers
             .filter((p) => p.enabled)
@@ -25,9 +31,21 @@ export default function SetupPage() {
         );
       })
       .catch(() => {
+        if (cancelled) return;
         setNotes([]);
         setCatalogFailed(true);
+        const desktop = isDesktopTauriRuntime();
+        setCatalogFailureDesktop(desktop);
+        if (desktop) {
+          setDesktopBackendUrl(null);
+          void getDesktopBackendDisplayUrl().then((endpoint) => {
+            if (!cancelled) setDesktopBackendUrl(endpoint);
+          });
+        }
       });
+    return () => {
+      cancelled = true;
+    };
   }, [retryTick]);
 
   return (
@@ -60,7 +78,11 @@ export default function SetupPage() {
       {/* Content */}
       <main id="main-content" tabIndex={-1} className="assembly-settings-main mx-auto space-y-8">
         {catalogFailed && (
-          <ServerStatusBanner url={env.apiUrl} onRetry={() => setRetryTick((t) => t + 1)} />
+          <ServerStatusBanner
+            desktop={catalogFailureDesktop}
+            url={catalogFailureDesktop ? desktopBackendUrl : env.apiUrl}
+            onRetry={() => setRetryTick((t) => t + 1)}
+          />
         )}
         <div key={retryTick}>
           <KeysManager />

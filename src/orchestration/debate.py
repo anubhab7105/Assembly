@@ -11,7 +11,7 @@ when teams are large or debates run for many rounds.
 import asyncio
 from typing import Any
 
-from src.agents.base_agent import AgentOutput, BaseAgent
+from src.agents.base_agent import AgentOutput, BaseAgent, is_successful_output
 from src.core.logging_config import logger
 from src.orchestration.time_controller import TaskTracker
 from src.orchestration.workspace import EventType, WorkspaceEvent, workspace
@@ -88,7 +88,11 @@ class DebateManager:
         # THAT agent's own model context (per-recipient budgets).
         tasks = []
         for agent in agents:
-            others_raw = [o for o in current_outputs if o.agent_id != agent.agent_id]
+            others_raw = [
+                o
+                for o in current_outputs
+                if o.agent_id != agent.agent_id and is_successful_output(o)
+            ]
             if others_raw:
                 per_other = self._per_other_chars(agent, len(others_raw))
                 others = self._compress_outputs(others_raw, per_other)
