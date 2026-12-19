@@ -159,6 +159,22 @@ async def lifespan(app: FastAPI):
                 # always complete its cleanup.
                 set_freshness_scheduler(None)
         finally:
+            # Initiate local execution cancellation independently of SSE
+            # teardown. A stalled SSE run must not delay cancelling persisted
+            # local executions, which Tauri may terminate before it finishes.
+            try:
+                from src.api.executions import _orchestrator, _run_tasks
+
+                for exec_id, task in list(_run_tasks.items()):
+                    logger.info(
+                        f"Server   │ Canceling execution {exec_id} for graceful shutdown"
+                    )
+                    _orchestrator.request_cancel(exec_id)
+                    if not task.done():
+                        task.cancel()
+            except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
+                pass
+
             try:
                 from src.api.run import cancel_all_runs
 
@@ -171,22 +187,13 @@ async def lifespan(app: FastAPI):
                 pass
 
             try:
-                from src.api.executions import (
-                    _orchestrator,
-                    _run_tasks,
-                    close_all_websockets,
-                )
+                from src.api.executions import _run_tasks, close_all_websockets
 
                 try:
                     tasks = list(_run_tasks.items())
                     pending_tasks: list = []
-                    for exec_id, task in tasks:
-                        logger.info(
-                            f"Server   │ Canceling execution {exec_id} for graceful shutdown"
-                        )
-                        _orchestrator.request_cancel(exec_id)
+                    for _exec_id, task in tasks:
                         if not task.done():
-                            task.cancel()
                             pending_tasks.append(task)
                     if pending_tasks:
                         await asyncio.wait(pending_tasks, timeout=1.0)
