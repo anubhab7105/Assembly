@@ -29,8 +29,10 @@ def _clear_run_registry() -> Generator[None, None, None]:
     import src.api.run as run_mod
 
     run_mod._runs.clear()
+    run_mod._abandoned_run_tasks.clear()
     yield
     run_mod._runs.clear()
+    run_mod._abandoned_run_tasks.clear()
 
 
 def _load_gunicorn_config() -> Any:

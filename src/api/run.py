@@ -140,6 +140,8 @@ def _cancel_unfinished_run(entry: _RunEntry) -> None:
 
 def _abandon_run_task(task: asyncio.Task) -> None:
     """Track a run task that survived cancellation past teardown bounds."""
+    if task in _abandoned_run_tasks:
+        return
     _abandoned_run_tasks.add(task)
     task.add_done_callback(_abandoned_run_tasks.discard)
 
@@ -197,12 +199,13 @@ def _finish_stream_entry(entry: _RunEntry) -> None:
 _runs: dict[str, _RunEntry] = {}
 _runs_lock = asyncio.Lock()
 
-#: Run tasks that outlived the shutdown teardown deadline.
+#: Run tasks that outlived the teardown bounds, recorded by the watchdog or
+#: by shutdown.
 _abandoned_run_tasks: set[asyncio.Task] = set()
 
 
 def pending_run_tasks() -> list[asyncio.Task]:
-    """Return run tasks that ignored cancellation past the shutdown deadline."""
+    """Return run tasks that ignored cancellation past the teardown bounds."""
     for task in list(_abandoned_run_tasks):
         if task.done():
             _abandoned_run_tasks.discard(task)
