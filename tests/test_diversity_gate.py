@@ -654,3 +654,104 @@ def test_api_run_blocked_includes_router_metadata_exclusion_detail(
     assert body["code"] == "blocked_no_usable_keys"
     assert "stale: stale_p" in body["detail"]
     assert fake_key not in res.text
+
+
+def test_capacity_snapshots_exclude_expired_and_disabled_providers(
+    tmp_path, monkeypatch
+) -> None:
+    from datetime import date, timedelta
+
+    import src.providers.config as config_mod
+    import src.providers.router as router_mod
+    from src.api.executions import _build_preflight
+    from src.orchestration.planner import PlanSchema, Planner
+    from src.providers.config import QUOTA_METADATA_MAX_AGE_DAYS
+
+    day_one = date(2026, 12, 19)
+    boundary_verified = day_one - timedelta(days=QUOTA_METADATA_MAX_AGE_DAYS)
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "pa": {"family": "gpt-oss", "quota_last_verified": day_one.isoformat()},
+            "pb": {"family": "qwen", "quota_last_verified": day_one.isoformat()},
+            "pc": {
+                "family": "gemini",
+                "quota_last_verified": boundary_verified.isoformat(),
+            },
+        },
+    )
+
+    class _FrozenDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return day_one
+
+    monkeypatch.setattr(config_mod, "date", _FrozenDate)
+    monkeypatch.setattr(router_mod, "date", _FrozenDate)
+    limiter = QuotaLimiter(config=config)
+    router = ModelRouter(
+        config=config,
+        keys={"pa": "k1", "pb": "k2", "pc": "k3"},
+        limiter=limiter,
+    )
+
+    assert {e["provider"] for e in router.quota_snapshot()} == {"pa", "pb", "pc"}
+    initial_estimate = router.capacity_estimate(time_budget_minutes=5)
+    assert set(initial_estimate["per_provider"]) == {"pa", "pb", "pc"}
+    initial_preflight = _build_preflight(
+        "Compare approaches", tier=5, router_override=router
+    )
+
+    # Simulate pc's metadata expiring while the router stays alive.
+    config.providers["pc"].quota_last_verified = day_one - timedelta(days=30)
+    assert {e["provider"] for e in router.quota_snapshot()} == {"pa", "pb"}
+    expired_estimate = router.capacity_estimate(time_budget_minutes=5)
+    assert set(expired_estimate["per_provider"]) == {"pa", "pb"}
+    assert expired_estimate["total"] < initial_estimate["total"]
+
+    expired_preflight = _build_preflight(
+        "Compare approaches", tier=5, router_override=router
+    )
+    assert expired_preflight.affordable_calls < initial_preflight.affordable_calls
+
+    planner = Planner(router=router)
+    schema = PlanSchema(
+        problem_type="general",
+        complexity="medium",
+        needs_research=False,
+        reasoning="test",
+    )
+    team_plan = planner._capacity_plan(schema, ["solver", "critic"], rounds=2, tier=5)
+    assert team_plan is not None
+    assert team_plan.affordable_calls == expired_preflight.affordable_calls
+
+    # Disabled providers are excluded from both capacity snapshots as well.
+    config.providers["pb"].enabled = False
+    assert {e["provider"] for e in router.quota_snapshot()} == {"pa"}
+    disabled_estimate = router.capacity_estimate(time_budget_minutes=5)
+    assert set(disabled_estimate["per_provider"]) == {"pa"}
+
+    # Each snapshot method captures date.today() once (no mid-call rollover split).
+    config.providers["pb"].enabled = True
+    config.providers["pc"].quota_last_verified = boundary_verified
+    for method in (
+        router.quota_snapshot,
+        lambda: router.capacity_estimate(time_budget_minutes=5),
+    ):
+        calls = 0
+
+        class _RolloverDate(date):
+            @classmethod
+            def today(cls) -> date:
+                nonlocal calls
+                calls += 1
+                return day_one if calls == 1 else day_one + timedelta(days=1)
+
+        monkeypatch.setattr(config_mod, "date", _RolloverDate)
+        monkeypatch.setattr(router_mod, "date", _RolloverDate)
+        result = method()
+        assert calls == 1
+        if isinstance(result, list):
+            assert {e["provider"] for e in result} == {"pa", "pb", "pc"}
+        else:
+            assert set(result["per_provider"]) == {"pa", "pb", "pc"}

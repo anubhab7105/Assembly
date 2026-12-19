@@ -617,15 +617,21 @@ class ModelRouter:
         share one bucket and are counted once). Unknown limits yield None
         (unlimited-for-planning, not zero).
         """
+        today = date.today()
         per_provider: dict[str, int | None] = {}
         for provider_id in self._providers:
+            spec = self.config.providers.get(provider_id)
+            if spec is None or not self._provider_is_routable(
+                provider_id, spec, today=today
+            ):
+                continue
             fingerprint = self._fingerprints.get(provider_id)
             if fingerprint is None:
                 per_provider[provider_id] = None
                 continue
             try:
                 buckets: dict[str, dict[str, Any]] = {}
-                for model in self.config.providers[provider_id].models:
+                for model in spec.models:
                     remaining = self._limiter.remaining(
                         provider_id, fingerprint, model.id
                     )
@@ -667,11 +673,16 @@ class ModelRouter:
         first model). Counts only — fingerprints and raw keys never leave
         the router. Unknown limits stay None (unlimited-for-planning).
         """
+        today = date.today()
         snapshot: list[dict[str, Any]] = []
         for provider_id in self._providers:
             try:
                 spec = self.config.providers.get(provider_id)
-                models = spec.models if spec is not None else []
+                if spec is None or not self._provider_is_routable(
+                    provider_id, spec, today=today
+                ):
+                    continue
+                models = spec.models
                 fingerprint = self._fingerprints.get(provider_id)
                 seen_buckets: set[str] = set()
                 for model in models:
