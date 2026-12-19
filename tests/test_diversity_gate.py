@@ -261,3 +261,386 @@ def test_exhausted_and_deselected_hints_do_not_ask_for_existing_key(tmp_path) ->
     assert gate_exhausted.level == "WARN"
     assert "gemini daily quota is exhausted" in gate_exhausted.reasons[0]
     assert "Add a gemini key" not in gate_exhausted.reasons[0]
+
+
+# ── Quota-metadata exclusions & blocked reasons (#188) ──────────────
+
+
+def _write_metadata_catalog(tmp_path, entries: dict[str, dict]):
+    from datetime import date
+
+    import yaml
+
+    today = date.today().isoformat()
+    doc = {"providers": {}}
+    for pid, spec in entries.items():
+        limits = {"rpm": 30, "rpd": 1000, "tpm": 8000, "context_tokens": 128000}
+        limits.update(spec.get("limits") or {})
+        provider_doc = {
+            "base": "openai-compatible",
+            "url": "http://127.0.0.1:9/v1",
+            "enabled": spec.get("enabled", True),
+            "models": [
+                {
+                    "id": f"{pid}-m",
+                    "family": spec["family"],
+                    "roles": spec.get("roles", list(ALL)),
+                    "scope": "model",
+                    "limits": limits,
+                }
+            ],
+        }
+        if spec.get("include_source", True) and "quota_source" not in spec:
+            provider_doc["quota_source"] = "https://example.test/limits"
+        elif "quota_source" in spec:
+            provider_doc["quota_source"] = spec["quota_source"]
+        if spec.get("include_verified", True) and "quota_last_verified" not in spec:
+            provider_doc["quota_last_verified"] = today
+        elif "quota_last_verified" in spec:
+            provider_doc["quota_last_verified"] = spec["quota_last_verified"]
+        doc["providers"][pid] = provider_doc
+    path = tmp_path / "models.yaml"
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return load_models_config(path)
+
+
+def test_warn_lists_metadata_excluded_providers_without_misleading_key_hint(
+    tmp_path, fake_key
+) -> None:
+    from datetime import date, timedelta
+
+    stale_date = (date.today() - timedelta(days=30)).isoformat()
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "fresh_a": {"family": "gpt-oss"},
+            "fresh_b": {"family": "gemini"},
+            "stale_p": {"family": "gemma", "quota_last_verified": stale_date},
+            "missing_p": {
+                "family": "nemotron",
+                "include_source": False,
+                "include_verified": False,
+            },
+            "invalid_p": {
+                "family": "deepseek",
+                "quota_source": "http://insecure.test/limits",
+            },
+            "incomplete_p": {"family": "mistral", "limits": {"rpd": None}},
+        },
+    )
+    router = ModelRouter(config=config, keys={"fresh_a": fake_key, "fresh_b": "k2"})
+    gate = router.diversity_gate()
+    assert gate.level == "WARN"
+    reason = gate.reasons[0]
+    assert "No additional fresh providers are available" in reason
+    assert "Add another provider key" not in reason
+    assert "stale: stale_p" in reason
+    assert "missing: missing_p" in reason
+    assert "invalid: invalid_p" in reason
+    assert "incomplete: incomplete_p" in reason
+    assert fake_key not in reason
+
+
+def test_blocked_one_family_and_enforce_minimum_identify_excluded_providers(
+    tmp_path, fake_key
+) -> None:
+    from datetime import date, timedelta
+
+    import pytest
+
+    stale_date = (date.today() - timedelta(days=30)).isoformat()
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "fresh_a": {"family": "gpt-oss"},
+            "stale_p": {"family": "gemma", "quota_last_verified": stale_date},
+            "incomplete_p": {"family": "mistral", "limits": {"rpd": None}},
+            "missing_p": {
+                "family": "llama",
+                "include_source": False,
+                "include_verified": False,
+            },
+        },
+    )
+    router = ModelRouter(config=config, keys={"fresh_a": fake_key})
+    gate = router.diversity_gate()
+    assert gate.level == "BLOCKED"
+    assert "stale: stale_p" in gate.reasons[0]
+    assert "incomplete: incomplete_p" in gate.reasons[0]
+    assert "missing: missing_p" in gate.reasons[0]
+    assert fake_key not in gate.reasons[0]
+
+    with pytest.raises(RuntimeError) as exc_info:
+        router._enforce_minimum()
+    msg = str(exc_info.value)
+    assert "stale: stale_p" in msg
+    assert "incomplete: incomplete_p" in msg
+    assert fake_key not in msg
+
+
+def test_blocked_missing_critic_role_and_zero_families_name_excluded_providers(
+    tmp_path,
+) -> None:
+    from datetime import date, timedelta
+
+    stale_date = (date.today() - timedelta(days=30)).isoformat()
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "solver_a": {"family": "llama", "roles": ["solver"]},
+            "solver_b": {"family": "qwen", "roles": ["solver"]},
+            "critic_stale": {
+                "family": "mistral",
+                "roles": ["critic"],
+                "quota_last_verified": stale_date,
+            },
+        },
+    )
+    router = ModelRouter(config=config, keys={"solver_a": "k1", "solver_b": "k2"})
+    gate = router.diversity_gate()
+    assert gate.level == "BLOCKED"
+    assert "critic" in gate.reasons[0]
+    assert "stale: critic_stale" in gate.reasons[0]
+
+    empty_router = ModelRouter(config=config, keys={})
+    empty_gate = empty_router.diversity_gate()
+    assert empty_gate.level == "BLOCKED"
+    assert "stale: critic_stale" in empty_gate.reasons[0]
+
+
+def test_duplicate_family_excluded_provider_is_not_suggested_as_fix(
+    tmp_path,
+) -> None:
+    from datetime import date, timedelta
+
+    stale_date = (date.today() - timedelta(days=30)).isoformat()
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "fresh_a": {"family": "gpt-oss"},
+            "fresh_b": {"family": "gemini"},
+            "dup_stale": {"family": "gpt-oss", "quota_last_verified": stale_date},
+        },
+    )
+    router = ModelRouter(config=config, keys={"fresh_a": "k1", "fresh_b": "k2"})
+    gate = router.diversity_gate()
+    assert gate.level == "WARN"
+    assert "dup_stale" not in gate.reasons[0]
+
+
+def test_primary_cooldown_hint_appends_metadata_exclusion_context(tmp_path) -> None:
+    from datetime import date, timedelta
+
+    stale_date = (date.today() - timedelta(days=30)).isoformat()
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "fresh_a": {"family": "gpt-oss"},
+            "fresh_b": {"family": "qwen"},
+            "cooling_c": {"family": "gemini"},
+            "stale_d": {"family": "gemma", "quota_last_verified": stale_date},
+        },
+    )
+    limiter = QuotaLimiter(config=config)
+    router = ModelRouter(
+        config=config,
+        keys={"fresh_a": "k1", "fresh_b": "k2", "cooling_c": "k3"},
+        limiter=limiter,
+    )
+    limiter.report_429(
+        "cooling_c", fingerprint_key("k3"), "cooling_c-m", retry_after=60
+    )
+    gate = router.diversity_gate()
+    assert gate.level == "WARN"
+    assert "gemini is cooling down after a rate limit" in gate.reasons[0]
+    assert "stale: stale_d" in gate.reasons[0]
+
+
+def test_diversity_gate_rechecks_staleness_after_init(tmp_path) -> None:
+    from datetime import date, timedelta
+
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "pa": {"family": "gpt-oss"},
+            "pb": {"family": "qwen"},
+            "pc": {"family": "gemini"},
+        },
+    )
+    router = ModelRouter(config=config, keys={"pa": "k1", "pb": "k2", "pc": "k3"})
+    assert router.diversity_gate().level == "OK"
+
+    # Simulate pc's metadata expiring while the router stays alive.
+    config.providers["pc"].quota_last_verified = date.today() - timedelta(days=30)
+    gate = router.diversity_gate()
+    assert gate.level == "WARN"
+    assert "gemini" not in gate.families_ready
+    assert "stale: pc" in gate.reasons[0]
+    assert {pid for pid, _, _ in router._role_models("solver")} == {"pa", "pb"}
+    assert {pid for pid, _, _ in router._role_models("critic")} == {"pa", "pb"}
+
+    # Disabled providers are excluded from _role_models() as well.
+    config.providers["pb"].enabled = False
+    assert {pid for pid, _, _ in router._role_models("solver")} == {"pa"}
+    assert {pid for pid, _, _ in router._role_models("critic")} == {"pa"}
+
+
+def test_diversity_gate_uses_single_date_snapshot(tmp_path, monkeypatch) -> None:
+    from datetime import date, timedelta
+
+    import src.providers.router as router_mod
+    from src.providers.config import QUOTA_METADATA_MAX_AGE_DAYS
+
+    day_one = date(2026, 12, 19)
+    boundary_verified = day_one - timedelta(days=QUOTA_METADATA_MAX_AGE_DAYS)
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "pa": {"family": "gpt-oss", "quota_last_verified": day_one.isoformat()},
+            "pb": {"family": "qwen", "quota_last_verified": day_one.isoformat()},
+            "boundary_c": {
+                "family": "gemini",
+                "quota_last_verified": boundary_verified.isoformat(),
+            },
+        },
+    )
+    router = ModelRouter(
+        config=config, keys={"pa": "k1", "pb": "k2", "boundary_c": "k3"}
+    )
+
+    calls = 0
+
+    class _RolloverDate(date):
+        @classmethod
+        def today(cls) -> date:
+            nonlocal calls
+            calls += 1
+            return day_one if calls == 1 else day_one + timedelta(days=1)
+
+    monkeypatch.setattr(router_mod, "date", _RolloverDate)
+    gate = router.diversity_gate()
+    assert calls == 1
+    assert gate.level == "OK"
+    assert set(gate.families_ready) == {"gpt-oss", "qwen", "gemini"}
+
+
+def test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up(
+    tmp_path, monkeypatch, fake_key
+) -> None:
+    from datetime import date, timedelta
+
+    from fastapi.testclient import TestClient
+
+    import src.api.request_context as req_ctx
+    import src.api.run as run_api
+    from src.main import app
+
+    stale_date = (date.today() - timedelta(days=30)).isoformat()
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "fresh_a": {"family": "gpt-oss"},
+            "stale_p": {"family": "gemma", "quota_last_verified": stale_date},
+        },
+    )
+    router = ModelRouter(config=config, keys={"fresh_a": fake_key})
+    calls = 0
+    original_gate = router.diversity_gate
+
+    def _counting_gate(allowed_models=None):
+        nonlocal calls
+        calls += 1
+        return original_gate(allowed_models)
+
+    monkeypatch.setattr(router, "diversity_gate", _counting_gate)
+    reset_tokens: list[object] = []
+    closed = False
+
+    class _TrackingLimiter:
+        def reset_usage_snapshot(self, token):
+            reset_tokens.append(token)
+
+    class _TrackingContext(req_ctx.RequestContext):
+        async def aclose(self):
+            nonlocal closed
+            closed = True
+
+    async def _fake_verify(provider_keys, selected):
+        return {"fresh_a": fake_key}, ["fresh_a-m"], []
+
+    def _fake_build(*args, **kwargs):
+        return _TrackingContext(
+            router=router,
+            allowed={"fresh_a-m"},
+            quota_snapshot_token="tok-123",
+        )
+
+    monkeypatch.setattr(run_api, "verify_run_provider_keys", _fake_verify)
+    monkeypatch.setattr(run_api, "build_request_context", _fake_build)
+    monkeypatch.setattr(run_api, "get_limiter", lambda: _TrackingLimiter())
+    monkeypatch.setattr(req_ctx, "load_models_config", lambda: config)
+
+    res = TestClient(app).post(
+        "/api/run",
+        json={
+            "question": "Is 2+2 equal to 4?",
+            "time_budget_minutes": 3,
+            "provider_keys": {"fresh_a": fake_key},
+            "model_selection": {"selected": [], "pins": {}},
+            "usage_snapshot": [],
+        },
+    )
+    assert res.status_code == 400
+    assert calls == 1
+    assert reset_tokens == ["tok-123"]
+    assert closed is True
+    assert "stale: stale_p" in res.json()["detail"]
+    assert fake_key not in res.text
+
+
+def test_api_run_blocked_includes_router_metadata_exclusion_detail(
+    tmp_path, monkeypatch, fake_key
+) -> None:
+    from datetime import date, timedelta
+
+    from fastapi.testclient import TestClient
+
+    import src.api.request_context as req_ctx
+    import src.api.run as run_api
+    from src.main import app
+
+    stale_date = (date.today() - timedelta(days=30)).isoformat()
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "fresh_a": {"family": "gpt-oss"},
+            "stale_p": {"family": "gemma", "quota_last_verified": stale_date},
+        },
+    )
+    router = ModelRouter(config=config, keys={"fresh_a": fake_key})
+
+    async def _fake_verify(provider_keys, selected):
+        return {"fresh_a": fake_key}, ["fresh_a-m"], []
+
+    def _fake_build(*args, **kwargs):
+        return req_ctx.RequestContext(router=router, allowed={"fresh_a-m"})
+
+    monkeypatch.setattr(run_api, "verify_run_provider_keys", _fake_verify)
+    monkeypatch.setattr(run_api, "build_request_context", _fake_build)
+    monkeypatch.setattr(req_ctx, "load_models_config", lambda: config)
+
+    res = TestClient(app).post(
+        "/api/run",
+        json={
+            "question": "Is 2+2 equal to 4?",
+            "time_budget_minutes": 3,
+            "provider_keys": {"fresh_a": fake_key},
+            "model_selection": {"selected": [], "pins": {}},
+            "usage_snapshot": [],
+        },
+    )
+    assert res.status_code == 400
+    body = res.json()
+    assert body["code"] == "blocked_no_usable_keys"
+    assert "stale: stale_p" in body["detail"]
+    assert fake_key not in res.text

@@ -14,6 +14,7 @@ Runs are gated on distinct usable solver/critic families: >=3 OK, 2 WARN, fewer 
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, SecretStr
@@ -25,7 +26,11 @@ from src.providers.base import AIProvider
 from src.providers.config import (
     LimitsNotFilledError,
     ModelsConfig,
+    ProviderSpec,
+    classify_provider_limits_state,
+    format_metadata_exclusion_summary,
     load_models_config,
+    provider_limits_issue,
     validate_provider_limits,
 )
 from src.providers.quota import fingerprint_key, get_limiter
@@ -37,6 +42,7 @@ MIN_AFFORDABLE_CALLS = 2  # a routed provider should afford solve + critique
 
 # Family-diversity gate (PRD FR-10, D3): one constant, no scattered literals.
 # >= OK → run; == WARN_AT → run with visible warning; fewer than WARN_AT → BLOCKED.
+CORE_DIVERSITY_ROLES: frozenset[str] = frozenset({"solver", "critic"})
 FAMILY_GATE_THRESHOLDS: dict[str, int] = {"ok": 3, "warn": 2}
 MIN_FAMILIES_TO_START = FAMILY_GATE_THRESHOLDS["warn"]
 
@@ -284,27 +290,70 @@ class ModelRouter:
         except Exception:  # noqa: BLE001 — status hints must never break routing
             return 0.0
 
+    @staticmethod
+    def _provider_is_routable(
+        provider_id: str, spec: ProviderSpec, *, today: date | None = None
+    ) -> bool:
+        """True when an enabled provider still passes the quota metadata guard."""
+        return (
+            spec.enabled
+            and provider_limits_issue(provider_id, spec, today=today) is None
+        )
+
+    def _metadata_excluded_providers(
+        self,
+        *,
+        ready_families: set[str] | None = None,
+        required_roles: set[str] | None = None,
+        today: date | None = None,
+    ) -> dict[str, list[str]]:
+        """Enabled providers excluded by quota metadata, grouped by state."""
+        current_date = today or date.today()
+        excluded: dict[str, list[str]] = {}
+        ready = ready_families or set()
+        roles = required_roles if required_roles is not None else CORE_DIVERSITY_ROLES
+        for provider_id, spec in self.config.providers.items():
+            if not spec.enabled:
+                continue
+            issue = provider_limits_issue(provider_id, spec, today=current_date)
+            if issue is None:
+                continue
+            if required_roles is not None:
+                relevant = any(roles.intersection(model.roles) for model in spec.models)
+            else:
+                relevant = any(
+                    CORE_DIVERSITY_ROLES.intersection(model.roles)
+                    and model.family not in ready
+                    for model in spec.models
+                )
+            if not relevant:
+                continue
+            state = classify_provider_limits_state(spec, issue, today=current_date)
+            excluded.setdefault(state, []).append(provider_id)
+        return excluded
+
     def _suggest_families(
-        self, ready: list[str], allowed: set[str] | None = None
+        self,
+        ready: list[str],
+        allowed: set[str] | None = None,
+        *,
+        today: date | None = None,
     ) -> str:
-        """Actionable fix hint distinguishing cooldown/quota/selection from missing keys."""
+        """Actionable fix hint distinguishing cooldown/quota/selection/metadata gaps."""
+        current_date = today or date.today()
         unconfigured: list[str] = []
         cooling_down: list[str] = []
         exhausted: list[str] = []
         deselected: list[str] = []
         seen_configured: set[str] = set()
         for provider_id, spec in self.config.providers.items():
-            if not spec.enabled:
-                continue
-            try:
-                validate_provider_limits(provider_id, spec)
-            except LimitsNotFilledError:
+            if not self._provider_is_routable(provider_id, spec, today=current_date):
                 continue
             has_key = provider_id in self._providers
             for model in spec.models:
                 if model.family in ready:
                     continue
-                if not {"solver", "critic"}.intersection(model.roles):
+                if not CORE_DIVERSITY_ROLES.intersection(model.roles):
                     continue
                 if not has_key:
                     if model.family not in unconfigured:
@@ -323,6 +372,16 @@ class ModelRouter:
                     elif model.family not in exhausted:
                         exhausted.append(model.family)
         unconfigured = [f for f in unconfigured if f not in seen_configured]
+        excluded_summary = format_metadata_exclusion_summary(
+            self._metadata_excluded_providers(
+                ready_families=set(ready), today=current_date
+            )
+        )
+        metadata_note = (
+            f" Quota metadata excluded — {excluded_summary}."
+            if excluded_summary
+            else ""
+        )
         key_hint = (
             f"add a {' / '.join(unconfigured[:2])} key"
             if unconfigured
@@ -333,29 +392,41 @@ class ModelRouter:
             verb = "is" if len(cooling_down) == 1 else "are"
             return (
                 f"{names} {verb} cooling down after a rate limit "
-                f"(retry shortly, or {key_hint} to reach 3 families)."
+                f"(retry shortly, or {key_hint} to reach 3 families)." + metadata_note
             )
         if exhausted:
             names = ", ".join(exhausted[:2])
             return (
                 f"{names} daily quota is exhausted "
-                f"(wait for reset, or {key_hint} to reach 3 families)."
+                f"(wait for reset, or {key_hint} to reach 3 families)." + metadata_note
             )
         if deselected:
             names = ", ".join(deselected[:2])
-            return f"Re-enable {names} in model selection to reach 3 families."
+            return (
+                f"Re-enable {names} in model selection to reach 3 families."
+                + metadata_note
+            )
         if unconfigured:
-            return f"Add a {' / '.join(unconfigured[:2])} key to reach 3 families."
+            return (
+                f"Add a {' / '.join(unconfigured[:2])} key to reach 3 families."
+                + metadata_note
+            )
+        if excluded_summary:
+            return (
+                "No additional fresh providers are available; update verified "
+                f"quota metadata in models.yaml to reach 3 families ({excluded_summary})."
+            )
         return "Add another provider key to reach 3 families."
 
     def diversity_gate(self, allowed_models: set[str] | None = None) -> DiversityGate:
         """Count DISTINCT usable families right now (PRD D3).
 
         Usable means: provider enabled, key present (in this router),
-        limits filled (else the provider never joined this router), model
-        not in cooldown/exhausted, and inside the user's model selection
-        when one is given. The same family on two providers counts once.
+        limits fresh and filled, model not in cooldown/exhausted, and inside
+        the user's model selection when one is given. The same family on two
+        providers counts once.
         """
+        today = date.today()
         allowed = set(allowed_models) if allowed_models else set()
         families: list[str] = []
         usable_providers: set[str] = set()
@@ -365,12 +436,14 @@ class ModelRouter:
                 spec = self.config.providers[provider_id]
             except KeyError:
                 continue
+            if not self._provider_is_routable(provider_id, spec, today=today):
+                continue
             for model in spec.models:
                 if allowed and model.id not in allowed:
                     continue
                 if not self._usable_model(provider_id, model.id):
                     continue
-                core_roles = {"solver", "critic"}.intersection(model.roles)
+                core_roles = CORE_DIVERSITY_ROLES.intersection(model.roles)
                 if not core_roles:
                     continue
                 usable_providers.add(provider_id)
@@ -380,13 +453,24 @@ class ModelRouter:
         ok_at = FAMILY_GATE_THRESHOLDS["ok"]
         warn_at = FAMILY_GATE_THRESHOLDS["warn"]
         count = len(families)
-        missing_roles = {"solver", "critic"} - roles_ready
+        missing_roles = CORE_DIVERSITY_ROLES - roles_ready
         if missing_roles:
             level = "BLOCKED"
+            excluded_summary = format_metadata_exclusion_summary(
+                self._metadata_excluded_providers(
+                    required_roles=missing_roles, today=today
+                )
+            )
+            metadata_note = (
+                f" Quota metadata excluded — {excluded_summary}."
+                if excluded_summary
+                else ""
+            )
             reasons = [
                 "No usable model is available for the required "
                 + " and ".join(sorted(missing_roles))
                 + " role(s). Check saved API keys, verified quota limits, and model selection."
+                + metadata_note
             ]
         elif count >= ok_at:
             level = "OK"
@@ -398,7 +482,7 @@ class ModelRouter:
             reasons = [
                 f"Only {count} distinct solver/critic model families ready ({', '.join(families)}): "
                 "independent reasoning is weakened. "
-                + self._suggest_families(families, allowed)
+                + self._suggest_families(families, allowed, today=today)
             ]
         else:
             level = "BLOCKED"
@@ -406,7 +490,7 @@ class ModelRouter:
                 f"Only {count} distinct solver/critic model family"
                 f"{' is' if count == 1 else 'ies are'} ready ({', '.join(families) or 'none'}). "
                 "Assembly requires at least 2 distinct usable model families to run. "
-                + self._suggest_families(families, allowed)
+                + self._suggest_families(families, allowed, today=today)
             ]
         return DiversityGate(
             level=level,
@@ -475,9 +559,12 @@ class ModelRouter:
 
     def _role_models(self, role: str) -> list[tuple[str, str, str]]:
         """All (provider, model, family) offering a role, in catalog order."""
+        today = date.today()
         candidates = []
         for provider_id, spec in self.config.providers.items():
             if provider_id not in self._providers:
+                continue
+            if not self._provider_is_routable(provider_id, spec, today=today):
                 continue
             for model in spec.models:
                 if role in model.roles:
