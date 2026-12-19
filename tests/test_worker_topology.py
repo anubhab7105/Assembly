@@ -361,14 +361,15 @@ def test_cancel_all_runs_stops_waiting_at_deadline_when_task_suppresses_cancel(
         run_mod._runs[entry.run_id] = entry
         await asyncio.sleep(0)
 
-        cancelled = await asyncio.wait_for(run_mod.cancel_all_runs(), timeout=1.0)
-        assert cancelled == 1
-        assert secret == {}
-        assert run_mod._runs == {}
-
-        release.set()
-        entry.task.cancel()
-        await asyncio.wait_for(entry.task, timeout=1.0)
+        try:
+            cancelled = await asyncio.wait_for(run_mod.cancel_all_runs(), timeout=1.0)
+            assert cancelled == 1
+            assert secret == {}
+            assert run_mod._runs == {}
+        finally:
+            release.set()
+            entry.task.cancel()
+            await asyncio.wait_for(entry.task, timeout=1.0)
 
     asyncio.run(_scenario())
 
@@ -475,14 +476,15 @@ def test_watchdog_records_surviving_task_for_shutdown_check(
 
         # The watchdog drops the registry entry but keeps the survivor
         # visible to the shutdown check.
-        assert entry.run_id not in run_mod._runs
-        assert secret == {}
-        assert run_mod.pending_run_tasks() == [entry.task]
-
-        release.set()
-        entry.task.cancel()
-        await asyncio.wait_for(entry.task, timeout=1.0)
-        await asyncio.sleep(0)
+        try:
+            assert entry.run_id not in run_mod._runs
+            assert secret == {}
+            assert run_mod.pending_run_tasks() == [entry.task]
+        finally:
+            release.set()
+            entry.task.cancel()
+            await asyncio.wait_for(entry.task, timeout=1.0)
+            await asyncio.sleep(0)
 
     asyncio.run(_scenario())
     assert run_mod.pending_run_tasks() == []
