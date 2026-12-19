@@ -755,3 +755,95 @@ def test_capacity_snapshots_exclude_expired_and_disabled_providers(
             assert {e["provider"] for e in result} == {"pa", "pb", "pc"}
         else:
             assert set(result["per_provider"]) == {"pa", "pb", "pc"}
+
+
+def test_last_resort_skips_expired_and_disabled_providers(
+    tmp_path, monkeypatch
+) -> None:
+    from datetime import date, timedelta
+
+    import pytest
+
+    import src.providers.config as config_mod
+    import src.providers.router as router_mod
+
+    day_one = date(2026, 12, 19)
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "gpt-oss",
+                "roles": ["solver", "critic"],
+                "quota_last_verified": day_one.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver", "critic"],
+                "quota_last_verified": day_one.isoformat(),
+            },
+        },
+    )
+
+    class _FrozenDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return day_one
+
+    monkeypatch.setattr(config_mod, "date", _FrozenDate)
+    monkeypatch.setattr(router_mod, "date", _FrozenDate)
+    router = ModelRouter(config=config, keys={"pa": "k1", "pb": "k2"})
+
+    # Expire the first provider after init; last resort must pick pb.
+    config.providers["pa"].quota_last_verified = day_one - timedelta(days=30)
+    decision = router.route("researcher")
+    assert decision.provider_name == "pb"
+    assert decision.reason == "last resort: first live model"
+
+    # Disable the remaining provider; last resort must raise instead of routing.
+    config.providers["pb"].enabled = False
+    with pytest.raises(RuntimeError, match="No routable model provider"):
+        router.route("researcher")
+    with pytest.raises(RuntimeError, match="No routable model provider"):
+        router._last_resort("researcher")
+    with pytest.raises(RuntimeError, match="at least 2 distinct usable model families"):
+        router.route_team([{"role": "researcher", "agent_type": "researcher"}])
+
+
+def test_route_ignores_expired_and_disabled_prefer_provider(
+    tmp_path, monkeypatch
+) -> None:
+    from datetime import date, timedelta
+
+    import src.providers.config as config_mod
+    import src.providers.router as router_mod
+
+    day_one = date(2026, 12, 19)
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "pa": {"family": "gpt-oss", "quota_last_verified": day_one.isoformat()},
+            "pb": {"family": "qwen", "quota_last_verified": day_one.isoformat()},
+        },
+    )
+
+    class _FrozenDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return day_one
+
+    monkeypatch.setattr(config_mod, "date", _FrozenDate)
+    monkeypatch.setattr(router_mod, "date", _FrozenDate)
+    limiter = QuotaLimiter(config=config)
+    router = ModelRouter(config=config, keys={"pa": "k1", "pb": "k2"}, limiter=limiter)
+
+    assert router.route("solver", prefer_provider="pa").provider_name == "pa"
+
+    # Stale preferred provider is omitted from capacity_estimate; must still be skipped.
+    config.providers["pa"].quota_last_verified = day_one - timedelta(days=30)
+    assert "pa" not in router.capacity_estimate()["per_provider"]
+    assert router.route("solver", prefer_provider="pa").provider_name == "pb"
+
+    # Disabled preferred provider must also fall back to the routable alternative.
+    config.providers["pa"].quota_last_verified = day_one
+    config.providers["pa"].enabled = False
+    assert router.route("solver", prefer_provider="pa").provider_name == "pb"

@@ -876,17 +876,24 @@ class ModelRouter:
         )
 
     def _last_resort(self, agent_type: str) -> RoutingDecision:
-        """First model of the first live provider (catalog order)."""
-        provider_id = next(iter(self._providers))
-        model_id = self.config.providers[provider_id].models[0].id
-        return RoutingDecision(
-            provider=self._providers[provider_id],
-            model=model_id,
-            provider_name=provider_id,
-            family=self._family_of(provider_id, model_id),
-            role=agent_type,
-            reason="last resort: first live model",
-        )
+        """First model of the first live routable provider (catalog order)."""
+        today = date.today()
+        for provider_id in self._providers:
+            spec = self.config.providers.get(provider_id)
+            if spec is None or not self._provider_is_routable(
+                provider_id, spec, today=today
+            ):
+                continue
+            model_id = spec.models[0].id
+            return RoutingDecision(
+                provider=self._providers[provider_id],
+                model=model_id,
+                provider_name=provider_id,
+                family=self._family_of(provider_id, model_id),
+                role=agent_type,
+                reason="last resort: first live model",
+            )
+        raise RuntimeError("No routable model provider is available.")
 
     def _model_load(self, provider_id: str, model_id: str) -> float:
         """Normalized utilization (0..1+) of this model bucket; lower is better.
@@ -999,12 +1006,19 @@ class ModelRouter:
             raise RuntimeError("No usable model providers are available for routing.")
         allowed = normalize_allowed_families(allowed_families)
 
+        prefer_spec = (
+            self.config.providers.get(prefer_provider) if prefer_provider else None
+        )
         if (
             prefer_provider
             and prefer_provider in self._providers
+            and prefer_spec is not None
             and self._usable(prefer_provider)
+            and self._provider_is_routable(
+                prefer_provider, prefer_spec, today=date.today()
+            )
         ):
-            spec = self.config.providers[prefer_provider]
+            spec = prefer_spec
             model = next(
                 (m for m in spec.models if agent_type in m.roles),
                 spec.models[0] if spec.models else None,
