@@ -752,3 +752,142 @@ def test_verify_all_revalidates_catalog_before_sending_credentials(
     assert [pid for pid, _ in verify_calls] == ["groq"]
     assert "no longer in the catalog" in response.text
     assert "sk-REMOVED-PROVIDER" not in response.text
+
+
+# ── Review round 2 (PR #207): destination binding + deletion honesty ──
+
+
+class _FakeSpec:
+    """Catalog provider-spec stand-in with a transport destination."""
+
+    def __init__(self, base: str = "openai-compatible", url: str | None = None) -> None:
+        self.base = base
+        self.url = url
+
+
+class _DestinationCatalog:
+    """Catalog stand-in whose specs expose base/url like ProviderSpec."""
+
+    def __init__(self, specs: dict[str, _FakeSpec]) -> None:
+        self.providers = specs
+
+
+def test_verify_all_rejects_destination_change_mid_sweep(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    verify_calls: list[tuple[str, str]],
+) -> None:
+    """A provider whose catalog URL changes between dispatch and task
+    execution is never probed: the stored credential stays on the machine
+    and the report says why (PR #207 review: destination binding)."""
+
+    class _GuardedStore(FakeKeyStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self._keys["groq"] = "sk-DESTINATION-GUARD"
+
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: _GuardedStore())
+
+    validated = _DestinationCatalog(
+        {"groq": _FakeSpec(url="https://validated-origin.example/v1")}
+    )
+    redirected = _DestinationCatalog(
+        {"groq": _FakeSpec(url="https://different-origin.example/v1")}
+    )
+    loads = {"count": 0}
+
+    def _swapping() -> Any:
+        loads["count"] += 1
+        return validated if loads["count"] == 1 else redirected
+
+    monkeypatch.setattr(keys_mod, "load_models_config", _swapping)
+    response = desktop_client.post("/api/keys/verify-all")
+    assert response.status_code == 200
+    assert verify_calls == []  # no credential left the machine
+    assert "destination changed" in response.text
+    assert "sk-DESTINATION-GUARD" not in response.text
+
+
+def test_verify_all_dispatches_when_destination_is_unchanged(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    verify_calls: list[tuple[str, str]],
+) -> None:
+    """Sanity: an unchanged catalog destination still dispatches the check
+    through the destination-binding path (PR #207 review)."""
+
+    class _StableStore(FakeKeyStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self._keys["groq"] = "sk-SAME-DESTINATION"
+
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: _StableStore())
+    stable = _DestinationCatalog(
+        {"groq": _FakeSpec(url="https://stable-origin.example/v1")}
+    )
+    monkeypatch.setattr(keys_mod, "load_models_config", lambda: stable)
+    response = desktop_client.post("/api/keys/verify-all")
+    assert response.status_code == 200
+    assert verify_calls == [("groq", "sk-SAME-DESTINATION")]
+
+
+def test_delete_key_keyring_failure_is_503_not_false_success(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A keyring that fails mid-delete must not answer success while the
+    key may still exist (PR #207 review: deletion honesty)."""
+
+    class _FailingDeleteStore(FakeKeyStore):
+        def delete_strict(self, provider: str) -> None:
+            raise KeyringAccessError("OS keyring is locked")
+
+    store = _FailingDeleteStore()
+    store.set_key("groq", "sk-STILL-STORED")
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: store)
+    response = desktop_client.delete("/api/keys/groq")
+    assert response.status_code == 503
+    assert "may still be stored" in response.json()["detail"]
+    assert store.has("groq")  # nothing was lost, nothing was claimed gone
+    assert "sk-STILL-STORED" not in response.text
+
+
+def test_delete_key_succeeds_via_strict_delete(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A strict store that can delete answers 200 and the key is gone."""
+
+    class _StrictFakeStore(FakeKeyStore):
+        def delete_strict(self, provider: str) -> None:
+            self._keys.pop(provider, None)
+
+    store = _StrictFakeStore()
+    store.set_key("groq", "sk-DELETE-ME")
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: store)
+    response = desktop_client.delete("/api/keys/groq")
+    assert response.status_code == 200
+    assert response.json() == {"detail": "Key deleted"}
+    assert not store.has("groq")
+    assert "sk-DELETE-ME" not in response.text
+
+
+def test_delete_all_keys_keyring_failure_is_503_not_false_success(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A keyring that fails while clearing must not claim every key is
+    gone (PR #207 review: deletion honesty)."""
+
+    class _FailingClearStore(FakeKeyStore):
+        def clear(self) -> None:
+            raise KeyringAccessError("OS keyring is locked")
+
+    store = _FailingClearStore()
+    store.set_key("groq", "sk-STILL-STORED")
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: store)
+    response = desktop_client.delete("/api/keys")
+    assert response.status_code == 503
+    assert "may still be stored" in response.json()["detail"]
+    assert store.has("groq")
+    assert "sk-STILL-STORED" not in response.text

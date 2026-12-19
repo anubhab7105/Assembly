@@ -19,6 +19,7 @@ from sqlalchemy.pool import StaticPool
 from src.core.config import settings
 from src.core.keystore import (
     EnvKeyStore,
+    KeyringAccessError,
     KeyringKeyStore,
     RequestKeyStore,
     get_keystore,
@@ -87,6 +88,53 @@ def test_keyring_store_roundtrip_with_stub(monkeypatch, fake_key: str) -> None:
     assert fake_key not in repr(store) + repr(keys)
     store.clear()
     assert not store.has("groq")
+
+
+def test_delete_strict_is_idempotent_for_missing_entry(monkeypatch) -> None:
+    """Deleting a never-stored entry is success, not an error (PR #207
+    review: genuinely missing ≠ failed deletion)."""
+    monkeypatch.setitem(sys.modules, "keyring", _FakeKeyring)
+    _FakeKeyring._vault.clear()
+    KeyringKeyStore(service="AssemblyTest").delete_strict("never-stored")
+
+
+def test_delete_strict_raises_when_backend_delete_fails(
+    monkeypatch, fake_key: str
+) -> None:
+    """A failing keyring backend must surface as a retryable
+    KeyringAccessError — never a silent success while the credential
+    still exists (PR #207 review: deletion honesty)."""
+
+    class _LockedKeyring(_FakeKeyring):
+        @classmethod
+        def delete_password(cls, service: str, username: str) -> None:
+            raise PermissionError("keyring is locked")
+
+    monkeypatch.setitem(sys.modules, "keyring", _LockedKeyring)
+    _LockedKeyring._vault.clear()
+    store = KeyringKeyStore(service="AssemblyTest")
+    store.set_key("groq", fake_key)
+    with pytest.raises(KeyringAccessError, match="delete failed"):
+        store.delete_strict("groq")
+
+
+def test_delete_strict_raises_when_entry_survives_delete(
+    monkeypatch, fake_key: str
+) -> None:
+    """A backend that claims success but keeps the entry also fails loudly
+    (PR #207 review: deletion honesty)."""
+
+    class _NoOpKeyring(_FakeKeyring):
+        @classmethod
+        def delete_password(cls, service: str, username: str) -> None:
+            return  # pretends to delete while keeping the entry
+
+    monkeypatch.setitem(sys.modules, "keyring", _NoOpKeyring)
+    _NoOpKeyring._vault.clear()
+    store = KeyringKeyStore(service="AssemblyTest")
+    store.set_key("groq", fake_key)
+    with pytest.raises(KeyringAccessError, match="still reports"):
+        store.delete_strict("groq")
 
 
 def test_env_store_refuses_production(monkeypatch) -> None:

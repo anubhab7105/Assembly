@@ -177,6 +177,39 @@ class KeyringKeyStore(KeyStore):
         except Exception:  # noqa: BLE001, S110 — deleting a missing entry is fine
             pass
 
+    def delete_strict(self, provider: str) -> None:
+        """Remove one entry, failing loudly when the OS keyring itself fails.
+
+        Deleting an entry that is already gone is success (idempotent); a
+        keyring backend error raises KeyringAccessError so callers can
+        never report success while the credential still exists. The
+        deletion is verified afterwards — a backend that silently keeps
+        the entry also raises.
+        """
+        try:
+            backend = self._backend()
+        except RuntimeError as exc:
+            raise KeyringAccessError(str(exc)) from exc
+        try:
+            exists = bool(backend.get_password(self._service, provider))
+        except Exception as exc:  # noqa: BLE001 — the OS service failed, not us
+            raise KeyringAccessError(f"OS keyring read failed: {exc}") from exc
+        if not exists:
+            return
+        try:
+            backend.delete_password(self._service, provider)
+        except Exception as exc:  # noqa: BLE001 — the OS service failed, not us
+            raise KeyringAccessError(f"OS keyring delete failed: {exc}") from exc
+        try:
+            still_present = bool(backend.get_password(self._service, provider))
+        except Exception as exc:  # noqa: BLE001 — the OS service failed, not us
+            raise KeyringAccessError(f"OS keyring read failed: {exc}") from exc
+        if still_present:
+            raise KeyringAccessError(
+                f"The OS keyring still reports a stored entry for "
+                f"{provider!r} after deletion"
+            )
+
     def has(self, provider: str) -> bool:
         try:
             return bool(self._backend().get_password(self._service, provider))
@@ -202,7 +235,7 @@ class KeyringKeyStore(KeyStore):
 
     def clear(self) -> None:
         for provider in self._catalog_ids():
-            self.delete(provider)
+            self.delete_strict(provider)
 
 
 class EnvKeyStore(KeyStore):
