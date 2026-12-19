@@ -6,6 +6,7 @@ stay deterministic. A sentinel fake key must never appear in any
 response body.
 """
 
+import asyncio
 import logging
 from datetime import date
 from pathlib import Path
@@ -891,3 +892,337 @@ def test_delete_all_keys_keyring_failure_is_503_not_false_success(
     assert "may still be stored" in response.json()["detail"]
     assert store.has("groq")
     assert "sk-STILL-STORED" not in response.text
+
+
+# ── CodeRabbit round 3: backend identity, per-step authority, pair binding
+
+
+def test_empty_key_save_reports_keyring_failure_as_503(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_key: str,
+) -> None:
+    """An empty-key save is the legacy clear form: a keyring that fails the
+    removal must answer 503, never acknowledge success while the key may
+    still be stored (CodeRabbit round 3)."""
+
+    class _StrictFailingStore(FakeKeyStore):
+        def delete_strict(self, provider: str) -> None:
+            raise KeyringAccessError("OS keyring is locked")
+
+    store = _StrictFailingStore()
+    store.set_key("groq", fake_key)
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: store)
+    response = desktop_client.post("/api/keys", json={"provider": "groq", "key": ""})
+    assert response.status_code == 503
+    assert "may still be stored" in response.json()["detail"]
+    assert store.has("groq")  # nothing was lost, nothing was claimed gone
+    assert fake_key not in response.text
+
+
+def test_empty_key_save_removes_stored_key(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_key: str,
+) -> None:
+    """An empty-key save with a healthy strict store removes the entry
+    instead of storing an empty string over it."""
+
+    class _StrictStore(FakeKeyStore):
+        def delete_strict(self, provider: str) -> None:
+            self._keys.pop(provider, None)
+
+    store = _StrictStore()
+    store.set_key("groq", fake_key)
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: store)
+    response = desktop_client.post("/api/keys", json={"provider": "groq", "key": "   "})
+    assert response.status_code == 200
+    # ``verification`` is always present and None on the empty-key path:
+    # there is no key to verify, and the docstring contract on
+    # KeySaveResponse documents exactly this shape.
+    assert response.json() == {
+        "provider": "groq",
+        "masked_key": "***",
+        "verification": None,
+    }
+    assert not store.has("groq")
+    assert fake_key not in response.text
+
+
+def test_huggingface_probes_stop_when_authorization_lapses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hugging Face per-model probes are gated: once the stored credential
+    is replaced/removed locally, no further probe is sent and the response
+    says the remaining checks were skipped (CodeRabbit round 3)."""
+    from types import SimpleNamespace
+
+    probes: list[str] = []
+
+    class _Model:
+        def __init__(self, model_id: str) -> None:
+            self.id = model_id
+
+    class _HFSpec:
+        base = "huggingface"
+        enabled = True
+        models = [_Model("m1"), _Model("m2"), _Model("m3")]
+
+    class _HFCatalog:
+        def __init__(self) -> None:
+            self.providers = {"huggingface": _HFSpec()}
+
+    async def _fake_probe(provider: str, model: str, key: str) -> Any:
+        probes.append(model)
+        return SimpleNamespace(
+            valid=True,
+            error_code=None,
+            model_available=True,
+            available_models=[],
+            verification=None,
+            message="ok",
+        )
+
+    gates = {"n": 0}
+
+    async def _authorize() -> bool:
+        gates["n"] += 1
+        return False  # credential changed right after the first probe
+
+    monkeypatch.setattr(keys_mod, "_test_huggingface", _fake_probe)
+    result = asyncio.run(
+        keys_mod.verify_provider_key(
+            "huggingface",
+            "sk-HF-SWAPPED",
+            catalog=_HFCatalog(),
+            authorize=_authorize,
+        )
+    )
+    assert probes == ["m1"]  # the follow-up probes never ran
+    assert gates["n"] == 1
+    assert result.valid is True
+    assert "skipped" in (result.message or "")
+    assert result.verification is None
+
+
+def test_openrouter_metadata_skipped_when_authorization_lapses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The OpenRouter key-metadata follow-up is gated the same way: once
+    authorization lapses the stored credential is never sent again and the
+    list result stands without key metadata (CodeRabbit round 3)."""
+
+    metadata_calls: list[str] = []
+
+    class _Model:
+        def __init__(self, model_id: str) -> None:
+            self.id = model_id
+
+    class _ORSpec:
+        base = "openai-compatible"
+        enabled = True
+        url = "https://openrouter.example/api/v1"
+        headers: dict[str, str] = {}
+        models = [_Model("openrouter/free")]
+
+    class _ORCatalog:
+        def __init__(self) -> None:
+            self.providers = {"openrouter": _ORSpec()}
+
+    async def _fake_list(url: str, key: str, headers: dict) -> Any:
+        return 200, ["openrouter/free"], False, {}, {}
+
+    async def _fake_key_info(key: str) -> Any:
+        metadata_calls.append(key)
+        return 200, {}
+
+    async def _never() -> bool:
+        return False
+
+    monkeypatch.setattr(keys_mod, "_list_openai", _fake_list)
+    monkeypatch.setattr(keys_mod, "_openrouter_key_info", _fake_key_info)
+    monkeypatch.setattr(
+        keys_mod, "_build_key_metadata_verification", lambda *a, **k: None
+    )
+    result = asyncio.run(
+        keys_mod.verify_provider_key(
+            "openrouter",
+            "sk-OR-SWAPPED",
+            catalog=_ORCatalog(),
+            authorize=_never,
+        )
+    )
+    assert metadata_calls == []  # the metadata request never carried the key
+    assert result.valid is True
+
+
+def test_verify_all_rejects_key_swapped_mid_sweep(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    verify_calls: list[tuple[str, str]],
+) -> None:
+    """A stored key replaced between enumeration and task execution is
+    never sent: the sweep binds the exact (credential, destination) pair,
+    not the destination alone (CodeRabbit round 3)."""
+
+    class _ReplacingStore(FakeKeyStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self._reads = 0
+
+        def get_key_strict(self, provider: str) -> str | None:
+            if provider != "groq":
+                return None
+            self._reads += 1
+            return "sk-ENUMERATED-OLD" if self._reads == 1 else "sk-REPLACED-NEW"
+
+    keys_mod._VALIDATED_PAIRS.clear()
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: _ReplacingStore())
+    response = desktop_client.post("/api/keys/verify-all")
+    assert response.status_code == 200
+    assert verify_calls == []  # no credential left the machine
+    assert "Stored key changed" in response.text
+    assert "sk-REPLACED-NEW" not in response.text
+    assert "sk-ENUMERATED-OLD" not in response.text
+
+
+def test_verify_all_dispatches_pair_validated_by_later_save(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    verify_calls: list[tuple[str, str]],
+) -> None:
+    """No over-blocking: when a later save request itself validated the
+    replacement (key, destination) pair, a queued sweep task may verify
+    the replacement key (CodeRabbit round 3)."""
+
+    class _ReplacingStore(FakeKeyStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self._reads = 0
+
+        def get_key_strict(self, provider: str) -> str | None:
+            if provider != "groq":
+                return None
+            self._reads += 1
+            return "sk-ENUMERATED-OLD" if self._reads == 1 else "sk-SAVED-NEW"
+
+    keys_mod._VALIDATED_PAIRS.clear()
+    store = _ReplacingStore()
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: store)
+    # The save validates and records the new pair (auto-verify is stubbed
+    # to succeed by the verify_calls fixture).
+    saved = desktop_client.post(
+        "/api/keys", json={"provider": "groq", "key": "sk-SAVED-NEW"}
+    )
+    assert saved.status_code == 200
+    response = desktop_client.post("/api/keys/verify-all")
+    assert response.status_code == 200
+    assert verify_calls[-1] == ("groq", "sk-SAVED-NEW")  # the sweep ran it
+    assert "sk-ENUMERATED-OLD" not in response.text
+
+
+def test_verify_all_rejects_backend_identity_change_mid_sweep(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    verify_calls: list[tuple[str, str]],
+) -> None:
+    """A provider id whose *backend* changes mid-sweep (e.g. google-genai
+    repointed at the huggingface base — both catalog URLs are None) is
+    never probed: the binding covers the backend identity, not just the
+    URL, so ``None == None`` can never smuggle a backend swap through
+    (CodeRabbit round 3)."""
+
+    class _BackendSwapStore(FakeKeyStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self._keys["groq"] = "sk-BACKEND-SWAP-GUARD"
+
+    keys_mod._VALIDATED_PAIRS.clear()
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: _BackendSwapStore())
+
+    validated = _DestinationCatalog({"groq": _FakeSpec(base="google-genai")})
+    swapped = _DestinationCatalog({"groq": _FakeSpec(base="huggingface")})
+    loads = {"count": 0}
+
+    def _swapping() -> Any:
+        loads["count"] += 1
+        return validated if loads["count"] == 1 else swapped
+
+    monkeypatch.setattr(keys_mod, "load_models_config", _swapping)
+    response = desktop_client.post("/api/keys/verify-all")
+    assert response.status_code == 200
+    assert verify_calls == []  # no credential left the machine
+    assert "destination changed" in response.text
+    assert "sk-BACKEND-SWAP-GUARD" not in response.text
+
+
+def test_delete_all_keys_catalog_unavailable_is_503(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_key: str,
+) -> None:
+    """A bulk delete that cannot even enumerate the keyring (unreadable
+    catalog) answers a retryable 503 — never "All keys deleted" over an
+    unknown keyring (CodeRabbit round 3)."""
+
+    class _CatalogDownStore(FakeKeyStore):
+        def clear_strict(self) -> None:
+            raise KeyringAccessError(
+                "Provider catalog unavailable; stored keys could not be "
+                "enumerated for deletion"
+            )
+
+    keys_mod._VALIDATED_PAIRS.clear()
+    store = _CatalogDownStore()
+    store.set_key("groq", fake_key)
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: store)
+    response = desktop_client.delete("/api/keys")
+    assert response.status_code == 503
+    assert "may still be stored" in response.json()["detail"]
+    assert store.has("groq")
+    assert fake_key not in response.text
+
+
+def test_delete_all_keys_reports_partial_failure_never_false_success(
+    desktop_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_key: str,
+) -> None:
+    """A strict bulk clear keeps sweeping after one entry fails and the
+    final 503 never claims the healthy entries were missed (CodeRabbit
+    round 3: one failure must not stop the sweep)."""
+
+    class _FlakyClearStore(FakeKeyStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.swept: list[str] = []
+
+        def clear_strict(self) -> None:
+            # groq fails; every later catalog entry is still attempted.
+            from src.providers.config import load_models_config
+
+            failed: list[str] = []
+            for provider in load_models_config().providers:
+                self.swept.append(provider)
+                if provider == "groq":
+                    failed.append(provider)
+                else:
+                    self._keys.pop(provider, None)
+            if failed:
+                raise KeyringAccessError(
+                    f"Failed to delete stored keys for: {', '.join(failed)}"
+                )
+
+    keys_mod._VALIDATED_PAIRS.clear()
+    store = _FlakyClearStore()
+    store.set_key("groq", fake_key)
+    store.set_key("gemini", fake_key)
+    monkeypatch.setattr(keys_mod, "get_keystore", lambda: store)
+    response = desktop_client.delete("/api/keys")
+    assert response.status_code == 503
+    assert "may still be stored" in response.json()["detail"]
+    # The sweep continued past groq: gemini was swept and really removed.
+    assert "gemini" in store.swept
+    assert not store.has("gemini")
+    assert store.has("groq")  # honestly still there — never claimed gone
+    assert fake_key not in response.text

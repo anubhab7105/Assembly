@@ -237,6 +237,45 @@ class KeyringKeyStore(KeyStore):
         for provider in self._catalog_ids():
             self.delete_strict(provider)
 
+    def clear_strict(self) -> None:
+        """Drop every catalog provider entry, failing loud and complete.
+
+        Three honesty rules (PR #207 review: bulk deletion must not report
+        success over an unknown or partly-failed keyring):
+
+        1. The provider catalog is loaded strictly — an unreadable
+           catalog makes enumeration impossible, and answering "all keys
+           deleted" over an unknown keyring is a lie by omission.
+        2. One failing entry never stops the sweep: every entry gets its
+           delete attempt so a retry after a transient lock maximizes
+           what actually got removed.
+        3. Any failure (backend error or an entry that survived its
+           delete) raises a single aggregated KeyringAccessError naming the
+           providers that may still be stored.
+        """
+        from src.providers.config import load_models_config
+
+        try:
+            providers = list(load_models_config().providers)
+        except Exception as exc:  # noqa: BLE001 — the catalog failed, not us
+            raise KeyringAccessError(
+                f"Provider catalog unavailable; stored keys could not be "
+                f"enumerated for deletion: {exc}"
+            ) from exc
+        failed: list[str] = []
+        last_error: Exception | None = None
+        for provider in providers:
+            try:
+                self.delete_strict(provider)
+            except KeyringAccessError as exc:
+                failed.append(provider)
+                last_error = exc
+        if failed:
+            raise KeyringAccessError(
+                f"Failed to delete stored keys for: {', '.join(sorted(failed))} "
+                f"(last error: {last_error})"
+            )
+
 
 class EnvKeyStore(KeyStore):
     """Developer mode: keys from the live process environment.
