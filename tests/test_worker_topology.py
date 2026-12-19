@@ -436,6 +436,56 @@ def test_lifespan_forces_worker_exit_when_run_task_ignores_cancel(
     assert run_mod.pending_run_tasks() == []
 
 
+def test_watchdog_records_surviving_task_for_shutdown_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import src.api.run as run_mod
+
+    monkeypatch.setattr(run_mod, "RUN_TEARDOWN_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(run_mod, "RUN_TEARDOWN_GRACE_SECONDS", 0.02)
+
+    async def _scenario() -> None:
+        release = asyncio.Event()
+        secret = {"groq": "TEST-ONLY-WATCHDOG-KEY"}
+
+        async def _stubborn() -> None:
+            while not release.is_set():
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    continue
+
+        entry = run_mod._RunEntry(
+            run_id="run-watchdog-survivor",
+            created_at=run_mod._now() - 10_000,
+            ip="10.0.0.6",
+            secret_maps=[secret],
+        )
+        entry.task = asyncio.create_task(_stubborn())
+        run_mod._runs[entry.run_id] = entry
+        await asyncio.sleep(0)
+
+        await run_mod._sweep_expired()
+        for _ in range(100):
+            if entry.run_id not in run_mod._runs:
+                break
+            await asyncio.sleep(0.02)
+
+        # The watchdog drops the registry entry but keeps the survivor
+        # visible to the shutdown check.
+        assert entry.run_id not in run_mod._runs
+        assert secret == {}
+        assert run_mod.pending_run_tasks() == [entry.task]
+
+        release.set()
+        entry.task.cancel()
+        await asyncio.wait_for(entry.task, timeout=1.0)
+        await asyncio.sleep(0)
+
+    asyncio.run(_scenario())
+    assert run_mod.pending_run_tasks() == []
+
+
 def test_expired_run_teardown_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     import src.api.run as run_mod
 

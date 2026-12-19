@@ -138,6 +138,12 @@ def _cancel_unfinished_run(entry: _RunEntry) -> None:
         entry.task.cancel()
 
 
+def _abandon_run_task(task: asyncio.Task) -> None:
+    """Track a run task that survived cancellation past teardown bounds."""
+    _abandoned_run_tasks.add(task)
+    task.add_done_callback(_abandoned_run_tasks.discard)
+
+
 async def _bound_teardown(entry: _RunEntry) -> None:
     """Keep cancelled-run teardown bounded without waiting for another event."""
     task = entry.task
@@ -152,8 +158,12 @@ async def _bound_teardown(entry: _RunEntry) -> None:
         _clear_run_secrets(entry)
         task.cancel()
         done, _ = await asyncio.wait({task}, timeout=RUN_TEARDOWN_GRACE_SECONDS)
-        if not done and _runs.get(entry.run_id) is entry:
-            _runs.pop(entry.run_id, None)
+        if not done:
+            # Keep the survivor visible to the shutdown check before the
+            # registry entry is dropped.
+            _abandon_run_task(task)
+            if _runs.get(entry.run_id) is entry:
+                _runs.pop(entry.run_id, None)
     except asyncio.CancelledError:
         raise
 
@@ -231,8 +241,7 @@ async def cancel_all_runs() -> int:
                 for entry in entries:
                     _clear_run_secrets(entry)
                 for task in pending:
-                    _abandoned_run_tasks.add(task)
-                    task.add_done_callback(_abandoned_run_tasks.discard)
+                    _abandon_run_task(task)
     return len(tasks)
 
 
