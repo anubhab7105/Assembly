@@ -64,19 +64,22 @@ def write_catalog(tmp_path: Path, providers: dict[str, dict[str, Any]]) -> Path:
     for pid, fields in providers.items():
         limits = dict(_FILLED_LIMITS)
         limits.update(fields.get("limits") or {})
+        models = fields.get("models")
+        if models is None:
+            models = [
+                {
+                    "id": f"{pid}-model",
+                    "family": fields.get("family", "llama"),
+                    "roles": fields.get("roles", ["solver"]),
+                    "scope": "model",
+                    "limits": limits,
+                }
+            ]
         entry: dict[str, Any] = {
             "base": "openai-compatible",
             "url": "http://127.0.0.1:9/v1",
             "enabled": fields.get("enabled", True),
-            "models": [
-                {
-                    "id": f"{pid}-model",
-                    "family": "llama",
-                    "roles": ["solver"],
-                    "scope": "model",
-                    "limits": limits,
-                }
-            ],
+            "models": models,
         }
         if "quota_source" in fields:
             entry["quota_source"] = fields["quota_source"]
@@ -604,3 +607,503 @@ def test_repo_catalog_capabilities_stay_within_allowed_fields() -> None:
         caps = provider_capabilities(provider_id)
         assert set(caps.observable_quota_fields) <= ALLOWED_QUOTA_FIELDS
         assert caps.quota_evidence is not None
+
+
+# ── Family headroom & state grouping (#188) ─────────────────────────
+
+
+def test_family_headroom_ok_with_four_families(tmp_path: Path) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "llama",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pc": {
+                "family": "gemini",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pd": {
+                "family": "mistral",
+                "roles": ["critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "OK"
+    assert hr.families_count == 4
+    assert hr.routable_providers_count == 4
+    assert hr.headroom_above_minimum == 2
+    assert hr.low_headroom is False
+    assert hr.blocked is False
+    assert hr.warning is None
+    assert hr.missing_roles == []
+    assert len(hr.reasons) == 1
+    assert sweep.providers_by_state.fresh == ["pa", "pb", "pc", "pd"]
+
+
+def test_family_headroom_three_families_ok_with_informational_note(
+    tmp_path: Path,
+) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "llama",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pc": {
+                "family": "gemini",
+                "roles": ["critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "stale_prov": {
+                "family": "gemma",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "OK"
+    assert hr.families_count == 3
+    assert hr.headroom_above_minimum == 1
+    assert hr.low_headroom is False
+    assert hr.blocked is False
+    assert hr.warning is None
+    assert len(hr.reasons) == 2
+    assert "Only 1 spare model family remains above the minimum of 2" in hr.reasons[1]
+    assert "stale: stale_prov" in hr.reasons[1]
+
+
+def test_family_headroom_two_families_warns_with_state_breakdown(
+    tmp_path: Path,
+) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "fresh_a": {
+                "family": "llama",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "fresh_b": {
+                "family": "qwen",
+                "roles": ["critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "stale_p": {
+                "family": "gemma",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+            },
+            "missing_p": {"family": "nemotron", "roles": ["critic"]},
+            "invalid_p": {
+                "family": "deepseek",
+                "roles": ["solver"],
+                "quota_source": "http://insecure.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "incomplete_p": {
+                "family": "mistral",
+                "roles": ["critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+                "limits": {"rpd": None},
+            },
+            "off_p": {"enabled": False, "family": "phi", "roles": ["solver"]},
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    by_state = sweep.providers_by_state
+    assert by_state.fresh == ["fresh_a", "fresh_b"]
+    assert by_state.stale == ["stale_p"]
+    assert by_state.missing == ["missing_p"]
+    assert by_state.invalid == ["invalid_p"]
+    assert by_state.incomplete == ["incomplete_p"]
+    assert by_state.disabled == ["off_p"]
+
+    hr = sweep.family_headroom
+    assert hr.level == "WARN"
+    assert hr.low_headroom is True
+    assert hr.blocked is False
+    assert hr.families_count == 2
+    assert hr.headroom_above_minimum == 0
+    assert hr.warning is not None
+    assert "stale: stale_p" in hr.warning
+    assert "missing: missing_p" in hr.warning
+    assert "invalid: invalid_p" in hr.warning
+    assert "incomplete: incomplete_p" in hr.warning
+    assert "off_p" not in hr.warning
+
+
+@pytest.mark.parametrize("fresh_count", [0, 1])
+def test_family_headroom_below_minimum_is_blocked(
+    tmp_path: Path, fresh_count: int
+) -> None:
+    providers: dict[str, dict[str, Any]] = {
+        "stale_p": {
+            "family": "gemma",
+            "roles": ["solver", "critic"],
+            "quota_source": "https://example.test/limits",
+            "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+        },
+        "incomplete_p": {
+            "family": "mistral",
+            "roles": ["solver", "critic"],
+            "quota_source": "https://example.test/limits",
+            "quota_last_verified": _TODAY.isoformat(),
+            "limits": {"rpd": None},
+        },
+    }
+    if fresh_count == 1:
+        providers["fresh_a"] = {
+            "family": "llama",
+            "roles": ["solver", "critic"],
+            "quota_source": "https://example.test/limits",
+            "quota_last_verified": _TODAY.isoformat(),
+        }
+    sweep = sweep_freshness(_catalog(tmp_path, providers), today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.blocked is True
+    assert hr.low_headroom is True
+    assert hr.families_count == fresh_count
+    assert hr.headroom_above_minimum == 0
+    assert hr.warning is not None
+    assert "stale: stale_p" in hr.warning
+    assert "incomplete: incomplete_p" in hr.warning
+
+
+def test_duplicate_family_across_fresh_providers_counts_once(tmp_path: Path) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "llama",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pb": {
+                "family": "llama",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.families_ready == ["llama"]
+    assert hr.families_count == 1
+    assert hr.routable_providers_count == 2
+
+
+def test_family_headroom_missing_critic_role_is_blocked(tmp_path: Path) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "llama",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "critic_stale": {
+                "family": "mistral",
+                "roles": ["critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.blocked is True
+    assert hr.missing_roles == ["critic"]
+    assert hr.warning is not None and "critic" in hr.warning
+    assert "stale: critic_stale" in hr.warning
+
+
+def test_family_headroom_matches_router_diversity_gate(tmp_path: Path) -> None:
+    from src.providers.router import ModelRouter
+
+    config = _catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "llama",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver", "researcher"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pc": {
+                "family": "gemini",
+                "roles": ["researcher"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pd": {
+                "family": "mistral",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    gate = ModelRouter(
+        config=config, keys={"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    ).diversity_gate()
+    assert sweep.family_headroom.level == gate.level
+    assert sweep.family_headroom.families_ready == gate.families_ready
+    assert sweep.family_headroom.families_count == gate.families_count
+    assert sweep.family_headroom.roles_ready == gate.roles_ready
+
+
+def test_repo_catalog_headroom_snapshots_keep_unknown_values_null() -> None:
+    config = load_models_config()
+
+    # On 2026-12-06: groq (gpt-oss, qwen) and gemini (gemini) are fresh (3 families).
+    fresh_day = sweep_freshness(config, today=date(2026, 12, 6))
+    assert fresh_day.providers_by_state.fresh == ["groq", "gemini"]
+    assert fresh_day.providers_by_state.stale == ["openrouter"]
+    assert fresh_day.providers_by_state.incomplete == ["mistral"]
+    assert fresh_day.providers_by_state.missing == [
+        "cerebras",
+        "nvidia",
+        "huggingface",
+    ]
+    assert fresh_day.family_headroom.level == "OK"
+    assert fresh_day.family_headroom.families_count == 3
+    assert fresh_day.family_headroom.headroom_above_minimum == 1
+    assert len(fresh_day.family_headroom.reasons) == 2
+
+    # On 2026-12-21: groq, gemini, and mistral expire past the 14-day window -> BLOCKED.
+    expired_day = sweep_freshness(config, today=date(2026, 12, 21))
+    assert expired_day.providers_by_state.fresh == []
+    assert expired_day.providers_by_state.stale == [
+        "groq",
+        "gemini",
+        "openrouter",
+        "mistral",
+    ]
+    assert expired_day.family_headroom.level == "BLOCKED"
+    assert expired_day.family_headroom.families_count == 0
+    assert expired_day.family_headroom.warning is not None
+    assert (
+        "stale: groq, gemini, openrouter, mistral"
+        in expired_day.family_headroom.warning
+    )
+
+    # Unknown limits remain None (never invented).
+    assert config.limits_of("mistral", "mistral-small-latest").rpd is None
+    assert config.limits_of("openrouter", "google/gemma-4-26b-a4b-it:free").rpd is None
+
+
+async def test_scheduler_logs_headroom_warn_error_and_info_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import src.providers.freshness as freshness_mod
+
+    recorded: list[tuple[str, str]] = []
+
+    class _SpyLogger:
+        def info(self, msg: str) -> None:
+            recorded.append(("info", msg))
+
+        def warning(self, msg: str) -> None:
+            recorded.append(("warning", msg))
+
+        def error(self, msg: str) -> None:
+            recorded.append(("error", msg))
+
+    monkeypatch.setattr(freshness_mod, "logger", _SpyLogger())
+
+    # BLOCKED (1 fresh family)
+    (tmp_path / "b").mkdir()
+    blocked_cfg = _catalog(
+        tmp_path / "b",
+        {
+            "pa": {
+                "family": "llama",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+            },
+        },
+    )
+    await FreshnessScheduler(load_config=lambda: blocked_cfg).run_sweep()
+    assert any(
+        lvl == "error" and "Model-family headroom BLOCKED" in msg and "stale: pb" in msg
+        for lvl, msg in recorded
+    )
+
+    # WARN (2 fresh families)
+    recorded.clear()
+    (tmp_path / "w").mkdir()
+    warn_cfg = _catalog(
+        tmp_path / "w",
+        {
+            "pa": {
+                "family": "llama",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pc": {
+                "family": "mistral",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+                "limits": {"rpd": None},
+            },
+        },
+    )
+    await FreshnessScheduler(load_config=lambda: warn_cfg).run_sweep()
+    assert any(
+        lvl == "warning"
+        and "Model-family headroom WARN" in msg
+        and "incomplete: pc" in msg
+        for lvl, msg in recorded
+    )
+
+    # OK with 3 fresh families -> non-blocking INFO note
+    recorded.clear()
+    (tmp_path / "o").mkdir()
+    ok3_cfg = _catalog(
+        tmp_path / "o",
+        {
+            "pa": {
+                "family": "llama",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pc": {
+                "family": "gemini",
+                "roles": ["critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+        },
+    )
+    await FreshnessScheduler(load_config=lambda: ok3_cfg).run_sweep()
+    assert not any(lvl in ("warning", "error") for lvl, _ in recorded)
+    assert any(
+        lvl == "info" and "Only 1 spare model family remains" in msg
+        for lvl, msg in recorded
+    )
+
+
+def test_freshness_endpoint_exposes_family_headroom_and_state_groups(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_key: str,
+) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "groq": {
+                "family": "gpt-oss",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://console.groq.com/settings/project/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "gemini": {
+                "family": "gemini",
+                "roles": ["solver", "critic"],
+                "quota_source": "https://aistudio.google.com/rate-limit",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "openrouter": {
+                "family": "gemma",
+                "roles": ["solver"],
+                "quota_source": "https://openrouter.ai/settings/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=90)).isoformat(),
+            },
+        },
+    )
+    monkeypatch.setattr(freshness_api, "load_models_config", lambda: config)
+    response = _freshness_client().get("/api/providers/freshness")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["providers_by_state"] == {
+        "fresh": ["groq", "gemini"],
+        "stale": ["openrouter"],
+        "missing": [],
+        "invalid": [],
+        "incomplete": [],
+        "disabled": [],
+    }
+    hr = body["family_headroom"]
+    assert hr["level"] == "WARN"
+    assert hr["low_headroom"] is True
+    assert hr["blocked"] is False
+    assert hr["families_ready"] == ["gpt-oss", "gemini"]
+    assert "stale: openrouter" in hr["warning"]
+    by_id = {p["provider_id"]: p for p in body["providers"]}
+    assert by_id["groq"]["families"] == ["gpt-oss"]
+    assert by_id["openrouter"]["families"] == ["gemma"]
+    assert fake_key not in response.text
