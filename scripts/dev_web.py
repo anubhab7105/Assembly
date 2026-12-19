@@ -185,6 +185,8 @@ def main() -> int:
                     "--port",
                     args.backend_port,
                     "--reload",
+                    "--timeout-graceful-shutdown",
+                    "5",
                 ]
             ),
             cwd=ROOT,
