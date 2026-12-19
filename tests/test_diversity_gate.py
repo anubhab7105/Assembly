@@ -488,6 +488,7 @@ def test_diversity_gate_rechecks_staleness_after_init(tmp_path) -> None:
 def test_diversity_gate_uses_single_date_snapshot(tmp_path, monkeypatch) -> None:
     from datetime import date, timedelta
 
+    import src.providers.config as config_mod
     import src.providers.router as router_mod
     from src.providers.config import QUOTA_METADATA_MAX_AGE_DAYS
 
@@ -504,6 +505,14 @@ def test_diversity_gate_uses_single_date_snapshot(tmp_path, monkeypatch) -> None
             },
         },
     )
+
+    class _FrozenDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return day_one
+
+    monkeypatch.setattr(config_mod, "date", _FrozenDate)
+    monkeypatch.setattr(router_mod, "date", _FrozenDate)
     router = ModelRouter(
         config=config, keys={"pa": "k1", "pb": "k2", "boundary_c": "k3"}
     )
@@ -517,6 +526,7 @@ def test_diversity_gate_uses_single_date_snapshot(tmp_path, monkeypatch) -> None
             calls += 1
             return day_one if calls == 1 else day_one + timedelta(days=1)
 
+    monkeypatch.setattr(config_mod, "date", _RolloverDate)
     monkeypatch.setattr(router_mod, "date", _RolloverDate)
     gate = router.diversity_gate()
     assert calls == 1
