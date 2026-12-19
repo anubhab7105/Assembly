@@ -4,21 +4,35 @@
   validity without ever echoing the key. Only an authentication
   failure reports "invalid"; quota, model-availability, and
   transport problems each report their own state.
+- POST /api/keys (desktop): store a key and automatically verify it in
+  the same request — no separate Test press. The key is persisted
+  before verification so a failed check never loses it.
+- POST /api/keys/{provider}/verify (desktop): manually re-verify one
+  stored key (retry after a transient failure).
+- POST /api/keys/verify-all (desktop): re-verify every stored key with
+  bounded concurrency and per-key timeouts; catalog providers without a
+  stored key are reported as skipped.
 - GET /api/providers/status: available providers, model families, and a
   rough capacity estimate for the current APP_MODE key set.
 """
 
+import asyncio
+import hashlib
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from src.core.config import settings
-from src.core.keystore import clean_key, get_keystore
+from src.core.keystore import KeyringAccessError, clean_key, get_keystore
+from src.core.logging_config import logger
 from src.core.rate_limit import check_rate_limit, client_ip
 from src.providers.config import load_models_config, provider_limits_issue
 from src.providers.router import DiversityGateResponse
+
 
 router = APIRouter(prefix="/api", tags=["keys"])
 
@@ -100,6 +114,31 @@ class KeyTestResponse(BaseModel):
     verification: KeyMetadataVerification | None = None
 
 
+class KeySaveResponse(BaseModel):
+    """Result of saving (and automatically verifying) a desktop key.
+
+    ``verification`` is None only when the automatic check could not run
+    (catalog unavailable or an unexpected internal error). The key stays
+    stored either way and can be re-checked with
+    POST /api/keys/{provider}/verify.
+    """
+
+    provider: str
+    masked_key: str
+    verification: KeyTestResponse | None = None
+
+
+class VerifyAllResponse(BaseModel):
+    """Result of re-verifying every stored desktop key.
+
+    ``skipped`` lists catalog providers that have no stored key, so the
+    caller can tell "checked and failed" apart from "nothing to check".
+    """
+
+    results: list[KeyTestResponse]
+    skipped: list[str]
+
+
 class ProviderStatus(BaseModel):
     id: str
     available: bool
@@ -124,11 +163,18 @@ async def verify_provider_key(
     raw_key: str | SecretStr,
     *,
     catalog=None,
+    authorize: Callable[[], Awaitable[bool]] | None = None,
 ) -> KeyTestResponse:
     """Verify this exact key against the provider model catalogue.
 
     Performs only provider-authenticated model-list/metadata checks. It never
     generates content, stores the key, or logs/returns key material.
+
+    ``authorize`` is an optional re-authorization hook for stored-key flows:
+    multi-step providers (OpenRouter's metadata call, Hugging Face's per-model
+    probes) call it before every outbound step after the first, so a
+    credential that was replaced or removed locally while an earlier request
+    was outstanding is never sent again (PR #207 review: per-step authority).
     """
     key = clean_key(raw_key)
     if not key:
@@ -161,6 +207,10 @@ async def verify_provider_key(
     quota_headers: dict[str, str] = {}
     openrouter_key_info: dict[str, int] = {}
     openrouter_key_status: int | None = 200
+    # Distinct from the helper's transport-failure ``None`` status: this
+    # marks "the metadata step was deliberately skipped" only (PR #207
+    # review: per-step authority).
+    openrouter_metadata_skipped = False
     if spec.base == "google-genai":
         list_status, listed, invalid_key_signal, model_metadata = await _list_gemini(
             key
@@ -174,17 +224,45 @@ async def verify_provider_key(
             quota_headers,
         ) = await _list_openai(spec.url or "", key, dict(spec.headers))
         if provider_id == "openrouter" and list_status == 200:
-            openrouter_key_status, openrouter_key_info = await _openrouter_key_info(key)
+            if authorize is not None and not await authorize():
+                # The credential may have been replaced/removed locally while
+                # the list call was outstanding: never send it on the
+                # follow-up metadata request. The list result stands without
+                # key metadata.
+                openrouter_metadata_skipped = True
+            else:
+                openrouter_key_status, openrouter_key_info = await _openrouter_key_info(
+                    key
+                )
     elif spec.base == "huggingface":
         result = await _test_huggingface(provider_id, model, key)
         if result.valid:
             model_availability: dict[str, bool | None] = {model: result.model_available}
+            authorization_lapsed = False
             for configured in spec.models[1:]:
+                if authorize is not None and not await authorize():
+                    # Stop probing: the stored credential may have changed
+                    # while the previous probe was outstanding.
+                    authorization_lapsed = True
+                    break
                 probe = await _test_huggingface(provider_id, configured.id, key)
                 model_availability[configured.id] = (
                     probe.model_available
                     if probe.valid or probe.error_code == "model_not_found"
                     else None
+                )
+            if authorization_lapsed:
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=result.valid,
+                    rate_limited=False,
+                    error_code=result.error_code,
+                    model=model or None,
+                    model_available=result.model_available,
+                    message=(
+                        "Stored key changed during verification; remaining "
+                        "model checks were skipped."
+                    ),
                 )
             available_models = [
                 model_id
@@ -219,7 +297,11 @@ async def verify_provider_key(
     result = _classify_list_result(
         provider_id, label, model, list_status, listed, invalid_key_signal
     )
-    if provider_id == "openrouter" and list_status == 200:
+    if (
+        provider_id == "openrouter"
+        and list_status == 200
+        and not openrouter_metadata_skipped
+    ):
         if openrouter_key_status in (401, 403):
             result = KeyTestResponse(
                 provider=provider_id,
@@ -362,10 +444,45 @@ def _provider_invalid_key_signal(response: httpx.Response) -> bool:
     return False
 
 
+def _is_safe_catalog_url(base_url: str) -> bool:
+    """True only for HTTPS transport, or loopback HTTP for local setups.
+
+    A catalog entry whose URL would send the user's Bearer key over
+    remote cleartext must never be probed: the check reads as
+    unreachable instead of leaking the credential on the wire.
+    """
+    try:
+        parsed = urlparse(base_url)
+    except ValueError:
+        return False
+    if parsed.scheme == "https":
+        return True
+    return parsed.scheme == "http" and (parsed.hostname or "") in {
+        "127.0.0.1",
+        "::1",
+        "localhost",
+    }
+
+
 async def _list_openai(
     base_url: str, key: str, extra_headers: dict[str, str]
 ) -> tuple[int | None, list[str], bool, dict[str, dict[str, int]], dict[str, str]]:
     """GET {base}/models once; retain only safe, allowlisted metadata."""
+    if not _is_safe_catalog_url(base_url):
+        # Refuse before any transport: a misconfigured cleartext catalog
+        # URL must never receive the Authorization header. The host is
+        # only for the log line, so a URL too malformed to parse again
+        # (the guard already rejected it) logs a fixed placeholder — a
+        # broken catalog entry reports unreachable, never a 500.
+        try:
+            host = urlparse(base_url).hostname or "unknown-host"
+        except ValueError:
+            host = "malformed-catalog-url"
+        logger.error(
+            f"Refusing key check over insecure transport to {host!r}: "
+            "catalog base url must be HTTPS or loopback HTTP"
+        )
+        return None, [], False, {}, {}
     try:
         async with httpx.AsyncClient(timeout=_LIST_TIMEOUT_SECONDS) as client:
             response = await client.get(
@@ -808,15 +925,424 @@ async def providers_status() -> ProvidersStatusResponse:
     )
 
 
-@router.post("/keys", response_model=KeyMaskedResponse)
-async def save_key(req: KeySaveRequest):
+@router.post("/keys", response_model=KeySaveResponse)
+async def save_key(req: KeySaveRequest, request: Request) -> KeySaveResponse:
+    """Store a desktop key and automatically verify it — no separate Test.
+
+    Issue #39 scope B.2: key insertion/update triggers verification. The
+    key is persisted *before* any check so a failed or unreachable
+    verification can never lose the credential; the result rides along
+    in the response. Unknown providers — and an unreadable catalog —
+    are rejected before any side effect. The save consumes the same
+    per-IP test budget as POST /api/keys/test because it performs the
+    same auth-only probe.
+    """
     if settings.app_mode != "desktop":
         raise HTTPException(
             status_code=400, detail="Key saving is only supported in desktop mode"
         )
+    ip = client_ip(request)
+    await check_rate_limit(
+        f"ip:{ip}", "test_keys", settings.rate_limit_key_test_per_min_per_ip, 60
+    )
+    # An unreadable catalog must not weaken the reject-before-side-effects
+    # guarantee: without it an unknown provider could be stored unverified.
+    catalog = _load_catalog_or_retryable_error()
+    if req.provider not in catalog.providers:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unknown provider: {req.provider}",
+        )
     store = get_keystore()
-    store.set_key(req.provider, clean_key(req.key))
-    return KeyMaskedResponse(provider=req.provider, masked_key="***")
+    key = clean_key(req.key)
+    if not key:
+        # Empty key is the legacy clear form: apply the same strict removal
+        # contract as DELETE — a failed OS-keyring delete must never be
+        # acknowledged while the credential may still exist, because the
+        # stored-key refresh paths could then silently reuse it (PR #207
+        # review: deletion honesty on the empty-key save path).
+        try:
+            if hasattr(store, "delete_strict"):
+                await asyncio.to_thread(store.delete_strict, req.provider)
+            elif hasattr(store, "delete"):
+                await asyncio.to_thread(store.delete, req.provider)
+            else:
+                await asyncio.to_thread(store.set_key, req.provider, key)
+        except KeyringAccessError as exc:
+            logger.error(f"OS keyring delete failed for {req.provider!r}: {exc}")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "The OS keyring is unavailable (locked or access denied); "
+                    "the key may still be stored. Try again shortly."
+                ),
+            ) from exc
+        return KeySaveResponse(provider=req.provider, masked_key="***")
+    # Store first: never lose the credential because a probe failed.
+    await asyncio.to_thread(store.set_key, req.provider, key)
+    # The already-validated catalog is passed through so the probe's
+    # transport destination is by construction the one this request
+    # validated — no second, unvalidated catalog reload (PR #207
+    # review: destination binding). Recording the pair lets a pending
+    # verify-all task know this exact (key, destination) pair is
+    # approved (PR #207 review: credential-version binding).
+    _record_validated_pair(req.provider, key, catalog)
+    try:
+        result = await verify_provider_key(req.provider, key, catalog=catalog)
+    except Exception as exc:  # noqa: BLE001 — a failed check must not lose the key
+        logger.warning(
+            f"Automatic verification after save failed for {req.provider!r}: {exc}"
+        )
+        return KeySaveResponse(provider=req.provider, masked_key="***")
+    return KeySaveResponse(provider=req.provider, masked_key="***", verification=result)
+
+
+def _load_catalog_or_retryable_error():
+    """Load the catalog or fail with a retryable error, before side effects.
+
+    The desktop keyring enumeration (KeyringKeyStore.get_keys) is
+    catalog-filtered and silently reads as empty when models.yaml is
+    unavailable, so the key handlers must never interpret an empty
+    enumeration as "no stored key" without first confirming the catalog
+    itself is readable. A 503 keeps 404 meaning "genuinely absent".
+    """
+    try:
+        return load_models_config()
+    except (OSError, ValueError, TypeError) as exc:
+        # OSError covers every unreadable-catalog variant a local run can
+        # hit (missing file, PermissionError) so each surfaces as the
+        # retryable 503 below instead of an unhandled 500.
+        logger.error(f"Server catalog unavailable during key handling: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Server catalog is unavailable; try again shortly.",
+        ) from exc
+
+
+@router.post("/keys/{provider}/verify", response_model=KeyTestResponse)
+async def verify_stored_key(provider: str, request: Request) -> KeyTestResponse:
+    """Manually re-verify one stored desktop key (retry path).
+
+    Reads the key from the local keyring and never echoes it; reports
+    the same structured result as POST /api/keys/test.
+    """
+    if settings.app_mode != "desktop":
+        raise HTTPException(
+            status_code=400, detail="Key verification is only supported in desktop mode"
+        )
+    ip = client_ip(request)
+    await check_rate_limit(
+        f"ip:{ip}", "test_keys", settings.rate_limit_key_test_per_min_per_ip, 60
+    )
+    # Confirm the catalog is readable first: a catalog-filtered keyring
+    # enumeration would otherwise misreport a stored key as absent.
+    catalog = _load_catalog_or_retryable_error()
+    store = get_keystore()
+    # Strict read: an unreadable OS keyring must surface as a retryable
+    # error (503), never as a false "no stored key" (404). Only a
+    # genuinely absent entry is a 404 (issue #39 review).
+    try:
+        key = await asyncio.to_thread(store.get_key_strict, provider)
+    except KeyringAccessError as exc:
+        logger.error(f"OS keyring read failed for {provider!r}: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "The OS keyring is unavailable (locked or access denied); "
+                "try again shortly."
+            ),
+        ) from exc
+    if not key:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No stored key for provider: {provider}",
+        )
+
+    # Destination binding: probe against the catalog this request just
+    # validated, not a second unvalidated reload (PR #207 review).
+    # Recording the pair lets a pending verify-all task know this exact
+    # (key, destination) pair is approved, and the authorize hook stops
+    # multi-step follow-ups (OpenRouter metadata, HF probes) once the
+    # stored credential is replaced or removed locally (PR #207 review:
+    # per-step authority).
+    async def _authorize_current() -> bool:
+        try:
+            return await asyncio.to_thread(store.get_key_strict, provider) == key
+        except KeyringAccessError:
+            return False
+
+    _record_validated_pair(provider, key, catalog)
+    return await verify_provider_key(
+        provider, key, catalog=catalog, authorize=_authorize_current
+    )
+
+
+#: Bounded concurrency for verify-all: providers are checked in parallel
+#: but never all at once (issue #39 scope B.4).
+_VERIFY_ALL_CONCURRENCY = 3
+#: Outer bound per provider: the list probes already carry a 15 s httpx
+#: timeout, and OpenRouter adds a second call, so 30 s is the safe worst
+#: case rather than a target.
+_VERIFY_ALL_TIMEOUT_SECONDS = 30.0
+
+
+def _provider_destination(spec: object) -> tuple[str, str | None]:
+    """Catalog-controlled transport identity for one provider spec.
+
+    The binding covers the backend identity *and* its catalog-controlled
+    URL: only openai-compatible providers route through a catalog URL
+    (``spec.url``), while google-genai and huggingface destinations are
+    baked into their client libraries — a catalog edit cannot repoint
+    them to a URL, but it *can* switch the backend itself (e.g. a spec
+    changing from google-genai to huggingface), which is why the base is
+    part of the tuple and never reduced to ``None == None`` (PR #207
+    review: backend identity binding).
+    """
+    base = getattr(spec, "base", None)
+    if base != "openai-compatible":
+        return (base, None)
+    return (base, getattr(spec, "url", None))
+
+
+#: Latest (credential fingerprint, destination) pair each stored-key check
+#: was dispatched against, per provider. The desktop app is a single local
+#: process, so this in-memory record closes the mid-sweep swap window: a
+#: queued verify-all task may only send a pair that either is unchanged
+#: since sweep start or was itself validated by a later save/verify
+#: request. Fingerprints only — never key material (PR #207 review).
+_VALIDATED_PAIRS: dict[str, tuple[str, tuple[str, str | None]]] = {}
+
+
+def _fingerprint(key: str) -> str:
+    """Stable non-reversible id for a credential (hashes only, never logged)."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def _record_validated_pair(provider_id: str, key: str, catalog: object) -> None:
+    """Record that this exact (key, destination) pair is being dispatched."""
+    spec = getattr(catalog, "providers", {}).get(provider_id)
+    if spec is None:
+        return
+    _VALIDATED_PAIRS[provider_id] = (_fingerprint(key), _provider_destination(spec))
+
+
+def _pair_is_validated(provider_id: str, key: str, catalog: object) -> bool:
+    """Whether a later request validated this exact (key, destination) pair."""
+    spec = getattr(catalog, "providers", {}).get(provider_id)
+    if spec is None:
+        return False
+    return _VALIDATED_PAIRS.get(provider_id) == (
+        _fingerprint(key),
+        _provider_destination(spec),
+    )
+
+
+@router.post("/keys/verify-all", response_model=VerifyAllResponse)
+async def verify_all_keys(request: Request) -> VerifyAllResponse:
+    """Re-verify every stored desktop key (bounded concurrency + timeouts).
+
+    One provider's timeout or crash never aborts the sweep, and catalog
+    providers without a stored key are reported in ``skipped`` instead
+    of silently disappearing.
+    """
+    if settings.app_mode != "desktop":
+        raise HTTPException(
+            status_code=400, detail="Key verification is only supported in desktop mode"
+        )
+    ip = client_ip(request)
+    await check_rate_limit(
+        f"ip:{ip}", "test_keys", settings.rate_limit_key_test_per_min_per_ip, 60
+    )
+    # Catalog first: an unreadable catalog makes the catalog-filtered
+    # keyring enumeration read as empty, which must surface as a
+    # retryable error — never as "no keys stored".
+    catalog = _load_catalog_or_retryable_error()
+    catalog_providers = set(catalog.providers)
+    store = get_keystore()
+
+    # Enumerate via strict per-provider reads against this validated
+    # catalog, never via KeyringKeyStore.get_keys(): that helper re-loads
+    # the catalog internally and silently yields an empty map when the
+    # catalog or keyring misbehaves, which would report every stored key
+    # as "skipped" with a misleading 200 instead of a retryable error.
+    # Fingerprints (never values) are captured so the execution-time pair
+    # check can bind the credential version, not just the destination
+    # (PR #207 review). The keyring reads run off the event loop (PR #207
+    # review: the planning loop must not block the server).
+    class _EnumerateError(RuntimeError):
+        pass
+
+    def _enumerate() -> dict[str, str]:
+        fingerprints: dict[str, str] = {}
+        for provider_id in catalog_providers:
+            try:
+                value = store.get_key_strict(provider_id)
+            except KeyringAccessError as exc:
+                logger.error(f"OS keyring read failed for {provider_id!r}: {exc}")
+                raise _EnumerateError(str(exc)) from exc
+            if value:
+                fingerprints[provider_id] = _fingerprint(value)
+        return fingerprints
+
+    try:
+        held: dict[str, str] = await asyncio.to_thread(_enumerate)
+    except _EnumerateError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "The OS keyring is unavailable (locked or access denied); "
+                "try again shortly."
+            ),
+        ) from exc
+    # Destination + credential-version binding (PR #207 review): snapshot
+    # the exact (fingerprint, destination) pair each held provider's check
+    # was dispatched against at sweep start. Every queued task re-reads
+    # the live catalog and the live credential at execution time and
+    # refuses to send unless the pair either is unchanged since sweep
+    # start or was itself validated by a later save/verify request —
+    # closing the swap window where a replaced key meets a reverted
+    # catalog under the same provider id. The fingerprints come from the
+    # enumeration above; no second keyring read runs on the event loop.
+    validated_pairs = {
+        provider_id: (
+            fingerprint,
+            _provider_destination(catalog.providers[provider_id]),
+        )
+        for provider_id, fingerprint in held.items()
+    }
+    semaphore = asyncio.Semaphore(_VERIFY_ALL_CONCURRENCY)
+
+    async def _one(provider_id: str) -> KeyTestResponse:
+        async with semaphore:
+            # 1) Fresh credential read at execution time: the sweep never
+            #    acts on a value captured before this task's turn arrived.
+            try:
+                key = await asyncio.to_thread(store.get_key_strict, provider_id)
+            except KeyringAccessError as exc:
+                logger.error(f"OS keyring read failed for {provider_id!r}: {exc}")
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="error",
+                    message=(
+                        "The OS keyring is unavailable (locked or access "
+                        "denied); try again shortly."
+                    ),
+                )
+            if not key:
+                # The key was deleted or emptied while this task was queued.
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="error",
+                    message="Stored key was removed during the sweep; no check was sent.",
+                )
+            # 2) Destination revalidation: the catalog entry is re-read and
+            #    confirmed before any credential leaves the machine, so a
+            #    provider removed between dispatch and execution is never
+            #    probed with stored credentials.
+            try:
+                live_catalog = load_models_config()
+            except (OSError, ValueError, TypeError) as exc:
+                logger.error(f"Catalog unavailable during verify-all: {exc}")
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="error",
+                    message="Server catalog is unavailable; try again shortly.",
+                )
+            if provider_id not in live_catalog.providers:
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="error",
+                    message=(
+                        "Provider is no longer in the catalog; no check was sent."
+                    ),
+                )
+            # 3) Pair binding: the live (credential, destination) pair must
+            #    still be the one this sweep dispatched against — or a pair
+            #    a later save/verify request itself validated. Checking
+            #    each part alone leaves a swap window where a key replaced
+            #    during the sweep meets a reverted catalog edit, pairing a
+            #    credential with a destination it was never approved for
+            #    (PR #207 review: bind the pair, not each part).
+            live_pair = (
+                _fingerprint(key),
+                _provider_destination(live_catalog.providers[provider_id]),
+            )
+            if live_pair != validated_pairs[provider_id] and not _pair_is_validated(
+                provider_id, key, live_catalog
+            ):
+                if live_pair[1] != validated_pairs[provider_id][1]:
+                    message = (
+                        "Provider destination changed while the check was "
+                        "queued; no credential was sent. Retry verification "
+                        "to confirm the new destination."
+                    )
+                else:
+                    message = (
+                        "Stored key changed while the check was queued; "
+                        "no credential was sent. Retry verification to "
+                        "approve the new combination."
+                    )
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="error",
+                    message=message,
+                )
+
+            # The just-validated live catalog is passed through so the
+            # probe uses exactly this destination — no third unvalidated
+            # reload between the checks above and the network call. The
+            # authorize hook stops multi-step follow-ups (OpenRouter
+            # metadata, HF probes) the moment the stored credential is
+            # replaced or removed locally (PR #207 review: per-step
+            # authority).
+            async def _authorize_current() -> bool:
+                try:
+                    current = await asyncio.to_thread(store.get_key_strict, provider_id)
+                except KeyringAccessError:
+                    return False
+                return current == key
+
+            try:
+                return await asyncio.wait_for(
+                    verify_provider_key(
+                        provider_id,
+                        key,
+                        catalog=live_catalog,
+                        authorize=_authorize_current,
+                    ),
+                    timeout=_VERIFY_ALL_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="unreachable",
+                    message="Verification timed out; try again shortly.",
+                )
+            except Exception as exc:  # noqa: BLE001 — one provider must not abort the sweep
+                logger.warning(f"Verify-all failed for {provider_id!r}: {exc}")
+                return KeyTestResponse(
+                    provider=provider_id,
+                    valid=False,
+                    rate_limited=False,
+                    error_code="error",
+                    message="Verification failed unexpectedly; try again.",
+                )
+
+    results = await asyncio.gather(*(_one(pid) for pid in sorted(held)))
+    skipped = sorted(catalog_providers - set(held))
+    return VerifyAllResponse(results=list(results), skipped=skipped)
 
 
 @router.get("/keys", response_model=list[KeyMaskedResponse])
@@ -826,7 +1352,7 @@ async def list_keys():
             status_code=400, detail="Key listing is only supported in desktop mode"
         )
     store = get_keystore()
-    keys = store.get_keys()
+    keys = await asyncio.to_thread(store.get_keys)
     return [KeyMaskedResponse(provider=p, masked_key="***") for p in keys]
 
 
@@ -837,10 +1363,26 @@ async def delete_key(provider: str):
             status_code=400, detail="Key deletion is only supported in desktop mode"
         )
     store = get_keystore()
-    if hasattr(store, "delete"):
-        store.delete(provider)
-    else:
-        store.set_key(provider, None)
+    # Strict delete where available: a failed OS-keyring operation must
+    # never answer success while the credential still exists (PR #207
+    # review: deletion honesty). Fakes and non-keyring stores keep the
+    # lenient path.
+    try:
+        if hasattr(store, "delete_strict"):
+            await asyncio.to_thread(store.delete_strict, provider)
+        elif hasattr(store, "delete"):
+            await asyncio.to_thread(store.delete, provider)
+        else:
+            await asyncio.to_thread(store.set_key, provider, None)
+    except KeyringAccessError as exc:
+        logger.error(f"OS keyring delete failed for {provider!r}: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "The OS keyring is unavailable (locked or access denied); "
+                "the key may still be stored. Try again shortly."
+            ),
+        ) from exc
     return {"detail": "Key deleted"}
 
 
@@ -852,5 +1394,33 @@ async def delete_all_keys():
             status_code=400, detail="Key deletion is only supported in desktop mode"
         )
     store = get_keystore()
-    store.clear()
+    try:
+        if hasattr(store, "clear_strict"):
+            # Strict bulk clear: the catalog is loaded strictly (an
+            # unreadable catalog must surface, never silently enumerate
+            # nothing) and one failing entry never stops the sweep over
+            # the rest (PR #207 review: bulk deletion honesty).
+            await asyncio.to_thread(store.clear_strict)
+        else:
+            await asyncio.to_thread(store.clear)
+    except (OSError, ValueError, TypeError) as exc:
+        # An unreadable catalog makes strict enumeration impossible —
+        # never answer "All keys deleted" over what may be a non-empty
+        # keyring (PR #207 review).
+        logger.error(f"Catalog unavailable while deleting all keys: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The server catalog is unavailable; try again shortly.",
+        ) from exc
+    except KeyringAccessError as exc:
+        # One failed entry must not report the whole keyring cleared while
+        # credentials may still exist (PR #207 review: deletion honesty).
+        logger.error(f"OS keyring delete failed while clearing keys: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "The OS keyring is unavailable (locked or access denied); "
+                "some keys may still be stored. Try again shortly."
+            ),
+        ) from exc
     return {"detail": "All keys deleted"}
