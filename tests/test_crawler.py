@@ -417,22 +417,30 @@ async def test_pinned_backend_blocks_unvalidated_non_public_and_unix_connections
 
 @pytest.mark.asyncio
 async def test_redirect_to_rebound_private_ip_is_blocked() -> None:
+    calls = 0
+
     async def resolver(host: str, _port: int) -> list[str]:
-        if host == "example.com":
-            return PUBLIC_IPS
-        return ["169.254.169.254"]
+        nonlocal calls
+        calls += 1
+        assert host == "example.com"
+        return PUBLIC_IPS if calls <= 2 else ["169.254.169.254"]
 
     with respx.mock(assert_all_called=False) as mocked:
         mocked.get("https://example.com/robots.txt").mock(return_value=robots_allow())
         mocked.get("https://example.com/start").mock(
             return_value=httpx.Response(
-                302, headers={"location": "https://169.254.169.254/latest/meta-data/"}
+                302, headers={"location": "https://example.com/rebound"}
             )
+        )
+        rebound_route = mocked.get("https://example.com/rebound").mock(
+            return_value=html_page("Rebound", "<main>secret</main>")
         )
         result = await WebCrawler(resolver=resolver).crawl(
             [{"title": "Seed", "url": "https://example.com/start", "snippet": "keep"}]
         )
 
+    assert calls == 3
+    assert not rebound_route.called
     assert result == [
         {"title": "Seed", "url": "https://example.com/start", "snippet": "keep"}
     ]
@@ -536,6 +544,17 @@ async def test_pinned_backend_staggers_past_hanging_first_ip() -> None:
 async def test_crawler_preserves_env_proxy_mounts_and_pins_direct_transport(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    for var in (
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:8888")
     seen_clients: list[httpx.AsyncClient] = []
     original_async_client = httpx.AsyncClient
@@ -548,8 +567,8 @@ async def test_crawler_preserves_env_proxy_mounts_and_pins_direct_transport(
     monkeypatch.setattr("src.research.crawler.httpx.AsyncClient", _SpyAsyncClient)
 
     with respx.mock(assert_all_called=False) as mocked:
-        mocked.get("https://93.184.216.34/robots.txt").mock(return_value=robots_allow())
-        mocked.get("https://93.184.216.34/start").mock(
+        mocked.get("https://example.com/robots.txt").mock(return_value=robots_allow())
+        mocked.get("https://example.com/start").mock(
             return_value=html_page("Proxied", "<main>ok</main>")
         )
         result = await WebCrawler(resolver=public_resolver).crawl(
@@ -563,11 +582,12 @@ async def test_crawler_preserves_env_proxy_mounts_and_pins_direct_transport(
     assert isinstance(
         client._transport._pool._network_backend, _PinnedPublicNetworkBackend
     )
-    assert any(pattern.pattern == "https://" for pattern in client._mounts)
-    mount_transport = next(iter(client._mounts.values()))
-    assert isinstance(
-        mount_transport._pool._network_backend, _PinnedPublicNetworkBackend
+    https_mount = next(
+        transport
+        for pattern, transport in client._mounts.items()
+        if pattern.pattern == "https://"
     )
+    assert isinstance(https_mount._pool._network_backend, _PinnedPublicNetworkBackend)
 
 
 @pytest.mark.asyncio
@@ -641,36 +661,183 @@ async def test_pinned_backend_enforces_shared_connect_deadline() -> None:
 async def test_proxy_mount_pins_validated_ip_and_blocks_unvalidated_hosts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.research.crawler import _install_pinned_transport
+    from src.research.crawler import (
+        _PinnedTunnelHTTPConnection,
+        _install_pinned_transport,
+    )
 
-    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:8888")
+    for var in (
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "https://proxy.internal:8443")
     client = httpx.AsyncClient()
     pinned_ips: dict[tuple[str, int], list[str]] = {
-        ("proxy-target.example", 443): ["93.184.216.34"]
+        ("proxy-target.example", 443): ["2606:4700::1111", "93.184.216.34"]
     }
 
-    captured: list[httpcore.Request] = []
-    mount_transport = next(iter(client._mounts.values()))
-    assert isinstance(mount_transport, httpx.AsyncHTTPTransport)
+    https_mount = next(
+        transport
+        for pattern, transport in client._mounts.items()
+        if pattern.pattern == "https://"
+    )
+    assert isinstance(https_mount, httpx.AsyncHTTPTransport)
+    _install_pinned_transport(https_mount, pinned_ips)
 
-    async def fake_proxy_handle(request: httpcore.Request) -> httpcore.Response:
-        captured.append(request)
-        return httpcore.Response(200, content=b"ok")
+    pool = https_mount._pool
+    assert isinstance(pool, httpcore.AsyncHTTPProxy)
+    conn = pool.create_connection(
+        httpcore.Origin(b"https", b"proxy-target.example", 443)
+    )
+    assert isinstance(conn, _PinnedTunnelHTTPConnection)
+    assert conn._targets == ["2606:4700::1111", "93.184.216.34"]
 
-    mount_transport._pool.handle_async_request = fake_proxy_handle  # type: ignore[method-assign]
-    _install_pinned_transport(mount_transport, pinned_ips)
+    with pytest.raises(httpcore.ConnectError, match="Unvalidated host"):
+        pool.create_connection(httpcore.Origin(b"https", b"unvalidated.example", 443))
 
-    req = httpcore.Request("GET", "https://proxy-target.example/page")
-    resp = await mount_transport._pool.handle_async_request(req)
-    assert resp.status == 200
-    assert len(captured) == 1
-    assert captured[0].url.host == b"93.184.216.34"
-    assert dict(captured[0].headers).get(b"host") == b"proxy-target.example"
-    assert captured[0].extensions.get("sni_hostname") == "proxy-target.example"
-
-    with pytest.raises(httpcore.ConnectError, match="Unvalidated proxied host"):
-        await mount_transport._pool.handle_async_request(
+    with pytest.raises(httpcore.ConnectError, match="Unvalidated host"):
+        await pool.handle_async_request(
             httpcore.Request("GET", "https://unvalidated.example/page")
         )
 
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_pinned_tunnel_preserves_outer_proxy_sni_brackets_ipv6_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.research.crawler import (
+        _PinnedTunnelHTTPConnection,
+        _install_pinned_transport,
+    )
+
+    for var in (
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "https://proxy.internal:8443")
+
+    recorded_connects: list[bytes] = []
+    recorded_tls_hosts: list[str | None] = []
+    attempt = 0
+
+    class _ProxyWireStream(httpcore.AsyncNetworkStream):
+        def __init__(self, idx: int) -> None:
+            self._idx = idx
+            self._step = 0
+
+        async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            if self._step == 1:
+                self._step = 2
+                if self._idx == 1:
+                    return b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
+                return b"HTTP/1.1 200 Connection Established\r\n\r\n"
+            if self._step == 3:
+                self._step = 4
+                return b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+            return b""
+
+        async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            if self._step == 0:
+                recorded_connects.append(buffer.split(b"\r\n", 1)[0])
+                self._step = 1
+            elif self._step == 2:
+                self._step = 3
+
+        async def aclose(self) -> None:
+            return None
+
+        async def start_tls(
+            self,
+            ssl_context: object,
+            server_hostname: str | None = None,
+            timeout: float | None = None,
+        ) -> httpcore.AsyncNetworkStream:
+            recorded_tls_hosts.append(server_hostname)
+            return self
+
+        def get_extra_info(self, info: str) -> object:
+            return None
+
+    class _ProxyWireBackend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: object = None,
+        ) -> httpcore.AsyncNetworkStream:
+            nonlocal attempt
+            assert (host, port) == ("proxy.internal", 8443)
+            attempt += 1
+            return _ProxyWireStream(attempt)
+
+        async def connect_unix_socket(
+            self,
+            path: str,
+            timeout: float | None = None,
+            socket_options: object = None,
+        ) -> httpcore.AsyncNetworkStream:
+            raise AssertionError("Unix sockets not allowed")
+
+        async def sleep(self, seconds: float) -> None:
+            return None
+
+    client = httpx.AsyncClient()
+    https_mount = next(
+        transport
+        for pattern, transport in client._mounts.items()
+        if pattern.pattern == "https://"
+    )
+    assert isinstance(https_mount, httpx.AsyncHTTPTransport)
+    https_mount._pool._network_backend = _ProxyWireBackend()
+    pinned_ips: dict[tuple[str, int], list[str]] = {
+        ("proxy-target.example", 443): ["2606:4700::1111", "93.184.216.34"]
+    }
+    _install_pinned_transport(https_mount, pinned_ips)
+
+    pool = https_mount._pool
+    assert isinstance(pool, httpcore.AsyncHTTPProxy)
+    conn = pool.create_connection(
+        httpcore.Origin(b"https", b"proxy-target.example", 443)
+    )
+    assert isinstance(conn, _PinnedTunnelHTTPConnection)
+
+    resp = await conn.handle_async_request(
+        httpcore.Request(
+            "GET",
+            "https://proxy-target.example/page",
+            headers=[(b"host", b"proxy-target.example")],
+        )
+    )
+    body = await resp.aread()
+    assert body == b"ok"
+    assert recorded_connects == [
+        b"CONNECT [2606:4700::1111]:443 HTTP/1.1",
+        b"CONNECT 93.184.216.34:443 HTTP/1.1",
+    ]
+    # Outer TLS to https://proxy.internal:8443 uses proxy.internal;
+    # inner tunnel TLS uses proxy-target.example.
+    assert recorded_tls_hosts == [
+        "proxy.internal",
+        "proxy.internal",
+        "proxy-target.example",
+    ]
+    await conn.aclose()
     await client.aclose()

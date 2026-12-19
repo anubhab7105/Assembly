@@ -208,6 +208,43 @@ def _pin_host_key(host: str) -> str:
         return lowered
 
 
+def _format_authority_host(host: str) -> str:
+    """Bracket IPv6 literals for HTTP authority/CONNECT target serialization."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    return f"[{ip}]" if ip.version == 6 else str(ip)
+
+
+def _resolve_pinned_targets(
+    host: str,
+    port: int,
+    pinned_ips: dict[tuple[str, int], list[str]],
+) -> list[str]:
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        targets = pinned_ips.get((_pin_host_key(host), port))
+        if not targets:
+            raise httpcore.ConnectError(f"Unvalidated host connection blocked: {host}")
+    else:
+        if not literal.is_global:
+            raise httpcore.ConnectError(f"Non-public IP connection blocked: {host}")
+        targets = [str(literal)]
+
+    validated_targets: list[str] = []
+    for ip_str in targets:
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError as exc:
+            raise httpcore.ConnectError(f"Invalid pinned IP address: {ip_str}") from exc
+        if not ip.is_global:
+            raise httpcore.ConnectError(f"Non-public pinned IP blocked: {ip_str}")
+        validated_targets.append(ip_str)
+    return validated_targets
+
+
 class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
     """Connect only to pre-validated public IPs, closing DNS-rebinding TOCTOU."""
 
@@ -245,41 +282,19 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
         local_address: str | None = None,
         socket_options: object = None,
     ) -> httpcore.AsyncNetworkStream:
-        try:
-            if (
-                self._allowed_proxy is not None
-                and (_pin_host_key(host), port) == self._allowed_proxy
-            ):
-                return await self._inner.connect_tcp(
-                    host=host,
-                    port=port,
-                    timeout=timeout,
-                    local_address=local_address,
-                    socket_options=socket_options,
-                )
-            literal = ipaddress.ip_address(host)
-        except ValueError:
-            targets = self._pinned_ips.get((_pin_host_key(host), port))
-            if not targets:
-                raise httpcore.ConnectError(
-                    f"Unvalidated host connection blocked: {host}"
-                )
-        else:
-            if not literal.is_global:
-                raise httpcore.ConnectError(f"Non-public IP connection blocked: {host}")
-            targets = [str(literal)]
+        if (
+            self._allowed_proxy is not None
+            and (_pin_host_key(host), port) == self._allowed_proxy
+        ):
+            return await self._inner.connect_tcp(
+                host=host,
+                port=port,
+                timeout=timeout,
+                local_address=local_address,
+                socket_options=socket_options,
+            )
 
-        validated_targets: list[str] = []
-        for ip_str in targets:
-            try:
-                ip = ipaddress.ip_address(ip_str)
-            except ValueError as exc:
-                raise httpcore.ConnectError(
-                    f"Invalid pinned IP address: {ip_str}"
-                ) from exc
-            if not ip.is_global:
-                raise httpcore.ConnectError(f"Non-public pinned IP blocked: {ip_str}")
-            validated_targets.append(ip_str)
+        validated_targets = _resolve_pinned_targets(host, port, self._pinned_ips)
 
         if len(validated_targets) == 1:
             return await self._connect_single(
@@ -381,52 +396,157 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
-def _pin_proxy_request_ip(
-    request: httpcore.Request,
-    pinned_ips: dict[tuple[str, int], list[str]],
-) -> httpcore.Request:
-    """Rewrite a proxied request's target host to a validated public IP while preserving Host/SNI."""
-    scheme = request.url.scheme.decode("ascii").lower()
-    raw_host = request.url.host.decode("ascii")
-    port = request.url.port or _ALLOWED_PORTS.get(scheme, 443)
-    try:
-        literal = ipaddress.ip_address(raw_host)
-    except ValueError:
-        targets = pinned_ips.get((_pin_host_key(raw_host), port))
-        if not targets:
-            raise httpcore.ConnectError(f"Unvalidated proxied host blocked: {raw_host}")
-        pinned_ip = targets[0]
-    else:
-        if not literal.is_global:
-            raise httpcore.ConnectError(f"Non-public proxied IP blocked: {raw_host}")
-        pinned_ip = str(literal)
+class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
+    """Rewrites CONNECT authority to a validated public IP while keeping tunnel SNI/origin."""
 
-    ip_obj = ipaddress.ip_address(pinned_ip)
-    if not ip_obj.is_global:
-        raise httpcore.ConnectError(f"Non-public pinned IP blocked: {pinned_ip}")
+    def __init__(
+        self,
+        inner: httpcore.AsyncConnectionInterface,
+        pinned_authority: str,
+        port: int,
+    ) -> None:
+        self._inner = inner
+        self._pinned_target = f"{pinned_authority}:{port}".encode("ascii")
 
-    headers = list(request.headers)
-    if not any(k.lower() == b"host" for k, _ in headers):
-        host_header = raw_host if request.url.port is None else f"{raw_host}:{port}"
-        headers.append((b"host", host_header.encode("ascii")))
+    async def handle_async_request(
+        self, request: httpcore.Request
+    ) -> httpcore.Response:
+        if request.method == b"CONNECT":
+            connect_url = httpcore.URL(
+                scheme=request.url.scheme,
+                host=request.url.host,
+                port=request.url.port,
+                target=self._pinned_target,
+            )
+            headers = [
+                (b"Host", self._pinned_target) if k.lower() == b"host" else (k, v)
+                for k, v in request.headers
+            ]
+            request = httpcore.Request(
+                method=request.method,
+                url=connect_url,
+                headers=headers,
+                content=request.stream,
+                extensions=request.extensions,
+            )
+        return await self._inner.handle_async_request(request)
 
-    extensions = dict(request.extensions)
-    if scheme == "https" and "sni_hostname" not in extensions:
-        extensions["sni_hostname"] = raw_host
+    async def aclose(self) -> None:
+        await self._inner.aclose()
 
-    pinned_url = httpcore.URL(
-        scheme=request.url.scheme,
-        host=pinned_ip.encode("ascii"),
-        port=request.url.port,
-        target=request.url.target,
-    )
-    return httpcore.Request(
-        method=request.method,
-        url=pinned_url,
-        headers=headers,
-        content=request.stream,
-        extensions=extensions,
-    )
+    def can_handle_request(self, origin: httpcore.Origin) -> bool:
+        return self._inner.can_handle_request(origin)
+
+    def is_available(self) -> bool:
+        return self._inner.is_available()
+
+    def has_expired(self) -> bool:
+        return self._inner.has_expired()
+
+    def is_idle(self) -> bool:
+        return self._inner.is_idle()
+
+    def info(self) -> str:
+        return self._inner.info()
+
+
+class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
+    """Tunnels HTTPS proxy CONNECT to validated public IPs with fallback & SNI."""
+
+    def __init__(
+        self,
+        pool: httpcore.AsyncHTTPProxy,
+        orig_create_conn: Callable[
+            [httpcore.Origin], httpcore.AsyncConnectionInterface
+        ],
+        remote_origin: httpcore.Origin,
+        targets: list[str],
+    ) -> None:
+        self._pool = pool
+        self._orig_create_conn = orig_create_conn
+        self._remote_origin = remote_origin
+        self._targets = targets
+        self._active: httpcore.AsyncConnectionInterface | None = None
+        self._lock = asyncio.Lock()
+
+    async def handle_async_request(
+        self, request: httpcore.Request
+    ) -> httpcore.Response:
+        async with self._lock:
+            if self._active is not None:
+                return await self._active.handle_async_request(request)
+
+            timeouts = request.extensions.get("timeout", {})
+            connect_timeout = timeouts.get("connect", None)
+            deadline = (
+                None if connect_timeout is None else time.monotonic() + connect_timeout
+            )
+            last_exc: Exception | None = None
+
+            for ip_str in self._targets:
+                remaining = (
+                    None if deadline is None else max(0.0, deadline - time.monotonic())
+                )
+                if remaining is not None and remaining <= 0.0:
+                    raise httpcore.ConnectTimeout("Timed out connecting through proxy")
+
+                pinned_authority = _format_authority_host(ip_str)
+                tunnel = self._orig_create_conn(self._remote_origin)
+                if hasattr(tunnel, "_connection"):
+                    tunnel._connection = _PinnedConnectConnection(
+                        tunnel._connection,
+                        pinned_authority,
+                        self._remote_origin.port,
+                    )
+                try:
+                    attempt_req = request
+                    if remaining is not None:
+                        attempt_ext = dict(request.extensions)
+                        attempt_ext["timeout"] = {**timeouts, "connect": remaining}
+                        attempt_req = httpcore.Request(
+                            method=request.method,
+                            url=request.url,
+                            headers=request.headers,
+                            content=request.stream,
+                            extensions=attempt_ext,
+                        )
+                    response = await tunnel.handle_async_request(attempt_req)
+                    self._active = tunnel
+                    return response
+                except (
+                    httpcore.ProxyError,
+                    httpcore.ConnectError,
+                    httpcore.ConnectTimeout,
+                    OSError,
+                ) as exc:
+                    last_exc = exc
+                    try:
+                        await tunnel.aclose()
+                    except Exception:
+                        pass
+
+            assert last_exc is not None
+            raise last_exc
+
+    async def aclose(self) -> None:
+        if self._active is not None:
+            await self._active.aclose()
+            self._active = None
+
+    def can_handle_request(self, origin: httpcore.Origin) -> bool:
+        return origin == self._remote_origin
+
+    def is_available(self) -> bool:
+        return self._active is None or self._active.is_available()
+
+    def has_expired(self) -> bool:
+        return self._active is not None and self._active.has_expired()
+
+    def is_idle(self) -> bool:
+        return self._active is None or self._active.is_idle()
+
+    def info(self) -> str:
+        return self._active.info() if self._active is not None else "PINNED TUNNEL IDLE"
 
 
 def _install_pinned_transport(
@@ -439,20 +559,35 @@ def _install_pinned_transport(
     proxy_url = getattr(pool, "_proxy_url", None)
     allowed_proxy: tuple[str, int] | None = None
     if proxy_url is not None:
-        proxy_host = proxy_url.host.decode("ascii")
-        proxy_scheme = proxy_url.scheme.decode("ascii").lower()
-        proxy_port = proxy_url.port or _ALLOWED_PORTS.get(proxy_scheme, 80)
-        allowed_proxy = (_pin_host_key(proxy_host), proxy_port)
+        proxy_host = proxy_url.origin.host.decode("ascii")
+        allowed_proxy = (_pin_host_key(proxy_host), proxy_url.origin.port)
 
         orig_handle = pool.handle_async_request
+        orig_create_conn = pool.create_connection
 
         async def _pinned_proxy_handle(
             request: httpcore.Request,
         ) -> httpcore.Response:
-            pinned_req = _pin_proxy_request_ip(request, pinned_ips)
-            return await orig_handle(pinned_req)
+            scheme = request.url.scheme.decode("ascii").lower()
+            raw_host = request.url.host.decode("ascii")
+            port = request.url.port or _ALLOWED_PORTS.get(scheme, 443)
+            _resolve_pinned_targets(raw_host, port, pinned_ips)
+            return await orig_handle(request)
+
+        def _pinned_create_connection(
+            origin: httpcore.Origin,
+        ) -> httpcore.AsyncConnectionInterface:
+            if origin.scheme in (b"https", b"wss"):
+                targets = _resolve_pinned_targets(
+                    origin.host.decode("ascii"), origin.port, pinned_ips
+                )
+                return _PinnedTunnelHTTPConnection(
+                    pool, orig_create_conn, origin, targets
+                )
+            return orig_create_conn(origin)
 
         pool.handle_async_request = _pinned_proxy_handle  # type: ignore[method-assign]
+        pool.create_connection = _pinned_create_connection  # type: ignore[method-assign]
 
     pool._network_backend = _PinnedPublicNetworkBackend(
         pool._network_backend,
