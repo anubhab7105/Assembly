@@ -185,47 +185,56 @@ async def lifespan(app: FastAPI):
                     )
             except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
                 pass
-
-            try:
-                from src.api.executions import _run_tasks, close_all_websockets
-
-                try:
-                    tasks = list(_run_tasks.items())
-                    pending_tasks: list = []
-                    for _exec_id, task in tasks:
-                        if not task.done():
-                            pending_tasks.append(task)
-                    if pending_tasks:
-                        await asyncio.wait(pending_tasks, timeout=1.0)
-                finally:
-                    await close_all_websockets(reason="Server shutting down")
-            except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
-                pass
             finally:
-                if settings.app_mode == "desktop":
-                    revoke_desktop_token()
+                # Run execution WebSocket cleanup and desktop-token revocation
+                # even when cancel_all_runs() is cancelled. asyncio.CancelledError
+                # inherits from BaseException, so except Exception does not catch
+                # it; the finally keeps this teardown on the cancellation path.
+                # Cancellation still propagates after cleanup.
+                try:
+                    from src.api.executions import _run_tasks, close_all_websockets
+
+                    try:
+                        tasks = list(_run_tasks.items())
+                        pending_tasks: list = []
+                        for _exec_id, task in tasks:
+                            if not task.done():
+                                pending_tasks.append(task)
+                        if pending_tasks:
+                            await asyncio.wait(pending_tasks, timeout=1.0)
+                    finally:
+                        await close_all_websockets(reason="Server shutting down")
+                except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
+                    pass
+                finally:
+                    if settings.app_mode == "desktop":
+                        revoke_desktop_token()
 
             # A run task that suppresses cancellation keeps Uvicorn's loop
             # shutdown waiting without a deadline. Force worker exit here.
-            try:
-                from src.api.run import pending_run_tasks
-
-                pending_runs = pending_run_tasks()
-            except Exception:  # noqa: BLE001 — shutdown path must not crash
-                pending_runs = []
-            if pending_runs:
-                logger.error(
-                    f"Server   │ {len(pending_runs)} web run task(s) ignored "
-                    "cancellation; forcing worker exit"
-                )
+            # Confine this process-wide fallback to stateless web workers so
+            # it cannot cut off local SQLite terminal-state persistence in
+            # desktop/dev mode.
+            if settings.is_web:
                 try:
-                    sys.stdout.flush()
-                    sys.stderr.flush()
-                    for handler in logger.handlers:
-                        handler.flush()
-                except Exception:  # noqa: BLE001, S110
-                    pass
-                os._exit(1)
+                    from src.api.run import pending_run_tasks
+
+                    pending_runs = pending_run_tasks()
+                except Exception:  # noqa: BLE001 — shutdown path must not crash
+                    pending_runs = []
+                if pending_runs:
+                    logger.error(
+                        f"Server   │ {len(pending_runs)} web run task(s) ignored "
+                        "cancellation; forcing worker exit"
+                    )
+                    try:
+                        sys.stdout.flush()
+                        sys.stderr.flush()
+                        for handler in logger.handlers:
+                            handler.flush()
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+                    os._exit(1)
 
 
 # Enforce single-worker topology on module import and when Uvicorn loads
