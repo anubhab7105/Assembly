@@ -1,9 +1,9 @@
 import type { MetadataRoute } from "next"
+import { publicSiteUrl } from "@/lib/public-site"
 
 export const dynamic = "force-static"
 
 export default function robots(): MetadataRoute.Robots {
-  const base = "https://assembly-murex.vercel.app"
   return {
     rules: [
       {
@@ -12,6 +12,6 @@ export default function robots(): MetadataRoute.Robots {
         disallow: ["/styleguide/"],
       },
     ],
-    sitemap: `${base}/sitemap.xml`,
+    sitemap: publicSiteUrl("/sitemap.xml"),
   }
 }

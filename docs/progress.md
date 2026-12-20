@@ -1,3 +1,14 @@
+## 2026-12-20 - PR #205: sync the current main and recheck public-site metadata
+
+- Merged upstream main, including PR #208's Vite fix. Both frontend dependency files now require Vite `^8.3.7`; the lock resolves Vite `8.3.7`, keeps root PostCSS `8.5.23`, and uses Vite's nested PostCSS `8.5.35`.
+- Local workflow equivalents passed: npm audit gate (zero blocking high/critical), its 12 regressions, six CSP checks, lint, TypeScript, production export, three public-site checks, all 184 configured frontend CI unit tests, and all 32 Playwright cases. The backend dependency audit returned zero findings; Ruff, event schema, SQLite migrations and 940 offline tests passed (three skipped), with 90% coverage and a valid 63-file Cobertura report. The contribution diff passed a secret scan.
+- An extra all-source jsdom Vitest run, broader than the workflow's selected suites, still reports two cases outside this contribution: the reduced-motion file read uses a non-file URL in jsdom, and the diversity-gate text expectation differs from the current wording. Those source files and the Vitest configuration match upstream main. The workflow's storage configuration runs reduced-motion successfully. No real provider call or hosted workflow was started.
+
+## 2026-12-17 — Issue #172: production site metadata and discovery
+
+- The public homepage, six other public pages, sitemap, robots and `llms.txt` now agree on `https://getassembly.vercel.app`. The discovery file directs readers to the repository and local setup guide.
+- Frontend lint, all 70 existing tests, the static build with TypeScript and all three export regression tests passed. Chrome at 375px and 1440px followed the homepage link to the local setup guide and confirmed the repository link. The dependency audit flagged the existing Vite advisory [GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7) on the unchanged lockfile. This change touches only public metadata and documentation.
+
 ## 2026-12-18 — Issue #180: Treat failed agents as missing contributions and report partial completion
 
 - **Outcome tracking & validation hardening (`src/agents/base_agent.py`, `src/orchestration/agent_manager.py`)**: Added server-owned `outcome` tracking (`primary_success`, `fallback_success`, `failed`, `not_run`) on `AgentOutput` across initial success, validation-family fallback, and manager-level transport fallback, while rejecting model-supplied `"outcome"` keys in `_parse_and_validate`.

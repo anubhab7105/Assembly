@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-17 — Issue #172: one canonical origin for Assembly’s public site
+
+- Context: Deployment and discovery metadata disagreed about the public host. The maintainer confirmed `https://getassembly.vercel.app` for the landing site. [Issue #172](https://github.com/anubhab7105/Assembly/issues/172).
+- Decision: Keep the production origin in `frontend/src/lib/public-site.ts` and build the public metadata, sitemap, robots sitemap link, and `llms.txt` from it.
+- Consequences: Preview and development hosts use the production hostname in discovery metadata. `llms.txt` directs readers to the repository and local setup.
+
 
 ## 2026-12-18 — Issue #180: Role-based partial-completion policy and failed-agent exclusion
 

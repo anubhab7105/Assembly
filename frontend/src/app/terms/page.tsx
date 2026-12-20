@@ -1,12 +1,11 @@
-import type { Metadata } from "next"
 import { LegalPageLayout } from "@/components/legal-page-layout"
+import { publicPageMetadata } from "@/lib/public-site"
 
-export const metadata: Metadata = {
-  title: "Terms of use",
-  description:
-    "Terms for the local-first Assembly multi-agent AI workspace, including BYOK provider usage and AI-output limitations.",
-  alternates: { canonical: "/terms" },
-}
+export const metadata = publicPageMetadata(
+  "/terms",
+  "Terms of use",
+  "Terms for the local-first Assembly multi-agent AI workspace, including BYOK provider usage and AI-output limitations.",
+)
 
 export default function TermsPage() {
   return (
