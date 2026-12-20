@@ -754,7 +754,7 @@ async def test_proxy_tunnel_retries_with_pinned_ip_and_ipv6_authority() -> None:
 
     tunnels: list[AsyncTunnelHTTPConnection] = []
 
-    def create_tunnel(_origin: httpcore.Origin) -> _FakeTunnel:
+    def create_tunnel(_origin: httpcore.Origin) -> AsyncTunnelHTTPConnection:
         tunnel = AsyncTunnelHTTPConnection()
         tunnels.append(tunnel)
         return tunnel
