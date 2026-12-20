@@ -423,6 +423,7 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
     ) -> None:
         self._inner = inner
         self._pinned_target = f"{pinned_authority}:{port}".encode("ascii")
+        self._closed = False
 
     async def handle_async_request(
         self, request: httpcore.Request
@@ -463,7 +464,13 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
             ) from exc
 
     async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         await self._inner.aclose()
+
+    def is_closed(self) -> bool:
+        return self._closed or self._inner.is_closed()
 
     def can_handle_request(self, origin: httpcore.Origin) -> bool:
         return self._inner.can_handle_request(origin)
@@ -498,6 +505,7 @@ class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
         self._remote_origin = remote_origin
         self._targets = targets
         self._active: httpcore.AsyncConnectionInterface | None = None
+        self._closed = False
         self._lock = asyncio.Lock()
 
     async def handle_async_request(
@@ -523,7 +531,13 @@ class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
 
                 pinned_authority = _format_authority_host(ip_str)
                 tunnel = self._orig_create_conn(self._remote_origin)
-                if hasattr(tunnel, "_connection"):
+                # Only HTTP CONNECT tunnels expose an initialized inner
+                # HTTP connection. SOCKS proxy connections use a different
+                # initialization path and must never be wrapped as CONNECT.
+                if (
+                    tunnel.__class__.__name__ == "AsyncTunnelHTTPConnection"
+                    and getattr(tunnel, "_connection", None) is not None
+                ):
                     tunnel._connection = _PinnedConnectConnection(
                         tunnel._connection,
                         pinned_authority,
@@ -566,9 +580,17 @@ class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
             raise last_exc
 
     async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         if self._active is not None:
             await self._active.aclose()
             self._active = None
+
+    def is_closed(self) -> bool:
+        if self._closed:
+            return True
+        return self._active.is_closed() if self._active is not None else False
 
     def can_handle_request(self, origin: httpcore.Origin) -> bool:
         return origin == self._remote_origin
