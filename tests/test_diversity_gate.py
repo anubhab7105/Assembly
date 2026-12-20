@@ -4,9 +4,14 @@ The gate counts DISTINCT usable families (enabled + key + limits filled +
 not cooled-down/exhausted + inside selection). Same family twice = once.
 """
 
-from src.providers.config import load_models_config
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from src.providers.config import ModelsConfig, load_models_config
 from src.providers.quota import QuotaLimiter, fingerprint_key
-from src.providers.router import FAMILY_GATE_THRESHOLDS, ModelRouter
+from src.providers.router import FAMILY_GATE_THRESHOLDS, DiversityGate, ModelRouter
 from tests.conftest import make_models_yaml
 
 ALL = ["solver", "critic", "researcher", "synthesizer", "planner"]
@@ -266,7 +271,9 @@ def test_exhausted_and_deselected_hints_do_not_ask_for_existing_key(tmp_path) ->
 # ── Quota-metadata exclusions & blocked reasons (#188) ──────────────
 
 
-def _write_metadata_catalog(tmp_path, entries: dict[str, dict]):
+def _write_metadata_catalog(
+    tmp_path: Path, entries: dict[str, dict[str, Any]]
+) -> ModelsConfig:
     from datetime import date
 
     import yaml
@@ -305,7 +312,7 @@ def _write_metadata_catalog(tmp_path, entries: dict[str, dict]):
 
 
 def test_warn_lists_metadata_excluded_providers_without_misleading_key_hint(
-    tmp_path, fake_key
+    tmp_path: Path, fake_key: str
 ) -> None:
     from datetime import date, timedelta
 
@@ -342,7 +349,7 @@ def test_warn_lists_metadata_excluded_providers_without_misleading_key_hint(
 
 
 def test_blocked_one_family_and_enforce_minimum_identify_excluded_providers(
-    tmp_path, fake_key
+    tmp_path: Path, fake_key: str
 ) -> None:
     from datetime import date, timedelta
 
@@ -379,7 +386,7 @@ def test_blocked_one_family_and_enforce_minimum_identify_excluded_providers(
 
 
 def test_blocked_missing_critic_role_and_zero_families_name_excluded_providers(
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     from datetime import date, timedelta
 
@@ -409,7 +416,7 @@ def test_blocked_missing_critic_role_and_zero_families_name_excluded_providers(
 
 
 def test_duplicate_family_excluded_provider_is_not_suggested_as_fix(
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     from datetime import date, timedelta
 
@@ -428,7 +435,9 @@ def test_duplicate_family_excluded_provider_is_not_suggested_as_fix(
     assert "dup_stale" not in gate.reasons[0]
 
 
-def test_primary_cooldown_hint_appends_metadata_exclusion_context(tmp_path) -> None:
+def test_primary_cooldown_hint_appends_metadata_exclusion_context(
+    tmp_path: Path,
+) -> None:
     from datetime import date, timedelta
 
     stale_date = (date.today() - timedelta(days=30)).isoformat()
@@ -456,7 +465,7 @@ def test_primary_cooldown_hint_appends_metadata_exclusion_context(tmp_path) -> N
     assert "stale: stale_d" in gate.reasons[0]
 
 
-def test_diversity_gate_rechecks_staleness_after_init(tmp_path) -> None:
+def test_diversity_gate_rechecks_staleness_after_init(tmp_path: Path) -> None:
     from datetime import date, timedelta
 
     config = _write_metadata_catalog(
@@ -485,7 +494,9 @@ def test_diversity_gate_rechecks_staleness_after_init(tmp_path) -> None:
     assert {pid for pid, _, _ in router._role_models("critic")} == {"pa"}
 
 
-def test_diversity_gate_uses_single_date_snapshot(tmp_path, monkeypatch) -> None:
+def test_diversity_gate_uses_single_date_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from datetime import date, timedelta
 
     import src.providers.config as config_mod
@@ -535,7 +546,7 @@ def test_diversity_gate_uses_single_date_snapshot(tmp_path, monkeypatch) -> None
 
 
 def test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up(
-    tmp_path, monkeypatch, fake_key
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_key: str
 ) -> None:
     from datetime import date, timedelta
 
@@ -557,7 +568,7 @@ def test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up(
     calls = 0
     original_gate = router.diversity_gate
 
-    def _counting_gate(allowed_models=None):
+    def _counting_gate(allowed_models: set[str] | None = None) -> DiversityGate:
         nonlocal calls
         calls += 1
         return original_gate(allowed_models)
@@ -567,18 +578,20 @@ def test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up(
     closed = False
 
     class _TrackingLimiter:
-        def reset_usage_snapshot(self, token):
+        def reset_usage_snapshot(self, token: object) -> None:
             reset_tokens.append(token)
 
     class _TrackingContext(req_ctx.RequestContext):
-        async def aclose(self):
+        async def aclose(self) -> None:
             nonlocal closed
             closed = True
 
-    async def _fake_verify(provider_keys, selected):
+    async def _fake_verify(
+        provider_keys: dict[str, str], selected: list[str]
+    ) -> tuple[dict[str, str], list[str], list[str]]:
         return {"fresh_a": fake_key}, ["fresh_a-m"], []
 
-    def _fake_build(*args, **kwargs):
+    def _fake_build(*args: Any, **kwargs: Any) -> _TrackingContext:
         return _TrackingContext(
             router=router,
             allowed={"fresh_a-m"},
@@ -609,7 +622,7 @@ def test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up(
 
 
 def test_api_run_blocked_includes_router_metadata_exclusion_detail(
-    tmp_path, monkeypatch, fake_key
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_key: str
 ) -> None:
     from datetime import date, timedelta
 
@@ -629,10 +642,12 @@ def test_api_run_blocked_includes_router_metadata_exclusion_detail(
     )
     router = ModelRouter(config=config, keys={"fresh_a": fake_key})
 
-    async def _fake_verify(provider_keys, selected):
+    async def _fake_verify(
+        provider_keys: dict[str, str], selected: list[str]
+    ) -> tuple[dict[str, str], list[str], list[str]]:
         return {"fresh_a": fake_key}, ["fresh_a-m"], []
 
-    def _fake_build(*args, **kwargs):
+    def _fake_build(*args: Any, **kwargs: Any) -> req_ctx.RequestContext:
         return req_ctx.RequestContext(router=router, allowed={"fresh_a-m"})
 
     monkeypatch.setattr(run_api, "verify_run_provider_keys", _fake_verify)
@@ -657,7 +672,7 @@ def test_api_run_blocked_includes_router_metadata_exclusion_detail(
 
 
 def test_capacity_snapshots_exclude_expired_and_disabled_providers(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from datetime import date, timedelta
 
@@ -758,11 +773,9 @@ def test_capacity_snapshots_exclude_expired_and_disabled_providers(
 
 
 def test_last_resort_skips_expired_and_disabled_providers(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from datetime import date, timedelta
-
-    import pytest
 
     import src.providers.config as config_mod
     import src.providers.router as router_mod
@@ -810,7 +823,7 @@ def test_last_resort_skips_expired_and_disabled_providers(
 
 
 def test_route_ignores_expired_and_disabled_prefer_provider(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from datetime import date, timedelta
 
