@@ -1092,7 +1092,7 @@ async def test_http_forward_proxy_receives_pinned_ip_and_original_host_header() 
 
     async def capture(request: httpcore.Request) -> httpcore.Response:
         captured.append(request)
-        return httpcore.Response(200, stream=httpcore.ByteStream(b"ok"))
+        return httpcore.Response(200, stream=httpx.ByteStream(b"ok"))
 
     # Install after the spy so the pinning wrapper delegates to the spy.
     pool.handle_async_request = capture  # type: ignore[method-assign]
