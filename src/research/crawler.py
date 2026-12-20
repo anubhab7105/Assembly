@@ -429,19 +429,13 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
         self, request: httpcore.Request
     ) -> httpcore.Response:
         if request.method == b"CONNECT":
-            connect_url = httpcore.URL(
-                scheme=request.url.scheme,
-                host=request.url.host,
-                port=request.url.port,
-                target=self._pinned_target,
-            )
-            headers = [
-                (b"Host", self._pinned_target) if k.lower() == b"host" else (k, v)
-                for k, v in request.headers
-            ]
+            # Keep the original destination authority in the CONNECT request.
+            # The network backend pins the socket to the validated address; rewriting
+            # the authority here would also change httpcore's TLS peer identity.
+            headers = list(request.headers)
             request = httpcore.Request(
                 method=request.method,
-                url=connect_url,
+                url=request.url,
                 headers=headers,
                 content=request.stream,
                 extensions=request.extensions,
