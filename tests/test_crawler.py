@@ -783,10 +783,12 @@ async def test_proxy_tunnel_retries_with_pinned_ip_and_ipv6_authority() -> None:
         b"[2606:4700::1111]:443",
         b"93.184.216.34:443",
     ]
-    assert [attempt["target"] for attempt in attempted] == [b"/", b"/"]
+    assert [attempt["target"] for attempt in attempted] == expected_authorities
+    # The URL origin remains the proxy connection origin; only the CONNECT
+    # authority is rewritten to the validated destination IP.
     assert [attempt["host"] for attempt in attempted] == [
-        b"2606:4700::1111",
-        b"93.184.216.34",
+        b"proxy-target.example",
+        b"proxy-target.example",
     ]
     assert [attempt["host_header"] for attempt in attempted] == expected_authorities
     assert all(attempt["sni"] == b"proxy-target.example" for attempt in attempted)
@@ -1093,9 +1095,12 @@ async def test_http_forward_proxy_receives_pinned_ip_and_original_host_header() 
     assert isinstance(pool, httpcore.AsyncHTTPProxy)
     captured: list[httpcore.Request] = []
 
+    async def response_body():
+        yield b"ok"
+
     async def capture(request: httpcore.Request) -> httpcore.Response:
         captured.append(request)
-        return httpcore.Response(200, stream=httpx.ByteStream(b"ok"))
+        return httpcore.Response(200, content=response_body())
 
     # Install after the spy so the pinning wrapper delegates to the spy.
     pool.handle_async_request = capture  # type: ignore[method-assign]
