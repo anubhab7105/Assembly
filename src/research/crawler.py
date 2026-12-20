@@ -630,7 +630,37 @@ def _install_pinned_transport(
             scheme = request.url.scheme.decode("ascii").lower()
             raw_host = request.url.host.decode("ascii")
             port = request.url.port or _ALLOWED_PORTS.get(scheme, 443)
-            _resolve_pinned_targets(raw_host, port, pinned_ips)
+            targets = _resolve_pinned_targets(raw_host, port, pinned_ips)
+
+            # HTTPS destinations are pinned in the CONNECT authority by
+            # _PinnedTunnelHTTPConnection. HTTP forward-proxy requests carry
+            # an absolute-form URL, so replace only that URL authority with a
+            # validated numeric address while retaining the original Host
+            # header for virtual-host routing at the destination.
+            if scheme == "http":
+                pinned_host = targets[0].encode("ascii")
+                authority_host = _format_authority_host(targets[0])
+                pinned_url = httpcore.URL(
+                    scheme=request.url.scheme,
+                    host=pinned_host,
+                    port=port,
+                    target=request.url.target,
+                )
+                headers = list(request.headers)
+                if not any(name.lower() == b"host" for name, _ in headers):
+                    original_authority = _format_authority_host(raw_host)
+                    headers.append(
+                        (b"Host", f"{original_authority}:{port}".encode("ascii"))
+                    )
+                rewritten = httpcore.Request(
+                    method=request.method,
+                    url=pinned_url,
+                    headers=headers,
+                    content=request.stream,
+                    extensions=request.extensions,
+                )
+                return await orig_handle(rewritten)
+
             return await orig_handle(request)
 
         def _pinned_create_connection(
