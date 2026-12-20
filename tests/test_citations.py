@@ -243,6 +243,79 @@ def test_same_org_subdomains_are_not_independent() -> None:
     assert manager.verification_for("claim")["verified"] is False
 
 
+def test_record_assessment_separates_support_and_corroboration() -> None:
+    manager = _manager()
+    manager.add_source("Docs", "https://docs.python.org/3/")
+    manager.add_source("Main", "https://www.python.org/about/")
+    manager.add_source("Reuters", "https://reuters.com/story")
+    manager.add_source("AP", "https://apnews.com/story")
+    manager.add_source("Blog", "https://skeptic.example/post")
+
+    # Unknown source ref and invalid status are handled safely.
+    assert (
+        manager.record_assessment("missing", "https://unknown.test/x", "supported")
+        is False
+    )
+    try:
+        manager.record_assessment("bad", "https://reuters.com/story", "maybe")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected ValueError for invalid assessment status")
+
+    # Same-org subdomains both supported: verified=True, corroborated=False.
+    manager.record_assessment("same-org", "https://docs.python.org/3/", "supported")
+    manager.record_assessment("same-org", "https://www.python.org/about/", "supported")
+    same_org = manager.verification_for("same-org")
+    assert same_org["verified"] is True
+    assert same_org["corroborated"] is False
+    assert same_org["supported_count"] == 2
+    assert same_org["supported_domains"] == ["python.org"]
+
+    # Two independent domains both insufficient_evidence: neither verified nor corroborated.
+    manager.record_assessment(
+        "irrelevant", "https://reuters.com/story", "insufficient_evidence"
+    )
+    manager.record_assessment(
+        "irrelevant", "https://apnews.com/story", "insufficient_evidence"
+    )
+    irrelevant = manager.verification_for("irrelevant")
+    assert irrelevant["verified"] is False
+    assert irrelevant["corroborated"] is False
+    assert irrelevant["supported_domains"] == []
+
+    # Two independent domains both supported: verified=True, corroborated=True.
+    manager.record_assessment("corroborated", "https://reuters.com/story", "supported")
+    manager.record_assessment("corroborated", "https://apnews.com/story", "supported")
+    corroborated = manager.verification_for("corroborated")
+    assert corroborated["verified"] is True
+    assert corroborated["corroborated"] is True
+    assert corroborated["supported_domains"] == ["apnews.com", "reuters.com"]
+
+    # Adding a contradicting source removes both verified and corroborated status.
+    manager.record_assessment("contested", "https://reuters.com/story", "supported")
+    manager.record_assessment("contested", "https://apnews.com/story", "supported")
+    manager.record_assessment(
+        "contested", "https://skeptic.example/post", "contradicted"
+    )
+    contested = manager.verification_for("contested")
+    assert contested["verified"] is False
+    assert contested["corroborated"] is False
+    assert contested["contradicted_count"] == 1
+
+    assert manager.verified_claims() == {
+        "same-org": True,
+        "irrelevant": False,
+        "corroborated": True,
+        "contested": False,
+    }
+    assert manager.cross_verified_ratio() == 0.5
+
+    manager.clear()
+    assert manager.verification_for("corroborated")["verified"] is False
+    assert manager.verification_for("corroborated")["corroborated"] is False
+
+
 # ── Consensus input ─────────────────────────────────────────────────
 
 

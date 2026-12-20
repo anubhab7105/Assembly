@@ -321,11 +321,16 @@ class CitationManager:
     cross-verification for the consensus engine.
     """
 
+    VALID_ASSESSMENT_STATUSES: frozenset[str] = frozenset(
+        {"not_assessed", "insufficient_evidence", "supported", "contradicted"}
+    )
+
     def __init__(self) -> None:
         self._sources: list[dict[str, str]] = []
         self._by_url: dict[str, dict[str, str]] = {}
         self._by_id: dict[str, dict[str, str]] = {}
         self._claims: dict[str, set[str]] = {}
+        self._assessments: dict[tuple[str, str], str] = {}
         self._next_id: int = 1
 
     def add_source(
@@ -445,17 +450,45 @@ class CitationManager:
             reverse=True,
         )
 
+    def record_assessment(self, claim: str, source_ref: str, status: str) -> bool:
+        """Record a semantic claim-support assessment for a known source."""
+        if status not in self.VALID_ASSESSMENT_STATUSES:
+            raise ValueError(f"Invalid claim assessment status: {status!r}")
+        resolved = self._resolve(source_ref)
+        if resolved is None:
+            return False
+        self._claims.setdefault(claim, set()).add(resolved)
+        self._assessments[(claim, resolved)] = status
+        return True
+
     def verification_for(self, claim: str) -> dict[str, object]:
-        """Source association and domain diversity for an unassessed claim."""
+        """Source association, semantic support, and corroboration for a claim."""
         records = self.sources_for_claim(claim)
         domains = sorted(
             {registrable_domain(r["domain"]) for r in records if r["domain"]}
         )
+        supported_records = [
+            r for r in records if self._assessments.get((claim, r["id"])) == "supported"
+        ]
+        contradicted_records = [
+            r
+            for r in records
+            if self._assessments.get((claim, r["id"])) == "contradicted"
+        ]
+        supported_domains = sorted(
+            {registrable_domain(r["domain"]) for r in supported_records if r["domain"]}
+        )
+        verified = bool(supported_records) and not contradicted_records
+        corroborated = len(supported_domains) >= 2 and not contradicted_records
         return {
             "claim": claim,
-            "verified": False,
+            "verified": verified,
             "domains": domains,
             "source_count": len(records),
+            "supported_count": len(supported_records),
+            "contradicted_count": len(contradicted_records),
+            "supported_domains": supported_domains,
+            "corroborated": corroborated,
         }
 
     def verified_claims(self) -> dict[str, bool]:
@@ -480,4 +513,5 @@ class CitationManager:
         self._by_url.clear()
         self._by_id.clear()
         self._claims.clear()
+        self._assessments.clear()
         self._next_id = 1
