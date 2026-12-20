@@ -620,6 +620,21 @@ def _install_pinned_transport(
     proxy_url = getattr(pool, "_proxy_url", None)
     allowed_proxy: tuple[str, int] | None = None
     if proxy_url is not None:
+        proxy_scheme = proxy_url.scheme.decode("ascii").lower()
+        if proxy_scheme not in {"http", "https"}:
+            # SOCKS tunnels resolve the destination inside the proxy protocol.
+            # Until they can carry a pinned numeric target without changing TLS
+            # identity, reject them rather than silently reintroducing proxy DNS.
+            async def _reject_unsupported_proxy(
+                _request: httpcore.Request,
+            ) -> httpcore.Response:
+                raise httpcore.ConnectError(
+                    "SOCKS proxies are not supported by the pinned crawler transport"
+                )
+
+            pool.handle_async_request = _reject_unsupported_proxy  # type: ignore[method-assign]
+            return
+
         proxy_host = proxy_url.origin.host.decode("ascii")
         allowed_proxy = (_pin_host_key(proxy_host), proxy_url.origin.port)
 
