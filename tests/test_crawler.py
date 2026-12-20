@@ -1034,3 +1034,80 @@ async def test_pinned_tunnel_preserves_outer_proxy_sni_brackets_ipv6_and_falls_b
     ]
     await conn.aclose()
     await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_proxy_connection_wrappers_report_closed_state() -> None:
+    from src.research.crawler import (
+        _PinnedConnectConnection,
+        _PinnedTunnelHTTPConnection,
+    )
+
+    class _Connection:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+        def is_closed(self) -> bool:
+            return self.closed
+
+        async def handle_async_request(self, request: httpcore.Request) -> object:
+            raise AssertionError("No request expected")
+
+    inner = _Connection()
+    connect = _PinnedConnectConnection(inner, "93.184.216.34", 443)
+    assert connect.is_closed() is False
+    await connect.aclose()
+    assert connect.is_closed() is True
+
+    active = _Connection()
+
+    class _Pool:
+        pass
+
+    tunnel = _PinnedTunnelHTTPConnection(
+        _Pool(),  # type: ignore[arg-type]
+        lambda _origin: active,  # type: ignore[arg-type,return-value]
+        httpcore.Origin(b"https", b"target.example", 443),
+        ["93.184.216.34"],
+    )
+    tunnel._active = active  # type: ignore[assignment]
+    assert tunnel.is_closed() is False
+    await tunnel.aclose()
+    assert tunnel.is_closed() is True
+
+
+@pytest.mark.asyncio
+async def test_http_forward_proxy_receives_pinned_ip_and_original_host_header() -> None:
+    from src.research.crawler import _install_pinned_transport
+
+    transport = httpx.AsyncHTTPTransport(proxy="http://proxy.example:8080")
+    pinned_ips = {("target.example", 80): ["93.184.216.34"]}
+    _install_pinned_transport(transport, pinned_ips)
+
+    pool = transport._pool
+    assert isinstance(pool, httpcore.AsyncHTTPProxy)
+    captured: list[httpcore.Request] = []
+
+    async def capture(request: httpcore.Request) -> httpcore.Response:
+        captured.append(request)
+        return httpcore.Response(200, stream=httpcore.ByteStream(b"ok"))
+
+    # The wrapper delegates to the original pool handler after rewriting the
+    # forward-proxy URL authority to the validated address.
+    original = pool.handle_async_request
+    pool.handle_async_request = capture  # type: ignore[method-assign]
+    try:
+        response = await pool.handle_async_request(
+            httpcore.Request("GET", "http://target.example/resource")
+        )
+        await response.aread()
+    finally:
+        pool.handle_async_request = original  # type: ignore[method-assign]
+        await transport.aclose()
+
+    assert len(captured) == 1
+    assert captured[0].url.host == b"93.184.216.34"
+    assert (b"Host", b"target.example:80") in captured[0].headers
