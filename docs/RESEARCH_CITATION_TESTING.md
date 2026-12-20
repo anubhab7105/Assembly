@@ -28,3 +28,16 @@ The composer uses the selected answer's prompt entries for both inline markers a
 Each resolved pair starts as `not_assessed`. A future assessment could report `supported`, `contradicted`, or `insufficient_evidence` when the available material cannot settle support. Source discovery, a safe link, and multiple independent domains each describe provenance. Establishing semantic support requires checking the source content against the specific claim.
 
 The summary counts distinct cited pool entries with a supported assessment. With no evaluator, that count is zero. Zero conveys no judgment about truth. The assessment records stay in backend memory during composition. Phase 2 covers the evaluator, and Phase 3 covers reporting individual results through events, history, and the UI.
+
+## Claim support in Phase 2
+
+`src/research/claim_verifier.py` evaluates backend-owned `ClaimSourceAssessment` candidate pairs against actual sanitized excerpts retrieved during the run (`search_results`), indexed by canonical safe HTTP(S) URL via `build_retrieved_excerpt_index()`. Model-authored `AgentOutput.sources` snippets are never treated as authoritative evidence:
+
+- Unretrieved URLs, unsafe or malformed HTTP(S) URLs, and retrieved sources with no usable text remain `not_assessed` with a bounded explanation and make zero verifier calls.
+- Eligible pairs are evaluated in one bounded batch call (at most 12 pairs, 1,500 cleaned characters per source excerpt, 6,000 characters total prompt web budget including block wrappers and separators; each distinct source block is packed once).
+- Every source excerpt is wrapped inside `UNTRUSTED_WEB_CONTENT` delimiters alongside `UNTRUSTED_SYSTEM_NOTE`. Model responses are strictly validated (`extra="forbid"`) and matched only against the exact `(claim_id, source_id)` pairs submitted; unrequested pairs are ignored and missing judgments stay `not_assessed`.
+- The verifier respects execution deadlines (`MIN_VERIFICATION_BUDGET_SECONDS = 2.0`), runs at most one validation retry and one router fallback (respecting pinned families), records cumulative tokens under the `"verification"` call-log stage, and fails closed to `not_assessed` on timeouts, quota exhaustion, or malformed output without failing the run.
+
+Semantic claim support (`supported`, `contradicted`, `insufficient_evidence`, `not_assessed`) remains distinct from independent-domain corroboration. `corroborated_claim_ids()` (and `CitationManager.verification_for()`) mark a claim independently corroborated only when at least two distinct registrable domains with valid HTTP(S) URLs have `supported` assessments for that exact claim and zero assessments for that claim are `contradicted`. Same-domain duplicates, unsafe URLs, and independent domains assessed as `insufficient_evidence` or `not_assessed` never establish corroboration.
+
+These assessments check consistency with the bounded retrieved excerpt only; they do not guarantee external factual accuracy beyond the retrieved text. Phase 3 propagates individual assessments and lifecycle denominators through completion events, saved history, and frontend reporting.
