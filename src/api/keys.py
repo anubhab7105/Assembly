@@ -996,8 +996,23 @@ async def save_key(req: KeySaveRequest, request: Request) -> KeySaveResponse:
     # verify-all task know this exact (key, destination) pair is
     # approved (PR #207 review: credential-version binding).
     _record_validated_pair(req.provider, key, catalog)
+
+    # Per-step authority, same contract as the manual verify path
+    # (POST /api/keys/{provider}/verify) and verify-all: once the stored
+    # credential is replaced or removed while a multi-step check
+    # (OpenRouter metadata, HF probes) is outstanding, the follow-up step
+    # is never sent (PR #207 review: authorize on the save path too).
+    async def _authorize_current() -> bool:
+        try:
+            current = await asyncio.to_thread(store.get_key_strict, req.provider)
+        except KeyringAccessError:
+            return False
+        return current == key
+
     try:
-        result = await verify_provider_key(req.provider, key, catalog=catalog)
+        result = await verify_provider_key(
+            req.provider, key, catalog=catalog, authorize=_authorize_current
+        )
     except Exception as exc:  # noqa: BLE001 — a failed check must not lose the key
         logger.warning(
             f"Automatic verification after save failed for {req.provider!r}: {exc}"

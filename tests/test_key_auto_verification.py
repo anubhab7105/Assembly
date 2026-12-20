@@ -1231,3 +1231,68 @@ def test_delete_all_keys_reports_partial_failure_never_false_success(
     assert not store.has("gemini")
     assert store.has("groq")  # honestly still there — never claimed gone
     assert fake_key not in response.text
+
+
+# ── Review round: authorize hook on the save path (PR #207) ───────────
+
+
+def test_save_authorize_lapses_when_key_replaced_mid_verification(
+    desktop_client: TestClient,
+    fake_store: FakeKeyStore,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_key: str,
+) -> None:
+    """POST /api/keys passes the same per-step authorize hook as the manual
+    verify path: once the stored credential is replaced while a multi-step
+    check (OpenRouter metadata, HF probes) is outstanding, the follow-up
+    step is never sent (PR #207 review: authorize on save)."""
+    checks: dict[str, Any] = {}
+
+    async def _multi_step(provider: str, key: str, **kwargs: Any) -> KeyTestResponse:
+        authorize = kwargs.get("authorize")
+        checks["authorize_passed"] = authorize is not None
+        # Simulate: first step done, stored key replaced before step two.
+        fake_store.set_key(provider, "sk-REPLACED-DURING-SAVE")
+        if authorize is not None:
+            checks["authorized_after_replacement"] = await authorize()
+        return _ok(provider)
+
+    monkeypatch.setattr(keys_mod, "verify_provider_key", _multi_step)
+    response = desktop_client.post(
+        "/api/keys", json={"provider": "groq", "key": fake_key}
+    )
+    assert response.status_code == 200, response.text
+    assert checks["authorize_passed"] is True  # the hook is wired in
+    assert checks["authorized_after_replacement"] is False
+    # The newer credential is preserved — the save never clobbered it.
+    assert fake_store.get_keys()["groq"] == "sk-REPLACED-DURING-SAVE"
+    assert fake_key not in response.text
+    assert "sk-REPLACED-DURING-SAVE" not in response.text
+
+
+def test_save_authorize_holds_while_key_unchanged(
+    desktop_client: TestClient,
+    fake_store: FakeKeyStore,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_key: str,
+) -> None:
+    """Sanity: with the stored key still the one being verified, the save
+    path's authorize hook returns True so multi-step checks complete."""
+    checks: dict[str, Any] = {}
+
+    async def _multi_step(provider: str, key: str, **kwargs: Any) -> KeyTestResponse:
+        authorize = kwargs.get("authorize")
+        checks["authorize_passed"] = authorize is not None
+        if authorize is not None:
+            checks["authorized"] = await authorize()
+        return _ok(provider)
+
+    monkeypatch.setattr(keys_mod, "verify_provider_key", _multi_step)
+    response = desktop_client.post(
+        "/api/keys", json={"provider": "groq", "key": fake_key}
+    )
+    assert response.status_code == 200, response.text
+    assert checks["authorize_passed"] is True
+    assert checks["authorized"] is True
+    assert response.json()["verification"]["valid"] is True
+    assert fake_key not in response.text
