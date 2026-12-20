@@ -11,7 +11,7 @@ lint:
 	python -m ruff format --check .
 
 run:
-	python -m uvicorn src.main:app --reload
+	python -m uvicorn src.main:app --reload --timeout-graceful-shutdown 5
 
 run-web:
 	python scripts/dev_web.py
