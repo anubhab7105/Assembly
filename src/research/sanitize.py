@@ -28,6 +28,8 @@ from typing import Any
 #: Rough chars-per-token conversion used to size the budgets below.
 CHARS_PER_TOKEN: int = 4
 
+TRUNCATION_MARKER = "…[truncated]"
+
 #: Max characters kept per source snippet (~375 tokens).
 MAX_SNIPPET_CHARS: int = 1500
 
@@ -145,6 +147,11 @@ class SanitizedBundle:
     sources_used: int = 0
     sources_dropped: int = 0
     truncated: bool = False
+    numbered_sources: dict[int, SanitizedSource] = field(default_factory=dict)
+
+    @property
+    def source_indices(self) -> list[int]:
+        return list(self.numbered_sources)
 
 
 def strip_markup(text: str) -> str:
@@ -165,7 +172,7 @@ def truncate_to_budget(text: str, max_chars: int) -> tuple[str, bool]:
     """Hard-cut text to a character budget; returns (text, was_cut)."""
     if len(text) <= max_chars:
         return text, False
-    return text[:max_chars] + "…[truncated]", True
+    return text[:max_chars] + TRUNCATION_MARKER, True
 
 
 def escape_delimiters(text: str) -> str:
@@ -206,7 +213,9 @@ def sanitize_source(
     # untrusted-content markers before generic HTML stripping. Otherwise
     # the tag remover can partially consume a hostile delimiter first.
     flags = scan_for_injection(strip_markup(raw))
-    safe = strip_markup(escape_delimiters(raw))
+    # The heading carries the title. Only the cleaned excerpt belongs in
+    # the body and in the metadata recorded for this numbered slot.
+    safe = strip_markup(escape_delimiters(snippet))
     text, _ = truncate_to_budget(safe, max_chars)
     safe_title = strip_markup(escape_delimiters(title))[:200]
     return SanitizedSource(title=safe_title, url=url or "", text=text, flags=flags)
@@ -231,7 +240,7 @@ def sanitize_search_results(
     """
     blocks: list[str] = []
     flags: list[InjectionFlag] = []
-    used = 0
+    admitted: dict[int, SanitizedSource] = {}
     dropped = 0
     spent = 0
     truncated = False
@@ -243,22 +252,30 @@ def sanitize_search_results(
             max_chars=per_source_chars,
         )
         flags.extend(cleaned.flags)
+        separator = 2 if blocks else 0
+        wrapper = format_untrusted_block(position, cleaned.title, cleaned.url, "")
+        available = total_chars - spent - separator - len(wrapper)
+        if len(cleaned.text) > available:
+            truncated = True
+            # Keep whole blocks after the first admission, allowing a later,
+            # shorter source to fit. Never cut the URL or closing delimiter.
+            if admitted or available < len(TRUNCATION_MARKER):
+                dropped += 1
+                continue
+            cleaned.text, _ = truncate_to_budget(
+                cleaned.text, available - len(TRUNCATION_MARKER)
+            )
         block = format_untrusted_block(
             position, cleaned.title, cleaned.url, cleaned.text
         )
-        if spent + len(block) > total_chars and used > 0:
-            dropped += 1
-            truncated = True
-            continue
-        block, cut = truncate_to_budget(block, total_chars - spent)
-        truncated = truncated or cut
         blocks.append(block)
-        spent += len(block)
-        used += 1
+        spent += separator + len(block)
+        admitted[position] = cleaned
     return SanitizedBundle(
         block="\n\n".join(blocks),
         flags=flags,
-        sources_used=used,
+        numbered_sources=admitted,
+        sources_used=len(admitted),
         sources_dropped=dropped,
         truncated=truncated,
     )

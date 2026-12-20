@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { renderHook, act, waitFor } from "@testing-library/react"
-import { useExecution, buildLiveRunExecutionState } from "./use-execution"
+import { useExecution, buildLiveRunExecutionState, executionStateFromHistory } from "./use-execution"
 import { env } from "@/lib/env"
 import { liveRun } from "@/lib/live-run"
-import type { ProgressEvent } from "@/lib/events"
+import type { ActivityFeedEntry, ProgressEvent } from "@/lib/events"
 
 // Mock WebSocket
 class MockWebSocket {
@@ -40,7 +40,7 @@ function mockSocket(): MockWebSocket {
 }
 
 vi.mock("@/lib/env", () => ({
-  env: { apiUrl: "http://localhost:8000", NEXT_PUBLIC_APP_MODE: "dev", desktopToken: "" },
+  env: { apiUrl: "http://localhost:8000", NEXT_PUBLIC_APP_MODE: "dev" },
 }))
 
 vi.mock("@/lib/storage", () => ({
@@ -192,7 +192,7 @@ describe("useExecution hook", () => {
     expect(secondSocket.url).toContain("/exec_second")
   })
 
-  it("retries unexpected disconnects and falls back to polling after the maximum", () => {
+  it("retries unexpected disconnects, marks disconnected after the maximum, and supports Retry", () => {
     const { result } = renderHook(() => useExecution("exec_retries"))
     let socket = mockSocket()
 
@@ -205,7 +205,16 @@ describe("useExecution hook", () => {
     }
 
     act(() => socket.onclose?.())
-    expect(result.current.connectionState).toBe("polling")
+    expect(result.current.connectionState).toBe("disconnected")
+
+    // Clicking Retry resets the reconnect budget and opens a fresh WebSocket.
+    act(() => {
+      result.current.retryConnection()
+    })
+    const retried = mockSocket()
+    expect(retried).not.toBe(socket)
+    act(() => retried.onopen?.())
+    expect(result.current.connectionState).toBe("connected")
   })
 
   it("subscribes to the active web SSE run without opening a second transport", () => {
@@ -282,7 +291,7 @@ describe("useExecution hook", () => {
     expect(result.current.finalAnswer).toBe("The evidence supports option A.")
     expect(result.current.team).toHaveLength(1)
     expect(result.current.sources).toMatchObject([
-      { url: "https://example.com/source", verified: true },
+      { url: "https://example.com/source" },
     ])
     expect(result.current.disagreements).toMatchObject([{ id: "d1", resolved: true }])
     expect(result.current.summary).toMatchObject({
@@ -318,6 +327,7 @@ describe("useExecution hook", () => {
     const { storage } = await import("@/lib/storage")
     vi.mocked(storage.getHistory).mockResolvedValue({
       id: "local-reload",
+      feed: [{ id: "old", timestamp: "2026-01-01T00:00:00Z", message: "Working", type: "info" }],
       question: "Interrupted question",
       answer: "",
       status: "running",
@@ -327,7 +337,11 @@ describe("useExecution hook", () => {
 
     const { result } = renderHook(() => useExecution("local-reload"))
     await waitFor(() => expect(result.current.status).toBe("interrupted"))
-    expect(result.current.feed[0]?.message).toContain("cannot resume")
+    expect(result.current.feed).toEqual([expect.objectContaining({
+      id: "reload-unavailable",
+      type: "warning",
+      message: "This web run was interrupted by a page reload. Stateless streams cannot resume.",
+    })])
     expect(storage.saveHistory).toHaveBeenCalledWith(expect.objectContaining({
       id: "local-reload",
       status: "interrupted",
@@ -461,7 +475,9 @@ describe("useExecution hook", () => {
         timestamp: new Date().toISOString(),
         data: { title: "Retrieved but unused", url: "https://unused.test/article" },
       })
-      // The backend verification event identifies the source by URL, not ID.
+    })
+    const feedBeforeLegacyEvent = result.current.feed
+    act(() => {
       mockWs.mockMessage({
         event_type: "source.verified",
         execution_id: "exec_citations",
@@ -473,8 +489,9 @@ describe("useExecution hook", () => {
     })
 
     expect(result.current.sources).toHaveLength(2)
-    expect(result.current.sources[0].verified).toBe(true)
+    expect(result.current.sources[0].verified).toBeUndefined()
     expect(result.current.sources[1].verified).toBeUndefined()
+    expect(result.current.feed).toEqual(feedBeforeLegacyEvent)
 
     act(() => {
       mockWs.mockMessage({
@@ -503,10 +520,73 @@ describe("useExecution hook", () => {
         title: "Cited source",
         url: "https://cited.test/article",
         snippet: "The source excerpt.",
-        verified: true,
       },
     ])
+    expect(result.current.retrievedSources?.every((source) => !source.verified)).toBe(true)
     expect(result.current.sources.some((source) => source.title === "Retrieved but unused")).toBe(false)
+  })
+
+  describe("legacy activity feed hydration", () => {
+    const record = {
+      id: "local-legacy-feed",
+      question: "Q?",
+      answer: "A [1].",
+      status: "completed",
+      created_at: "2026-01-01T00:00:00Z",
+      minutes: 5,
+    }
+    function entry(id: number, message: string, type: ActivityFeedEntry["type"]): ActivityFeedEntry {
+      return { id: String(id), timestamp: `2026-01-01T00:00:0${id}Z`, message, type }
+    }
+    const url = "https://example.test/article"
+    const legacy = entry(2, `Verified source: ${url}`, "success")
+    const completed = entry(6, "Execution completed", "success")
+
+    it("restores a cited answer and only the unrelated activity from device history", async () => {
+      vi.useRealTimers()
+      const { storage } = await import("@/lib/storage")
+      const started = entry(0, "Investigation started", "info")
+      const searching = entry(1, `Searching: ${url}`, "info")
+      const resolved = entry(4, "A disagreement was resolved", "success")
+      const synthesis = entry(5, "Synthesis started", "info")
+      const feed = [
+        started, searching, legacy, entry(3, "Verified source: https://example.test/another", "success"),
+        resolved, synthesis, completed,
+      ]
+      const original = structuredClone(feed)
+      const source = { id: "source-1", url, title: "Article", snippet: "Evidence" }
+      vi.mocked(storage.getHistory).mockResolvedValue({
+        ...record, feed, sources: [{ ...source, verified: true }],
+      })
+
+      const { result } = renderHook(() => useExecution(record.id))
+      await waitFor(() => expect(result.current.status).toBe("completed"))
+      expect(result.current.feed).toEqual([started, searching, resolved, synthesis, completed])
+      expect(result.current.finalAnswer).toBe("A [1].")
+      expect(result.current.sources).toEqual([source])
+      expect(result.current.retrievedSources).toEqual([source])
+      expect(feed).toEqual(original)
+      expect(storage.saveHistory).not.toHaveBeenCalled()
+    })
+
+    it.each([{ feed: undefined }, { feed: [] }])("filters the fallback when the saved feed is $feed", ({ feed }) => {
+      const keep = [
+        entry(0, legacy.message, "warning"),
+        entry(1, legacy.message, "error"),
+        entry(3, legacy.message, "info"),
+        entry(4, "Log: Verified source: example", "success"),
+        entry(5, "Verified source:missing space", "success"),
+        completed,
+      ]
+      const fallback = [legacy, ...keep]
+      const original = structuredClone(fallback)
+      expect(executionStateFromHistory({ ...record, feed }, fallback).feed).toEqual(keep)
+      expect(fallback).toEqual(original)
+    })
+
+    it("keeps an empty result when every saved entry was a verification message", () => {
+      expect(executionStateFromHistory({ ...record, feed: [legacy] }, [completed]).feed).toEqual([])
+    })
   })
 
   it("hydrates confidence and summary from device history", async () => {
@@ -539,11 +619,11 @@ describe("useExecution hook", () => {
     await waitFor(() => {
       expect(result.current.confidence).toBe("Moderate")
     })
+    expect(result.current.sources[0].verified).toBeUndefined()
     expect(result.current.summary).toMatchObject({ agentCount: 3, tokens: 7000 })
     expect(result.current.sources).toMatchObject([{
       url: "https://example.com/article",
       title: "Stored citation",
-      verified: true,
     }])
   })
 
@@ -609,6 +689,34 @@ describe("useExecution hook", () => {
     expect(result.current.summary?.familyCount).toBeNull()
     expect(result.current.summary?.debateRounds).toBeNull()
     expect(result.current.summary?.resolvedDisagreementCount).toBeNull()
+    expect(result.current.degradedMode).toBe(false)
+    expect(result.current.missingRoles).toEqual([])
+    expect(result.current.warnings).toEqual([])
+  })
+
+  it("restores degraded metadata, missingRoles, and warnings from history", async () => {
+    vi.useRealTimers()
+    const { storage } = await import("@/lib/storage")
+    vi.mocked(storage.getHistory).mockResolvedValue({
+      id: "local-degraded-history",
+      question: "Q?",
+      answer: "Best-effort answer.",
+      status: "completed",
+      created_at: new Date().toISOString(),
+      minutes: 3,
+      degraded: true,
+      missingRoles: ["critic"],
+      warnings: ["Unavailable planned roles: critic."],
+    })
+
+    const { result } = renderHook(() => useExecution("local-degraded-history"))
+
+    await waitFor(() => {
+      expect(result.current.status).toBe("completed")
+    })
+    expect(result.current.degradedMode).toBe(true)
+    expect(result.current.missingRoles).toEqual(["critic"])
+    expect(result.current.warnings).toEqual(["Unavailable planned roles: critic."])
   })
   it.each([
     {
@@ -649,10 +757,61 @@ describe("useExecution hook", () => {
     if (event_type === "execution.failed_partial") {
       expect(result.current.feed[0]?.message).toBe(
         expected === "failed_partial"
-          ? "Execution ended with partial failures."
+          ? "Execution ended with partial failures — Some agents failed."
           : "Execution failed before producing an answer.",
       )
     }
+  })
+
+  it("surfaces missing_roles in execution.failed_partial feed entry", () => {
+    const { result } = renderHook(() => useExecution("exec_failed_roles"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.failed_partial",
+        execution_id: "exec_failed_roles",
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        state: "failed_partial",
+        data: {
+          status: "failed_partial",
+          missing_roles: ["solver", "critic"],
+          reason: "No valid solver contribution",
+        },
+      })
+    })
+
+    expect(result.current.status).toBe("failed_partial")
+    expect(result.current.missingRoles).toEqual(["solver", "critic"])
+    expect(result.current.feed[0]?.message).toBe(
+      "Execution ended with partial failures (unavailable role(s): solver, critic) — No valid solver contribution.",
+    )
+  })
+
+  it("appends execution.completed warnings to the process trace feed", () => {
+    const { result } = renderHook(() => useExecution("exec_completed_warnings"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.completed",
+        execution_id: "exec_completed_warnings",
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        state: "completed",
+        data: {
+          answer: "4",
+          degraded: false,
+          warnings: ["Solver-family reuse: reduced model independence."],
+        },
+      })
+    })
+
+    expect(result.current.warnings).toEqual([
+      "Solver-family reuse: reduced model independence.",
+    ])
+    expect(result.current.feed.some((entry) =>
+      entry.message === "Solver-family reuse: reduced model independence." && entry.type === "warning"
+    )).toBe(true)
   })
 
   it("recognizes an active countdown when timer events omit lifecycle state", () => {
@@ -908,6 +1067,224 @@ describe("useExecution hook", () => {
     } finally {
       ;(env as { apiUrl: string }).apiUrl = previousApiUrl
     }
+  })
+
+  it("authenticates desktop WebSocket with a single-use execution-scoped ticket and no URL token", async () => {
+    vi.useRealTimers()
+    const sendSpy = vi.spyOn(MockWebSocket.prototype, "send")
+    const previousMode = env.NEXT_PUBLIC_APP_MODE
+    ;(env as { NEXT_PUBLIC_APP_MODE: string }).NEXT_PUBLIC_APP_MODE = "desktop"
+
+    const singleUseWsTicket = "ws-single-use-ticket-000000000000"
+    const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "mint_desktop_ws_ticket") {
+        expect(args).toEqual({ executionId: "exec_desktop_1" })
+        return {
+          ticket: singleUseWsTicket,
+          expires_in: 30,
+          scope: "execution_ws",
+          api_url: "http://127.0.0.1:47777",
+        }
+      }
+      throw new Error(`Unexpected IPC command: ${cmd}`)
+    })
+    ;(window as unknown as { __TAURI__?: { core?: { invoke?: unknown } } }).__TAURI__ = {
+      core: { invoke: invokeMock },
+    }
+
+    try {
+      const { unmount } = renderHook(() => useExecution("exec_desktop_1"))
+      await waitFor(() => {
+        expect((globalThis as GlobalWithMockSocket).mockWs).toBeDefined()
+      })
+      const ws = mockSocket()
+      expect(ws.url).toBe("ws://127.0.0.1:47777/api/executions/ws/exec_desktop_1")
+      expect(ws.url).not.toContain("token=")
+      expect(ws.url).not.toContain(singleUseWsTicket)
+
+      act(() => {
+        ws.onopen?.()
+      })
+
+      await waitFor(() => {
+        expect(sendSpy).toHaveBeenCalledWith(
+          JSON.stringify({ type: "auth", token: singleUseWsTicket }),
+        )
+        expect(sendSpy).toHaveBeenCalledWith("ping")
+      })
+      expect("ASSEMBLY_TOKEN" in window).toBe(false)
+      unmount()
+    } finally {
+      ;(env as { NEXT_PUBLIC_APP_MODE: string }).NEXT_PUBLIC_APP_MODE = previousMode
+      delete (window as unknown as { __TAURI__?: unknown }).__TAURI__
+    }
+  })
+
+  it("counts failed desktop WS auth attempts against the reconnect limit and transitions to disconnected", async () => {
+    vi.useFakeTimers()
+    const previousMode = env.NEXT_PUBLIC_APP_MODE
+    ;(env as { NEXT_PUBLIC_APP_MODE: string }).NEXT_PUBLIC_APP_MODE = "desktop"
+
+    const invokeMock = vi.fn(async (cmd: string) => {
+      if (cmd === "mint_desktop_ws_ticket") {
+        return {
+          ticket: "ws-rejected-ticket-00000000",
+          expires_in: 30,
+          scope: "execution_ws",
+          api_url: "http://127.0.0.1:47778",
+        }
+      }
+      throw new Error(`Unexpected IPC command: ${cmd}`)
+    })
+    ;(window as unknown as { __TAURI__?: { core?: { invoke?: unknown } } }).__TAURI__ = {
+      core: { invoke: invokeMock },
+    }
+
+    try {
+      const { result, unmount } = renderHook(() => useExecution("exec_desktop_fail"))
+
+      // Flush initial + 5 reconnect attempts where the server rejects auth by closing the socket.
+      for (let attempt = 0; attempt < 6; attempt++) {
+        await act(async () => {
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+        const ws = mockSocket()
+        act(() => {
+          ws.onopen?.()
+          ws.onclose?.()
+        })
+        await act(async () => {
+          vi.advanceTimersByTime(15_000)
+          await Promise.resolve()
+        })
+      }
+
+      expect(result.current.connectionState).toBe("disconnected")
+      unmount()
+    } finally {
+      ;(env as { NEXT_PUBLIC_APP_MODE: string }).NEXT_PUBLIC_APP_MODE = previousMode
+      delete (window as unknown as { __TAURI__?: unknown }).__TAURI__
+      vi.useRealTimers()
+    }
+  })
+
+  it("retries desktop ticket/destination pair failures and refreshes the destination on Retry", async () => {
+    vi.useFakeTimers()
+    const previousMode = env.NEXT_PUBLIC_APP_MODE
+    ;(env as { NEXT_PUBLIC_APP_MODE: string }).NEXT_PUBLIC_APP_MODE = "desktop"
+
+    let backendReady = false
+    let port = 47779
+    let ticketNum = 1
+    const sendSpy = vi.spyOn(MockWebSocket.prototype, "send")
+    const invokeMock = vi.fn(async (cmd: string) => {
+      if (cmd === "mint_desktop_ws_ticket") {
+        if (!backendReady) {
+          throw new Error("Desktop backend is starting")
+        }
+        return {
+          ticket: `ws-recovery-ticket-${ticketNum}`,
+          expires_in: 30,
+          scope: "execution_ws",
+          api_url: `http://127.0.0.1:${port}`,
+        }
+      }
+      throw new Error(`Unexpected IPC command: ${cmd}`)
+    })
+    ;(window as unknown as { __TAURI__?: { core?: { invoke?: unknown } } }).__TAURI__ = {
+      core: { invoke: invokeMock },
+    }
+
+    try {
+      const { result, unmount } = renderHook(() => useExecution("exec_desktop_lookup_fail"))
+
+      // Exhaust initial + 5 bounded reconnect attempts while acquireExecutionWsTicket() rejects.
+      for (let attempt = 0; attempt < 6; attempt++) {
+        await act(async () => {
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+        await act(async () => {
+          vi.advanceTimersByTime(15_000)
+          await Promise.resolve()
+        })
+      }
+
+      expect(result.current.connectionState).toBe("disconnected")
+      expect(invokeMock).toHaveBeenCalledTimes(6)
+
+      // Once backend recovers on port 47779, Retry opens socket to 47779 with ticket 1.
+      backendReady = true
+      act(() => {
+        result.current.retryConnection()
+      })
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const ws1 = mockSocket()
+      expect(ws1.url).toBe("ws://127.0.0.1:47779/api/executions/ws/exec_desktop_lookup_fail")
+      act(() => {
+        ws1.onopen?.()
+        ws1.onmessage?.({ data: "pong" } as MessageEvent)
+      })
+      expect(result.current.connectionState).toBe("connected")
+      expect(sendSpy).toHaveBeenCalledWith(JSON.stringify({ type: "auth", token: "ws-recovery-ticket-1" }))
+
+      // Simulate a sidecar replacement moving to a new port (48880) and closing the old socket.
+      port = 48880
+      ticketNum = 2
+      act(() => {
+        ws1.onclose?.()
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(2_000)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const ws2 = mockSocket()
+      expect(ws2.url).toBe("ws://127.0.0.1:48880/api/executions/ws/exec_desktop_lookup_fail")
+      act(() => {
+        ws2.onopen?.()
+        ws2.onmessage?.({ data: "pong" } as MessageEvent)
+      })
+      expect(sendSpy).toHaveBeenCalledWith(JSON.stringify({ type: "auth", token: "ws-recovery-ticket-2" }))
+      unmount()
+    } finally {
+      ;(env as { NEXT_PUBLIC_APP_MODE: string }).NEXT_PUBLIC_APP_MODE = previousMode
+      delete (window as unknown as { __TAURI__?: unknown }).__TAURI__
+      vi.useRealTimers()
+    }
+  })
+
+  it("marks degradedMode and missingRoles on degraded execution.completed", () => {
+    const { result } = renderHook(() => useExecution("exec_degraded"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.completed",
+        execution_id: "exec_degraded",
+        seq: 1,
+        state: null,
+        timestamp: new Date().toISOString(),
+        data: {
+          status: "completed",
+          answer: "Best-effort answer",
+          confidence_label: "Moderate",
+          degraded: true,
+          missing_roles: ["critic"],
+          warnings: ["Degraded execution: unavailable role(s): critic."],
+        },
+      })
+    })
+
+    expect(result.current.status).toBe("completed")
+    expect(result.current.degradedMode).toBe(true)
+    expect(result.current.missingRoles).toEqual(["critic"])
+    expect(result.current.warnings).toEqual(["Degraded execution: unavailable role(s): critic."])
+    expect(result.current.confidence).toBe("Moderate")
+    expect(result.current.feed[0]?.type).toBe("warning")
   })
 
 })

@@ -130,8 +130,15 @@ class ExecutionTracker:
     async def release(self, key: str = "global") -> None:
         global _global_executions
         async with self.lock:
+            held = _ip_executions.get(key, 0)
+            if held <= 0:
+                _ip_executions.pop(key, None)
+                return
             _global_executions = max(0, _global_executions - 1)
-            _ip_executions[key] = max(0, _ip_executions[key] - 1)
+            if held == 1:
+                _ip_executions.pop(key, None)
+            else:
+                _ip_executions[key] = held - 1
 
 
 execution_tracker = ExecutionTracker()

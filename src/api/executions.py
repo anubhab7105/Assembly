@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from src.api.events import event_to_wire, fetch_events, fetch_latest_seq, persist_event
 from src.core.config import settings
+from src.core.desktop_auth import consume_scoped_ticket, verify_desktop_token
 from src.core.logging_config import logger
 from src.core.rate_limit import check_rate_limit, client_ip, execution_tracker
 from src.database.base import SessionLocal, get_db
@@ -46,8 +47,55 @@ _ws_connections: dict[str, list[WebSocket]] = {}
 _ws_seq: dict[int, int] = {}
 _run_tasks: dict[str, asyncio.Task] = {}
 MAX_WS_CONNECTIONS_PER_EXEC: int = 20
+_TERMINAL_EXECUTION_STATUSES = ("completed", "failed", "failed_partial", "cancelled")
 
 _orchestrator = Orchestrator()
+
+
+def reconcile_interrupted_executions() -> int:
+    """Mark any active SQLite execution rows without live tasks as failed."""
+    if settings.is_web:
+        return 0
+    db = SessionLocal()
+    try:
+        stale_rows = (
+            db.query(Execution)
+            .filter(
+                (Execution.status.is_(None))
+                | Execution.status.notin_(_TERMINAL_EXECUTION_STATUSES)
+            )
+            .all()
+        )
+        now = datetime.now(timezone.utc)
+        reconciled = 0
+        for row in stale_rows:
+            if row.id in _run_tasks:
+                continue
+            row.status = "failed"
+            if row.completed_at is None:
+                row.completed_at = now
+            reconciled += 1
+        if reconciled:
+            db.commit()
+        return reconciled
+    finally:
+        db.close()
+
+
+async def close_all_websockets(
+    *, code: int = status.WS_1001_GOING_AWAY, reason: str = "Server shutting down"
+) -> None:
+    """Close and clear all active execution WebSocket connections on shutdown."""
+    sockets: list[WebSocket] = []
+    for conns in list(_ws_connections.values()):
+        sockets.extend(conns)
+    _ws_connections.clear()
+    _ws_seq.clear()
+    for ws in sockets:
+        try:
+            await ws.close(code=code, reason=reason)
+        except Exception:  # noqa: BLE001, S110 — shutdown cleanup must not raise
+            pass
 
 
 def _require_desktop() -> None:
@@ -211,21 +259,27 @@ async def create_execution(
     db.refresh(execution)
 
     await execution_tracker.acquire(ip)
+    coro = None
     try:
-        _run_tasks[execution.id] = asyncio.get_event_loop().create_task(
-            _run_execution(
-                execution.id,
-                req.question,
-                req.time_budget_minutes,
-                req.provider_keys,
-                search_keys=req.search_keys,
-                is_demo=req.is_demo,
-            )
+        coro = _run_execution(
+            execution.id,
+            req.question,
+            req.time_budget_minutes,
+            req.provider_keys,
+            search_keys=req.search_keys,
+            is_demo=req.is_demo,
+            ip=ip,
         )
-        return ExecutionResponse.model_validate(execution)
+        task = asyncio.get_running_loop().create_task(coro)
     except Exception:
+        if coro is not None:
+            coro.close()
         await execution_tracker.release(ip)
         raise
+
+    # Ownership of the acquired slot now belongs to the background task.
+    _run_tasks[execution.id] = task
+    return ExecutionResponse.model_validate(execution)
 
 
 @router.post("/{execution_id}/cancel", response_model=ExecutionCancelResponse)
@@ -235,14 +289,19 @@ async def cancel_execution(execution_id: str, db: Session = Depends(get_db)):
     execution = db.query(Execution).filter(Execution.id == execution_id).first()
     if not execution:
         raise HTTPException(status_code=404, detail="Execution not found.")
-    if execution.status in ("completed", "failed", "failed_partial", "cancelled"):
+    if execution.status in _TERMINAL_EXECUTION_STATUSES:
         return ExecutionCancelResponse(id=execution_id, status=execution.status)
     _orchestrator.request_cancel(execution_id)
     task = _run_tasks.get(execution_id)
     if task is not None and not task.done():
         _cancel_task(task)
         logger.info(f"Exec    │ Cancel delivered to {execution_id[:8]}...")
-    return ExecutionCancelResponse(id=execution_id, status="cancelling")
+        return ExecutionCancelResponse(id=execution_id, status="cancelling")
+    execution.status = "cancelled"
+    if execution.completed_at is None:
+        execution.completed_at = datetime.now(timezone.utc)
+    db.commit()
+    return ExecutionCancelResponse(id=execution_id, status="cancelled")
 
 
 @router.get("/preflight")
@@ -338,18 +397,27 @@ async def websocket_progress(websocket: WebSocket, execution_id: str):
 
     await websocket.accept()
     if not is_local_dev:
-        # Desktop clients must prove possession of the sidecar token before
-        # any execution lookup or event replay. Legacy hello frames are not auth.
+        # Desktop clients must prove possession of the sidecar token or a
+        # single-use execution_ws ticket bound to this execution_id before any
+        # execution lookup or event replay. Legacy hello frames are not auth.
         try:
             data = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
             msg = json.loads(data)
-            if (
-                not isinstance(msg, dict)
-                or msg.get("type") != "auth"
-                or not isinstance(msg.get("token"), str)
-                or not settings.desktop_token
-                or msg.get("token") != settings.desktop_token
-            ):
+            candidate_token = msg.get("token") if isinstance(msg, dict) else None
+            is_valid = (
+                isinstance(msg, dict)
+                and msg.get("type") == "auth"
+                and isinstance(candidate_token, str)
+                and (
+                    verify_desktop_token(candidate_token)
+                    or consume_scoped_ticket(
+                        candidate_token,
+                        scope="execution_ws",
+                        execution_id=execution_id,
+                    )
+                )
+            )
+            if not is_valid:
                 await websocket.close(code=4001, reason="Authentication failed")
                 return
         except Exception:
@@ -427,10 +495,13 @@ async def websocket_progress(websocket: WebSocket, execution_id: str):
 
 def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
     """Unregister one socket and drop its replay watermark."""
-    if execution_id in _ws_connections:
-        _ws_connections[execution_id] = [
-            ws for ws in _ws_connections[execution_id] if ws != websocket
-        ]
+    conns = _ws_connections.get(execution_id)
+    if conns is not None:
+        remaining = [ws for ws in conns if ws != websocket]
+        if remaining:
+            _ws_connections[execution_id] = remaining
+        else:
+            _ws_connections.pop(execution_id, None)
     _ws_seq.pop(id(websocket), None)
 
 
@@ -461,6 +532,7 @@ async def _run_execution(
     provider_keys: dict[str, str] | None = None,
     search_keys: dict[str, str] | None = None,
     is_demo: bool = False,
+    ip: str = "global",
 ):
     """Run the orchestrator in the background and stream to WS clients."""
     logger.info(f"Exec    │ Starting background execution {execution_id[:8]}...")
@@ -471,7 +543,7 @@ async def _run_execution(
         if state:
             _persist_state(execution_id, state)
         _persist_progress_event(execution_id, event)
-        connections = _ws_connections.get(execution_id, [])
+        connections = list(_ws_connections.get(execution_id, []))
         message = json.dumps(event)
         dead = []
         for ws in connections:
@@ -486,9 +558,7 @@ async def _run_execution(
             except Exception:
                 dead.append(ws)
         for ws in dead:
-            if ws in connections:
-                connections.remove(ws)
-            _ws_seq.pop(id(ws), None)
+            _cleanup_ws(execution_id, ws)
 
     try:
         router_override = None
@@ -558,9 +628,8 @@ async def _run_execution(
         finally:
             db.close()
     finally:
-        _ws_connections.pop(execution_id, None)
         _run_tasks.pop(execution_id, None)
-        await execution_tracker.release("global")
+        await execution_tracker.release(ip)
 
 
 def _cancel_task(task: asyncio.Task) -> None:

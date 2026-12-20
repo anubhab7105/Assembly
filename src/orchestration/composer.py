@@ -19,9 +19,12 @@ score, and the cited sources, so it is cheap to unit-test.
 
 import re
 from dataclasses import dataclass, field
+from typing import Literal
 from urllib.parse import urlsplit
 
-from src.agents.base_agent import AgentOutput, SourceRef
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.agents.base_agent import AgentOutput, SourceRef, is_successful_output
 
 # Score bands for confidence labeling:
 #   score >= 0.80 → High, 0.50–0.79 → Moderate, < 0.50 → Low.
@@ -37,7 +40,7 @@ LABEL_LOW = "Low"
 CITATION_RE = re.compile(r"\[(\d+)\](?!\()")
 
 #: Evidence source_ids that count as references: "2" or "[2]".
-EVIDENCE_REF_RE = re.compile(r"^\[?(\d+)\]?$")
+EVIDENCE_REF_RE = re.compile(r"(?:\[([0-9]+)\]|([0-9]+))")
 
 #: Prefix of the attribution footer synthesize() appends; the composer
 #: lifts it off the body and re-attaches it after its own sections.
@@ -97,18 +100,24 @@ def collect_citation_indices(text: str) -> list[int]:
     return seen
 
 
+def evidence_index(raw: str) -> int | None:
+    match = EVIDENCE_REF_RE.fullmatch(raw.strip())
+    if not match:
+        return None
+    try:
+        return int(match.group(1) or match.group(2))
+    except ValueError:
+        return None
+
+
 def evidence_referenced_indices(evidence: list) -> list[int]:
-    """Numeric evidence source_ids ("2" or "[2]") as 1-based indices."""
+    """Resolved syntax only. Pool bounds are checked during composition."""
     indices: list[int] = []
     for item in evidence or []:
-        raw = (
-            item.source_id if hasattr(item, "source_id") else item.get("source_id", "")
-        )
-        match = EVIDENCE_REF_RE.match(str(raw or "").strip())
-        if match:
-            index = int(match.group(1))
-            if index not in indices:
-                indices.append(index)
+        raw = item.get("source_id", "") if isinstance(item, dict) else item.source_id
+        index = evidence_index(str(raw or ""))
+        if index is not None and index not in indices:
+            indices.append(index)
     return indices
 
 
@@ -160,6 +169,18 @@ def safe_source_url(url: str) -> str:
     return value
 
 
+def _literal_snippet(snippet: str) -> str:
+    """Render one line of retrieved text as a CommonMark code span."""
+    text = " ".join(snippet.split())
+    if not text:
+        return ""
+    # A longer delimiter cannot close inside the excerpt. The parser strips
+    # the padding spaces, which separate the delimiter from literal backticks.
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    delimiter = "`" * (longest + 1)
+    return f"{delimiter} {text} {delimiter}"
+
+
 def format_source_entry(number: int, source: SourceRef) -> str:
     """One numbered Markdown source line with a safe optional link."""
     title_text = " ".join((source.title or "").split()) or "Untitled source"
@@ -168,13 +189,16 @@ def format_source_entry(number: int, source: SourceRef) -> str:
     slash = chr(92)
     title = (
         title_text.replace(slash, slash * 2)
+        .replace("`", slash + "`")
         .replace("[", slash + "[")
         .replace("]", slash + "]")
     )
     url = safe_source_url(source.url)
-    snippet = " ".join((source.snippet or "").split())
+    snippet = _literal_snippet(source.snippet)
     if url:
-        line = f"{number}. [{title}]({url})"
+        # CommonMark consumes these escapes when parsing the destination.
+        destination = url.replace("&", r"\&").replace("(", r"\(").replace(")", r"\)")
+        line = f"{number}. [{title}]({destination})"
     else:
         line = f"{number}. {title}"
     if snippet:
@@ -264,6 +288,21 @@ class VerificationSummary:
         }
 
 
+class ClaimSourceAssessment(BaseModel):
+    """Backend-owned assessment of one claim against one candidate pool entry."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    claim_id: str
+    claim: str
+    source_id: str
+    status: Literal[
+        "not_assessed", "insufficient_evidence", "supported", "contradicted"
+    ] = "not_assessed"
+    reason: str = Field(
+        default="Semantic support has not been assessed.", max_length=200
+    )
+
+
 @dataclass(frozen=True)
 class ComposedAnswer:
     """Final user-facing answer bundle."""
@@ -276,13 +315,16 @@ class ComposedAnswer:
     verification: VerificationSummary = field(default_factory=VerificationSummary)
     warnings: list[str] = field(default_factory=list)
     score: float = 0.0
+    assessments: list[ClaimSourceAssessment] = field(default_factory=list)
+    # Stable pool ID -> 1-based citation in sources and answer_markdown.
+    citation_numbers: dict[str, int] = field(default_factory=dict)
 
 
 def compose_final_answer(
     agent_outputs: list[AgentOutput],
     consensus_score: float,
     open_disagreements: list[dict],
-    sources_pool: list[SourceRef],
+    sources_pool: list[SourceRef] | dict[int, SourceRef],
     debate_rounds: int,
     disagreements_resolved: int = 0,
     agent_count: int | None = None,
@@ -294,6 +336,8 @@ def compose_final_answer(
     research_failures: int = 0,
     circuit_breaker_trips: list[str] | tuple[str, ...] | None = None,
     family_degraded: bool = False,
+    missing_roles: list[str] | tuple[str, ...] | None = None,
+    role_degraded: bool = False,
 ) -> ComposedAnswer:
     """Assemble the final Markdown answer with validated citations.
 
@@ -303,7 +347,7 @@ def compose_final_answer(
         consensus_score: final consensus score; drives the label and
             which notes appear.
         open_disagreements: consensus report's open disagreements.
-        sources_pool: candidate sources (synthesizer's, else the team's);
+        sources_pool: the selected answer's numbered sources (a list for dense slots);
             only [n]-referenced ones survive into the answer.
         debate_rounds: rounds run (verification summary).
         disagreements_resolved: disagreements opened then resolved.
@@ -319,11 +363,18 @@ def compose_final_answer(
         family_degraded: true when the team's outputs lacked cross-family
             diversity (single model family), capping High to Moderate.
     """
+    valid_outputs = [o for o in (agent_outputs or []) if is_successful_output(o)]
     score = min(1.0, max(0.0, consensus_score or 0.0))
     label = confidence_label_for_score(score)
-    if family_degraded and label == LABEL_HIGH:
+    if (
+        family_degraded or role_degraded or bool(missing_roles)
+    ) and label == LABEL_HIGH:
         label = "Moderate"
-    pool = list(sources_pool or [])
+    pool = (
+        sources_pool
+        if isinstance(sources_pool, dict)
+        else dict(enumerate(sources_pool or [], 1))
+    )
 
     body, _old_footer = split_footer(synth_position or "")
     body = body.strip()
@@ -336,7 +387,7 @@ def compose_final_answer(
     ):
         if index not in referenced:
             referenced.append(index)
-    valid_old = [index for index in referenced if 1 <= index <= len(pool)]
+    valid_old = [index for index in referenced if index in pool]
     dropped = [index for index in referenced if index not in valid_old]
 
     rewritten_body, rewrite_warnings = renumber_citations(body, valid_old)
@@ -347,7 +398,36 @@ def compose_final_answer(
             + ", ".join(f"[{index}]" for index in dropped)
             + "."
         )
-    final_sources = [pool[index - 1] for index in valid_old]
+    final_sources = [pool[index] for index in valid_old]
+    citation_numbers = {
+        f"pool-{index}": number for number, index in enumerate(valid_old, start=1)
+    }
+
+    # Source identity uses the original pool slot, independent of display numbering.
+    assessments = []
+    claim_ids: dict[str, str] = {}
+    seen: set[tuple[str, int]] = set()
+    malformed = 0
+    for item in synth_evidence or []:
+        claim = item.get("claim", "") if isinstance(item, dict) else item.claim
+        ref = item.get("source_id", "") if isinstance(item, dict) else item.source_id
+        index = evidence_index(str(ref or ""))
+        if index is None or not claim.strip():
+            malformed += 1
+            continue
+        if index not in valid_old or (claim, index) in seen:
+            continue
+        seen.add((claim, index))
+        claim_id = claim_ids.setdefault(claim, f"claim-{len(claim_ids) + 1}")
+        assessments.append(
+            ClaimSourceAssessment(
+                claim_id=claim_id, claim=claim, source_id=f"pool-{index}"
+            )
+        )
+    if malformed:
+        warnings.append(
+            f"{malformed} evidence item(s) lacked a claim or valid source reference."
+        )
 
     uncertainties = [str(item) for item in (synth_uncertainty or [])]
     if research_degraded:
@@ -361,31 +441,47 @@ def compose_final_answer(
             f"({max(0, research_failures)} failed researcher call(s)); "
             "the answer reports reduced research."
         )
+    missing_role_list = [str(r) for r in (missing_roles or []) if str(r).strip()]
+    non_research_missing = [
+        r for r in missing_role_list if not (research_degraded and r == "researcher")
+    ]
+    if non_research_missing:
+        roles_str = ", ".join(non_research_missing)
+        uncertainties.append(
+            f"Incomplete team: unavailable role(s): {roles_str}. "
+            "This best-effort answer was produced from the remaining valid contributions."
+        )
+        warnings.append(
+            f"Degraded execution: unavailable role(s): {roles_str}; "
+            "answer reflects partial team coverage."
+        )
     if label == LABEL_HIGH and not uncertainties:
         uncertainty_note = ""
     elif label == LABEL_HIGH:
         uncertainty_note = "\n".join(f"- {line}" for line in uncertainties)
     else:
-        confidences = [o.confidence or 0.0 for o in agent_outputs or []]
+        confidences = [o.confidence or 0.0 for o in valid_outputs]
         average = sum(confidences) / len(confidences) if confidences else 0.0
         uncertainty_note = build_uncertainty_note(
             uncertainties, open_disagreements or [], average
         )
 
     if score < MODERATE_BAND:
-        alternatives_note = build_alternatives_note(agent_outputs)
+        alternatives_note = build_alternatives_note(valid_outputs)
     else:
         alternatives_note = ""
 
-    families = {o.family for o in agent_outputs or [] if o.family}
+    families = {o.family for o in valid_outputs if o.family}
     resolved = max(0, disagreements_resolved or 0)
     external_sources_used = bool(final_sources)
     verification = VerificationSummary(
-        agents=len(agent_outputs or []),
+        agents=len(valid_outputs),
         families=len(families),
         rounds=max(0, debate_rounds or 0),
         disagreements_resolved=resolved,
-        sources_verified=len(final_sources),
+        sources_verified=len(
+            {a.source_id for a in assessments if a.status == "supported"}
+        ),
         citations_checked=len(referenced),
         citations_dropped=len(dropped),
         research_degraded=bool(research_degraded),
@@ -436,6 +532,8 @@ def compose_final_answer(
         uncertainty_note=uncertainty_note,
         alternatives_note=alternatives_note,
         sources=final_sources,
+        assessments=assessments,
+        citation_numbers=citation_numbers,
         verification=verification,
         warnings=warnings,
         score=score,

@@ -1,4 +1,8 @@
-import { useState, useEffect, useRef, useCallback, type SetStateAction } from "react"
+import { useState, useEffect, useRef, useCallback, useMemo, type SetStateAction } from "react"
+import {
+  acquireExecutionWsTicket,
+  isDesktopTauriRuntime,
+} from "@/lib/desktop-auth"
 import { env } from "@/lib/env"
 import { buildValidatedWebSocketUrl } from "@/lib/websocket-url"
 import { storage, type HistoryRecord } from "@/lib/storage"
@@ -21,6 +25,7 @@ import {
   type RoundData,
   type ActivityFeedEntry,
 } from "@/lib/events"
+import { citationMetadata } from "@/lib/events"
 
 export interface AgentInfo {
   id: string
@@ -32,7 +37,7 @@ export interface AgentInfo {
 
 export interface ExecutionState {
   status: string
-  connectionState: "connected" | "reconnecting" | "polling" | "blocked"
+  connectionState: "connected" | "reconnecting" | "disconnected" | "blocked"
   team: AgentInfo[]
   consensusScore: number | null
   consensusHistory: number[]
@@ -47,6 +52,8 @@ export interface ExecutionState {
   attachments: Array<{ filename: string; media_type: string; size_bytes: number }>
   round: number
   degradedMode: boolean
+  missingRoles?: string[]
+  warnings?: string[]
   quotaWarning: string | null
   feed: ActivityFeedEntry[]
   // Frozen post-run summary (from device history for local runs).
@@ -103,6 +110,8 @@ export const initialState: ExecutionState = {
   attachments: [],
   round: 0,
   degradedMode: false,
+  missingRoles: [],
+  warnings: [],
   quotaWarning: null,
   feed: [],
   summary: null,
@@ -113,6 +122,7 @@ export function executionStateFromHistory(
   fallbackFeed: ActivityFeedEntry[] = [],
   wasActive = false,
 ): ExecutionState {
+  const feed = Array.isArray(h.feed) && h.feed.length > 0 ? h.feed : fallbackFeed
   return {
     ...initialState,
     status: wasActive ? "interrupted" : h.status,
@@ -123,9 +133,7 @@ export function executionStateFromHistory(
           message: "This web run was interrupted by a page reload. Stateless streams cannot resume.",
           type: "warning" as const,
         }]
-      : Array.isArray(h.feed) && h.feed.length > 0
-        ? h.feed
-        : fallbackFeed,
+      : feed.filter((entry) => !(entry.type === "success" && entry.message.startsWith("Verified source: "))),
     team: Array.isArray(h.team) ? h.team : [],
     finalAnswer: h.answer || null,
     question: h.question,
@@ -133,12 +141,15 @@ export function executionStateFromHistory(
     consensusScore: h.consensus ?? null,
     confidence: normalizeConfidenceLabel(h.confidence),
     disagreements: Array.isArray(h.disagreements) ? h.disagreements : [],
-    sources: Array.isArray(h.sources) ? h.sources : [],
+    sources: Array.isArray(h.sources) ? h.sources.map(citationMetadata) : [],
     retrievedSources: Array.isArray(h.retrievedSources)
-      ? h.retrievedSources
+      ? h.retrievedSources.map(citationMetadata)
       : Array.isArray(h.sources)
-        ? h.sources
+        ? h.sources.map(citationMetadata)
         : [],
+    degradedMode: h.degraded === true,
+    missingRoles: Array.isArray(h.missingRoles) ? h.missingRoles : [],
+    warnings: Array.isArray(h.warnings) ? h.warnings : [],
     summary: {
       agentCount: h.verification?.agents ?? h.agentCount ?? null,
       providers: h.providers ?? null,
@@ -165,8 +176,11 @@ export function applyProgressEvent(
   const next = { ...prev }
   if (event.state) next.status = event.state
 
+  let feedSeq = 0
   const pushFeed = (msg: string, type: ActivityFeedEntry["type"] = "info") => {
-    next.feed = [{ id: `${event.seq}`, timestamp: event.timestamp, message: msg, type }, ...next.feed].slice(0, 50)
+    const id = feedSeq === 0 ? `${event.seq}` : `${event.seq}-${feedSeq}`
+    feedSeq += 1
+    next.feed = [{ id, timestamp: event.timestamp, message: msg, type }, ...next.feed].slice(0, 50)
   }
 
   switch (event.event_type) {
@@ -242,7 +256,7 @@ export function applyProgressEvent(
       break
     }
     case "source.found": {
-      const source = event.data as SourceData
+      const source = citationMetadata(event.data as SourceData)
       const nextEntry = { ...source, id: source.id || `search-${event.seq}` }
       next.sources = [...prev.sources, nextEntry]
       const prevRetrieved = prev.retrievedSources ?? prev.sources
@@ -250,22 +264,6 @@ export function applyProgressEvent(
         ? prevRetrieved
         : [...prevRetrieved, nextEntry]
       pushFeed(`Searching: ${source.url}`, "info")
-      break
-    }
-    case "source.verified": {
-      const verifiedData = event.data as SourceData
-      const markVerified = (list: SourceData[]) =>
-        list.map((source) =>
-          (verifiedData.id && source.id === verifiedData.id) ||
-          (verifiedData.url && source.url === verifiedData.url)
-            ? { ...source, verified: true }
-            : source,
-        )
-      next.sources = markVerified(prev.sources)
-      if (prev.retrievedSources) {
-        next.retrievedSources = markVerified(prev.retrievedSources)
-      }
-      pushFeed(`Verified source: ${(event.data as SourceData).url}`, "success")
       break
     }
     case "quota.warning": {
@@ -301,11 +299,8 @@ export function applyProgressEvent(
         next.sources = compData.sources.map((source, index) => {
           const previous = previousSourcesByUrl.get(source.url)
           return {
-            ...source,
+            ...citationMetadata(source),
             id: source.id || previous?.id || `source-${index + 1}`,
-            ...(source.verified === undefined && previous?.verified !== undefined
-              ? { verified: previous.verified }
-              : {}),
           }
         })
         const existingRetrieved = prev.retrievedSources ?? prev.sources
@@ -313,7 +308,7 @@ export function applyProgressEvent(
         const mergedRetrieved = existingRetrieved.map((source) => {
           const cited = citedByUrl.get(source.url)
           return cited
-            ? { ...source, ...cited, verified: cited.verified ?? true }
+            ? { ...source, ...cited }
             : source
         })
         next.sources.forEach((cited) => {
@@ -326,6 +321,11 @@ export function applyProgressEvent(
       next.confidence = normalizeConfidenceLabel(compData.confidence_label ?? compData.confidence)
       next.uncertaintyNote = compData.uncertainty_note || null
       next.question = compData.question || null
+      if (compData.degraded) {
+        next.degradedMode = true
+      }
+      next.missingRoles = Array.isArray(compData.missing_roles) ? compData.missing_roles : []
+      next.warnings = Array.isArray(compData.warnings) ? compData.warnings : []
       next.summary = {
         agentCount: compData.agent_count ?? null,
         providers: compData.providers_used ?? null,
@@ -340,23 +340,55 @@ export function applyProgressEvent(
           null,
         verification: compData.verification ?? null,
       }
-      pushFeed("Execution completed. Final answer synthesised.", "success")
+      if (next.degradedMode) {
+        const missingLabel =
+          next.missingRoles.length > 0
+            ? ` (missing role(s): ${next.missingRoles.join(", ")})`
+            : ""
+        pushFeed(`Execution completed in degraded mode${missingLabel}.`, "warning")
+      } else {
+        pushFeed("Execution completed. Final answer synthesised.", "success")
+      }
+      next.warnings.forEach((warning) => {
+        if (typeof warning === "string" && warning.trim()) {
+          pushFeed(warning.trim(), "warning")
+        }
+      })
       break
     }
     case "execution.failed_partial": {
       const failureData = event.data as ExecutionFailedPartialData
       const isPartialFailure = failureData.status === "failed_partial"
       next.status = isPartialFailure ? "failed_partial" : "failed"
+      next.degradedMode =
+        typeof failureData.degraded === "boolean"
+          ? failureData.degraded
+          : isPartialFailure
+      next.missingRoles = Array.isArray(failureData.missing_roles) ? failureData.missing_roles : []
+      next.warnings = Array.isArray(failureData.warnings) ? failureData.warnings : []
       if (startedAt !== null && (next.summary?.elapsedSeconds ?? null) === null) {
         const elapsedSeconds = Math.max(0, Math.round((Date.now() - startedAt) / 1000))
         next.summary = withElapsedSummary(next, elapsedSeconds)
       }
+      const missingSuffix =
+        next.missingRoles.length > 0
+          ? ` (unavailable role(s): ${next.missingRoles.join(", ")})`
+          : ""
+      const reasonText =
+        typeof failureData.reason === "string" && failureData.reason.trim()
+          ? ` — ${failureData.reason.trim().replace(/\.$/, "")}`
+          : ""
       pushFeed(
         isPartialFailure
-          ? "Execution ended with partial failures."
+          ? `Execution ended with partial failures${missingSuffix}${reasonText}.`
           : "Execution failed before producing an answer.",
         "error",
       )
+      next.warnings.forEach((warning) => {
+        if (typeof warning === "string" && warning.trim()) {
+          pushFeed(warning.trim(), "warning")
+        }
+      })
       break
     }
     case "execution.cancelled":
@@ -436,6 +468,7 @@ export function useExecution(executionId: string | null) {
   const reconnectAttemptsRef = useRef<number>(0)
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const activeConnectionRef = useRef(false)
+  const connectionGenRef = useRef(0)
   const startedAtRef = useRef<number | null>(null)
 
   const processEvent = useCallback((event: ProgressEvent) => {
@@ -451,56 +484,9 @@ export function useExecution(executionId: string | null) {
   const connectWs = useCallback(function connectWebSocket() {
     if (!executionId || executionId.startsWith("local-") || !activeConnectionRef.current) return
 
-    const wsTarget = buildValidatedWebSocketUrl({
-      apiUrl: env.apiUrl,
-      executionId,
-      afterSeq: lastSeqRef.current,
-      appMode: env.NEXT_PUBLIC_APP_MODE,
-    })
-    if (!wsTarget.valid) {
-      if (process.env.NODE_ENV !== "production") {
-        console.warn("Blocked WebSocket connection:", wsTarget.reason)
-      }
-      setState((p) => ({ ...p, connectionState: "blocked" }))
-      return
-    }
+    const generation = ++connectionGenRef.current
 
-    setState((p) => ({ ...p, connectionState: reconnectAttemptsRef.current > 0 ? "reconnecting" : "connected" }))
-
-    const ws = new WebSocket(wsTarget.url)
-    wsRef.current = ws
-
-    const isCurrentSocket = () =>
-      activeConnectionRef.current &&
-      wsRef.current === ws &&
-      lastExecutionIdRef.current === executionId
-
-    ws.onmessage = (event) => {
-      if (!isCurrentSocket()) return
-      try {
-        const payload = JSON.parse(event.data) as ProgressEvent
-        processEvent(payload)
-      } catch (err) {
-        if (process.env.NODE_ENV !== "production") console.error("Failed to parse WS message", err)
-      }
-    }
-
-    ws.onopen = () => {
-      if (!isCurrentSocket()) {
-        ws.close()
-        return
-      }
-      reconnectAttemptsRef.current = 0
-      setState((p) => ({ ...p, connectionState: "connected" }))
-      // Desktop authenticates with a first-message token (never in the URL).
-      if (env.NEXT_PUBLIC_APP_MODE === "desktop" && env.desktopToken) {
-        ws.send(JSON.stringify({ type: "auth", token: env.desktopToken }))
-      }
-    }
-
-    ws.onclose = () => {
-      if (!isCurrentSocket()) return
-      wsRef.current = null
+    const scheduleReconnect = () => {
       if (reconnectAttemptsRef.current < WS_RECONNECT_MAX_ATTEMPTS) {
         reconnectAttemptsRef.current++
         setState((p) => ({ ...p, connectionState: "reconnecting" }))
@@ -509,9 +495,129 @@ export function useExecution(executionId: string | null) {
           connectWebSocket()
         }, WS_RECONNECT_DELAY_MS * reconnectAttemptsRef.current)
       } else {
-        setState((p) => ({ ...p, connectionState: "polling" }))
+        setState((p) => ({ ...p, connectionState: "disconnected" }))
       }
     }
+
+    const openSocketForApiUrl = (resolvedApiUrl: string, desktopTicket?: string) => {
+      if (
+        !activeConnectionRef.current ||
+        lastExecutionIdRef.current !== executionId ||
+        connectionGenRef.current !== generation
+      ) {
+        return
+      }
+
+      const wsTarget = buildValidatedWebSocketUrl({
+        apiUrl: resolvedApiUrl,
+        executionId,
+        afterSeq: lastSeqRef.current,
+        appMode: env.NEXT_PUBLIC_APP_MODE,
+      })
+      if (!wsTarget.valid) {
+        if (process.env.NODE_ENV !== "production") {
+          console.warn("Blocked WebSocket connection:", wsTarget.reason)
+        }
+        setState((p) => ({ ...p, connectionState: "blocked" }))
+        return
+      }
+
+      const desktopRuntime = isDesktopTauriRuntime()
+      // Keep desktop connections in "reconnecting" until the backend confirms auth
+      // so failed ticket mints or 4001 auth rejections count toward the retry limit.
+      setState((p) => ({
+        ...p,
+        connectionState:
+          desktopRuntime || reconnectAttemptsRef.current > 0 ? "reconnecting" : "connected",
+      }))
+
+      const ws = new WebSocket(wsTarget.url)
+      wsRef.current = ws
+      let desktopAuthConfirmed = !desktopRuntime
+
+      const isCurrentSocket = () =>
+        activeConnectionRef.current &&
+        connectionGenRef.current === generation &&
+        wsRef.current === ws &&
+        lastExecutionIdRef.current === executionId
+
+      const confirmDesktopAuth = () => {
+        if (!desktopAuthConfirmed) {
+          desktopAuthConfirmed = true
+          reconnectAttemptsRef.current = 0
+          setState((p) => ({ ...p, connectionState: "connected" }))
+        }
+      }
+
+      ws.onmessage = (event) => {
+        if (!isCurrentSocket()) return
+        if (event.data === "pong") {
+          confirmDesktopAuth()
+          return
+        }
+        try {
+          const payload = JSON.parse(event.data) as ProgressEvent
+          confirmDesktopAuth()
+          processEvent(payload)
+        } catch (err) {
+          if (process.env.NODE_ENV !== "production") console.error("Failed to parse WS message", err)
+        }
+      }
+
+      ws.onopen = () => {
+        if (!isCurrentSocket()) {
+          ws.close()
+          return
+        }
+        if (!desktopRuntime) {
+          reconnectAttemptsRef.current = 0
+          setState((p) => ({ ...p, connectionState: "connected" }))
+          return
+        }
+        if (!desktopTicket) {
+          ws.close()
+          return
+        }
+        // Desktop authenticates with a single-use, execution-scoped first-message ticket
+        // paired with this socket's launch destination, followed by "ping" to confirm auth.
+        ws.send(JSON.stringify({ type: "auth", token: desktopTicket }))
+        ws.send("ping")
+      }
+
+      ws.onclose = () => {
+        if (!isCurrentSocket()) return
+        wsRef.current = null
+        scheduleReconnect()
+      }
+    }
+
+    if (isDesktopTauriRuntime()) {
+      setState((p) => ({ ...p, connectionState: "reconnecting" }))
+      void acquireExecutionWsTicket(executionId)
+        .then((grant) => {
+          if (
+            !activeConnectionRef.current ||
+            lastExecutionIdRef.current !== executionId ||
+            connectionGenRef.current !== generation
+          ) {
+            return
+          }
+          openSocketForApiUrl(grant.apiUrl, grant.ticket)
+        })
+        .catch(() => {
+          if (
+            !activeConnectionRef.current ||
+            lastExecutionIdRef.current !== executionId ||
+            connectionGenRef.current !== generation
+          ) {
+            return
+          }
+          scheduleReconnect()
+        })
+      return
+    }
+
+    openSocketForApiUrl(env.apiUrl)
   }, [executionId, processEvent, setState])
 
   useEffect(() => {
@@ -619,6 +725,7 @@ export function useExecution(executionId: string | null) {
 
     return () => {
       activeConnectionRef.current = false
+      connectionGenRef.current += 1
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current)
         reconnectTimerRef.current = null
@@ -635,5 +742,25 @@ export function useExecution(executionId: string | null) {
     }
   }, [executionId, connectWs, processEvent, setState])
 
-  return state
+  const retryConnection = useCallback(() => {
+    if (!executionId || executionId.startsWith("local-")) return
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current)
+      reconnectTimerRef.current = null
+    }
+    const socket = wsRef.current
+    wsRef.current = null
+    if (socket) {
+      socket.onclose = null
+      socket.onmessage = null
+      socket.onopen = null
+      socket.close()
+    }
+    activeConnectionRef.current = true
+    reconnectAttemptsRef.current = 0
+    setState((p) => ({ ...p, connectionState: "reconnecting" }))
+    connectWs()
+  }, [executionId, connectWs, setState])
+
+  return useMemo(() => ({ ...state, retryConnection }), [state, retryConnection])
 }

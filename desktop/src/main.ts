@@ -1,4 +1,10 @@
-import { Command } from '@tauri-apps/plugin-shell';
+import { invoke } from '@tauri-apps/api/core';
+
+interface BackendInfo {
+  running: boolean;
+  port: number | null;
+  api_url: string | null;
+}
 
 async function startBackend() {
   const statusEl = document.getElementById('status')!;
@@ -14,107 +20,33 @@ async function startBackend() {
     logLinkEl.classList.add('is-visible');
   };
 
-  let fullLogs = '';
-  
-  logLinkEl.onclick = () => {
-    // Open logs or show them
-    alert("Backend Logs:\n\n" + fullLogs.substring(fullLogs.length - 1000));
+  logLinkEl.onclick = async () => {
+    try {
+      const sanitizedLogs = await invoke<string>('get_desktop_backend_logs');
+      const tail = sanitizedLogs.substring(Math.max(0, sanitizedLogs.length - 1000));
+      alert('Backend Logs (sanitized):\n\n' + (tail || '(no logs captured)'));
+    } catch {
+      alert('Backend logs are currently unavailable.');
+    }
   };
 
   statusEl.innerText = 'Starting backend sidecar...';
 
   try {
-    const command = Command.sidecar('binaries/backend');
-    
-    let port = '';
-    let token = '';
-
-    command.on('close', data => {
-      console.log(`command finished with code ${data.code} and signal ${data.signal}`);
-      if (!port) {
-        showStartupError(`Backend exited prematurely (Code: ${data.code})`);
-      }
-    });
-
-    command.on('error', error => {
-      console.error(`command error: "${error}"`);
-      showStartupError(`Failed to start backend sidecar: ${error}`);
-    });
-
-    command.stdout.on('data', line => {
-      fullLogs += line + '\n';
-      console.log(`backend: ${line}`);
-      if (line.includes('ASSEMBLY_PORT=')) {
-        port = line.split('ASSEMBLY_PORT=')[1].trim();
-      }
-      if (line.includes('ASSEMBLY_TOKEN=')) {
-        token = line.split('ASSEMBLY_TOKEN=')[1].trim();
-      }
-    });
-
-    command.stderr.on('data', line => {
-      fullLogs += line + '\n';
-      console.error(`backend stderr: ${line}`);
-    });
-
-    await command.spawn();
-    
-    // Wait for port and token
-    statusEl.innerText = 'Waiting for configuration...';
-    let attempts = 0;
-    while ((!port || !token) && attempts < 100) {
-      await new Promise(r => setTimeout(r, 100));
-      attempts++;
-    }
-
-    if (!port || !token) {
-      throw new Error("Failed to get port or token from backend within 10 seconds.");
-    }
-
-    statusEl.innerText = `Backend running on port ${port}. Waiting for /health...`;
-
-    // Wait for health
-    attempts = 0;
-    let healthy = false;
-    while (attempts < 60 && !healthy) {
-      try {
-        const res = await fetch(`http://127.0.0.1:${port}/health`);
-        if (res.ok) {
-          healthy = true;
-          break;
-        }
-      } catch (e) {
-        // Ignore and retry
-      }
-      await new Promise(r => setTimeout(r, 500));
-      attempts++;
-    }
-
-    if (!healthy) {
-      throw new Error("Backend did not become healthy within 30 seconds.");
+    // Rust spawns the sidecar, delivers the per-launch token over private stdin,
+    // verifies /health on loopback, and returns only non-secret status metadata.
+    const info = await invoke<BackendInfo>('start_desktop_backend');
+    if (!info.running || !info.port) {
+      throw new Error('Backend started without reporting a ready loopback port.');
     }
 
     statusEl.innerText = 'Loading frontend...';
-    
-    // We want to navigate to the static frontend.
-    // Assuming the frontend files are copied into a directory we can access.
-    // If we use standard Tauri, we can navigate to the local URL.
-    
-    // Make sure we kill the backend on normal exit.
-    window.addEventListener('beforeunload', () => {
-      fetch(`http://127.0.0.1:${port}/shutdown`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`
-        },
-        keepalive: true
-      }).catch(console.error);
-    });
 
-    window.location.href = `/frontend/index.html?port=${port}&token=${token}`;
-
-  } catch (err: any) {
-    showStartupError(err.toString());
+    // Navigate without embedding any secret token or port in the URL query string.
+    window.location.href = '/frontend/index.html';
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    showStartupError(message);
   }
 }
 

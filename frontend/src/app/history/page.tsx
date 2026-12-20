@@ -301,10 +301,10 @@ export default function HistoryPage() {
                               {agents} agent{agents === 1 ? "" : "s"}
                             </span>
                           )}
-                          {record.verification?.sources_verified !== undefined && (
+                          {Array.isArray(record.sources) && record.status === "completed" && (
                             <span className="inline-flex items-center gap-1.5">
                               <FileText className="size-3.5" aria-hidden />
-                              {record.verification.sources_verified} sources
+                              {record.sources?.length} cited
                             </span>
                           )}
                           {record.status !== "completed" && (

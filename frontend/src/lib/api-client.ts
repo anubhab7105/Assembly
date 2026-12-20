@@ -1,3 +1,10 @@
+import {
+  acquireRunStreamTicket,
+  desktopBackendRequest,
+  isDesktopTauriRuntime,
+  resolveDesktopApiUrl,
+  sanitizeDesktopError,
+} from "./desktop-auth"
 import { env } from "./env"
 
 /** Model catalog shapes (GET /api/catalog). */
@@ -79,13 +86,48 @@ export interface RunStreamEvent {
   [key: string]: unknown
 }
 
+function createAbortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError")
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createAbortError(signal)
+  }
+}
+
+async function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  throwIfAborted(signal)
+  if (!signal) return promise
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => {
+      signal.removeEventListener("abort", onAbort)
+    }
+    const onAbort = () => {
+      cleanup()
+      reject(createAbortError(signal))
+    }
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(
+      (value) => {
+        cleanup()
+        if (signal.aborted) {
+          reject(createAbortError(signal))
+          return
+        }
+        resolve(value)
+      },
+      (err) => {
+        cleanup()
+        reject(err)
+      }
+    )
+  })
+}
+
 export class ApiClient {
   private static headers(extra: Record<string, string> = {}): Record<string, string> {
-    const auth: Record<string, string> = {}
-    if (env.NEXT_PUBLIC_APP_MODE === "desktop" && env.desktopToken) {
-      auth["X-Assembly-Token"] = env.desktopToken
-    }
-    return { "Content-Type": "application/json", ...auth, ...extra }
+    return { "Content-Type": "application/json", ...extra }
   }
 
   private static async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
@@ -101,6 +143,9 @@ export class ApiClient {
   }
 
   static catalog(): Promise<Catalog> {
+    if (isDesktopTauriRuntime()) {
+      return desktopBackendRequest<Catalog>({ op: "catalog" })
+    }
     return this.request<Catalog>("/api/catalog")
   }
 
@@ -109,17 +154,21 @@ export class ApiClient {
     minutes: number,
     usage: UsageEntry[] = [],
     providerKeys: Record<string, string> = {},
-    selection: ModelSelection = { selected: [], pins: {} },
+    selection: ModelSelection = { selected: [], pins: {} }
   ): Promise<PreflightResult> {
+    const body = {
+      question,
+      time_budget_minutes: minutes,
+      provider_keys: providerKeys,
+      model_selection: selection,
+      usage_snapshot: usage,
+    }
+    if (isDesktopTauriRuntime()) {
+      return desktopBackendRequest<PreflightResult>({ op: "preflight", body })
+    }
     return this.request<PreflightResult>("/api/preflight", {
       method: "POST",
-      body: JSON.stringify({
-        question,
-        time_budget_minutes: minutes,
-        provider_keys: providerKeys,
-        model_selection: selection,
-        usage_snapshot: usage,
-      }),
+      body: JSON.stringify(body),
     })
   }
 
@@ -136,7 +185,7 @@ export class ApiClient {
       usage: UsageEntry[]
       signal?: AbortSignal
     },
-    onEvent: (event: RunStreamEvent) => void,
+    onEvent: (event: RunStreamEvent) => void
   ): Promise<{
     status: string
     usage: UsageEntry[]
@@ -145,9 +194,20 @@ export class ApiClient {
     errorClass?: string
     message?: string
   }> {
-    const response = await fetch(`${env.apiUrl}/api/run`, {
+    throwIfAborted(args.signal)
+    let streamUrl = `${env.apiUrl}/api/run`
+    const extraHeaders: Record<string, string> = {}
+    let runTicket = ""
+    if (isDesktopTauriRuntime()) {
+      const grant = await raceWithAbort(acquireRunStreamTicket(), args.signal)
+      throwIfAborted(args.signal)
+      runTicket = grant.ticket
+      streamUrl = `${grant.apiUrl}/api/run`
+      extraHeaders["X-Assembly-Token"] = runTicket
+    }
+    const response = await fetch(streamUrl, {
       method: "POST",
-      headers: this.headers(),
+      headers: this.headers(extraHeaders),
       body: JSON.stringify({
         question: args.question,
         time_budget_minutes: args.minutes,
@@ -169,11 +229,13 @@ export class ApiClient {
       let detail = `Run failed: ${response.status}`
       try {
         const data = (await response.json()) as { detail?: unknown; code?: unknown }
-        if (typeof data.detail === "string" && data.detail) detail = data.detail
+        if (typeof data.detail === "string" && data.detail) {
+          detail = sanitizeDesktopError(data.detail, runTicket ? [runTicket] : [])
+        }
       } catch {
         // Non-JSON error body: keep the status text.
       }
-      throw new Error(detail)
+      throw new Error(sanitizeDesktopError(detail, runTicket ? [runTicket] : []))
     }
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
@@ -210,13 +272,19 @@ export class ApiClient {
     }
     if (!finished) {
       throw new Error(
-        "Run stream closed without completion (no run.finished). Check your connection and try again.",
+        "Run stream closed without completion (no run.finished). Check your connection and try again."
       )
     }
     return { status, usage, stage, errorCode, errorClass, message }
   }
 
   static async cancelExecution(id: string): Promise<{ status: string }> {
+    if (isDesktopTauriRuntime()) {
+      return desktopBackendRequest<{ status: string }>({
+        op: "execution_cancel",
+        execution_id: id,
+      })
+    }
     const data = await this.request<{ status: string }>(`/api/executions/${id}/cancel`, {
       method: "POST",
     })
@@ -225,7 +293,7 @@ export class ApiClient {
 
   static async testKey(
     provider: string,
-    key: string,
+    key: string
   ): Promise<{
     status: "valid" | "rate_limited" | "invalid" | "model_unavailable" | "unreachable"
     message?: string
@@ -233,23 +301,30 @@ export class ApiClient {
     verification?: KeyMetadataVerification
   }> {
     try {
-      const data = await this.request<{
+      type KeyTestPayload = {
         valid: boolean
         rate_limited: boolean
         error_code?: string | null
         message?: string | null
         available_models?: string[] | null
         verification?: KeyMetadataVerification | null
-      }>(
-        "/api/keys/test",
-        { method: "POST", body: JSON.stringify({ provider, key }) },
-      )
+      }
+      const data = isDesktopTauriRuntime()
+        ? await desktopBackendRequest<KeyTestPayload>({
+            op: "keys_test",
+            body: { provider, key },
+          })
+        : await this.request<KeyTestPayload>("/api/keys/test", {
+            method: "POST",
+            body: JSON.stringify({ provider, key }),
+          })
       const message = data.message ?? undefined
       const availableModels = data.available_models ?? undefined
       const verification = data.verification ?? undefined
       // Order matters: quota and model states ride on valid keys, so they
       // must win over the valid flag. Only an auth failure is "invalid".
-      if (data.rate_limited) return { status: "rate_limited", message, availableModels, verification }
+      if (data.rate_limited)
+        return { status: "rate_limited", message, availableModels, verification }
       if (data.error_code === "model_not_found")
         return { status: "model_unavailable", message, availableModels, verification }
       if (data.error_code === "unreachable")
@@ -260,18 +335,26 @@ export class ApiClient {
       // The endpoint's own per-IP limiter answers HTTP 429: provider quota,
       // never an invalid key. Anything else means we never got an answer.
       if (String((e as Error)?.message ?? e).includes("429"))
-        return { status: "rate_limited", message: "Too many test attempts; wait a minute and try again." }
+        return {
+          status: "rate_limited",
+          message: "Too many test attempts; wait a minute and try again.",
+        }
       return { status: "unreachable", message: "Couldn't reach the server; try again." }
     }
   }
 
   static async clearAllKeys(): Promise<void> {
+    if (isDesktopTauriRuntime()) {
+      await desktopBackendRequest<void>({ op: "keys_clear" })
+      return
+    }
     await this.request("/api/keys", { method: "DELETE" })
   }
 
   static async wakeup(): Promise<void> {
     try {
-      const baseUrl = env.apiUrl.endsWith("/api") ? env.apiUrl.replace("/api", "") : env.apiUrl
+      const apiUrl = isDesktopTauriRuntime() ? await resolveDesktopApiUrl() : env.apiUrl
+      const baseUrl = apiUrl.endsWith("/api") ? apiUrl.replace("/api", "") : apiUrl
       await fetch(`${baseUrl}/health`).catch(() => {})
     } catch {
       // Ignore

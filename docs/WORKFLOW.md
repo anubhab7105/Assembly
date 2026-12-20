@@ -66,7 +66,9 @@ CREATED → CAPACITY_CHECK → PLANNING → TEAM_READY → SOLVING
 | EVALUATING | Compute consensus score and open disagreements | Decision: finalize, debate, or adversarial |
 | DEBATING | One targeted round | Round finished or round timeout |
 | SYNTHESIZING | Final answer built | Answer validated |
-| FAILED_PARTIAL | Too many failures to continue | Best-effort answer with a clear warning |
+| FAILED_PARTIAL | No usable solver succeeded after retries/fallbacks | Emits `execution.failed_partial` (`status: failed_partial`, `missing_roles`, `warnings`, empty `answer`) |
+
+> Note: When at least one valid solver succeeds but a non-solver role (critic or optional researcher) fails, the run still finishes as `COMPLETED` with `degraded: true`, `missing_roles`, sanitized `warnings`, and confidence capped below `High`.
 
 Every state change is published as a progress event (section 8).
 
@@ -132,7 +134,7 @@ Every agent returns validated JSON:
 | Solver | Solve independently, show assumptions | Different family per solver |
 | Researcher | Search, collect and rank sources, attach evidence | Long-context model |
 | Critic | Find flaws; ask "what could everyone be wrong about?" | Family **different** from the answer it reviews |
-| Synthesizer | Write the final answer from the team's verified positions | Strongest available |
+| Synthesizer | Write the final answer from the team's completed positions | Strongest available |
 
 Validation: schema check → one retry with the error message → fallback to another family. `supports` and `disagrees_with` may contain only valid agent IDs (already implemented in your Fix B).
 
@@ -203,26 +205,31 @@ Final answer wording:
 | `agent.status` | role, activity text, state |
 | `round.started` / `round.finished` | round number, goal |
 | `disagreement.opened` / `disagreement.resolved` | short description |
-| `source.found` / `source.verified` | title, domain |
+| `source.found` | discovered source (title, domain, URL) |
 | `consensus.updated` | score, new_info_rate |
 | `quota.warning` | provider, remaining |
 | `timer.tick` | seconds remaining |
 | `synthesis.started` | none |
-| `execution.completed` | answer, sources, confidence label, summary stats |
-| `execution.failed_partial` | reason, best-effort answer |
+| `execution.completed` | answer, final cited-source list, confidence label, summary stats, `degraded`, `missing_roles`, `warnings` |
+| `execution.failed_partial` | `status` (`failed_partial` \| `failed`), `reason`, `missing_roles`, `warnings`, empty `answer` when no solver succeeds |
+
+New Phase 1 runs emit `source.found` on discovery. A discovered source may be absent from the final cited-source list in `execution.completed`. Citation inclusion alone does not establish semantic support for a claim.
+
+The event contract still accepts `source.verified` for compatibility with historical runs. New runs do not emit it. The frontend ignores it because a historical verification event does not establish that a source supports a specific claim.
 
 Insight Mode is Optional and not built: there is no extra stream or toggle — the timeline above is always visible. (PRD §11.4.)
 
 ## 9. Key (BYOK) flow
 
-**Desktop**
+**Experimental desktop shell (when web frontend is integrated)**
 ```text
-Settings: new keys are stored in the embedded WebView browser profile using IndexedDB/localStorage without application-level encryption or a vault password
+Planned desktop flow (Tauri shell is experimental and not yet wired to web Settings):
+WebView Settings stores new keys in the embedded WebView browser profile using IndexedDB/localStorage without application-level encryption or a vault password
 Preflight, test and run requests send keys from the WebView to the local backend over loopback
 Local backend uses the submitted keys to authenticate with the selected provider
 ```
 
-The current Settings save path does not use the Windows Credential Manager adapter as its primary key store. New WebView key values are not encrypted by Assembly; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. Existing encrypted records can be migrated once with the previous passphrase or forgotten and re-added.
+The experimental Tauri shell is not yet integrated with the web Settings flow, and the current Settings save path does not use the Windows Credential Manager adapter as its primary key store. New browser/WebView key values are not encrypted by Assembly; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. Existing encrypted records can be migrated once with the previous passphrase or forgotten and re-added.
 
 **Hosted website** (`POST /api/run`, SSE, stateless)
 ```text

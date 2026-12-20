@@ -1,7 +1,36 @@
+## 2026-12-20 - PR #205: sync the current main and recheck public-site metadata
+
+- Merged upstream main, including PR #208's Vite fix. Both frontend dependency files now require Vite `^8.3.7`; the lock resolves Vite `8.3.7`, keeps root PostCSS `8.5.23`, and uses Vite's nested PostCSS `8.5.35`.
+- Local workflow equivalents passed: npm audit gate (zero blocking high/critical), its 12 regressions, six CSP checks, lint, TypeScript, production export, three public-site checks, all 184 configured frontend CI unit tests, and all 32 Playwright cases. The backend dependency audit returned zero findings; Ruff, event schema, SQLite migrations and 940 offline tests passed (three skipped), with 90% coverage and a valid 63-file Cobertura report. The contribution diff passed a secret scan.
+- An extra all-source jsdom Vitest run, broader than the workflow's selected suites, still reports two cases outside this contribution: the reduced-motion file read uses a non-file URL in jsdom, and the diversity-gate text expectation differs from the current wording. Those source files and the Vitest configuration match upstream main. The workflow's storage configuration runs reduced-motion successfully. No real provider call or hosted workflow was started.
+
 ## 2026-12-17 — Issue #172: production site metadata and discovery
 
 - The public homepage, six other public pages, sitemap, robots and `llms.txt` now agree on `https://getassembly.vercel.app`. The discovery file directs readers to the repository and local setup guide.
 - Frontend lint, all 70 existing tests, the static build with TypeScript and all three export regression tests passed. Chrome at 375px and 1440px followed the homepage link to the local setup guide and confirmed the repository link. The dependency audit flagged the existing Vite advisory [GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7) on the unchanged lockfile. This change touches only public metadata and documentation.
+
+## 2026-12-18 — Issue #180: Treat failed agents as missing contributions and report partial completion
+
+- **Outcome tracking & validation hardening (`src/agents/base_agent.py`, `src/orchestration/agent_manager.py`)**: Added server-owned `outcome` tracking (`primary_success`, `fallback_success`, `failed`, `not_run`) on `AgentOutput` across initial success, validation-family fallback, and manager-level transport fallback, while rejecting model-supplied `"outcome"` keys in `_parse_and_validate`.
+- **Failure-aware consensus, debate, and synthesis (`src/orchestration/consensus.py`, `src/orchestration/stagnation.py`, `src/orchestration/debate.py`, `src/orchestration/orchestrator.py`, `src/orchestration/composer.py`)**: Excluded failed placeholders from consensus evaluation, peer debate prompts, adversarial challenges, debate-skip checks, and synthesis via `is_successful_output()` + `planned_agent_count`. Applied the role-based policy (`0` valid solvers → `failed_partial` with empty answer; `>= 1` valid solver + missing non-solver role → `completed` with `degraded=True`, `missing_roles`, sanitized `warnings`, and confidence capped below `High`, preserving `research_degraded`).
+- **Events, UI & docs (`src/api/events.py`, `frontend/event-schema.json`, `frontend/src/lib/events.ts`, `frontend/src/hooks/use-execution.ts`, `frontend/src/components/final-answer.tsx`, `frontend/src/lib/storage.ts`, `frontend/src/app/chat/page.tsx`, `scripts/live_dummy_check.py`, `docs/WORKFLOW.md`, `docs/decisions.md`)**: Propagated and surfaced `degraded`, `missing_roles`, and `warnings` across live runs, failure banners, process trace, and browser history reload; updated `live_dummy_check.py` and workflow documentation.
+- **Validation**: Offline regression tests in `tests/test_failed_agent_missing_contributions.py` plus full `pytest`, `ruff`, `tsc`, `eslint`, `next build`, and Vitest suites green.
+
+## 2026-12-18 — Issue #181, citation destinations
+
+The shared fixture also covers a title with an unmatched backtick followed by a plain excerpt. Escaping the title backtick preserves both the citation anchor and the excerpt’s code span.
+
+The composer escapes parentheses and ampersands when writing a validated source URL into Markdown. The shared rendering fixture compares the answer and sidebar links with the original URL. All three duplicate-source synthesis cases also passed, including when the model returned an empty source list.
+
+## 2026-12-17 — Issue #181, Phase 1 review
+
+Numbered source records now retain the sanitized excerpt admitted to the prompt. Offline regressions cover per-source and total-budget cuts, a researcher retry, successful synthesis, and forced fallback. The composed citation and completion event carry the same bounded excerpt.
+
+Source entries now render retrieved snippets as literal excerpts. The composer and final-answer renderer share a regression fixture, and offline orchestration tests cover both synthesis and fallback. The workflow documents the legacy verification event, and the execution-hook regression checks that replaying it preserves the activity feed.
+
+## 2026-12-16 — Issue #181, Phase 1
+
+Final composition records unassessed claim/source pairs and preserves citation numbering. The backend reports zero supported sources and emits no verification event for citation inclusion. Live and saved runs display evidence as unassessed. Reopened runs omit legacy verification messages from the selected activity feed and preserve the other entries in order. Offline tests cover shared sources, renumbering, invalid references, legacy flags, and citation navigation. Mocked synthesis and fallback runs also verify source identity across duplicate URLs, reordered model replies, and gaps in the prompt budget. Semantic evaluation and detailed claim reporting await maintainer review.
 
 ## 2026-12-15 — Issue #39 (phase 1): backend freshness sweep, scheduler, and provider capability declarations
 
@@ -1413,3 +1442,12 @@
   - CI Vitest suites (`final-answer.test.tsx`, `execution-timing.test.tsx`, `use-execution.test.ts`, `execution-timing.test.ts`, `theme-toggle.test.tsx`, `layout-wrapper.test.tsx`, `model-picker.test.tsx`, `provider-verification-store.test.ts`, `provider-verification-scheduler.test.ts`, `keys-manager.test.tsx`, plus `npm test`): all passed.
   - Playwright (`npx playwright test`) was not run locally; it ran and passed in clean CI run [`49841067538`](https://github.com/anubhab7105/Assembly/actions/runs/49841067538) (`build-and-test` in 2m33s, `backend-test` in 1m36s, 0 skipped checks).
 - Recorded the baseline decision in `docs/decisions.md`.
+
+
+## 2026-12-18 — Remove desktop token from stdout and frontend URL with Rust-owned trust boundary (#190)
+
+- Added `src/core/desktop_auth.py` with `--token-stdin` private startup token reading, constant-time `verify_desktop_token()` (failing closed on empty/revoked tokens), single-use 30s scope-bound tickets (`run_stream`, `execution_ws`), and `revoke_desktop_token()` cleanup on `/shutdown` and FastAPI lifespan teardown.
+- Removed `ASSEMBLY_TOKEN=` stdout output from `src/main.py`, added desktop-only master-token-gated `POST /api/desktop/tickets`, updated `src/api/executions.py` WebSocket auth and shutdown socket cleanup, and extended `src/core/logging_config.py` to scrub `X-Assembly-Token`, `ASSEMBLY_TOKEN`, and active runtime desktop tokens/tickets.
+- Implemented Rust-owned sidecar supervision, OS CSPRNG token generation (`getrandom = "0.3"` from existing `Cargo.lock`), private stdin delivery, log sanitization, loopback-only allow-listed `desktop_backend_request`, scoped ticket minting (`mint_desktop_run_ticket`, `mint_desktop_ws_ticket`), and `RunEvent::Exit` shutdown/zeroing in `desktop/src-tauri/src/desktop_auth.rs` and `desktop/src-tauri/src/lib.rs` (with no generic token getter).
+- Updated `desktop/src/main.ts` to launch via Rust IPC and navigate cleanly to `/frontend/index.html` without `?token=`, removed `window.ASSEMBLY_TOKEN` / `env.desktopToken` from `frontend/src/lib/env.ts`, and added module-scoped `frontend/src/lib/desktop-auth.ts` wired into `api-client.ts` and `use-execution.ts`.
+- Added regression tests across Python (`tests/test_desktop.py`, `tests/test_exe.py`), Rust (`cargo test --lib`), desktop config (`desktop/scripts/desktop-config.test.mjs`), and frontend Vitest (`desktop-auth.test.ts`, `use-execution.test.ts`), and updated `docs/threat-model.md` and `docs/decisions.md`.

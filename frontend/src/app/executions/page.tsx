@@ -125,7 +125,11 @@ function ExecutionContent() {
       {state.connectionState !== "connected" && (
         <div
           className="cin-run-banner"
-          data-tone={state.connectionState === "blocked" ? "danger" : "warning"}
+          data-tone={
+            state.connectionState === "blocked" || state.connectionState === "disconnected"
+              ? "danger"
+              : "warning"
+          }
         >
           <span className="inline-flex items-center gap-2">
             <WifiOff className="size-3.5 animate-pulse" aria-hidden />
@@ -133,8 +137,17 @@ function ExecutionContent() {
               ? "Connection lost. Reconnecting…"
               : state.connectionState === "blocked"
                 ? "Live updates blocked: untrusted API destination."
-                : "WebSocket failed. Polling for updates…"}
+                : "Live updates disconnected."}
           </span>
+          {state.connectionState === "disconnected" && (
+            <button
+              type="button"
+              onClick={state.retryConnection}
+              className="cin-btn cin-btn-outline ml-3 px-2.5 py-1 text-xs"
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
       {state.quotaWarning && (

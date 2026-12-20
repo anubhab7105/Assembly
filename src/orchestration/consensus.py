@@ -19,7 +19,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from src.agents.base_agent import AgentOutput
+from src.agents.base_agent import AgentOutput, is_successful_output
 from src.core.config import settings
 from src.core.logging_config import logger
 
@@ -120,8 +120,12 @@ class ConsensusEngine:
         quota_ok: bool = True,
         allow_adversarial: bool = True,
         verification: dict[str, bool] | None = None,
+        planned_agent_count: int | None = None,
     ) -> ConsensusReport:
-        """Score the outputs and return a stopping decision.
+        """Score the valid outputs and return a stopping decision.
+
+        Failed or error-placeholder outputs are excluded from all metrics,
+        disagreement checks, and position history.
 
         Args:
             outputs: current round's agent outputs.
@@ -130,15 +134,16 @@ class ConsensusEngine:
             time_for_round: room for another round plus synthesis.
             quota_ok: quota not nearly exhausted.
             allow_adversarial: False once an adversarial round already ran.
-            verification: claim → cross-verified map from CitationManager
-                (claims backed by 2+ independent domains score higher).
+            verification: optional claim-support results. Domain counts alone
+                do not establish support.
         """
         factors: dict[str, float] = {}
-        if not outputs:
+        valid_outputs = [o for o in (outputs or []) if is_successful_output(o)]
+        if not valid_outputs:
             return ConsensusReport(
                 score=0.0,
                 decision=DEBATE,
-                reason="No agent outputs to evaluate — debate another round.",
+                reason="No valid agent outputs to evaluate — debate another round.",
                 factors=factors,
                 open_disagreements=[],
                 new_info_rate=1.0,
@@ -148,11 +153,13 @@ class ConsensusEngine:
                 round_number=round_number,
             )
 
-        agreement = self._calculate_agreement(outputs)
-        calibrated_conf = self._calculate_confidence(outputs)
-        evidence_quality = self._calculate_evidence_quality(outputs, verification)
-        contradiction_ratio = self._calculate_contradiction_ratio(outputs)
-        new_info_rate = self._calculate_new_information_rate(outputs, round_number)
+        agreement = self._calculate_agreement(valid_outputs)
+        calibrated_conf = self._calculate_confidence(valid_outputs)
+        evidence_quality = self._calculate_evidence_quality(valid_outputs, verification)
+        contradiction_ratio = self._calculate_contradiction_ratio(valid_outputs)
+        new_info_rate = self._calculate_new_information_rate(
+            valid_outputs, round_number
+        )
         stability = 1.0 - new_info_rate
         factors = {
             "agreement": agreement,
@@ -173,8 +180,8 @@ class ConsensusEngine:
             ),
         )
 
-        open_disagreements = self._open_disagreements(outputs)
-        has_external_evidence = self._has_external_evidence(outputs)
+        open_disagreements = self._open_disagreements(valid_outputs)
+        has_external_evidence = self._has_external_evidence(valid_outputs)
         avg_confidence = calibrated_conf
 
         decision, reason = self._decide(
@@ -184,17 +191,18 @@ class ConsensusEngine:
             open_disagreements=open_disagreements,
             evidence_quality=evidence_quality,
             has_external_evidence=has_external_evidence,
-            positions_match=self._positions_match(outputs),
-            agent_count=len(outputs),
+            positions_match=self._positions_match(valid_outputs),
+            agent_count=len(valid_outputs),
             round_number=round_number,
             force_finalize=force_finalize,
             time_for_round=time_for_round,
             quota_ok=quota_ok,
             allow_adversarial=allow_adversarial,
+            planned_agent_count=planned_agent_count,
         )
 
         # Update position history for next round's stability calculation.
-        for o in outputs:
+        for o in valid_outputs:
             self._previous_positions[o.agent_id] = o.position
 
         report = ConsensusReport(
@@ -204,8 +212,8 @@ class ConsensusEngine:
             factors=factors,
             open_disagreements=open_disagreements,
             new_info_rate=new_info_rate,
-            agreement_count=sum(len(o.supports) for o in outputs),
-            disagreement_count=sum(len(o.disagrees_with) for o in outputs),
+            agreement_count=sum(len(o.supports) for o in valid_outputs),
+            disagreement_count=sum(len(o.disagrees_with) for o in valid_outputs),
             average_confidence=avg_confidence,
             round_number=round_number,
         )
@@ -233,11 +241,14 @@ class ConsensusEngine:
         normal debate round instead.
         """
         critics = [a for a in agents if getattr(a, "agent_type", "") == "critic"]
-        if not critics or not outputs:
+        valid_outputs = [o for o in (outputs or []) if is_successful_output(o)]
+        if not critics or not valid_outputs:
             return None
-        block_position = Counter(o.position for o in outputs).most_common(1)[0][0]
+        block_position = Counter(o.position for o in valid_outputs).most_common(1)[0][0]
         consensus_families = {
-            (o.family or "").strip() for o in outputs if o.position == block_position
+            (o.family or "").strip()
+            for o in valid_outputs
+            if o.position == block_position
         }
         for critic in critics:
             family = (getattr(critic, "family", "") or "").strip()
@@ -254,6 +265,7 @@ class ConsensusEngine:
         force_finalize: bool = False,
         time_for_round: bool = True,
         quota_ok: bool = True,
+        planned_agent_count: int | None = None,
     ) -> tuple[list[AgentOutput], ConsensusReport] | None:
         """Run one adversarial strike and re-score (WORKFLOW 5b).
 
@@ -265,7 +277,13 @@ class ConsensusEngine:
         """
         if critic is None:
             return None
-        others = [o for o in outputs if o.agent_id != critic.agent_id]
+        others = [
+            o
+            for o in outputs
+            if o.agent_id != critic.agent_id and is_successful_output(o)
+        ]
+        if not others:
+            return None
         challenge_fn = getattr(critic, "adversarial_challenge", None)
         if challenge_fn is None:
             challenge_fn = critic.critique
@@ -284,6 +302,7 @@ class ConsensusEngine:
             time_for_round=time_for_round,
             quota_ok=quota_ok,
             allow_adversarial=False,
+            planned_agent_count=planned_agent_count,
         )
         return updated, report
 
@@ -304,9 +323,13 @@ class ConsensusEngine:
         time_for_round: bool,
         quota_ok: bool,
         allow_adversarial: bool,
+        planned_agent_count: int | None = None,
     ) -> tuple[str, str]:
         """Return (decision, reason) following the section 6 table top-down."""
         cfg = self.config
+        missing_contributions = (
+            planned_agent_count is not None and agent_count < planned_agent_count
+        )
         if force_finalize:
             return FORCE_FINALIZE, "Time budget expired — forcing final synthesis."
         if not time_for_round:
@@ -339,7 +362,8 @@ class ConsensusEngine:
                 "adversarial round to check for an echo chamber.",
             )
         if (
-            score >= cfg.finalize_threshold
+            not missing_contributions
+            and score >= cfg.finalize_threshold
             and new_info_rate < cfg.new_info_threshold
             and contradiction_ratio < cfg.contradiction_limit
         ):
@@ -347,6 +371,12 @@ class ConsensusEngine:
                 FINALIZE,
                 f"Consensus {score:.0%} ≥ {cfg.finalize_threshold:.0%}, new info "
                 f"low ({new_info_rate:.0%}), no critical contradiction.",
+            )
+        if missing_contributions:
+            return (
+                DEBATE,
+                f"Incomplete team ({agent_count}/{planned_agent_count} active "
+                "contributions) — cannot take unanimous early-finalization path.",
             )
         if open_disagreements or evidence_quality < cfg.evidence_floor:
             details = []
@@ -439,8 +469,7 @@ class ConsensusEngine:
     ) -> float:
         """Claims with sources score best; bare claims still count.
 
-        A claim the CitationManager cross-verified (2+ independent
-        domains) adds +0.15, capped at +0.3 per output. Without a
+        A claim explicitly marked supported in the verification map adds +0.15, capped at +0.3 per output. Without a
         verification map the score is exactly the legacy value.
         """
         if not outputs:

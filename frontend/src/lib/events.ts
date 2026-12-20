@@ -9,6 +9,7 @@ export type ProgressEventType =
   | "disagreement.opened"
   | "disagreement.resolved"
   | "source.found"
+  // Historical streams only. This event conveys no assessment of claim support.
   | "source.verified"
   | "consensus.updated"
   | "quota.warning"
@@ -59,6 +60,14 @@ export interface SourceData {
   snippet?: string
   verified?: boolean
 }
+
+// Legacy source-level booleans carry no claim assessment.
+export function citationMetadata(source: SourceData): SourceData {
+  const metadata = { ...source }
+  delete metadata.verified
+  return metadata
+}
+
 
 export interface ConsensusData {
   score: number
@@ -117,6 +126,9 @@ export interface ExecutionCompletedData {
   }
   uncertainty_note?: string
   question?: string
+  degraded?: boolean
+  warnings?: string[]
+  missing_roles?: string[]
   // Legacy aliases (never sent by current backends; read tolerantly).
   final_answer?: string
   confidence?: "High" | "Moderate" | "Low"
@@ -126,6 +138,9 @@ export interface ExecutionFailedPartialData {
   status?: "failed" | "failed_partial"
   reason?: string
   answer?: string
+  degraded?: boolean
+  missing_roles?: string[]
+  warnings?: string[]
 }
 
 export interface ProgressEvent extends BaseEvent {

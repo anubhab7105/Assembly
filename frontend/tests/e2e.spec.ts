@@ -40,7 +40,7 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await page.route("**/api/run", async route => {
       const body = [
         `data: ${JSON.stringify({ event_type: "team.ready", execution_id: "run-1", seq: 1, data: { roles: [] }, timestamp: new Date().toISOString() })}`,
-        `data: ${JSON.stringify({ event_type: "execution.completed", execution_id: "run-1", seq: 2, data: { status: "completed", answer: "Mock answer", sources: [], confidence_label: "Moderate", consensus_score: 0.9, agent_count: 2, providers_used: ["groq"], tokens_used: 10, debate_rounds: 1, elapsed_seconds: 1 } })}`,
+        `data: ${JSON.stringify({ event_type: "execution.completed", execution_id: "run-1", seq: 2, data: { status: "completed", answer: "Mock answer [1].", sources: [{ title: "Cited fixture", url: "https://example.test/cited" }], confidence_label: "Moderate", consensus_score: 0.9, agent_count: 2, providers_used: ["groq"], tokens_used: 10, debate_rounds: 1, elapsed_seconds: 1 } })}`,
         `data: ${JSON.stringify({ event_type: "run.finished", run_id: "run-1", status: "completed", usage: [{ provider: "run", model: "", count: 1, tokens: 10 }] })}`,
       ].join("\n\n")
       await route.fulfill({ contentType: "text/event-stream", body: body + "\n\n" })
@@ -185,6 +185,9 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     const sidebar = page.getByTestId("execution-details-sidebar")
     await expect(sidebar).toBeVisible()
     await expect(sidebar.getByRole("region", { name: /Research team/i })).toBeVisible()
+    await expect(sidebar).toContainText("Not assessed")
+    await expect(sidebar.getByRole("link", { name: "[1] Cited fixture" })).toBeVisible()
+    await expect(sidebar.locator(".ag-source-row .text-success")).toHaveCount(0)
     // N-04: chip carries the capped server label, not a default.
     await expect(page.getByText("Confidence: Moderate")).toBeVisible()
     // N-07: frozen post-run summary instead of forming-state.
