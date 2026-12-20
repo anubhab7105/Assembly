@@ -89,9 +89,6 @@ jobs:
       run: python scripts/audit_python.py
     - name: Ruff lint
       run: python -m ruff check .
-    - name: Diagnostic Ruff format diff
-      run: python -m ruff format --diff tests/test_crawler.py
-
     - name: Ruff format check
       run: python -m ruff format --check .
     - name: Check committed execution event schema
