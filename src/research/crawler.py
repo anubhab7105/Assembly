@@ -435,7 +435,10 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
         # Preserve the logical destination hostname in CONNECT. The pinned
         # network backend enforces the validated numeric address at TCP connect.
         headers = [
-            (b"Host", f"{request.url.host.decode('ascii')}:{self._port}".encode("ascii"))
+            (
+                b"Host",
+                f"{request.url.host.decode('ascii')}:{self._port}".encode("ascii"),
+            )
             if name.lower() == b"host"
             else (name, value)
             for name, value in request.headers
