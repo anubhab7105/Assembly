@@ -639,7 +639,6 @@ def _install_pinned_transport(
             # header for virtual-host routing at the destination.
             if scheme == "http":
                 pinned_host = targets[0].encode("ascii")
-                authority_host = _format_authority_host(targets[0])
                 pinned_url = httpcore.URL(
                     scheme=request.url.scheme,
                     host=pinned_host,
