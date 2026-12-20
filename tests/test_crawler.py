@@ -734,7 +734,7 @@ async def test_proxy_tunnel_retries_with_pinned_ip_and_ipv6_authority() -> None:
         async def aclose(self) -> None:
             return None
 
-    class _FakeTunnel:
+    class AsyncTunnelHTTPConnection:
         def __init__(self) -> None:
             self._connection = _FakeConnection()
             self.closed = False
@@ -752,10 +752,10 @@ async def test_proxy_tunnel_retries_with_pinned_ip_and_ipv6_authority() -> None:
             self.closed = True
             await self._connection.aclose()
 
-    tunnels: list[_FakeTunnel] = []
+    tunnels: list[AsyncTunnelHTTPConnection] = []
 
     def create_tunnel(_origin: httpcore.Origin) -> _FakeTunnel:
-        tunnel = _FakeTunnel()
+        tunnel = AsyncTunnelHTTPConnection()
         tunnels.append(tunnel)
         return tunnel
 
