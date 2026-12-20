@@ -704,7 +704,7 @@ async def test_proxy_connect_response_obeys_shared_connect_deadline() -> None:
 
 
 @pytest.mark.asyncio
-async def test_proxy_tunnel_retries_validated_ips_and_brackets_ipv6_authority() -> None:
+async def test_proxy_tunnel_retries_with_pinned_ip_and_brackets_ipv6_authority() -> None:
     from src.research.crawler import _PinnedTunnelHTTPConnection
 
     attempted: list[dict[str, object]] = []
@@ -778,16 +778,15 @@ async def test_proxy_tunnel_retries_validated_ips_and_brackets_ipv6_authority() 
     response = await connection.handle_async_request(request)
 
     assert response is success
-    # The CONNECT authority retains the hostname for proxy policy and TLS identity.
-    # The network backend independently pins the underlying socket to the selected IP.
+    # CONNECT routes to the validated IP, while SNI remains the origin hostname.
     expected_authorities = [
-        b"proxy-target.example:443",
-        b"proxy-target.example:443",
+        b"[2606:4700::1111]:443",
+        b"93.184.216.34:443",
     ]
     assert [attempt["target"] for attempt in attempted] == [b"/", b"/"]
     assert [attempt["host"] for attempt in attempted] == [
-        b"proxy-target.example",
-        b"proxy-target.example",
+        b"2606:4700::1111",
+        b"93.184.216.34",
     ]
     assert [attempt["host_header"] for attempt in attempted] == expected_authorities
     assert all(attempt["sni"] == b"proxy-target.example" for attempt in attempted)
