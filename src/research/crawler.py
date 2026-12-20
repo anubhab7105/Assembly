@@ -445,7 +445,22 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
                 content=request.stream,
                 extensions=request.extensions,
             )
-        return await self._inner.handle_async_request(request)
+        if request.method != b"CONNECT":
+            return await self._inner.handle_async_request(request)
+
+        # httpcore applies the connect timeout to the proxy TCP/TLS socket,
+        # but reads the CONNECT response under the read timeout. Bound the
+        # entire CONNECT handshake with the remaining shared connect budget.
+        connect_timeout = request.extensions.get("timeout", {}).get("connect")
+        try:
+            if connect_timeout is None:
+                return await self._inner.handle_async_request(request)
+            async with asyncio.timeout(connect_timeout):
+                return await self._inner.handle_async_request(request)
+        except TimeoutError as exc:
+            raise httpcore.ConnectTimeout(
+                "Timed out establishing proxy CONNECT tunnel"
+            ) from exc
 
     async def aclose(self) -> None:
         await self._inner.aclose()
