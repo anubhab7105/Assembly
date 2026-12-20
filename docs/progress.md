@@ -1465,5 +1465,5 @@ Final composition records unassessed claim/source pairs and preserves citation n
 ## 2026-12-17 — Close crawler DNS-rebinding SSRF validation gap (#196)
 
 - Added `_PinnedPublicNetworkBackend` in `src/research/crawler.py` on HTTPX's direct `AsyncHTTPTransport` (keeping `trust_env=True` for `SSL_CERT_FILE`/`SSL_CERT_DIR` and operator-configured egress proxy mounts) with staggered connection attempts across validated public IPs pinned by `_validate_public_url()`, preventing a second OS DNS lookup while keeping `httpcore` TLS SNI and hostname verification on the original host.
-- Added offline tests in `tests/test_crawler.py` verifying connection-time IP pinning under simulated DNS rebinding, rejection of unvalidated or non-public pinned/literal IPs, and TLS `start_tls` hostname preservation.
+- Added offline tests in `tests/test_crawler.py` verifying connection-time IP pinning under simulated DNS rebinding, rejection of unvalidated or non-public pinned/literal IPs, TLS `start_tls` hostname preservation, proxy validated-IP fallback, IPv6 CONNECT authority formatting, cancellation cleanup, and a stalled CONNECT response bounded by the shared connect deadline.
 - Updated `docs/threat-model.md` (`E4`, summary, `GAP-8`) and `docs/decisions.md`.
