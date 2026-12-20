@@ -676,7 +676,11 @@ async def test_proxy_tunnel_retries_validated_ips_and_brackets_ipv6_authority() 
                     "host": request.url.host,
                     "target": request.url.target,
                     "host_header": next(
-                        (value for name, value in request.headers if name.lower() == b"host"),
+                        (
+                            value
+                            for name, value in request.headers
+                            if name.lower() == b"host"
+                        ),
                         b"",
                     ),
                     "sni": request.extensions.get("sni_hostname"),
