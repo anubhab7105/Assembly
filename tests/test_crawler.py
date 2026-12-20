@@ -780,12 +780,16 @@ async def test_proxy_tunnel_retries_validated_ips_and_brackets_ipv6_authority() 
     assert response is success
     # The CONNECT authority retains the hostname for proxy policy and TLS identity.
     # The network backend independently pins the underlying socket to the selected IP.
-    assert all(attempt["target"] == b"/" for attempt in attempted)
-    assert all(attempt["host"] == b"proxy-target.example" for attempt in attempted)
-    assert all(
-        attempt["host_header"] == b"proxy-target.example:443"
-        for attempt in attempted
-    )
+    expected_authorities = [
+        b"proxy-target.example:443",
+        b"proxy-target.example:443",
+    ]
+    assert [attempt["target"] for attempt in attempted] == [b"/", b"/"]
+    assert [attempt["host"] for attempt in attempted] == [
+        b"proxy-target.example",
+        b"proxy-target.example",
+    ]
+    assert [attempt["host_header"] for attempt in attempted] == expected_authorities
     assert all(attempt["sni"] == b"proxy-target.example" for attempt in attempted)
     assert tunnels[0].closed is True
     assert tunnels[1].closed is False
