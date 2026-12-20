@@ -860,3 +860,155 @@ def test_route_ignores_expired_and_disabled_prefer_provider(
     config.providers["pa"].quota_last_verified = day_one
     config.providers["pa"].enabled = False
     assert router.route("solver", prefer_provider="pa").provider_name == "pb"
+
+
+def test_route_uses_single_date_snapshot_and_missing_affordability_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date, timedelta
+
+    import src.providers.config as config_mod
+    import src.providers.router as router_mod
+    from src.providers.config import QUOTA_METADATA_MAX_AGE_DAYS
+
+    day_one = date(2026, 12, 19)
+    boundary_verified = day_one - timedelta(days=QUOTA_METADATA_MAX_AGE_DAYS)
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "gpt-oss",
+                "roles": ["solver", "critic"],
+                "quota_last_verified": boundary_verified.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver", "critic"],
+                "quota_last_verified": day_one.isoformat(),
+            },
+        },
+    )
+
+    class _FrozenDayOne(date):
+        @classmethod
+        def today(cls) -> date:
+            return day_one
+
+    monkeypatch.setattr(config_mod, "date", _FrozenDayOne)
+    monkeypatch.setattr(router_mod, "date", _FrozenDayOne)
+    limiter = QuotaLimiter(config=config)
+    router = ModelRouter(config=config, keys={"pa": "k1", "pb": "k2"}, limiter=limiter)
+
+    # route() with a rollover between calls must read date.today() once and stay on day_one.
+    calls = 0
+
+    class _RolloverFromDayOne(date):
+        @classmethod
+        def today(cls) -> date:
+            nonlocal calls
+            calls += 1
+            return day_one if calls == 1 else day_one + timedelta(days=1)
+
+    monkeypatch.setattr(config_mod, "date", _RolloverFromDayOne)
+    monkeypatch.setattr(router_mod, "date", _RolloverFromDayOne)
+    assert router.route("solver", prefer_provider="pa").provider_name == "pa"
+    assert calls == 1
+
+    # _candidates() must also read date.today() once across _affordable() and _role_models().
+    calls = 0
+    candidates = router._candidates("solver", time_budget_minutes=5)
+    assert calls == 1
+    assert [pid for pid, _, _ in candidates] == ["pa", "pb"]
+
+    # Starting on day_one + 1 excludes expired pa cleanly with a single date read.
+    calls = 0
+
+    class _RolloverFromDayTwo(date):
+        @classmethod
+        def today(cls) -> date:
+            nonlocal calls
+            calls += 1
+            return day_one + timedelta(days=1) if calls == 1 else day_one
+
+    monkeypatch.setattr(config_mod, "date", _RolloverFromDayTwo)
+    monkeypatch.setattr(router_mod, "date", _RolloverFromDayTwo)
+    assert router.route("solver", prefer_provider="pa").provider_name == "pb"
+    assert calls == 1
+
+    # Direct today override on capacity_estimate() matches the date boundary.
+    assert set(
+        router.capacity_estimate(time_budget_minutes=5, today=day_one)["per_provider"]
+    ) == {"pa", "pb"}
+    assert set(
+        router.capacity_estimate(
+            time_budget_minutes=5, today=day_one + timedelta(days=1)
+        )["per_provider"]
+    ) == {"pb"}
+
+    # Missing affordability entries fail closed instead of defaulting to True.
+    monkeypatch.setattr(config_mod, "date", _FrozenDayOne)
+    monkeypatch.setattr(router_mod, "date", _FrozenDayOne)
+    monkeypatch.setattr(
+        router,
+        "_affordable",
+        lambda time_budget_minutes, *, today=None: {"pb": True},
+    )
+    assert router.route("solver", prefer_provider="pa").provider_name == "pb"
+    assert [
+        pid for pid, _, _ in router._candidates("solver", time_budget_minutes=5)
+    ] == ["pb"]
+
+
+def test_empty_model_provider_is_not_routable_and_skipped_by_last_resort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date
+
+    import src.providers.config as config_mod
+    import src.providers.router as router_mod
+
+    day_one = date(2026, 12, 19)
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "gpt-oss",
+                "roles": ["solver", "critic"],
+                "quota_last_verified": day_one.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver", "critic"],
+                "quota_last_verified": day_one.isoformat(),
+            },
+        },
+    )
+
+    class _FrozenDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return day_one
+
+    monkeypatch.setattr(config_mod, "date", _FrozenDate)
+    monkeypatch.setattr(router_mod, "date", _FrozenDate)
+    limiter = QuotaLimiter(config=config)
+    router = ModelRouter(config=config, keys={"pa": "k1", "pb": "k2"}, limiter=limiter)
+
+    # Empty out pa's model list while it remains live in self._providers.
+    config.providers["pa"].models = []
+    assert (
+        ModelRouter._provider_is_routable("pa", config.providers["pa"], today=day_one)
+        is False
+    )
+    assert "pa" not in router.capacity_estimate(today=day_one)["per_provider"]
+    assert "pa" not in {e["provider"] for e in router.quota_snapshot()}
+    assert router.route("solver", prefer_provider="pa").provider_name == "pb"
+    assert router._last_resort("researcher").provider_name == "pb"
+    assert router.route("researcher").provider_name == "pb"
+
+    # With pb disabled too, routing must raise RuntimeError rather than IndexError.
+    config.providers["pb"].enabled = False
+    with pytest.raises(RuntimeError, match="No routable model provider"):
+        router._last_resort("researcher")
+    with pytest.raises(RuntimeError, match="No routable model provider"):
+        router.route("researcher")
