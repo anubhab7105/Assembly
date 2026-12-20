@@ -742,12 +742,8 @@ async def test_proxy_tunnel_retries_validated_ips_and_brackets_ipv6_authority() 
         b"93.184.216.34:443",
     ]
     assert all(attempt["host"] == b"proxy-target.example" for attempt in attempted)
-    assert all(
-        attempt["host_header"] == attempt["target"] for attempt in attempted
-    )
-    assert all(
-        attempt["sni"] == b"proxy-target.example" for attempt in attempted
-    )
+    assert all(attempt["host_header"] == attempt["target"] for attempt in attempted)
+    assert all(attempt["sni"] == b"proxy-target.example" for attempt in attempted)
     assert tunnels[0].closed is True
     assert tunnels[1].closed is False
     await connection.aclose()
