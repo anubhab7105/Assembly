@@ -663,6 +663,47 @@ async def test_pinned_backend_enforces_shared_connect_deadline() -> None:
 
 
 @pytest.mark.asyncio
+async def test_proxy_connect_response_obeys_shared_connect_deadline() -> None:
+    from src.research.crawler import _PinnedConnectConnection
+
+    cancelled = False
+
+    class _StalledProxyConnection:
+        async def handle_async_request(self, request: httpcore.Request) -> object:
+            nonlocal cancelled
+            assert request.method == b"CONNECT"
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+
+        async def aclose(self) -> None:
+            return None
+
+    connection = _PinnedConnectConnection(
+        _StalledProxyConnection(),
+        "93.184.216.34",
+        443,
+    )
+    request = httpcore.Request(
+        "CONNECT",
+        "https://proxy.example:8443",
+        headers=[(b"Host", b"proxy-target.example:443")],
+        extensions={"timeout": {"connect": 0.05}},
+    )
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(httpcore.ConnectTimeout, match="CONNECT tunnel"):
+        await connection.handle_async_request(request)
+    elapsed = loop.time() - started
+
+    assert cancelled is True
+    assert elapsed < 0.5
+
+
+@pytest.mark.asyncio
 async def test_proxy_tunnel_retries_validated_ips_and_brackets_ipv6_authority() -> None:
     from src.research.crawler import _PinnedTunnelHTTPConnection
 
