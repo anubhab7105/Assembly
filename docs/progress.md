@@ -1460,3 +1460,10 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Implemented Rust-owned sidecar supervision, OS CSPRNG token generation (`getrandom = "0.3"` from existing `Cargo.lock`), private stdin delivery, log sanitization, loopback-only allow-listed `desktop_backend_request`, scoped ticket minting (`mint_desktop_run_ticket`, `mint_desktop_ws_ticket`), and `RunEvent::Exit` shutdown/zeroing in `desktop/src-tauri/src/desktop_auth.rs` and `desktop/src-tauri/src/lib.rs` (with no generic token getter).
 - Updated `desktop/src/main.ts` to launch via Rust IPC and navigate cleanly to `/frontend/index.html` without `?token=`, removed `window.ASSEMBLY_TOKEN` / `env.desktopToken` from `frontend/src/lib/env.ts`, and added module-scoped `frontend/src/lib/desktop-auth.ts` wired into `api-client.ts` and `use-execution.ts`.
 - Added regression tests across Python (`tests/test_desktop.py`, `tests/test_exe.py`), Rust (`cargo test --lib`), desktop config (`desktop/scripts/desktop-config.test.mjs`), and frontend Vitest (`desktop-auth.test.ts`, `use-execution.test.ts`), and updated `docs/threat-model.md` and `docs/decisions.md`.
+
+
+## 2026-12-17 — Close crawler DNS-rebinding SSRF validation gap (#196)
+
+- Added `_PinnedPublicNetworkBackend` in `src/research/crawler.py` on HTTPX's direct `AsyncHTTPTransport` (keeping `trust_env=True` for `SSL_CERT_FILE`/`SSL_CERT_DIR` and operator-configured egress proxy mounts) with staggered connection attempts across validated public IPs pinned by `_validate_public_url()`, preventing a second OS DNS lookup while keeping `httpcore` TLS SNI and hostname verification on the original host.
+- Added offline tests in `tests/test_crawler.py` verifying connection-time IP pinning under simulated DNS rebinding, rejection of unvalidated or non-public pinned/literal IPs, and TLS `start_tls` hostname preservation.
+- Updated `docs/threat-model.md` (`E4`, summary, `GAP-8`) and `docs/decisions.md`.
