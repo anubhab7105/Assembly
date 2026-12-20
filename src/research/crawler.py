@@ -413,7 +413,7 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
 
 
 class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
-    """Rewrites CONNECT authority to a validated public IP while keeping tunnel SNI/origin."""
+    """Keep the logical CONNECT authority while the backend pins its socket IP."""
 
     def __init__(
         self,
@@ -422,30 +422,32 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
         port: int,
     ) -> None:
         self._inner = inner
-        self._pinned_target = f"{pinned_authority}:{port}".encode("ascii")
+        self._pinned_authority = pinned_authority
+        self._port = port
         self._closed = False
 
     async def handle_async_request(
         self, request: httpcore.Request
     ) -> httpcore.Response:
-        if request.method == b"CONNECT":
-            # Keep the original destination authority in the CONNECT request.
-            # The network backend pins the socket to the validated address; rewriting
-            # the authority here would also change httpcore's TLS peer identity.
-            headers = list(request.headers)
-            request = httpcore.Request(
-                method=request.method,
-                url=request.url,
-                headers=headers,
-                content=request.stream,
-                extensions=request.extensions,
-            )
         if request.method != b"CONNECT":
             return await self._inner.handle_async_request(request)
 
-        # httpcore applies the connect timeout to the proxy TCP/TLS socket,
-        # but reads the CONNECT response under the read timeout. Bound the
-        # entire CONNECT handshake with the remaining shared connect budget.
+        # Preserve the logical destination hostname in CONNECT. The pinned
+        # network backend enforces the validated numeric address at TCP connect.
+        headers = [
+            (b"Host", f"{request.url.host.decode('ascii')}:{self._port}".encode("ascii"))
+            if name.lower() == b"host"
+            else (name, value)
+            for name, value in request.headers
+        ]
+        request = httpcore.Request(
+            method=request.method,
+            url=request.url,
+            headers=headers,
+            content=request.stream,
+            extensions=request.extensions,
+        )
+
         connect_timeout = request.extensions.get("timeout", {}).get("connect")
         try:
             if connect_timeout is None:
