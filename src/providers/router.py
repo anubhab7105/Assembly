@@ -419,7 +419,12 @@ class ModelRouter:
             )
         return "Add another provider key to reach 3 families."
 
-    def diversity_gate(self, allowed_models: set[str] | None = None) -> DiversityGate:
+    def diversity_gate(
+        self,
+        allowed_models: set[str] | None = None,
+        *,
+        today: date | None = None,
+    ) -> DiversityGate:
         """Count DISTINCT usable families right now (PRD D3).
 
         Usable means: provider enabled, key present (in this router),
@@ -427,7 +432,7 @@ class ModelRouter:
         the user's model selection when one is given. The same family on two
         providers counts once.
         """
-        today = date.today()
+        current_date = today if today is not None else date.today()
         allowed = set(allowed_models) if allowed_models else set()
         families: list[str] = []
         usable_providers: set[str] = set()
@@ -437,7 +442,7 @@ class ModelRouter:
                 spec = self.config.providers[provider_id]
             except KeyError:
                 continue
-            if not self._provider_is_routable(provider_id, spec, today=today):
+            if not self._provider_is_routable(provider_id, spec, today=current_date):
                 continue
             for model in spec.models:
                 if allowed and model.id not in allowed:
@@ -459,7 +464,7 @@ class ModelRouter:
             level = "BLOCKED"
             excluded_summary = format_metadata_exclusion_summary(
                 self._metadata_excluded_providers(
-                    required_roles=missing_roles, today=today
+                    required_roles=missing_roles, today=current_date
                 )
             )
             metadata_note = (
@@ -483,7 +488,7 @@ class ModelRouter:
             reasons = [
                 f"Only {count} distinct solver/critic model families ready ({', '.join(families)}): "
                 "independent reasoning is weakened. "
-                + self._suggest_families(families, allowed, today=today)
+                + self._suggest_families(families, allowed, today=current_date)
             ]
         else:
             level = "BLOCKED"
@@ -491,7 +496,7 @@ class ModelRouter:
                 f"Only {count} distinct solver/critic model family"
                 f"{' is' if count == 1 else 'ies are'} ready ({', '.join(families) or 'none'}). "
                 "Assembly requires at least 2 distinct usable model families to run. "
-                + self._suggest_families(families, allowed, today=today)
+                + self._suggest_families(families, allowed, today=current_date)
             ]
         return DiversityGate(
             level=level,
@@ -502,9 +507,9 @@ class ModelRouter:
             reasons=reasons,
         )
 
-    def _enforce_minimum(self) -> None:
+    def _enforce_minimum(self, *, today: date | None = None) -> None:
         """Require two distinct usable solver/critic families before routing a team."""
-        gate = self.diversity_gate()
+        gate = self.diversity_gate(today=today)
         if gate.level == "BLOCKED" or gate.families_count < MIN_FAMILIES_TO_START:
             raise RuntimeError(
                 "Assembly requires at least 2 distinct usable model families. "
@@ -737,9 +742,9 @@ class ModelRouter:
                 pass
         return snapshot
 
-    def available_families(self) -> list[str]:
+    def available_families(self, *, today: date | None = None) -> list[str]:
         """Distinct live solver/critic families, respecting model quota state."""
-        return list(self.diversity_gate().families_ready)
+        return list(self.diversity_gate(today=today).families_ready)
 
     def route_team(
         self,
@@ -759,7 +764,8 @@ class ModelRouter:
           those families; a role with zero pinned candidates raises
           PinViolationError instead of substituting silently.
         """
-        self._enforce_minimum()
+        today = date.today()
+        self._enforce_minimum(today=today)
         allowed = normalize_allowed_families(allowed_families)
         specs = [
             {
@@ -768,7 +774,7 @@ class ModelRouter:
             }
             for member in team
         ]
-        available = self.available_families()
+        available = self.available_families(today=today)
         warnings: list[str] = []
         degraded = False
         if len(available) == 2:
@@ -790,12 +796,14 @@ class ModelRouter:
         for index in order:
             agent_type = specs[index]["agent_type"]
             forbid = set(solver_families) if agent_type == "critic" else set()
-            candidates = self._candidates(agent_type, time_budget_minutes, allowed)
+            candidates = self._candidates(
+                agent_type, time_budget_minutes, allowed, today=today
+            )
             decision = self._pick(agent_type, candidates, used_families, forbid)
             if decision is None:
                 if allowed is not None:
                     raise pin_error_for_role(agent_type, allowed)
-                decision = self._last_resort(agent_type)
+                decision = self._last_resort(agent_type, today=today)
                 warnings.append(
                     f"No usable {agent_type} model available; "
                     f"fell back to {decision.provider_name}/{decision.model}."
@@ -808,6 +816,12 @@ class ModelRouter:
                 # Same-family critic stays inside the pins but destroys the
                 # independence the pins are meant to guarantee — fail loud.
                 raise pin_error_for_role(agent_type, allowed)
+            if agent_type == "critic" and decision.family in forbid:
+                warnings.append(
+                    f"No independent critic family available outside "
+                    f"({', '.join(sorted(forbid))}); critic shares solver family "
+                    f"{decision.family} and is not independent."
+                )
             by_index[index] = decision
             used_families.append(decision.family)
             if agent_type == "solver":

@@ -134,6 +134,7 @@ def test_critic_forced_when_no_spare_family(tmp_path) -> None:
     critic = routing.decisions[2]
     assert critic.family in solver_families
     assert "reviewed" in critic.reason
+    assert any("not independent" in w for w in routing.warnings)
 
 
 # ── Degraded modes ──────────────────────────────────────────────────

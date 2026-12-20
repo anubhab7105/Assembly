@@ -1012,3 +1012,81 @@ def test_empty_model_provider_is_not_routable_and_skipped_by_last_resort(
         router._last_resort("researcher")
     with pytest.raises(RuntimeError, match="No routable model provider"):
         router.route("researcher")
+
+
+def test_route_team_uses_single_date_snapshot_across_midnight_rollover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date, timedelta
+
+    import src.providers.config as config_mod
+    import src.providers.router as router_mod
+    from src.providers.config import QUOTA_METADATA_MAX_AGE_DAYS
+
+    day_one = date(2026, 12, 19)
+    boundary_verified = day_one - timedelta(days=QUOTA_METADATA_MAX_AGE_DAYS)
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "gpt-oss",
+                "roles": ["solver", "critic"],
+                "quota_last_verified": boundary_verified.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver", "critic"],
+                "quota_last_verified": day_one.isoformat(),
+            },
+        },
+    )
+
+    class _FrozenDayOne(date):
+        @classmethod
+        def today(cls) -> date:
+            return day_one
+
+    monkeypatch.setattr(config_mod, "date", _FrozenDayOne)
+    monkeypatch.setattr(router_mod, "date", _FrozenDayOne)
+    limiter = QuotaLimiter(config=config)
+    router = ModelRouter(config=config, keys={"pa": "k1", "pb": "k2"}, limiter=limiter)
+
+    calls = 0
+
+    class _RolloverFromDayOne(date):
+        @classmethod
+        def today(cls) -> date:
+            nonlocal calls
+            calls += 1
+            return day_one if calls == 1 else day_one + timedelta(days=1)
+
+    monkeypatch.setattr(config_mod, "date", _RolloverFromDayOne)
+    monkeypatch.setattr(router_mod, "date", _RolloverFromDayOne)
+    routing = router.route_team(
+        [
+            {"agent_type": "solver"},
+            {"agent_type": "critic"},
+            {"agent_type": "researcher"},
+        ],
+        time_budget_minutes=5,
+    )
+    assert calls == 1
+    assert [d.family for d in routing.decisions[:2]] == ["gpt-oss", "qwen"]
+    assert routing.decisions[0].family != routing.decisions[1].family
+    assert routing.decisions[2].provider_name == "pa"
+
+    # Starting on day_one + 1 excludes expired pa in the gate with one date read.
+    calls = 0
+
+    class _RolloverFromDayTwo(date):
+        @classmethod
+        def today(cls) -> date:
+            nonlocal calls
+            calls += 1
+            return day_one + timedelta(days=1) if calls == 1 else day_one
+
+    monkeypatch.setattr(config_mod, "date", _RolloverFromDayTwo)
+    monkeypatch.setattr(router_mod, "date", _RolloverFromDayTwo)
+    with pytest.raises(RuntimeError, match="at least 2 distinct usable model families"):
+        router.route_team([{"agent_type": "solver"}, {"agent_type": "critic"}])
+    assert calls == 1
