@@ -742,3 +742,389 @@ async def test_claim_verifier_leaks_no_keys(
     assert fake_key not in json.dumps(result.call_log)
     assert fake_key not in json.dumps(events)
     assert fake_key not in caplog.text
+
+
+async def test_overlong_claim_is_not_prefix_assessed() -> None:
+    pool = [SourceRef(title="Doc", url="https://doc.test/page")]
+    retrieved = [
+        {"title": "Doc", "url": "https://doc.test/page", "snippet": "Short excerpt."}
+    ]
+    long_claim = "A" * 501
+    evidence = [EvidenceItem(claim=long_claim, source_id="[1]")]
+    candidates, _, _, _ = extract_claim_source_candidates("See [1].", evidence, pool)
+    provider = MockProvider()
+
+    run = await evaluate_claim_support(
+        candidates, pool, retrieved, _StubRouter(provider)
+    )
+
+    assert run.called_model is False
+    assert provider.calls == []
+    assert run.assessments[0].status == "not_assessed"
+    assert "maximum verifiable length" in run.assessments[0].reason
+
+
+async def test_resource_identity_distinguishes_www_query_and_ambiguous_excerpts() -> (
+    None
+):
+    pool = [
+        SourceRef(title="WWW", url="https://www.host.test/page"),
+        SourceRef(title="Encoded", url="https://q.test/?a=x%26b=y"),
+        SourceRef(title="Split", url="https://q.test/?a=x&b=y"),
+        SourceRef(title="Ambig", url="https://ambig.test/page"),
+    ]
+    retrieved = [
+        {
+            "title": "Bare",
+            "url": "https://host.test/page",
+            "snippet": "Bare host content.",
+        },
+        {
+            "title": "Encoded",
+            "url": "https://q.test/?a=x%26b=y",
+            "snippet": "Supports encoded URL.",
+        },
+        {
+            "title": "Split",
+            "url": "https://q.test/?a=x&b=y",
+            "snippet": "Contradicts split URL.",
+        },
+        {
+            "title": "Ambig 1",
+            "url": "https://ambig.test/page",
+            "snippet": "Version one says yes.",
+        },
+        {
+            "title": "Ambig 2",
+            "url": "https://ambig.test/page",
+            "snippet": "Version two says no.",
+        },
+    ]
+    evidence = [
+        EvidenceItem(claim="Claim www", source_id="[1]"),
+        EvidenceItem(claim="Claim enc", source_id="[2]"),
+        EvidenceItem(claim="Claim split", source_id="[3]"),
+        EvidenceItem(claim="Claim ambig", source_id="[4]"),
+    ]
+    candidates, _, _, _ = extract_claim_source_candidates(
+        "See [1] [2] [3] [4].", evidence, pool
+    )
+    provider = MockProvider(
+        scripts={
+            "verify_claims": {
+                "assessments": [
+                    {
+                        "claim_id": "claim-2",
+                        "source_id": "pool-2",
+                        "status": "supported",
+                        "reason": "Matches encoded.",
+                    },
+                    {
+                        "claim_id": "claim-3",
+                        "source_id": "pool-3",
+                        "status": "contradicted",
+                        "reason": "Contradicts split.",
+                    },
+                ]
+            }
+        }
+    )
+
+    run = await evaluate_claim_support(
+        candidates, pool, retrieved, _StubRouter(provider)
+    )
+    by_id = {a.source_id: a for a in run.assessments}
+
+    assert by_id["pool-1"].status == "not_assessed"
+    assert "not retrieved" in by_id["pool-1"].reason
+    assert by_id["pool-2"].status == "supported"
+    assert by_id["pool-3"].status == "contradicted"
+    assert by_id["pool-4"].status == "not_assessed"
+    assert "Multiple differing excerpts" in by_id["pool-4"].reason
+
+
+async def test_conflicting_duplicate_judgments_fail_closed() -> None:
+    pool = [
+        SourceRef(title="One", url="https://one.test/"),
+        SourceRef(title="Two", url="https://two.test/"),
+    ]
+    retrieved = [
+        {"title": "One", "url": "https://one.test/", "snippet": "Excerpt one."},
+        {"title": "Two", "url": "https://two.test/", "snippet": "Excerpt two."},
+    ]
+    evidence = [
+        EvidenceItem(claim="Claim conflict", source_id="[1]"),
+        EvidenceItem(claim="Claim dup ok", source_id="[2]"),
+    ]
+    candidates, _, _, _ = extract_claim_source_candidates(
+        "See [1] [2].", evidence, pool
+    )
+    provider = MockProvider(
+        scripts={
+            "verify_claims": {
+                "assessments": [
+                    {
+                        "claim_id": "claim-1",
+                        "source_id": "pool-1",
+                        "status": "supported",
+                        "reason": "First says supported.",
+                    },
+                    {
+                        "claim_id": "claim-1",
+                        "source_id": "pool-1",
+                        "status": "contradicted",
+                        "reason": "Second says contradicted.",
+                    },
+                    {
+                        "claim_id": "claim-2",
+                        "source_id": "pool-2",
+                        "status": "supported",
+                        "reason": "Dup 1.",
+                    },
+                    {
+                        "claim_id": "claim-2",
+                        "source_id": "pool-2",
+                        "status": "supported",
+                        "reason": "Dup 2.",
+                    },
+                ]
+            }
+        }
+    )
+
+    run = await evaluate_claim_support(
+        candidates, pool, retrieved, _StubRouter(provider)
+    )
+    composed = _compose_with_assessments(
+        pool, "See [1] [2].", evidence, run.assessments
+    )
+    by_id = {a.source_id: a for a in run.assessments}
+
+    assert by_id["pool-1"].status == "not_assessed"
+    assert "conflicting judgments" in by_id["pool-1"].reason
+    assert by_id["pool-2"].status == "supported"
+    assert composed.verification.sources_verified == 1
+
+
+async def test_shared_deadline_prevents_late_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "src.research.claim_verifier.DEFAULT_VERIFIER_TIMEOUT_SECONDS", 0.15
+    )
+    pool = [SourceRef(title="Slow", url="https://slow.test/")]
+    retrieved = [{"title": "Slow", "url": "https://slow.test/", "snippet": "Excerpt."}]
+    evidence = [EvidenceItem(claim="Slow claim", source_id="[1]")]
+    candidates, _, _, _ = extract_claim_source_candidates("See [1].", evidence, pool)
+    primary = MockProvider(latency_seconds=0.35)
+    fallback = MockProvider(
+        scripts={
+            "verify_claims": {
+                "assessments": [
+                    {
+                        "claim_id": "claim-1",
+                        "source_id": "pool-1",
+                        "status": "supported",
+                        "reason": "Should not run.",
+                    }
+                ]
+            }
+        }
+    )
+
+    run = await evaluate_claim_support(
+        candidates, pool, retrieved, _StubRouter(primary, fallback)
+    )
+
+    assert run.failed is True
+    assert run.assessments[0].status == "not_assessed"
+    assert fallback.calls == []
+
+
+@pytest.mark.parametrize("fail_verifier", [False, True])
+async def test_verification_call_log_records_ok_status(
+    orchestrator: Orchestrator,
+    monkeypatch: pytest.MonkeyPatch,
+    fail_verifier: bool,
+) -> None:
+    rows = [
+        {
+            "title": "Safe Source",
+            "url": "https://safe.test/doc",
+            "snippet": "A factual excerpt.",
+        }
+    ]
+    reply = {
+        "position": "Factual claim [1].",
+        "confidence": 0.9,
+        "sources": rows,
+        "evidence": [{"claim": "Factual claim.", "source_id": "[1]"}],
+    }
+
+    async def fake_search(
+        self: Any, query: str, problem_type: str = "general"
+    ) -> list[dict]:
+        self._last_used = ["mock-search"]
+        return list(rows)
+
+    async def fake_crawl(results: list[dict], **kwargs: Any) -> list[dict]:
+        return list(results)
+
+    monkeypatch.setattr("src.research.router.SearchRouter.search", fake_search)
+    monkeypatch.setattr(
+        "src.orchestration.orchestrator.crawl_search_results", fake_crawl
+    )
+    for provider in orchestrator.router._providers.values():
+        provider._scripts["plan"] = {
+            "problem_type": "general",
+            "complexity": "medium",
+            "needs_research": True,
+            "team": [
+                {"agent_type": "solver", "role_description": "Solver"},
+                {"agent_type": "researcher", "role_description": "Research"},
+            ],
+            "reasoning": "Call log status check.",
+        }
+        provider._scripts["solver"] = reply
+        provider._scripts["researcher"] = reply
+        provider._scripts["synthesize"] = reply
+        if fail_verifier:
+            provider.always_fail["verify_claims"] = "timeout"
+        else:
+            provider._scripts["verify_claims"] = {
+                "assessments": [
+                    {
+                        "claim_id": "claim-1",
+                        "source_id": "pool-1",
+                        "status": "supported",
+                        "reason": "Excerpt matches claim.",
+                    }
+                ]
+            }
+
+    result = await orchestrator.execute(
+        execution_id="test-verify-ok-flag",
+        question="Check ok flag?",
+        time_budget_minutes=3,
+    )
+    verify_entries = [
+        entry
+        for entry in (result.call_log or [])
+        if entry.get("stage") == "verification"
+    ]
+    assert len(verify_entries) == 1
+    assert verify_entries[0]["ok"] is (not fail_verifier)
+
+
+async def test_record_then_offline_replay_and_legacy_recording(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    from src.providers.replay_provider import (
+        RecordingRouter,
+        load_recording,
+        replay_router_for,
+    )
+    from tests.conftest import MockRouter
+
+    rows = [
+        {
+            "title": "Replay Source",
+            "url": "https://replay.test/doc",
+            "snippet": "Water boils at 100C.",
+        }
+    ]
+    reply = {
+        "position": "Water boils at 100C [1].",
+        "confidence": 0.9,
+        "sources": rows,
+        "evidence": [{"claim": "Water boils at 100C.", "source_id": "[1]"}],
+    }
+
+    async def live_search(
+        self: Any, query: str, problem_type: str = "general"
+    ) -> list[dict]:
+        self._last_used = ["mock-search"]
+        return list(rows)
+
+    async def passthrough_crawl(results: list[dict], **kwargs: Any) -> list[dict]:
+        return list(results)
+
+    monkeypatch.setattr("src.research.router.SearchRouter.search", live_search)
+    monkeypatch.setattr(
+        "src.orchestration.orchestrator.crawl_search_results", passthrough_crawl
+    )
+
+    scripts = {
+        "plan": {
+            "problem_type": "general",
+            "complexity": "medium",
+            "needs_research": True,
+            "team": [
+                {"agent_type": "solver", "role_description": "Solver"},
+                {"agent_type": "researcher", "role_description": "Research"},
+            ],
+            "reasoning": "Record replay check.",
+        },
+        "solver": reply,
+        "researcher": reply,
+        "critic": reply,
+        "synthesize": reply,
+        "verify_claims": {
+            "assessments": [
+                {
+                    "claim_id": "claim-1",
+                    "source_id": "pool-1",
+                    "status": "supported",
+                    "reason": "Excerpt matches 100C.",
+                }
+            ]
+        },
+    }
+    recorder = RecordingRouter(
+        MockRouter([MockProvider(provider_name="mock-a", scripts=scripts)])
+    )
+    orch = Orchestrator()
+    orch.router = recorder
+    recorded = await orch.execute("test-rec-verify", "Boiling point?", 3)
+    assert recorded.status == "completed"
+    assert recorded.verification["sources_verified"] == 1
+    rec_path = tmp_path / "verify-run.json"
+    recorder.save(rec_path, question="Boiling point?", time_budget_minutes=3)
+
+    # Offline replay has no search results, yet consumes recorded verification.
+    async def offline_search(
+        self: Any, query: str, problem_type: str = "general"
+    ) -> list[dict]:
+        self._last_used = []
+        return []
+
+    monkeypatch.setattr("src.research.router.SearchRouter.search", offline_search)
+    data = load_recording(rec_path)
+    replay_router = replay_router_for(data["records"], delay_scale=0.0)
+    replay_orch = Orchestrator()
+    replay_orch.router = replay_router
+    replayed = await replay_orch.execute("test-replay-verify", "Boiling point?", 3)
+    assert replayed.status == "completed"
+    assert replayed.answer == recorded.answer
+    assert replayed.verification["sources_verified"] == 1
+    assert replay_router.remaining == 0
+
+    # Pre-Phase-2 recording (no verify_claims record) completes safely even with search hits.
+    monkeypatch.setattr("src.research.router.SearchRouter.search", live_search)
+    legacy_records = [
+        r
+        for r in data["records"]
+        if not any(
+            "Claim-Support Verifier" in str(m.get("content", ""))
+            for m in r.get("messages", [])
+        )
+    ]
+    assert len(legacy_records) == len(data["records"]) - 1
+    legacy_router = replay_router_for(legacy_records, delay_scale=0.0)
+    legacy_orch = Orchestrator()
+    legacy_orch.router = legacy_router
+    legacy_result = await legacy_orch.execute("test-replay-legacy", "Boiling point?", 3)
+    assert legacy_result.status == "completed"
+    assert legacy_result.verification["sources_verified"] == 0
+    assert legacy_router.remaining == 0

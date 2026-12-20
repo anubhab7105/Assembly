@@ -1700,6 +1700,7 @@ class Orchestrator:
                         verify_run.reasoning_tokens,
                         verify_run.total_tokens,
                         round_number,
+                        ok=not verify_run.failed,
                     )
                 warnings.extend(verify_run.warnings)
                 evaluated_assessments = verify_run.assessments

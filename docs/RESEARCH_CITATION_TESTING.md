@@ -41,3 +41,14 @@ The summary counts distinct cited pool entries with a supported assessment. With
 Semantic claim support (`supported`, `contradicted`, `insufficient_evidence`, `not_assessed`) remains distinct from independent-domain corroboration. `corroborated_claim_ids()` (and `CitationManager.verification_for()`) mark a claim independently corroborated only when at least two distinct registrable domains with valid HTTP(S) URLs have `supported` assessments for that exact claim and zero assessments for that claim are `contradicted`. Same-domain duplicates, unsafe URLs, and independent domains assessed as `insufficient_evidence` or `not_assessed` never establish corroboration.
 
 These assessments check consistency with the bounded retrieved excerpt only; they do not guarantee external factual accuracy beyond the retrieved text. Phase 3 propagates individual assessments and lifecycle denominators through completion events, saved history, and frontend reporting.
+
+### CodeRabbit review hardening
+
+- Resource matching uses `verifier_resource_key()` (preserving exact hostname including `www.` and percent-encoded query keys/values so reserved characters like `%26` vs `&` never collide); retrieved URLs yielding differing non-empty excerpts are treated as ambiguous and stay `not_assessed`. `canonical_url()` likewise percent-encodes rebuilt query components while continuing to drop tracking parameters.
+- Overlong claims (`> 500` normalized chars) and claims containing reserved block delimiters stay `not_assessed` rather than being prefix-truncated before evaluation.
+- If the first source block's metadata alone leaves no usable excerpt budget within `6,000` chars, that pair remains `not_assessed`.
+- Conflicting duplicate judgments for the same `(claim_id, source_id)` pair fail closed to `not_assessed`; identical duplicates retain one judgment.
+- Primary, validation-retry, and fallback attempts share a single monotonic deadline (`asyncio.timeout_at`), skipping fallback when no time remains.
+- `ClaimVerificationRun.failed` propagates `ok=False` to the `"verification"` call-log record when an attempted evaluation fails.
+- `CitationManager.verification_for()` applies the same safe HTTP(S) URL check as `corroborated_claim_ids()` when counting `supported_domains`, while keeping `contradicted` assessments as an unconditional veto.
+- Offline `ReplayRouter` runs consume recorded verification calls even when offline `search_results` are empty, skip unrecorded verification on legacy pre-Phase-2 recordings without consuming calls, and contain `ReplayExhaustedError` fail-closed.

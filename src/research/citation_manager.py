@@ -29,7 +29,7 @@ Domain diversity describes the source set. Claim support requires a separate ass
 
 import difflib
 import re
-from urllib.parse import parse_qsl, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
 
 # ── Credibility rule table ──────────────────────────────────────────
 
@@ -205,6 +205,26 @@ def host_of(url: str) -> str:
     return host
 
 
+def safe_http_url(url: str) -> str:
+    """Return a renderable HTTP(S) URL, or an empty string for unsafe input."""
+    value = (url or "").strip()
+    if not value or "\\" in value or any(ord(char) <= 0x20 for char in value):
+        return ""
+    try:
+        parts = urlsplit(value)
+        if (
+            parts.scheme.lower() not in {"http", "https"}
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            return ""
+        _ = parts.port
+    except ValueError:
+        return ""
+    return value
+
+
 def canonical_url(url: str) -> str:
     """Canonical form used for dedupe ("" for empty/unparseable URLs).
 
@@ -231,7 +251,7 @@ def canonical_url(url: str) -> str:
         port = None
     netloc = host if port is None else f"{host}:{port}"
     kept = sorted(
-        (k, v)
+        (quote(k, safe=""), quote(v, safe=""))
         for k, v in parse_qsl(parts.query, keep_blank_values=True)
         if k not in TRACKING_PARAMS
     )
@@ -476,7 +496,12 @@ class CitationManager:
             if self._assessments.get((claim, r["id"])) == "contradicted"
         ]
         supported_domains = sorted(
-            {registrable_domain(r["domain"]) for r in supported_records if r["domain"]}
+            {
+                registrable_domain(host_of(safe_url))
+                for r in supported_records
+                if (safe_url := safe_http_url(r.get("url", "")))
+                and registrable_domain(host_of(safe_url))
+            }
         )
         verified = bool(supported_records) and not contradicted_records
         corroborated = len(supported_domains) >= 2 and not contradicted_records

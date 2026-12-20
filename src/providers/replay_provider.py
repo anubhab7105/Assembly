@@ -459,6 +459,10 @@ class ReplayRouter:
         """Recorded calls not yet consumed."""
         return len(self._queue)
 
+    def peek_record(self) -> dict[str, Any] | None:
+        """Return the next unconsumed recorded call without popping it."""
+        return self._queue[0] if self._queue else None
+
     def _next_name(self) -> str:
         name = self._names[self._cursor % len(self._names)]
         self._cursor += 1

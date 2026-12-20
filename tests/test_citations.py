@@ -359,6 +359,33 @@ def test_unverified_map_leaves_score_unchanged() -> None:
     assert same == plain
 
 
+def test_canonical_url_preserves_query_component_identity() -> None:
+    encoded = canonical_url("https://example.test/?a=x%26b=y")
+    split = canonical_url("https://example.test/?a=x&b=y")
+    assert encoded != split
+    assert canonical_url("https://example.test/?a=x%26b=y&utm_source=news") == encoded
+
+
+def test_unsafe_url_excluded_from_supported_domains_but_contradiction_vetoes() -> None:
+    manager = _manager()
+    manager.add_source("FTP", "ftp://one.test/a")
+    manager.add_source("HTTPS", "https://two.test/b")
+    manager.add_source("FTP Contra", "ftp://contra.test/x")
+
+    manager.record_assessment("claim-safe", "ftp://one.test/a", "supported")
+    manager.record_assessment("claim-safe", "https://two.test/b", "supported")
+    info = manager.verification_for("claim-safe")
+    assert info["supported_domains"] == ["two.test"]
+    assert info["corroborated"] is False
+
+    manager.record_assessment("claim-veto", "https://two.test/b", "supported")
+    manager.record_assessment("claim-veto", "ftp://contra.test/x", "contradicted")
+    vetoed = manager.verification_for("claim-veto")
+    assert vetoed["verified"] is False
+    assert vetoed["corroborated"] is False
+    assert vetoed["contradicted_count"] == 1
+
+
 def test_end_to_end_manager_to_consensus() -> None:
     manager = _manager()
     manager.add_source("A", "https://reuters.com/a")

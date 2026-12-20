@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -35,7 +37,8 @@ from src.orchestration.composer import (
 from src.providers.base import ChatMessage, ProviderResponse
 from src.providers.errors import ProviderError
 from src.providers.quota import QuotaExhausted
-from src.research.citation_manager import canonical_url
+from src.providers.replay_provider import ReplayExhaustedError, ReplayRouter
+from src.research.citation_manager import TRACKING_PARAMS
 from src.research.sanitize import (
     MAX_PROMPT_WEB_CHARS,
     MAX_SNIPPET_CHARS,
@@ -44,7 +47,6 @@ from src.research.sanitize import (
     UNTRUSTED_OPEN,
     UNTRUSTED_SYSTEM_NOTE,
     SanitizedSource,
-    escape_delimiters,
     sanitize_source,
     truncate_to_budget,
 )
@@ -57,6 +59,10 @@ MAX_VERIFIER_TOKENS = 1024
 MAX_CLAIM_CHARS = 500
 MIN_VERIFICATION_BUDGET_SECONDS = 2.0
 DEFAULT_VERIFIER_TIMEOUT_SECONDS = 15.0
+_RECORDED_PAIR_RE = re.compile(
+    r"^\d+\.\s+claim_id=([^\s|]+)\s+\|\s+source_id=([^\s|]+)\s+\|",
+    re.MULTILINE,
+)
 
 _SYSTEM_PROMPT = (
     f"You are the {VERIFIER_PROMPT_MARKER} on a multi-agent reasoning team "
@@ -111,21 +117,50 @@ class ClaimVerificationRun:
     total_tokens: int = 0
     warnings: list[str] = field(default_factory=list)
     called_model: bool = False
+    failed: bool = False
 
 
-def build_retrieved_excerpt_index(
+def verifier_resource_key(url: str) -> str:
+    """Resource-bound HTTP(S) key preserving host (incl. www.) and encoded query."""
+    safe_url = safe_source_url(url)
+    if not safe_url:
+        return ""
+    try:
+        parts = urlsplit(safe_url)
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+    scheme = parts.scheme.lower()
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+    netloc = host if port is None else f"{host}:{port}"
+    kept = sorted(
+        (quote(k, safe=""), quote(v, safe=""))
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if k not in TRACKING_PARAMS
+    )
+    query = "&".join(f"{k}={v}" if v else k for k, v in kept)
+    path = parts.path.rstrip("/") or ""
+    return urlunsplit((scheme, netloc, path, query, ""))
+
+
+def _build_excerpt_lookup(
     retrieved_sources: Sequence[Mapping[str, Any]],
-) -> dict[str, SanitizedSource]:
-    """Index sanitized excerpts from actual retrieved results by canonical URL."""
+) -> tuple[dict[str, SanitizedSource], set[str]]:
+    """Index sanitized retrieved excerpts and track keys with conflicting text."""
     index: dict[str, SanitizedSource] = {}
+    ambiguous: set[str] = set()
     for row in retrieved_sources or ():
         if not isinstance(row, Mapping):
             continue
         safe_url = safe_source_url(str(row.get("url", "") or ""))
         if not safe_url:
             continue
-        canon = canonical_url(safe_url)
-        if not canon:
+        key = verifier_resource_key(safe_url)
+        if not key or key in ambiguous:
             continue
         cleaned = sanitize_source(
             title=str(row.get("title", "") or ""),
@@ -133,14 +168,30 @@ def build_retrieved_excerpt_index(
             snippet=str(row.get("snippet", "") or ""),
             max_chars=MAX_EVIDENCE_EXCERPT_CHARS,
         )
-        existing = index.get(canon)
+        existing = index.get(key)
         if existing is None:
-            index[canon] = cleaned
+            index[key] = cleaned
+            continue
+        if (
+            existing.text.strip()
+            and cleaned.text.strip()
+            and existing.text != cleaned.text
+        ):
+            ambiguous.add(key)
+            index.pop(key, None)
             continue
         if not existing.title and cleaned.title:
             existing.title = cleaned.title
         if not existing.text and cleaned.text:
             existing.text = cleaned.text
+    return index, ambiguous
+
+
+def build_retrieved_excerpt_index(
+    retrieved_sources: Sequence[Mapping[str, Any]],
+) -> dict[str, SanitizedSource]:
+    """Index sanitized excerpts from actual retrieved results by resource URL."""
+    index, _ambiguous = _build_excerpt_lookup(retrieved_sources)
     return index
 
 
@@ -158,7 +209,7 @@ def _format_verifier_block(source_id: str, source: SanitizedSource) -> str:
     return f"{heading}\nURL: {source.url}\n{source.text}\n{UNTRUSTED_CLOSE}"
 
 
-def _fit_first_block(source_id: str, source: SanitizedSource) -> str:
+def _fit_first_block(source_id: str, source: SanitizedSource) -> str | None:
     """Trim the first excerpt so block delimiters and marker fit budget."""
     block = _format_verifier_block(source_id, source)
     if len(block) <= MAX_VERIFIER_WEB_CHARS:
@@ -169,15 +220,15 @@ def _fit_first_block(source_id: str, source: SanitizedSource) -> str:
     )
     available = MAX_VERIFIER_WEB_CHARS - len(empty) - len(TRUNCATION_MARKER)
     if available <= 0:
-        return _format_verifier_block(
-            source_id,
-            SanitizedSource(title=source.title, url=source.url, text=""),
-        )
+        return None
     trimmed, _ = truncate_to_budget(source.text, available)
-    return _format_verifier_block(
+    if not trimmed.strip():
+        return None
+    fitted = _format_verifier_block(
         source_id,
         SanitizedSource(title=source.title, url=source.url, text=trimmed),
     )
+    return fitted if len(fitted) <= MAX_VERIFIER_WEB_CHARS else None
 
 
 def _build_user_prompt(
@@ -186,7 +237,7 @@ def _build_user_prompt(
 ) -> str:
     pair_lines = []
     for idx, pair in enumerate(pairs, start=1):
-        claim = escape_delimiters(" ".join(pair.claim.split()))[:MAX_CLAIM_CHARS]
+        claim = " ".join(pair.claim.split())
         pair_lines.append(
             f"{idx}. claim_id={pair.claim_id} | source_id={pair.source_id} | "
             f"claim={json.dumps(claim, ensure_ascii=False)}"
@@ -199,6 +250,33 @@ def _build_user_prompt(
         + "\n".join(pair_lines)
         + "\n\nReturn JSON only matching the requested schema."
     )
+
+
+def _recorded_verifier_pairs(
+    record: Mapping[str, Any] | None,
+) -> list[tuple[str, str]] | None:
+    """Return submitted (claim_id, source_id) pairs if record is a verifier call."""
+    if not isinstance(record, Mapping):
+        return None
+    messages = record.get("messages")
+    if not isinstance(messages, list):
+        return None
+    is_verifier = any(
+        isinstance(msg, Mapping)
+        and VERIFIER_PROMPT_MARKER in str(msg.get("content", ""))
+        for msg in messages
+    )
+    if not is_verifier:
+        return None
+    pairs: list[tuple[str, str]] = []
+    for msg in messages:
+        if not isinstance(msg, Mapping) or msg.get("role") != "user":
+            continue
+        for claim_id, source_id in _RECORDED_PAIR_RE.findall(
+            str(msg.get("content", ""))
+        ):
+            pairs.append((claim_id, source_id))
+    return pairs
 
 
 def _parse_reply(content: str) -> _ModelVerificationReply:
@@ -250,6 +328,12 @@ def _fallback_decision(
     error: Exception,
     allowed_families: list[str] | None,
 ) -> Any | None:
+    if isinstance(router, ReplayRouter):
+        nxt = router.peek_record()
+        if _recorded_verifier_pairs(nxt) is None:
+            return None
+        prefer = str((nxt or {}).get("provider") or "") or None
+        return router.route("critic", prefer_provider=prefer)
     fallback_for = getattr(router, "fallback_for", None)
     if not callable(fallback_for) or decision is None:
         return None
@@ -314,6 +398,7 @@ def _pack_candidates(
     candidates: Sequence[ClaimSourceAssessment],
     pool: Mapping[int, SourceRef],
     excerpt_index: Mapping[str, SanitizedSource],
+    ambiguous_keys: set[str],
 ) -> tuple[
     dict[tuple[str, str], ClaimSourceAssessment], list[ClaimSourceAssessment], list[str]
 ]:
@@ -326,6 +411,17 @@ def _pack_candidates(
     for candidate in candidates:
         key = (candidate.claim_id, candidate.source_id)
         if key in resolved:
+            continue
+        normalized_claim = " ".join(candidate.claim.split())
+        if len(normalized_claim) > MAX_CLAIM_CHARS:
+            resolved[key] = _make_unassessed(
+                candidate, "Claim exceeds maximum verifiable length."
+            )
+            continue
+        if UNTRUSTED_OPEN in normalized_claim or UNTRUSTED_CLOSE in normalized_claim:
+            resolved[key] = _make_unassessed(
+                candidate, "Claim contains reserved delimiter text."
+            )
             continue
         index = _parse_pool_index(candidate.source_id)
         pool_source = pool.get(index) if index is not None else None
@@ -340,7 +436,13 @@ def _pack_candidates(
                 candidate, "Cited source does not have a valid HTTP(S) URL."
             )
             continue
-        retrieved = excerpt_index.get(canonical_url(safe_url))
+        resource_key = verifier_resource_key(safe_url)
+        if resource_key in ambiguous_keys:
+            resolved[key] = _make_unassessed(
+                candidate, "Multiple differing excerpts were retrieved for this URL."
+            )
+            continue
+        retrieved = excerpt_index.get(resource_key)
         if retrieved is None:
             resolved[key] = _make_unassessed(
                 candidate, "Source content was not retrieved during this run."
@@ -358,10 +460,16 @@ def _pack_candidates(
             continue
 
         if candidate.source_id not in packed_blocks:
-            block = _format_verifier_block(candidate.source_id, retrieved)
+            block: str | None = _format_verifier_block(candidate.source_id, retrieved)
             sep = 2 if packed_blocks else 0
             if not packed_blocks and len(block) > MAX_VERIFIER_WEB_CHARS:
                 block = _fit_first_block(candidate.source_id, retrieved)
+                if block is None:
+                    resolved[key] = _make_unassessed(
+                        candidate,
+                        "Source excerpt exceeded verification prompt budget.",
+                    )
+                    continue
             if packed_blocks and spent + sep + len(block) > MAX_VERIFIER_WEB_CHARS:
                 resolved[key] = _make_unassessed(
                     candidate, "Source excerpt exceeded verification prompt budget."
@@ -383,16 +491,31 @@ def _apply_judgments(
 ) -> list[ClaimSourceAssessment]:
     queued_map = {(c.claim_id, c.source_id): c for c in queued}
     judgments: dict[tuple[str, str], _ModelClaimJudgment] = {}
+    conflicted: set[tuple[str, str]] = set()
     for item in reply.assessments:
         key = (item.claim_id, item.source_id)
-        if key in queued_map and key not in judgments:
+        if key not in queued_map or key in conflicted:
+            continue
+        existing = judgments.get(key)
+        if existing is None:
             judgments[key] = item
+        elif existing.status != item.status:
+            conflicted.add(key)
+            judgments.pop(key, None)
 
     results: list[ClaimSourceAssessment] = []
     for candidate in candidates:
         key = (candidate.claim_id, candidate.source_id)
         if key in resolved:
             results.append(resolved[key])
+            continue
+        if key in conflicted:
+            results.append(
+                _make_unassessed(
+                    candidate,
+                    "Evaluator returned conflicting judgments for this claim-source pair.",
+                )
+            )
             continue
         judgment = judgments.get(key)
         if judgment is None:
@@ -437,8 +560,35 @@ async def evaluate_claim_support(
         if isinstance(sources_pool, Mapping)
         else dict(enumerate(sources_pool or (), start=1))
     )
-    excerpt_index = build_retrieved_excerpt_index(retrieved_sources)
-    resolved, queued, blocks = _pack_candidates(candidates, pool, excerpt_index)
+    excerpt_index, ambiguous_keys = _build_excerpt_lookup(retrieved_sources)
+    is_replay = isinstance(router, ReplayRouter)
+    replay_record: Mapping[str, Any] | None = None
+    replay_pairs: list[tuple[str, str]] | None = None
+    if is_replay:
+        replay_record = router.peek_record()
+        replay_pairs = _recorded_verifier_pairs(replay_record)
+        if replay_pairs is not None:
+            pair_set = set(replay_pairs)
+            resolved = {}
+            queued = []
+            for candidate in candidates:
+                key = (candidate.claim_id, candidate.source_id)
+                if key in pair_set:
+                    queued.append(candidate)
+                else:
+                    resolved[key] = _make_unassessed(
+                        candidate,
+                        "Claim-source pair was not included in recorded verification.",
+                    )
+            blocks = []
+        else:
+            resolved, queued, blocks = _pack_candidates(
+                candidates, pool, excerpt_index, ambiguous_keys
+            )
+    else:
+        resolved, queued, blocks = _pack_candidates(
+            candidates, pool, excerpt_index, ambiguous_keys
+        )
 
     def _finish_unassessed(
         reason: str,
@@ -447,6 +597,7 @@ async def evaluate_claim_support(
         totals: dict[str, int] | None = None,
         decision: Any = None,
         called_model: bool = False,
+        failed: bool = False,
     ) -> ClaimVerificationRun:
         for pair in queued:
             resolved[(pair.claim_id, pair.source_id)] = _make_unassessed(pair, reason)
@@ -472,13 +623,21 @@ async def evaluate_claim_support(
             total_tokens=int(usage.get("total_tokens", 0) or 0),
             warnings=list(warnings or ()),
             called_model=called_model,
+            failed=failed,
+        )
+
+    if is_replay and replay_pairs is None:
+        return _finish_unassessed(
+            "Claim evaluation was not recorded for this replay.",
+            called_model=False,
         )
 
     if not queued:
         return _finish_unassessed("", called_model=False)
 
     if (
-        remaining_seconds is not None
+        not is_replay
+        and remaining_seconds is not None
         and remaining_seconds < MIN_VERIFICATION_BUDGET_SECONDS
     ):
         return _finish_unassessed(
@@ -486,7 +645,11 @@ async def evaluate_claim_support(
             called_model=False,
         )
 
-    decision = _route_verifier(router, time_budget_minutes, allowed_families)
+    if is_replay:
+        prefer = str((replay_record or {}).get("provider") or "") or None
+        decision = router.route("critic", prefer_provider=prefer)
+    else:
+        decision = _route_verifier(router, time_budget_minutes, allowed_families)
     if decision is None:
         return _finish_unassessed(
             "Claim evaluation could not be routed.",
@@ -494,10 +657,20 @@ async def evaluate_claim_support(
             called_model=False,
         )
 
-    messages = [
-        ChatMessage(role="system", content=_SYSTEM_PROMPT),
-        ChatMessage(role="user", content=_build_user_prompt(blocks, queued)),
-    ]
+    if is_replay and isinstance((replay_record or {}).get("messages"), list):
+        messages = [
+            ChatMessage(
+                role=str(m.get("role", "user")),
+                content=str(m.get("content", "")),
+            )
+            for m in (replay_record or {})["messages"]
+            if isinstance(m, Mapping)
+        ]
+    else:
+        messages = [
+            ChatMessage(role="system", content=_SYSTEM_PROMPT),
+            ChatMessage(role="user", content=_build_user_prompt(blocks, queued)),
+        ]
     totals = {
         "input_tokens": 0,
         "output_tokens": 0,
@@ -509,6 +682,8 @@ async def evaluate_claim_support(
         if remaining_seconds is not None
         else DEFAULT_VERIFIER_TIMEOUT_SECONDS
     )
+    loop = asyncio.get_running_loop()
+    deadline_at = loop.time() + timeout_s
 
     async def _invoke(target: Any, msgs: list[ChatMessage]) -> _ModelVerificationReply:
         nonlocal decision
@@ -523,7 +698,7 @@ async def evaluate_claim_support(
         return _parse_reply(response.content)
 
     try:
-        async with asyncio.timeout(timeout_s):
+        async with asyncio.timeout_at(deadline_at):
             try:
                 reply = await _invoke(decision, messages)
             except (json.JSONDecodeError, ValidationError, ValueError) as first_err:
@@ -546,20 +721,22 @@ async def evaluate_claim_support(
         TimeoutError,
         ProviderError,
         QuotaExhausted,
+        ReplayExhaustedError,
         json.JSONDecodeError,
         ValidationError,
         ValueError,
     ) as exc:
         _with_exc_usage(totals, exc)
         fallback = _fallback_decision(router, decision, exc, allowed_families)
-        if fallback is not None:
+        if fallback is not None and (deadline_at - loop.time()) > 0.05:
             try:
-                async with asyncio.timeout(timeout_s):
+                async with asyncio.timeout_at(deadline_at):
                     reply = await _invoke(fallback, messages)
             except (
                 TimeoutError,
                 ProviderError,
                 QuotaExhausted,
+                ReplayExhaustedError,
                 json.JSONDecodeError,
                 ValidationError,
                 ValueError,
@@ -577,6 +754,7 @@ async def evaluate_claim_support(
                     totals=totals,
                     decision=decision,
                     called_model=True,
+                    failed=True,
                 )
         else:
             logger.warning(
@@ -591,6 +769,7 @@ async def evaluate_claim_support(
                 totals=totals,
                 decision=decision,
                 called_model=True,
+                failed=True,
             )
 
     assessments = _apply_judgments(candidates, resolved, queued, reply)
@@ -604,4 +783,5 @@ async def evaluate_claim_support(
         reasoning_tokens=totals["reasoning_tokens"],
         total_tokens=totals["total_tokens"],
         called_model=True,
+        failed=False,
     )
