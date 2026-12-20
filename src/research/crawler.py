@@ -632,7 +632,7 @@ def _install_pinned_transport(
                     "SOCKS proxies are not supported by the pinned crawler transport"
                 )
 
-            pool.handle_async_request = _reject_unsupported_proxy  # type: ignore[method-assign]
+            setattr(pool, "handle_async_request", _reject_unsupported_proxy)
             return
 
         proxy_host = proxy_url.origin.host.decode("ascii")
