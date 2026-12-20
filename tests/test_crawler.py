@@ -704,7 +704,7 @@ async def test_proxy_connect_response_obeys_shared_connect_deadline() -> None:
 
 
 @pytest.mark.asyncio
-async def test_proxy_tunnel_retries_with_pinned_ip_and_brackets_ipv6_authority() -> None:
+async def test_proxy_tunnel_retries_with_pinned_ip_and_ipv6_authority() -> None:
     from src.research.crawler import _PinnedTunnelHTTPConnection
 
     attempted: list[dict[str, object]] = []
