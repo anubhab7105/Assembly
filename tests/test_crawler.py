@@ -1084,9 +1084,6 @@ async def test_http_forward_proxy_receives_pinned_ip_and_original_host_header() 
     from src.research.crawler import _install_pinned_transport
 
     transport = httpx.AsyncHTTPTransport(proxy="http://proxy.example:8080")
-    pinned_ips = {("target.example", 80): ["93.184.216.34"]}
-    _install_pinned_transport(transport, pinned_ips)
-
     pool = transport._pool
     assert isinstance(pool, httpcore.AsyncHTTPProxy)
     captured: list[httpcore.Request] = []
@@ -1095,17 +1092,16 @@ async def test_http_forward_proxy_receives_pinned_ip_and_original_host_header() 
         captured.append(request)
         return httpcore.Response(200, stream=httpcore.ByteStream(b"ok"))
 
-    # The wrapper delegates to the original pool handler after rewriting the
-    # forward-proxy URL authority to the validated address.
-    original = pool.handle_async_request
+    # Install after the spy so the pinning wrapper delegates to the spy.
     pool.handle_async_request = capture  # type: ignore[method-assign]
+    pinned_ips = {("target.example", 80): ["93.184.216.34"]}
+    _install_pinned_transport(transport, pinned_ips)
     try:
         response = await pool.handle_async_request(
             httpcore.Request("GET", "http://target.example/resource")
         )
         await response.aread()
     finally:
-        pool.handle_async_request = original  # type: ignore[method-assign]
         await transport.aclose()
 
     assert len(captured) == 1
