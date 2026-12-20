@@ -193,7 +193,12 @@ Final answer wording:
 | All but one family lost | Capacity check | Warn, continue single-family with extra caution, label answer lower confidence |
 | Desktop client disconnects | WebSocket close | Keep running; desktop client re-attaches by execution ID (`after_seq` replay, `src/api/executions.py`) |
 | Web client disconnects | SSE close | Cancel the run (stateless cancel, `src/api/run.py`); use the recorded replay as the demo fallback |
+| Backend process restarts | Process exit/restart | In-flight web SSE runs end because run registry, limiter counters, and concurrency slots are process-local; there is no re-attach/resume, so start a new run. Local desktop/dev in-flight runs cancel; completed history stays in SQLite. |
 | Deadline reached | Timer | Stop new work; synthesize from current positions; state uncertainty |
+
+### Supported deployment topology and restart behavior
+
+Assembly supports exactly **one backend worker process** in every mode (local dev, desktop sidecar, and optional self-hosted `APP_MODE=web`). Per-IP rate-limit history, global/per-IP execution counters, and the active web run registry are intentionally process-local; no Redis or shared store is used. Multi-worker launch configurations are unsupported and fail closed at startup (`src/core/worker_topology.py` and `gunicorn.conf.py`), so limits cannot silently multiply across workers and one worker cannot lose track of another worker's run. On graceful shutdown, the 5-second drain timeout closes long-lived SSE streams, and the lifespan hook cancels active web run tasks and clears the registry; on a crash or forced kill, that ephemeral state disappears with the process. In both cases active web SSE streams end without resume, and rate-limit counters reset on restart. See [deploy.md](deploy.md) sections 2.1–2.2.
 
 ## 8. Progress events (backend → UI)
 

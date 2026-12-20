@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-17 — Issue #172: one canonical origin for Assembly’s public site
+
+- Context: Deployment and discovery metadata disagreed about the public host. The maintainer confirmed `https://getassembly.vercel.app` for the landing site. [Issue #172](https://github.com/anubhab7105/Assembly/issues/172).
+- Decision: Keep the production origin in `frontend/src/lib/public-site.ts` and build the public metadata, sitemap, robots sitemap link, and `llms.txt` from it.
+- Consequences: Preview and development hosts use the production hostname in discovery metadata. `llms.txt` directs readers to the repository and local setup.
+
 
 ## 2026-12-15 — Issue #39: backend freshness checking is observe-only, local, and policy-shared
 
@@ -785,13 +791,19 @@ Append-only log of significant technical and product decisions.
 
 **Consequences.** Both successful synthesis and fallback preserve the excerpt boundary, original URL, and source numbering. The citation remains unassessed.
 
-
 ## 2026-12-17 — Store-before-verify on desktop key save (Issue #39)
 
 - **Context:** Issue #39 scope B.2 requires key insertion/update to automatically trigger verification without a separate Test action. The desktop `POST /api/keys` previously only stored the key and returned a mask; verification was a separate manual step and a failed check could not be distinguished from a saved-but-unverified key.
 - **Decision:** Persist the key *before* running the automatic auth-only verification, and return the structured `KeyTestResponse` alongside the mask. A failed or unreachable verification never rolls back storage; the user retries via `POST /api/keys/{provider}/verify`. The save consumes the same per-IP rate-limit budget as `POST /api/keys/test` (same probe), unknown providers are rejected before any side effect, and a new `POST /api/keys/verify-all` refreshes all stored keys with bounded concurrency (`asyncio.Semaphore(3)`) and a 30 s per-provider timeout. All three endpoints are desktop-only (web stays stateless BYOK).
 - **Consequences:** Desktop key setup gets verification results with one action, transient provider outages cannot lose credentials, and one slow/hung provider cannot stall a full refresh. The response shape of `POST /api/keys` is a superset of the old one (`provider` + `masked_key` unchanged, optional `verification` added), so existing consumers keep working. The save now rejects unknown providers and consumes a test-budget slot — both deliberate consequences of performing a probe on save.
 
+## 2026-12-18 — Enforce single-worker backend topology and document ephemeral state (Issue #191)
+
+**Context.** Rate-limit counters, per-IP/global execution counts, and the active web run registry live in process-local memory (`src/core/rate_limit.py`, `src/api/run.py`), while `render.yaml` and the `Procfile` started two gunicorn workers. Assembly's supported workflow is local-first, and the optional self-hosted web backend has no shared store. Two workers would enforce separate limits and hold separate in-flight runs.
+
+**Decision.** Declare one backend worker process as the supported topology for every mode (local dev, desktop sidecar, optional self-hosted web). Keep the in-memory state and add no Redis or shared service. Start gunicorn through `gunicorn.conf.py` (`workers = 1`, with `on_starting`, `nworkers_changed`, and `pre_fork` rejecting multi-worker overrides and runtime increases such as SIGTTIN) in `render.yaml` and `Procfile`; keep the `Dockerfile` at `uvicorn --workers 1`. Add `validate_single_worker_topology()` in `src/core/worker_topology.py`, called from the FastAPI lifespan, to fail closed when worker environment variables, `--workers`/`-w` arguments, or the resolved Uvicorn config (including the Python API) request more than one worker or an invalid count. Add `cancel_all_runs()` and call it from lifespan shutdown to cancel active web run tasks and clear the registry. Set Uvicorn's graceful-shutdown timeout to 5 seconds in the launch paths so active SSE streams reach lifespan shutdown before Gunicorn's graceful timeout.
+
+**Consequences.** A multi-worker deployment cannot start silently, so rate-limit and concurrency guarantees match the documented single-worker limits and no worker can lose access to another worker's run state. Active web SSE runs terminate on shutdown or crash with no resume endpoint; rate-limit counters and concurrency slots reset on restart and are documented as intentionally ephemeral in `docs/deploy.md` and `docs/WORKFLOW.md`. Offline tests in `tests/test_worker_topology.py` cover the startup guards, deployment configs, and restart cancellation. Supporting more workers later requires a shared-state design.
 ## 2026-12-18 — Rust-owned desktop token handoff and scoped IPC trust boundary (Issue #190)
 
 - **Context:** In desktop mode, `src/main.py` printed `ASSEMBLY_TOKEN=...` to stdout, `desktop/src/main.ts` scraped stdout into diagnostic logs and passed `?port=...&token=...` in the frontend URL, `frontend/src/lib/env.ts` exposed `window.ASSEMBLY_TOKEN`, and empty/revoked tokens bypassed HTTP middleware checks. Exposing a generic Tauri `get_desktop_token` command to the main window would still leave the raw token accessible to any JS running in the same WebView.

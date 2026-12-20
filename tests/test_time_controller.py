@@ -621,9 +621,13 @@ def test_provider_facing_phases_are_bound_to_run_deadline() -> None:
 
     root = Path(__file__).resolve().parents[1]
     sources = {
-        "orchestrator": (root / "src/orchestration/orchestrator.py").read_text(),
-        "manager": (root / "src/orchestration/agent_manager.py").read_text(),
-        "debate": (root / "src/orchestration/debate.py").read_text(),
+        "orchestrator": (root / "src/orchestration/orchestrator.py").read_text(
+            encoding="utf-8"
+        ),
+        "manager": (root / "src/orchestration/agent_manager.py").read_text(
+            encoding="utf-8"
+        ),
+        "debate": (root / "src/orchestration/debate.py").read_text(encoding="utf-8"),
     }
     trees = {name: ast.parse(source) for name, source in sources.items()}
 

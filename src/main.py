@@ -11,6 +11,7 @@ import signal
 import socket
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -48,6 +49,11 @@ from src.core.desktop_auth import (
     verify_desktop_token,
 )
 from src.core.logging_config import logger
+from src.core.worker_topology import (
+    install_uvicorn_topology_guard,
+    validate_single_worker_topology,
+    validate_single_worker_topology_on_import,
+)
 
 
 def require_cors_allow_list() -> None:
@@ -68,10 +74,12 @@ def require_cors_allow_list() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize storage on startup (desktop/dev only)."""
+    validate_single_worker_topology()
     logger.info("====================================================")
     logger.info("  Assembly -- Multi-Agent AI Consensus Platform")
     logger.info("====================================================")
     require_cors_allow_list()
+    logger.info("Server   │ Worker topology: single process (supported)")
     if settings.is_web:
         logger.info("Server   │ Mode: web (stateless — no database, no disk writes)")
     else:
@@ -151,34 +159,88 @@ async def lifespan(app: FastAPI):
                 # always complete its cleanup.
                 set_freshness_scheduler(None)
         finally:
+            # Initiate local execution cancellation independently of SSE
+            # teardown. A stalled SSE run must not delay cancelling persisted
+            # local executions, which Tauri may terminate before it finishes.
             try:
-                from src.api.executions import (
-                    _orchestrator,
-                    _run_tasks,
-                    close_all_websockets,
-                )
+                from src.api.executions import _orchestrator, _run_tasks
 
-                try:
-                    tasks = list(_run_tasks.items())
-                    pending_tasks: list = []
-                    for exec_id, task in tasks:
-                        logger.info(
-                            f"Server   │ Canceling execution {exec_id} for graceful shutdown"
-                        )
-                        _orchestrator.request_cancel(exec_id)
-                        if not task.done():
-                            task.cancel()
-                            pending_tasks.append(task)
-                    if pending_tasks:
-                        await asyncio.wait(pending_tasks, timeout=1.0)
-                finally:
-                    await close_all_websockets(reason="Server shutting down")
+                for exec_id, task in list(_run_tasks.items()):
+                    logger.info(
+                        f"Server   │ Canceling execution {exec_id} for graceful shutdown"
+                    )
+                    _orchestrator.request_cancel(exec_id)
+                    if not task.done():
+                        task.cancel()
+            except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
+                pass
+
+            try:
+                from src.api.run import cancel_all_runs
+
+                cancelled_runs = await cancel_all_runs()
+                if cancelled_runs:
+                    logger.info(
+                        f"Server   │ Cancelled {cancelled_runs} in-flight web run(s)"
+                    )
             except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
                 pass
             finally:
-                if settings.app_mode == "desktop":
-                    revoke_desktop_token()
+                # Run execution WebSocket cleanup and desktop-token revocation
+                # even when cancel_all_runs() is cancelled. asyncio.CancelledError
+                # inherits from BaseException, so except Exception does not catch
+                # it; the finally keeps this teardown on the cancellation path.
+                # Cancellation still propagates after cleanup.
+                try:
+                    from src.api.executions import _run_tasks, close_all_websockets
 
+                    try:
+                        tasks = list(_run_tasks.items())
+                        pending_tasks: list = []
+                        for _exec_id, task in tasks:
+                            if not task.done():
+                                pending_tasks.append(task)
+                        if pending_tasks:
+                            await asyncio.wait(pending_tasks, timeout=1.0)
+                    finally:
+                        await close_all_websockets(reason="Server shutting down")
+                except Exception:  # noqa: BLE001, S110 — shutdown path must not crash
+                    pass
+                finally:
+                    if settings.app_mode == "desktop":
+                        revoke_desktop_token()
+
+            # A run task that suppresses cancellation keeps Uvicorn's loop
+            # shutdown waiting without a deadline. Force worker exit here.
+            # Confine this process-wide fallback to stateless web workers so
+            # it cannot cut off local SQLite terminal-state persistence in
+            # desktop/dev mode.
+            if settings.is_web:
+                try:
+                    from src.api.run import pending_run_tasks
+
+                    pending_runs = pending_run_tasks()
+                except Exception:  # noqa: BLE001 — shutdown path must not crash
+                    pending_runs = []
+                if pending_runs:
+                    logger.error(
+                        f"Server   │ {len(pending_runs)} web run task(s) ignored "
+                        "cancellation; forcing worker exit"
+                    )
+                    try:
+                        sys.stdout.flush()
+                        sys.stderr.flush()
+                        for handler in logger.handlers:
+                            handler.flush()
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+                    os._exit(1)
+
+
+# Enforce single-worker topology on module import and when Uvicorn loads
+# the app so lifespan="off" and spawned workers cannot bypass it.
+install_uvicorn_topology_guard()
+validate_single_worker_topology_on_import()
 
 app = FastAPI(
     title="Assembly",
@@ -194,6 +256,15 @@ app = FastAPI(
     redoc_url=None if settings.is_production else "/redoc",
     openapi_url=None if settings.is_production else "/openapi.json",
 )
+
+
+@app.middleware("http")
+async def _enforce_single_worker_middleware(
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]],
+) -> Response:
+    validate_single_worker_topology()
+    return await call_next(request)
 
 
 def configure_cors(target_app: FastAPI, target_settings: Settings) -> None:
@@ -596,7 +667,13 @@ if __name__ == "__main__":
         (token_stdin,) = _parse_cli_args()
         host, port, listener_sock = prepare_desktop_startup(token_stdin=token_stdin)
         try:
-            config = uvicorn.Config(app, host=host, port=port, reload=False)
+            config = uvicorn.Config(
+                app,
+                host=host,
+                port=port,
+                reload=False,
+                timeout_graceful_shutdown=2,
+            )
             server = uvicorn.Server(config)
             _uvicorn_server = server
             server.run(sockets=[listener_sock])
@@ -611,4 +688,5 @@ if __name__ == "__main__":
             host=host,
             port=port,
             reload=reload,
+            timeout_graceful_shutdown=5,
         )

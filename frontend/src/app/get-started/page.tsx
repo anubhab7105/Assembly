@@ -1,6 +1,13 @@
 import Link from "next/link"
 import { ArrowRight, CheckCircle2 } from "lucide-react"
 import { BrandOrbMark } from "@/components/brand-orb-mark"
+import { publicPageMetadata } from "@/lib/public-site"
+
+export const metadata = publicPageMetadata(
+  "/get-started",
+  "Get started",
+  "Clone Assembly and start the local browser workspace and FastAPI backend.",
+)
 
 function CodeBlock({ children }: { children: string }) {
   return (

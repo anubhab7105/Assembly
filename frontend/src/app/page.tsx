@@ -4,6 +4,7 @@ import { AboutHeroSection } from "@/components/about-hero-section"
 import { TextIntroScene } from "@/components/text-intro-scene"
 import { AssemblyControlDraggableList } from "@/components/assembly-control-draggable-list"
 import { LandingFaqAccordion } from "@/components/landing-faq-accordion"
+import { publicSiteUrl } from "@/lib/public-site"
 
 const faqs = [
   {
@@ -36,7 +37,7 @@ const schema = {
   "@context": "https://schema.org",
   "@type": "WebSite",
   name: "Assembly",
-  url: "https://assembly-murex.vercel.app/",
+  url: publicSiteUrl("/"),
   description: "A local-first multi-agent workspace that compares solutions, challenges assumptions, and synthesizes responses with sources and uncertainty where available.",
 }
 
