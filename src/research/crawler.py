@@ -432,20 +432,23 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
         if request.method != b"CONNECT":
             return await self._inner.handle_async_request(request)
 
-        # Preserve the logical destination hostname in CONNECT. The pinned
-        # network backend enforces the validated numeric address at TCP connect.
+        # The proxy must receive the validated numeric destination; otherwise
+        # it performs a second DNS lookup and reintroduces the rebinding gap.
+        # The tunnel's origin remains the hostname, so inner TLS SNI and
+        # certificate verification still use the original destination name.
+        authority = f"{self._pinned_authority}:{self._port}".encode("ascii")
         headers = [
-            (
-                b"Host",
-                f"{request.url.host.decode('ascii')}:{self._port}".encode("ascii"),
-            )
-            if name.lower() == b"host"
-            else (name, value)
+            (b"Host", authority) if name.lower() == b"host" else (name, value)
             for name, value in request.headers
         ]
         request = httpcore.Request(
             method=request.method,
-            url=request.url,
+            url=httpcore.URL(
+                scheme=request.url.scheme,
+                host=self._pinned_authority.encode("ascii"),
+                port=self._port,
+                target=request.url.target,
+            ),
             headers=headers,
             content=request.stream,
             extensions=request.extensions,
