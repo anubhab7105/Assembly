@@ -43,6 +43,7 @@ from src.orchestration.composer import (
     MODERATE_BAND,
     attribution_footer,
     compose_final_answer,
+    extract_claim_source_candidates,
 )
 from src.orchestration.consensus import ConsensusEngine, ConsensusReport
 from src.orchestration.debate import DebateManager
@@ -61,6 +62,7 @@ from src.providers.router import (
     PinViolationError,
     normalize_allowed_families,
 )
+from src.research.claim_verifier import evaluate_claim_support
 from src.research.crawler import crawl_search_results, normalize_search_results
 from src.research.router import SearchRouter, default_providers
 from src.research.sanitize import sanitize_search_results, summarize_flags
@@ -1667,6 +1669,41 @@ class Orchestrator:
                 or role_degraded
             )
 
+            claim_candidates, _, _, _ = extract_claim_source_candidates(
+                final_output.position,
+                list(final_output.evidence),
+                numbered_sources,
+            )
+            evaluated_assessments = None
+            if claim_candidates and not deadline.cancel_requested:
+                verify_run = await evaluate_claim_support(
+                    candidates=claim_candidates,
+                    sources_pool=numbered_sources,
+                    retrieved_sources=search_results,
+                    router=router,
+                    time_budget_minutes=time_budget_minutes,
+                    allowed_families=allowed_families,
+                    remaining_seconds=deadline.remaining(),
+                )
+                if verify_run.called_model or verify_run.total_tokens:
+                    total_tokens += verify_run.total_tokens
+                    budget.record_tokens(verify_run.total_tokens)
+                    _record_call(
+                        "verification",
+                        "claim_verifier",
+                        "claim_verifier",
+                        verify_run.provider,
+                        verify_run.model,
+                        verify_run.family,
+                        verify_run.input_tokens,
+                        verify_run.output_tokens,
+                        verify_run.reasoning_tokens,
+                        verify_run.total_tokens,
+                        round_number,
+                    )
+                warnings.extend(verify_run.warnings)
+                evaluated_assessments = verify_run.assessments
+
             composed = compose_final_answer(
                 agent_outputs=valid_outputs,
                 consensus_score=final_consensus_score,
@@ -1688,6 +1725,7 @@ class Orchestrator:
                 family_degraded=family_degraded,
                 missing_roles=missing_roles,
                 role_degraded=role_degraded,
+                claim_assessments=evaluated_assessments,
             )
             warnings.extend(composed.warnings)
             sources = [s.model_dump() for s in composed.sources]
