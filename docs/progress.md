@@ -1461,3 +1461,13 @@ Final composition records unassessed claim/source pairs and preserves citation n
   - **Event loop:** all keyring/catalog reads and deletes in the keys endpoints now run via `asyncio.to_thread`.
 - Regression tests: 13 new tests across `tests/test_key_auto_verification.py` and `tests/test_key_handling.py` (backend swap, empty-key 503/success, OpenRouter metadata skip, HF probe stop, replaced-key + reverted-catalog pair window, later-save validation, bulk-clear catalog-unavailable / partial-failure / clean success), each verified failing on the pre-fix code by stashing the two `src/` files. Also removed a duplicate test definition found by ruff (F811).
 - Verification: `ruff check` clean, `ruff format --check` clean; keys suites → 107 passed (`test_gemini_key_test` + auto-verification + handling); full suite → 951 passed, 1 skipped, plus the known Windows cp1252 `test_time_controller` environmental failure only. Sentinel keys asserted absent from every response body.
+
+
+
+## 2026-12-20 — Codex review round: catalog failures stay catalog failures
+
+- Addressed the two codex findings from the PR #207 re-review (plus the maintainer's merge-sync request):
+  - **P1 typing:** `_load_catalog_or_retryable_error()` now declares `-> ModelsConfig` (type imported from `src.providers.config`), matching the repo's type-hints-on-all-functions rule.
+  - **P2 diagnosis:** new `CatalogUnavailableError` in `src/core/keystore.py` — deliberately not a subclass of `KeyringAccessError`. `KeyringKeyStore.clear_strict()` raises it when the catalog cannot be loaded (instead of wrapping the failure as an OS-keyring error), and `DELETE /api/keys` maps it to a 503 saying the *server catalog* is unavailable, so users repair the right thing; genuine keyring failures keep the keyring diagnosis.
+- Regression tests: the bulk-delete catalog-down API test now asserts the catalog diagnosis and explicitly rejects a keyring mention; the two keystore-level catalog-down tests assert `CatalogUnavailableError` (and that it is not a `KeyringAccessError` subclass).
+- Verification: keys suites (`test_gemini_key_test`, `test_key_auto_verification`, `test_key_handling`, `test_key_leak`) → 108 passed; metadata/setup/preflight suites → 28 passed; `ruff check` + `ruff format --check` clean. Also re-synced with `upstream/main` (29 new commits, no overlap with the keys surface) per the review's mergeability request.

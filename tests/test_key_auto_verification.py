@@ -23,7 +23,7 @@ from sqlalchemy.pool import StaticPool
 import src.api.keys as keys_mod
 from src.api.keys import KeyTestResponse
 from src.core.config import settings
-from src.core.keystore import KeyringAccessError
+from src.core.keystore import CatalogUnavailableError, KeyringAccessError
 from src.database.base import Base, get_db
 from src.providers.config import load_models_config
 
@@ -1163,11 +1163,12 @@ def test_delete_all_keys_catalog_unavailable_is_503(
 ) -> None:
     """A bulk delete that cannot even enumerate the keyring (unreadable
     catalog) answers a retryable 503 — never "All keys deleted" over an
-    unknown keyring (CodeRabbit round 3)."""
+    unknown keyring — and diagnoses the *catalog*, not the keyring, so
+    users repair the right thing (PR #207 codex review)."""
 
     class _CatalogDownStore(FakeKeyStore):
         def clear_strict(self) -> None:
-            raise KeyringAccessError(
+            raise CatalogUnavailableError(
                 "Provider catalog unavailable; stored keys could not be "
                 "enumerated for deletion"
             )
@@ -1178,7 +1179,11 @@ def test_delete_all_keys_catalog_unavailable_is_503(
     monkeypatch.setattr(keys_mod, "get_keystore", lambda: store)
     response = desktop_client.delete("/api/keys")
     assert response.status_code == 503
-    assert "may still be stored" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert "server catalog is unavailable" in detail
+    # The wrong diagnosis (keyring) must not be reported for a catalog fault.
+    assert "keyring" not in detail.lower()
+    assert "may still be stored" not in detail
     assert store.has("groq")
     assert fake_key not in response.text
 

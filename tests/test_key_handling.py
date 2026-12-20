@@ -18,6 +18,7 @@ from sqlalchemy.pool import StaticPool
 
 from src.core.config import settings
 from src.core.keystore import (
+    CatalogUnavailableError,
     EnvKeyStore,
     KeyringAccessError,
     KeyringKeyStore,
@@ -139,8 +140,10 @@ def test_delete_strict_raises_when_entry_survives_delete(
 
 def test_clear_strict_raises_when_catalog_unavailable(monkeypatch) -> None:
     """A bulk clear that cannot enumerate the keyring (unreadable
-    catalog) fails loudly — never an empty sweep reported as success
-    (CodeRabbit round 3: catalog availability is part of the contract)."""
+    catalog) fails loudly as CatalogUnavailableError — never a silent
+    empty sweep reported as success, and never a KeyringAccessError
+    that would send users to retry the keyring instead of repairing the
+    catalog (CodeRabbit round 3 + PR #207 codex review)."""
     monkeypatch.setitem(sys.modules, "keyring", _FakeKeyring)
     _FakeKeyring._vault.clear()
     store = KeyringKeyStore(service="AssemblyTest")
@@ -149,8 +152,10 @@ def test_clear_strict_raises_when_catalog_unavailable(monkeypatch) -> None:
         raise OSError("catalog unreadable")
 
     monkeypatch.setattr("src.providers.config.load_models_config", _boom)
-    with pytest.raises(KeyringAccessError, match="catalog unavailable"):
+    with pytest.raises(CatalogUnavailableError, match="catalog unavailable"):
         store.clear_strict()
+    # The catalog failure must not masquerade as a keyring failure.
+    assert not issubclass(CatalogUnavailableError, KeyringAccessError)
 
 
 def test_clear_strict_sweeps_past_failures_and_names_survivors(
@@ -207,7 +212,8 @@ def test_clear_strict_succeeds_and_empties_every_entry(
 
 def test_clear_strict_surfaces_unreadable_catalog(monkeypatch, fake_key: str) -> None:
     """An unreadable catalog must not let bulk deletion claim success over
-    an unknown keyring (CodeRabbit round 3)."""
+    an unknown keyring — and the raised error diagnoses the catalog, not
+    the keyring (CodeRabbit round 3 + PR #207 codex review)."""
     monkeypatch.setitem(sys.modules, "keyring", _FakeKeyring)
     _FakeKeyring._vault.clear()
     store = KeyringKeyStore(service="AssemblyTest")
@@ -217,7 +223,7 @@ def test_clear_strict_surfaces_unreadable_catalog(monkeypatch, fake_key: str) ->
         raise OSError("models.yaml unreadable")
 
     monkeypatch.setattr("src.providers.config.load_models_config", _boom)
-    with pytest.raises(KeyringAccessError, match="catalog unavailable"):
+    with pytest.raises(CatalogUnavailableError, match="catalog unavailable"):
         store.clear_strict()
     assert store.get_key_strict("groq") is not None  # nothing was claimed gone
 

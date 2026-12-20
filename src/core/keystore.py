@@ -72,6 +72,18 @@ class KeyringAccessError(RuntimeError):
     """
 
 
+class CatalogUnavailableError(RuntimeError):
+    """The provider catalog (models.yaml) could not be loaded.
+
+    Deliberately distinct from KeyringAccessError so API surfaces can
+    diagnose *why* a strict operation failed: an unreadable catalog is a
+    server configuration problem ("repair the catalog"), while a
+    KeyringAccessError is an OS-keyring problem ("retry the keyring").
+    Wrapping catalog failures as keyring failures sends users down the
+    wrong repair path (PR #207 codex review).
+    """
+
+
 class KeyStore(ABC):
     """Key storage backend interface."""
 
@@ -258,7 +270,10 @@ class KeyringKeyStore(KeyStore):
         try:
             providers = list(load_models_config().providers)
         except Exception as exc:  # noqa: BLE001 — the catalog failed, not us
-            raise KeyringAccessError(
+            # Catalog trouble is not keyring trouble: keep the failure
+            # reason distinguishable so callers diagnose the right repair
+            # path (PR #207 codex review: preserve catalog failure class).
+            raise CatalogUnavailableError(
                 f"Provider catalog unavailable; stored keys could not be "
                 f"enumerated for deletion: {exc}"
             ) from exc

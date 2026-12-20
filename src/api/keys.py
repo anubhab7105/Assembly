@@ -27,10 +27,19 @@ from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from src.core.config import settings
-from src.core.keystore import KeyringAccessError, clean_key, get_keystore
+from src.core.keystore import (
+    CatalogUnavailableError,
+    KeyringAccessError,
+    clean_key,
+    get_keystore,
+)
 from src.core.logging_config import logger
 from src.core.rate_limit import check_rate_limit, client_ip
-from src.providers.config import load_models_config, provider_limits_issue
+from src.providers.config import (
+    ModelsConfig,
+    load_models_config,
+    provider_limits_issue,
+)
 from src.providers.router import DiversityGateResponse
 
 
@@ -997,7 +1006,7 @@ async def save_key(req: KeySaveRequest, request: Request) -> KeySaveResponse:
     return KeySaveResponse(provider=req.provider, masked_key="***", verification=result)
 
 
-def _load_catalog_or_retryable_error():
+def _load_catalog_or_retryable_error() -> ModelsConfig:
     """Load the catalog or fail with a retryable error, before side effects.
 
     The desktop keyring enumeration (KeyringKeyStore.get_keys) is
@@ -1403,10 +1412,11 @@ async def delete_all_keys():
             await asyncio.to_thread(store.clear_strict)
         else:
             await asyncio.to_thread(store.clear)
-    except (OSError, ValueError, TypeError) as exc:
+    except CatalogUnavailableError as exc:
         # An unreadable catalog makes strict enumeration impossible —
         # never answer "All keys deleted" over what may be a non-empty
-        # keyring (PR #207 review).
+        # keyring, and diagnose the catalog (not the keyring) so users
+        # repair the right thing (PR #207 codex review).
         logger.error(f"Catalog unavailable while deleting all keys: {exc}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
