@@ -441,13 +441,17 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
             (b"Host", authority) if name.lower() == b"host" else (name, value)
             for name, value in request.headers
         ]
+        # Keep the proxy as the HTTP connection origin. Only the CONNECT
+        # authority (request target) is the validated numeric destination;
+        # changing URL.host would make httpcore compare the target origin to
+        # the proxy connection origin and reject the request.
         request = httpcore.Request(
             method=request.method,
             url=httpcore.URL(
                 scheme=request.url.scheme,
-                host=self._pinned_authority.encode("ascii"),
-                port=self._port,
-                target=request.url.target,
+                host=request.url.host,
+                port=request.url.port,
+                target=authority,
             ),
             headers=headers,
             content=request.stream,
