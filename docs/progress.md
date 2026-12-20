@@ -1,9 +1,20 @@
+## 2026-12-20 - PR #205: sync the current main and recheck public-site metadata
+
+- Merged upstream main, including PR #208's Vite fix. Both frontend dependency files now require Vite `^8.3.7`; the lock resolves Vite `8.3.7`, keeps root PostCSS `8.5.23`, and uses Vite's nested PostCSS `8.5.35`.
+- Local workflow equivalents passed: npm audit gate (zero blocking high/critical), its 12 regressions, six CSP checks, lint, TypeScript, production export, three public-site checks, all 184 configured frontend CI unit tests, and all 32 Playwright cases. The backend dependency audit returned zero findings; Ruff, event schema, SQLite migrations and 940 offline tests passed (three skipped), with 90% coverage and a valid 63-file Cobertura report. The contribution diff passed a secret scan.
+- An extra all-source jsdom Vitest run, broader than the workflow's selected suites, still reports two cases outside this contribution: the reduced-motion file read uses a non-file URL in jsdom, and the diversity-gate text expectation differs from the current wording. Those source files and the Vitest configuration match upstream main. The workflow's storage configuration runs reduced-motion successfully. No real provider call or hosted workflow was started.
+
 ## 2026-12-19 — Issue #188: Warn when fresh quota metadata leaves insufficient model-family headroom
 
 - **Shared metadata-state classification (`src/providers/config.py`)**: Extracted `_quota_source_is_documented()`, `safe_quota_expiry()`, `classify_provider_limits_state()`, `STATE_*` constants, and `format_metadata_exclusion_summary()` so config validation, freshness sweeps, and router hints share one policy without duplicated rules or circular imports.
 - **Family-headroom reporting & scheduler logs (`src/providers/freshness.py`, `src/api/freshness.py`)**: Added `providers_by_state`, `family_headroom` (`OK`/`WARN`/`BLOCKED`, `headroom_above_minimum`, `low_headroom`, `blocked`, `warning`, `reasons`), and per-provider core-role `families` to `FreshnessSweep` and `GET /api/providers/freshness`, reusing `provider_limits_issue()` and `FAMILY_GATE_THRESHOLDS`. Emits a non-blocking informational note when `families_count == 3` (`headroom_above_minimum == 1`), `WARNING` at `2`, and `ERROR` when blocked (`< 2` or missing `solver`/`critic` roles) in `FreshnessScheduler.run_sweep()`.
 - **Actionable blocked/warn explanations (`src/providers/router.py`, `src/api/run.py`)**: Updated `ModelRouter._suggest_families()` and `diversity_gate()` to re-check `provider_limits_issue()` and name excluded providers grouped by `stale`/`missing`/`invalid`/`incomplete` state (keeping duplicate-family excluded providers out of family-gap fixes), and surfaced the router's reason in `POST /api/run` 400 blocked details. No `models.yaml` values or dates were changed; unknown quota values remain `null`.
 - **Validation**: Added offline regression tests in `tests/test_freshness.py` and `tests/test_diversity_gate.py` covering `OK` (4+ and 3-family note), `WARN`, `BLOCKED` (0/1/duplicate/missing-role), router parity, fixed-date repo catalog snapshots, scheduler logging, API shape, blocked run details, and key-leak checks.
+
+## 2026-12-17 — Issue #172: production site metadata and discovery
+
+- The public homepage, six other public pages, sitemap, robots and `llms.txt` now agree on `https://getassembly.vercel.app`. The discovery file directs readers to the repository and local setup guide.
+- Frontend lint, all 70 existing tests, the static build with TypeScript and all three export regression tests passed. Chrome at 375px and 1440px followed the homepage link to the local setup guide and confirmed the repository link. The dependency audit flagged the existing Vite advisory [GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7) on the unchanged lockfile. This change touches only public metadata and documentation.
 
 ## 2026-12-18 — Issue #180: Treat failed agents as missing contributions and report partial completion
 
@@ -1439,6 +1450,15 @@ Final composition records unassessed claim/source pairs and preserves citation n
   - Playwright (`npx playwright test`) was not run locally; it ran and passed in clean CI run [`49841067538`](https://github.com/anubhab7105/Assembly/actions/runs/49841067538) (`build-and-test` in 2m33s, `backend-test` in 1m36s, 0 skipped checks).
 - Recorded the baseline decision in `docs/decisions.md`.
 
+
+## 2026-12-18 — Enforce single-worker topology and restart behavior (Issue #191)
+
+- Audited runtime modes and deployment configs: local dev/desktop and the optional self-hosted web backend keep rate-limit counters, execution counts, and the run registry in process-local memory; `render.yaml` and `Procfile` previously started two gunicorn workers while the `Dockerfile` started one.
+- Standardised `render.yaml` and `Procfile` on `gunicorn -c gunicorn.conf.py src.main:app`; `gunicorn.conf.py` sets `workers = 1` and rejects multi-worker overrides in `on_starting` plus runtime worker increases (including SIGTTIN) in `nworkers_changed`/`pre_fork`.
+- Added `src/core/worker_topology.py` with `validate_single_worker_topology()`, called from the FastAPI lifespan, to reject multi-worker or invalid worker counts from `WEB_CONCURRENCY`, `GUNICORN_WORKERS`, `UVICORN_WORKERS`, `--workers`, `-w`, and the resolved Uvicorn config (including the Python API).
+- Added `cancel_all_runs()` in `src/api/run.py`, wired it into lifespan shutdown, and set a 5-second Uvicorn graceful-shutdown timeout across launch paths so graceful restarts close active SSE streams and cancel web run tasks before the registry is cleared.
+- Documented the single-worker topology, exact limit guarantees, and intentionally ephemeral state/restart behaviour in `docs/deploy.md`, `docs/WORKFLOW.md`, `docs/decisions.md`, and `docs/threat-model.md`.
+- Added offline regression tests in `tests/test_worker_topology.py` for accepted/rejected worker configs, deployment commands, gunicorn guard, lifespan startup guard, and shutdown cancellation.
 
 ## 2026-12-18 — Remove desktop token from stdout and frontend URL with Rust-owned trust boundary (#190)
 

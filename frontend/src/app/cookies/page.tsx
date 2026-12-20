@@ -1,12 +1,11 @@
-import type { Metadata } from "next"
 import { LegalPageLayout } from "@/components/legal-page-layout"
+import { publicPageMetadata } from "@/lib/public-site"
 
-export const metadata: Metadata = {
-  title: "Cookie policy",
-  description:
-    "How the Assembly frontend uses browser storage and how that differs from cookies and hosting-provider logs.",
-  alternates: { canonical: "/cookies" },
-}
+export const metadata = publicPageMetadata(
+  "/cookies",
+  "Cookie policy",
+  "How the Assembly frontend uses browser storage and how that differs from cookies and hosting-provider logs.",
+)
 
 const ROWS: [string, string, string][] = [
   ["Application cookies", "The Assembly frontend does not intentionally set application cookies as part of its normal user flow. The hosted site no longer displays a cookie notice or consent banner.", "Use your browser's site-data controls to inspect or clear cookies for the site."],

@@ -859,7 +859,69 @@ def test_family_headroom_missing_critic_role_is_blocked(tmp_path: Path) -> None:
     assert hr.blocked is True
     assert hr.missing_roles == ["critic"]
     assert hr.warning is not None and "critic" in hr.warning
+    assert "verified quota metadata covers them" in hr.warning
     assert "stale: critic_stale" in hr.warning
+
+
+def test_family_headroom_missing_role_without_metadata_exclusion(
+    tmp_path: Path,
+) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "llama",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "critic_disabled": {
+                "family": "mistral",
+                "roles": ["critic"],
+                "enabled": False,
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.blocked is True
+    assert hr.missing_roles == ["critic"]
+    assert hr.warning is not None
+    assert "critic" in hr.warning
+    assert "enabled catalog models cover them" in hr.warning
+    assert "quota metadata" not in hr.warning.lower()
+    assert "critic_disabled" not in hr.warning
+
+
+def test_family_headroom_missing_roles_with_partial_metadata_exclusion(
+    tmp_path: Path,
+) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "solver_stale": {
+                "family": "llama",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.blocked is True
+    assert hr.missing_roles == ["critic", "solver"]
+    assert hr.warning is not None
+    assert "enabled catalog models and verified quota metadata cover them" in hr.warning
+    assert "stale: solver_stale" in hr.warning
 
 
 def test_family_headroom_matches_router_diversity_gate(tmp_path: Path) -> None:

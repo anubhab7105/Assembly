@@ -382,6 +382,40 @@ def test_per_ip_concurrency_cap(web_mode, monkeypatch) -> None:
     assert CANARY_KEY not in "\n".join(blob_lines)
 
 
+def test_cancelling_run_still_counts_toward_concurrency_limit(
+    web_mode, monkeypatch
+) -> None:
+    """A run still closing providers must hold its concurrency slot."""
+    import src.api.run as run_mod
+    from src.core.config import settings
+    from src.main import app
+
+    _mock_filtered_router(monkeypatch)
+    monkeypatch.setattr(settings, "max_concurrent_runs", 1)
+    entry = run_mod._RunEntry(
+        run_id="run-cancelling-slot",
+        created_at=run_mod._now(),
+        ip="10.0.0.9",
+        cancelling=True,
+    )
+    run_mod._runs[entry.run_id] = entry
+    try:
+        res = TestClient(app).post(
+            "/api/run",
+            json={
+                "question": "Canary question concurrency: why do hummingbirds hum?",
+                "time_budget_minutes": 3,
+                "provider_keys": {"groq": CANARY_KEY},
+                "model_selection": {"selected": [], "pins": {}},
+                "usage_snapshot": [],
+            },
+        )
+        assert res.status_code == 429
+        assert "Server busy" in res.json()["detail"]
+    finally:
+        run_mod._runs.pop(entry.run_id, None)
+
+
 @pytest.mark.asyncio()
 async def test_failed_web_run_wipes_request_keys_and_quota_snapshot(
     monkeypatch, caplog

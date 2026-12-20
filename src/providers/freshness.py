@@ -223,23 +223,38 @@ def _evaluate_family_headroom(
     count = len(families)
     missing_roles = sorted(CORE_DIVERSITY_ROLES - roles_ready)
 
-    excluded_summary = format_metadata_exclusion_summary(
-        _excluded_for_headroom(
-            config,
-            providers,
-            ready_families=set(families),
-            required_roles=set(missing_roles) if missing_roles else None,
-        )
+    excluded_by_state = _excluded_for_headroom(
+        config,
+        providers,
+        ready_families=set(families),
+        required_roles=set(missing_roles) if missing_roles else None,
     )
+    excluded_summary = format_metadata_exclusion_summary(excluded_by_state)
     metadata_note = (
         f" Excluded by quota metadata — {excluded_summary}." if excluded_summary else ""
     )
 
     if missing_roles:
+        excluded_roles = {
+            role
+            for pids in excluded_by_state.values()
+            for pid in pids
+            for model in config.providers[pid].models
+            for role in CORE_DIVERSITY_ROLES.intersection(model.roles)
+        }
+        if not excluded_summary:
+            remediation = "Runs are blocked until enabled catalog models cover them."
+        elif set(missing_roles) <= excluded_roles:
+            remediation = "Runs are blocked until verified quota metadata covers them."
+        else:
+            remediation = (
+                "Runs are blocked until enabled catalog models and verified "
+                "quota metadata cover them."
+            )
         warning = (
             "No usable model is available for the required "
             + " and ".join(missing_roles)
-            + " role(s). Runs are blocked until verified quota metadata covers them."
+            + f" role(s). {remediation}"
             + metadata_note
         )
         return FamilyHeadroom(

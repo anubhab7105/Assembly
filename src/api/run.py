@@ -1,7 +1,8 @@
 """Assembly — stateless web run (POST /api/run, SSE).
 
 Web mode stores nothing: no database file, no disk writes. Runs live in
-an in-memory registry with a TTL and global + per-IP concurrency caps. Keys,
+a process-local in-memory registry (single-worker topology) with a TTL and
+global + per-IP concurrency caps. Keys,
 questions and answers are held in memory for the run only and never
 stored; logs carry metadata (run prefix, tier, timings, counts) only.
 """
@@ -101,6 +102,13 @@ def _safe_failure_message(stage: str, code: str) -> str:
     )
 
 
+#: Bound for a cancelled run task to finish provider teardown. A stalled
+#: provider close must not hold request credentials or registry entries forever.
+RUN_TEARDOWN_TIMEOUT_SECONDS = 5.0
+#: Extra grace after re-cancelling a task that missed the teardown bound.
+RUN_TEARDOWN_GRACE_SECONDS = 1.0
+
+
 @dataclass
 class _RunEntry:
     run_id: str
@@ -111,6 +119,17 @@ class _RunEntry:
     usage: list[dict] = field(default_factory=list)
     #: Peer IP owning the run (per-IP concurrency cap; names only, no keys).
     ip: str = ""
+    cancelling: bool = False
+    #: Mutable request key maps owned by this run; cleared on forced teardown.
+    secret_maps: list[dict[str, str]] = field(default_factory=list)
+    #: Watchdog task that bounds provider teardown after cancellation.
+    teardown_task: asyncio.Task | None = None
+
+
+def _clear_run_secrets(entry: _RunEntry) -> None:
+    """Wipe request key maps that a stalled run task still references."""
+    for secret_map in entry.secret_maps:
+        secret_map.clear()
 
 
 def _cancel_unfinished_run(entry: _RunEntry) -> None:
@@ -119,8 +138,118 @@ def _cancel_unfinished_run(entry: _RunEntry) -> None:
         entry.task.cancel()
 
 
+def _abandon_run_task(task: asyncio.Task, ip: str = "") -> None:
+    """Track a run task that survived cancellation past teardown bounds."""
+    if task in _abandoned_run_tasks:
+        return
+    _abandoned_run_tasks[task] = ip
+    task.add_done_callback(lambda done_task: _abandoned_run_tasks.pop(done_task, None))
+
+
+async def _bound_teardown(entry: _RunEntry) -> None:
+    """Keep cancelled-run teardown bounded without waiting for another event."""
+    task = entry.task
+    if task is None:
+        return
+    try:
+        done, _ = await asyncio.wait({task}, timeout=RUN_TEARDOWN_TIMEOUT_SECONDS)
+        if done:
+            return
+        # Provider close is still stalled: drop request credentials now, then
+        # interrupt an interruptible close await and bound the final grace.
+        _clear_run_secrets(entry)
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=RUN_TEARDOWN_GRACE_SECONDS)
+        if not done:
+            # Keep the survivor visible to the shutdown check and to admission
+            # limits before the registry entry is dropped.
+            _abandon_run_task(task, entry.ip)
+            if _runs.get(entry.run_id) is entry:
+                _runs.pop(entry.run_id, None)
+    except asyncio.CancelledError:
+        raise
+
+
+def _ensure_teardown_bound(entry: _RunEntry) -> None:
+    """Start the teardown watchdog once per cancelling entry."""
+    if entry.teardown_task is not None and not entry.teardown_task.done():
+        return
+    entry.teardown_task = asyncio.create_task(_bound_teardown(entry))
+
+
+def _finish_stream_entry(entry: _RunEntry) -> None:
+    """Cancel an unfinished run and remove it once its task settles.
+
+    A cancelled task can still be closing provider transports. Keep the
+    registry entry until it finishes so a concurrent shutdown sweep can
+    await that cleanup instead of seeing an empty registry. A watchdog bounds
+    teardown independently of later requests or stream disconnects.
+    """
+    task = entry.task
+    if task is not None and not task.done():
+        if not entry.cancelling:
+            entry.cancelling = True
+            task.cancel()
+            task.add_done_callback(lambda _task: _runs.pop(entry.run_id, None))
+        _ensure_teardown_bound(entry)
+    else:
+        _runs.pop(entry.run_id, None)
+
+
 _runs: dict[str, _RunEntry] = {}
 _runs_lock = asyncio.Lock()
+
+#: Run tasks that outlived the teardown bounds, recorded by the watchdog or
+#: by shutdown. Values are the owning peer IP so survivors still count
+#: against the per-IP admission cap until they finish.
+_abandoned_run_tasks: dict[asyncio.Task, str] = {}
+
+
+def pending_run_tasks() -> list[asyncio.Task]:
+    """Return run tasks that ignored cancellation past the teardown bounds."""
+    for task in list(_abandoned_run_tasks):
+        if task.done():
+            _abandoned_run_tasks.pop(task, None)
+    return list(_abandoned_run_tasks)
+
+
+async def cancel_all_runs() -> int:
+    """Cancel every in-flight web run and clear the process-local registry.
+
+    Called during graceful shutdown and by restart-behavior tests. A backend
+    restart discards active runs: SSE clients lose the stream and must start a
+    new run because web mode has no re-attach or resume endpoint.
+    """
+    async with _runs_lock:
+        entries = list(_runs.values())
+        _runs.clear()
+    tasks: list[asyncio.Task] = []
+    task_ips: dict[asyncio.Task, str] = {}
+    for entry in entries:
+        if entry.task is not None and not entry.task.done():
+            if not entry.cancelling:
+                entry.cancelling = True
+                entry.task.cancel()
+            _ensure_teardown_bound(entry)
+            tasks.append(entry.task)
+            task_ips[entry.task] = entry.ip
+    if tasks:
+        try:
+            # asyncio.wait returns at the deadline even when a task suppresses
+            # cancellation. wait_for would keep waiting for child cancellation.
+            await asyncio.wait(
+                tasks,
+                timeout=RUN_TEARDOWN_TIMEOUT_SECONDS + RUN_TEARDOWN_GRACE_SECONDS,
+            )
+        finally:
+            pending = [task for task in tasks if not task.done()]
+            if pending:
+                for entry in entries:
+                    _clear_run_secrets(entry)
+                for task in pending:
+                    _abandon_run_task(task, task_ips.get(task, ""))
+    return len(tasks)
+
 
 MAX_CONCURRENT_ATTACHMENT_VALIDATIONS = 4
 MAX_ATTACHMENT_VALIDATION_WAITERS = 8
@@ -190,9 +319,9 @@ async def _sweep_expired() -> None:
     now = _now()
     expired = [rid for rid, e in _runs.items() if now - e.created_at > ttl]
     for rid in expired:
-        entry = _runs.pop(rid, None)
-        if entry is not None and entry.task is not None and not entry.task.done():
-            entry.task.cancel()
+        entry = _runs.get(rid)
+        if entry is not None:
+            _finish_stream_entry(entry)
 
 
 async def _count_invalid_or_429(ip: str) -> JSONResponse | None:
@@ -584,34 +713,57 @@ async def start_run(req: RunRequest, request: Request):
 
     effective_tier = plan.feasible_tier
 
+    rejection: JSONResponse | None = None
     async with _runs_lock:
+        # Count both registered runs and abandoned survivors so a run that
+        # is still closing providers cannot be bypassed by its own timeout.
         active = sum(1 for e in _runs.values() if not e.done)
+        active += sum(1 for t in _abandoned_run_tasks if not t.done())
         if active >= settings.max_concurrent_runs:
             if ctx.quota_snapshot_token is not None:
                 get_limiter().reset_usage_snapshot(ctx.quota_snapshot_token)
                 ctx.quota_snapshot_token = None
-            await ctx.aclose()
-            return JSONResponse(
+            rejection = JSONResponse(
                 status_code=429, content={"detail": "Server busy, try again later."}
             )
-        ip_active = sum(1 for e in _runs.values() if not e.done and e.ip == ip)
-        if ip_active >= MAX_RUNS_PER_IP:
-            if ctx.quota_snapshot_token is not None:
-                get_limiter().reset_usage_snapshot(ctx.quota_snapshot_token)
-                ctx.quota_snapshot_token = None
-            await ctx.aclose()
-            return JSONResponse(
-                status_code=429,
-                content={
-                    "detail": (
-                        f"Concurrent execution limit reached ({MAX_RUNS_PER_IP}). "
-                        "Wait for your current run to finish."
-                    )
-                },
+        else:
+            ip_active = sum(1 for e in _runs.values() if not e.done and e.ip == ip)
+            ip_active += sum(
+                1
+                for t, tip in _abandoned_run_tasks.items()
+                if not t.done() and tip == ip
             )
-        run_id = f"run-{uuid.uuid4().hex[:12]}"
-        entry = _RunEntry(run_id=run_id, created_at=_now(), ip=ip)
-        _runs[run_id] = entry
+            if ip_active >= MAX_RUNS_PER_IP:
+                if ctx.quota_snapshot_token is not None:
+                    get_limiter().reset_usage_snapshot(ctx.quota_snapshot_token)
+                    ctx.quota_snapshot_token = None
+                rejection = JSONResponse(
+                    status_code=429,
+                    content={
+                        "detail": (
+                            f"Concurrent execution limit reached ({MAX_RUNS_PER_IP}). "
+                            "Wait for your current run to finish."
+                        )
+                    },
+                )
+            else:
+                run_id = f"run-{uuid.uuid4().hex[:12]}"
+                search_keys = (
+                    dict(req.search_keys) if req.search_keys is not None else None
+                )
+                entry = _RunEntry(
+                    run_id=run_id,
+                    created_at=_now(),
+                    ip=ip,
+                    secret_maps=[verified_keys]
+                    + ([search_keys] if search_keys is not None else []),
+                )
+                _runs[run_id] = entry
+    if rejection is not None:
+        # Release the lock before potentially slow provider cleanup so a
+        # stalled close cannot block cancel_all_runs() during shutdown.
+        await ctx.aclose()
+        return rejection
 
     # Reuse the diversity snapshot computed above for run.started (metadata only).
 
@@ -643,9 +795,7 @@ async def start_run(req: RunRequest, request: Request):
             pins,
             [u.model_dump() for u in (req.usage_snapshot or [])],
             entry,
-            search_keys=(
-                dict(req.search_keys) if req.search_keys is not None else None
-            ),
+            search_keys=search_keys,
             router_override=ctx.router,
             attachment_context=attachment_data.block,
         )
@@ -676,9 +826,7 @@ async def start_run(req: RunRequest, request: Request):
             # Client disconnect cleanup is handled in finally for every exit path.
             raise
         finally:
-            _cancel_unfinished_run(entry)
-            async with _runs_lock:
-                _runs.pop(run_id, None)
+            _finish_stream_entry(entry)
             logger.info("Run     │ finished")
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

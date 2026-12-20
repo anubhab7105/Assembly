@@ -1,5 +1,6 @@
 import type { Metadata } from "next"
 import { Inter, JetBrains_Mono } from "next/font/google"
+import { PRODUCTION_ORIGIN } from "@/lib/public-site"
 import "./globals.css"
 import "./chat-design.css"
 import "./cinematic.css"
@@ -18,7 +19,7 @@ const jetbrainsMono = JetBrains_Mono({
 })
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://assembly-murex.vercel.app"),
+  metadataBase: new URL(PRODUCTION_ORIGIN),
   title: {
     default: "Assembly: local-first multi-agent AI workspace",
     template: "%s | Assembly",
