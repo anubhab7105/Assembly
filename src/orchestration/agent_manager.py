@@ -102,6 +102,9 @@ class AgentManager:
         # Per-run health: trips never leak across executions because the
         # orchestrator builds a fresh AgentManager per execute().
         self.breaker = CircuitBreaker()
+        # Actual producing family when a solver's BaseAgent internal validation
+        # fallback succeeded without replacing self.agents[agent_id].
+        self._produced_solver_families: dict[str, str] = {}
 
     def create_agent(
         self,
@@ -392,6 +395,7 @@ class AgentManager:
                     out = await agent.run(question)
             if not getattr(out, "outcome", ""):
                 out.outcome = "primary_success"
+            self._record_solver_output_family(agent, out)
             return out
         except RETRYABLE_ERRORS as e:
             self.breaker.record_failure(agent.model, agent.agent_type)
@@ -424,10 +428,12 @@ class AgentManager:
             self.agents[agent.agent_id] = retry_agent
             self._decisions[agent.agent_id] = fallback
             if agent.agent_type == "solver":
+                self._produced_solver_families.pop(agent.agent_id, None)
                 self._sync_critic_forbid_families()
             try:
                 out = await retry_agent.run(question)
                 out.outcome = "fallback_success"
+                self._record_solver_output_family(retry_agent, out)
                 return out
             except RETRYABLE_ERRORS as retry_error:
                 self.breaker.record_failure(fallback.model, agent.agent_type)
@@ -444,19 +450,32 @@ class AgentManager:
             model, role
         )
 
+    def _record_solver_output_family(self, agent: BaseAgent, out: AgentOutput) -> None:
+        """Track the producing family when BaseAgent fell back internally."""
+        if agent.agent_type != "solver":
+            return
+        out_family = str(getattr(out, "family", "") or "").strip()
+        agent_family = str(getattr(agent, "family", "") or "").strip()
+        if out_family and out_family != agent_family:
+            self._produced_solver_families[agent.agent_id] = out_family
+            self._sync_critic_forbid_families()
+
     def _solver_families(self) -> set[str]:
-        """Collect all non-empty model families currently assigned to solvers."""
+        """Collect model families of active or producing solvers."""
         families: set[str] = set()
-        for agent in self.agents.values():
-            if agent.agent_type == "solver":
-                fam = str(getattr(agent, "family", "") or "").strip()
-                if fam:
-                    families.add(fam)
-        for decision in self._decisions.values():
-            if getattr(decision, "role", "") == "solver":
-                fam = str(getattr(decision, "family", "") or "").strip()
-                if fam:
-                    families.add(fam)
+        for agent_id, agent in self.agents.items():
+            if agent.agent_type != "solver":
+                continue
+            fam = (
+                self._produced_solver_families.get(agent_id)
+                or str(getattr(agent, "family", "") or "").strip()
+            )
+            if not fam:
+                decision = self._decisions.get(agent_id)
+                if getattr(decision, "role", "") == "solver":
+                    fam = str(getattr(decision, "family", "") or "").strip()
+            if fam:
+                families.add(fam)
         return families
 
     def _forbid_families_for(self, decision: object | None, role: str) -> set[str]:
@@ -471,15 +490,15 @@ class AgentManager:
         return forbid
 
     def _sync_critic_forbid_families(self) -> None:
-        """Keep every critic agent and decision aware of current solver families."""
+        """Keep every critic agent and decision synced to current solver families."""
         solver_families = self._solver_families()
-        if not solver_families:
-            return
+        synced = tuple(sorted(solver_families))
         for agent_id, agent in self.agents.items():
             if agent.agent_type != "critic":
                 continue
             existing = getattr(agent, "_forbid_families", None)
             if isinstance(existing, set):
+                existing.clear()
                 existing.update(solver_families)
             decision = self._decisions.get(agent_id)
             if (
@@ -488,16 +507,8 @@ class AgentManager:
                 and not isinstance(decision, type)
                 and hasattr(decision, "forbid_families")
             ):
-                merged = tuple(
-                    sorted(
-                        {
-                            *(getattr(decision, "forbid_families", ()) or ()),
-                            *solver_families,
-                        }
-                    )
-                )
                 self._decisions[agent_id] = dataclasses.replace(
-                    decision, forbid_families=merged
+                    decision, forbid_families=synced
                 )
                 if getattr(agent, "_routing", None) is decision:
                     agent._routing = self._decisions[agent_id]
@@ -608,6 +619,7 @@ class AgentManager:
         if pending_results:
             fresh.search_results = pending_results
         if agent.agent_type == "solver":
+            self._produced_solver_families.pop(agent.agent_id, None)
             self._sync_critic_forbid_families()
         label = f"{fallback.provider_name}/{fallback.model}"
         logger.info(

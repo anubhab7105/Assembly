@@ -406,6 +406,36 @@ def test_pinned_solver_keeps_unpinned_critic_fallback_independent() -> None:
     assert ctx.router.fallback_for(critic, RuntimeError("boom")) is None
 
 
+def test_pin_decision_rejects_expired_metadata_for_agent_and_team_pins() -> None:
+    """Pins whose provider metadata expires after construction fail loudly."""
+    from datetime import date, timedelta
+
+    from src.providers.config import QUOTA_METADATA_MAX_AGE_DAYS
+    from src.providers.router import PinViolationError
+
+    ctx = _ctx(
+        provider_keys={"groq": CANARY_PROV, "openrouter": "sk-TEST-KEY-456"},
+        pins={"solver": "openai/gpt-oss-20b"},
+    )
+    # Expire groq's metadata after router construction (simulates clock rollover).
+    stale_date = date.today() - timedelta(days=QUOTA_METADATA_MAX_AGE_DAYS + 1)
+    live_router = ctx.router._w
+    live_router.config.providers["groq"] = live_router.config.providers[
+        "groq"
+    ].model_copy(update={"quota_last_verified": stale_date})
+
+    with pytest.raises(PinViolationError, match="unroutable"):
+        ctx.router.route("solver")
+
+    with pytest.raises(PinViolationError, match="unroutable"):
+        ctx.router.route_team(
+            [
+                {"agent_type": "solver", "role_description": "Solve"},
+                {"agent_type": "critic", "role_description": "Critique"},
+            ]
+        )
+
+
 def test_preflight_uses_request_keys(monkeypatch, caplog, tmp_path) -> None:
     """Verify preflight receives request keys without echoing or persisting them."""
     from src.core.config import settings

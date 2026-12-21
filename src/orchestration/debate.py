@@ -88,11 +88,32 @@ class DebateManager:
         # THAT agent's own model context (per-recipient budgets).
         tasks = []
         for agent in agents:
-            others_raw = [
+            critic_family = (
+                (getattr(agent, "family", "") or "").strip()
+                if getattr(agent, "agent_type", "") == "critic"
+                else ""
+            )
+            eligible_outputs = [
                 o
                 for o in current_outputs
                 if o.agent_id != agent.agent_id and is_successful_output(o)
             ]
+            if critic_family:
+                others_raw = [
+                    o
+                    for o in eligible_outputs
+                    if (getattr(o, "family", "") or "").strip() != critic_family
+                ]
+                if len(others_raw) < len(eligible_outputs):
+                    logger.warning(
+                        "Debate  │ Excluding %d same-family output(s) (%s) "
+                        "from critic %s to preserve independence",
+                        len(eligible_outputs) - len(others_raw),
+                        critic_family,
+                        agent.agent_id,
+                    )
+            else:
+                others_raw = eligible_outputs
             if others_raw:
                 per_other = self._per_other_chars(agent, len(others_raw))
                 others = self._compress_outputs(others_raw, per_other)

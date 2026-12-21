@@ -1003,6 +1003,14 @@ class ModelRouter:
             )
 
         decisions = [by_index[i] for i in range(len(specs))]
+        critic_families = tuple(
+            sorted({d.family for d in decisions if d.role == "critic" and d.family})
+        )
+        if critic_families:
+            decisions = [
+                replace(d, forbid_families=critic_families) if d.role == "solver" else d
+                for d in decisions
+            ]
         families = [fam for fam in dict.fromkeys(d.family for d in decisions) if fam]
         solver_families = [d.family for d in decisions if d.role == "solver"]
         if len(solver_families) != len(set(solver_families)):

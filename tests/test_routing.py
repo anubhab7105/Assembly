@@ -906,10 +906,11 @@ async def test_critic_validation_retry_uses_independent_critic_family(
     assert output.provider == "pc"
 
 
-async def test_manager_critic_retry_and_reroute_avoid_solver_families(
+async def test_manager_critic_retry_and_reroute_avoid_active_solver_only(
     tmp_path: Path,
 ) -> None:
-    """Critic retry/reroute avoid both original and retried solver families."""
+    """After solver retries from gpt-oss to qwen, critic excludes only qwen
+    and may recover onto gpt-oss when still usable for critique."""
     providers = {
         "pa": [{"id": "pa-oss", "family": "gpt-oss", "roles": ["solver", "critic"]}],
         "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver"]}],
@@ -934,24 +935,149 @@ async def test_manager_critic_retry_and_reroute_avoid_solver_families(
     assert solver.family == "gpt-oss"
     assert critic.family == "gemini"
 
-    # Solver fails on gpt-oss and retries onto qwen; critic must avoid BOTH.
+    # Solver fails on gpt-oss and retries onto qwen; critic excludes qwen only.
     await manager._run_with_retry(solver, "Question?")
     assert manager.agents[solver.agent_id].family == "qwen"
+    assert manager._decisions[critic.agent_id].forbid_families == ("qwen",)
 
+    # Open mistral so gpt-oss is the only remaining independent critic candidate.
+    for _ in range(3):
+        manager.breaker.record_failure("pd-mist", "critic")
     fallback = manager._fallback_skipping_open(
         manager._decisions[critic.agent_id],
         RateLimited("pc", "slow"),
         "critic",
     )
     assert fallback is not None
-    assert fallback.family == "mistral"
-    assert fallback.family not in {"gpt-oss", "qwen"}
+    assert fallback.family == "gpt-oss"
+    assert fallback.family != "qwen"
 
-    # With mistral opened too, critic has no independent candidate left.
-    manager.breaker.record_failure("pd-mist", "critic")
-    manager.breaker.record_failure("pd-mist", "critic")
-    manager.breaker.record_failure("pd-mist", "critic")
+    # With both gpt-oss and mistral opened, critic has no independent candidate left.
+    for _ in range(3):
+        manager.breaker.record_failure("pa-oss", "critic")
     assert manager.reroute_open_circuit(critic) is None
+
+
+async def test_solver_validation_fallback_cannot_use_assigned_critic_family(
+    tmp_path: Path,
+) -> None:
+    """In a 3-family team, solver carries the actual assigned critic family
+    into forbid_families (not just the reserved family)."""
+    from src.agents.solver import SolverAgent
+
+    providers = {
+        "pa": [{"id": "pa-oss", "family": "gpt-oss", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver", "critic"]}],
+        "pc": [{"id": "pc-gem", "family": "gemini", "roles": ["solver", "critic"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    bad_solver = MockProvider(always_fail={"solver": "malformed"}, provider_name="pa")
+    qwen_provider = MockProvider(provider_name="pb", model="pb-qwen")
+    gem_provider = MockProvider(provider_name="pc", model="pc-gem")
+    router._providers["pa"] = bad_solver
+    router._providers["pb"] = qwen_provider
+    router._providers["pc"] = gem_provider
+
+    routing = router.route_team(_team("solver", "critic"))
+    solver_dec, critic_dec = routing.decisions
+    assert solver_dec.family == "gpt-oss"
+    assert critic_dec.family == "qwen"
+    # Even though gemini was reserved, solver forbids the ACTUAL critic (qwen).
+    assert solver_dec.forbid_families == ("qwen",)
+
+    solver = SolverAgent(
+        agent_id="agent_01",
+        provider=bad_solver,
+        model=solver_dec.model,
+        router=router,
+        routing=solver_dec,
+        family=solver_dec.family,
+        forbid_families=solver_dec.forbid_families,
+    )
+    out = await solver.run("Question?")
+    assert out.family == "gemini"
+    assert out.family != critic_dec.family
+
+
+async def test_manager_syncs_critic_forbid_to_internal_solver_fallback_family(
+    tmp_path: Path,
+) -> None:
+    """When BaseAgent falls back internally from gpt-oss to gemini, critic
+    updates its exclusion to gemini (dropping failed gpt-oss)."""
+    providers = {
+        "pa": [{"id": "pa-oss", "family": "gpt-oss", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver", "critic"]}],
+        "pc": [{"id": "pc-gem", "family": "gemini", "roles": ["solver", "critic"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    bad_solver = MockProvider(always_fail={"solver": "malformed"}, provider_name="pa")
+    qwen_provider = MockProvider(provider_name="pb", model="pb-qwen")
+    gem_provider = MockProvider(provider_name="pc", model="pc-gem")
+    router._providers["pa"] = bad_solver
+    router._providers["pb"] = qwen_provider
+    router._providers["pc"] = gem_provider
+
+    manager = AgentManager(router, "exec-internal-fb")
+    solver, critic = manager.create_team(_team("solver", "critic"))
+    assert solver.family == "gpt-oss"
+    assert critic.family == "qwen"
+
+    out = await manager._run_with_retry(solver, "Question?")
+    assert out.family == "gemini"
+    assert manager._decisions[critic.agent_id].forbid_families == ("gemini",)
+
+
+async def test_debate_round_excludes_same_family_outputs_from_critic() -> None:
+    """Ordinary debate never passes a same-family output to a critic."""
+    from types import SimpleNamespace
+
+    from src.agents.base_agent import AgentOutput
+    from src.orchestration.debate import DebateManager
+
+    captured: dict[str, list[str]] = {}
+
+    class _Agent:
+        def __init__(self, agent_id: str, agent_type: str, family: str) -> None:
+            self.agent_id = agent_id
+            self.agent_type = agent_type
+            self.family = family
+            self.provider = SimpleNamespace(provider_name="p")
+            self.model = "m"
+
+        async def critique(self, question, others, round_number, context=None):
+            captured[self.agent_id] = [o.agent_id for o in others]
+            return AgentOutput(
+                agent_id=self.agent_id,
+                agent_type=self.agent_type,
+                position="ok",
+                confidence=0.8,
+                confidence_raw=0.8,
+                family=self.family,
+                outcome="primary_success",
+            )
+
+    critic = _Agent("critic_01", "critic", "qwen")
+    outputs = [
+        AgentOutput(
+            agent_id="solver_same",
+            agent_type="solver",
+            position="same-fam",
+            confidence=0.8,
+            family="qwen",
+            outcome="fallback_success",
+        ),
+        AgentOutput(
+            agent_id="solver_diff",
+            agent_type="solver",
+            position="diff-fam",
+            confidence=0.8,
+            family="gpt-oss",
+            outcome="primary_success",
+        ),
+    ]
+    dm = DebateManager("exec-debate-indep")
+    await dm.run_debate_round([critic], outputs, "Q?", round_number=1)
+    assert captured["critic_01"] == ["solver_diff"]
 
 
 async def test_manager_critic_retry_fails_instead_of_using_solver_family(

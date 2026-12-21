@@ -387,6 +387,13 @@ def _filtered_router(
                     f"Pinned provider for {role!r} is no longer available. "
                     "Check its API key and retry."
                 )
+            spec = self._w.config.providers.get(provider_id)
+            if spec is None or not self._w._provider_is_routable(provider_id, spec):
+                raise PinViolationError(
+                    f"Pinned provider for {role!r} is currently unroutable "
+                    "(disabled, missing models, or stale/expired quota metadata). "
+                    "Update its configuration and retry."
+                )
             if not self._w._usable_model(provider_id, model.id):
                 raise PinViolationError(
                     f"Pinned model for {role!r} is unavailable due to quota or cooldown. "
