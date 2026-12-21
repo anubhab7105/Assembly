@@ -587,15 +587,17 @@ class ModelRouter:
         time_budget_minutes: int = 5,
         allowed_families: list[str] | None = None,
         *,
+        forbid_families: set[str] | None = None,
         today: date | None = None,
     ) -> list[tuple[str, str, str]]:
         """Usable candidates: live, role-matching, unexhausted, affordable.
 
         Falls back to ignoring affordability (fail-open) when nothing can
-        afford the budget — a thin quota beats no team at all. When
-        `allowed_families` is set, only those families are candidates;
-        an empty pin-filtered pool is returned as-is so the caller can
-        raise PinViolationError instead of substituting silently.
+        afford the budget — a thin quota beats no team at all. Both
+        `allowed_families` (pins) and `forbid_families` (e.g. solver
+        families excluded for a critic) are applied before deciding whether
+        the affordable pool is non-empty, so a forbidden affordable model
+        never blocks an independent thin-quota candidate.
         """
         current_date = today if today is not None else date.today()
         affordable = self._affordable(time_budget_minutes, today=current_date)
@@ -607,6 +609,8 @@ class ModelRouter:
         ]
         if allowed_families is not None:
             usable = [c for c in usable if c[2] in allowed_families]
+        if forbid_families:
+            usable = [c for c in usable if c[2] not in forbid_families]
         if usable:
             return usable
         fallback = [
@@ -616,6 +620,8 @@ class ModelRouter:
         ]
         if allowed_families is not None:
             fallback = [c for c in fallback if c[2] in allowed_families]
+        if forbid_families:
+            fallback = [c for c in fallback if c[2] not in forbid_families]
         if fallback:
             logger.warning(
                 f"Router  │ no provider can afford {role} on this budget; proceeding fail-open"
@@ -800,7 +806,11 @@ class ModelRouter:
             agent_type = specs[index]["agent_type"]
             forbid = set(solver_families) if agent_type == "critic" else set()
             candidates = self._candidates(
-                agent_type, time_budget_minutes, allowed, today=today
+                agent_type,
+                time_budget_minutes,
+                allowed,
+                forbid_families=forbid,
+                today=today,
             )
             decision = self._pick(agent_type, candidates, used_families, forbid)
             if decision is None:

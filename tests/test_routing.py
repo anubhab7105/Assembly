@@ -4,7 +4,9 @@ Custom catalogs come from tmp models.yaml files with fresh limiters —
 no network, no shared state.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, NoReturn
 
 import pytest
 from sqlalchemy import create_engine
@@ -126,7 +128,7 @@ def test_critic_avoids_solver_families(tmp_path) -> None:
     assert critic.family not in solver_families
 
 
-def test_critic_forced_when_no_spare_family(tmp_path) -> None:
+def test_critic_forced_when_no_spare_family(tmp_path: Path) -> None:
     router, _ = _router(tmp_path, _fam2(), {"pa": "k1", "pb": "k2", "pc": "k3"})
     with pytest.raises(
         RuntimeError,
@@ -135,7 +137,7 @@ def test_critic_forced_when_no_spare_family(tmp_path) -> None:
         router.route_team(_team("solver", "solver", "critic"))
 
 
-def test_pick_returns_none_when_all_candidates_forbidden(tmp_path) -> None:
+def test_pick_returns_none_when_all_candidates_forbidden(tmp_path: Path) -> None:
     router, _ = _router(tmp_path, _fam2(), {"pa": "k1", "pb": "k2", "pc": "k3"})
     candidates = [
         ("pa", "pa-fast", "gpt-oss"),
@@ -148,9 +150,24 @@ def test_pick_returns_none_when_all_candidates_forbidden(tmp_path) -> None:
 
 
 def test_route_team_rejects_critic_when_metadata_exclusion_leaves_only_solver_family(
-    tmp_path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from datetime import date, timedelta
+
+    import src.providers.config as config_mod
+    import src.providers.router as router_mod
+    import tests.conftest as conftest_mod
+
+    fixed_today = date(2026, 12, 19)
+
+    class _FrozenDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return fixed_today
+
+    monkeypatch.setattr(conftest_mod, "date", _FrozenDate)
+    monkeypatch.setattr(config_mod, "date", _FrozenDate)
+    monkeypatch.setattr(router_mod, "date", _FrozenDate)
 
     providers = {
         "pa": [{"id": "pa-fast", "family": "gpt-oss", "roles": ["solver", "critic"]}],
@@ -160,12 +177,10 @@ def test_route_team_rejects_critic_when_metadata_exclusion_leaves_only_solver_fa
     path = make_models_yaml(tmp_path, providers)
     raw = path.read_text(encoding="utf-8")
     # Expire only pc (the third occurrence) so pa and pb remain routable.
-    marker = f"quota_last_verified: '{date.today().isoformat()}'"
+    marker = f"quota_last_verified: '{fixed_today.isoformat()}'"
     parts = raw.split(marker)
     assert len(parts) == 4
-    expired = (
-        f"quota_last_verified: '{(date.today() - timedelta(days=15)).isoformat()}'"
-    )
+    expired = f"quota_last_verified: '{(fixed_today - timedelta(days=15)).isoformat()}'"
     raw = marker.join(parts[:3]) + expired + parts[3]
     path.write_text(raw, encoding="utf-8")
 
@@ -187,17 +202,19 @@ def test_route_team_rejects_critic_when_metadata_exclusion_leaves_only_solver_fa
 
 
 def test_route_team_does_not_last_resort_critic_into_solver_family(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     router, _ = _router(tmp_path, _fam2(), {"pa": "k1", "pb": "k2", "pc": "k3"})
     orig_candidates = router._candidates
 
-    def _no_critic_candidates(role, *args, **kwargs):
+    def _no_critic_candidates(
+        role: str, *args: Any, **kwargs: Any
+    ) -> list[tuple[str, str, str]]:
         if role == "critic":
             return []
         return orig_candidates(role, *args, **kwargs)
 
-    def _unexpected_last_resort(*args, **kwargs):
+    def _unexpected_last_resort(*args: Any, **kwargs: Any) -> NoReturn:
         raise AssertionError("_last_resort must not be called for critic with forbid")
 
     monkeypatch.setattr(router, "_candidates", _no_critic_candidates)
@@ -207,6 +224,43 @@ def test_route_team_does_not_last_resort_critic_into_solver_family(
         RuntimeError,
         match=r"No independent critic model family available.*gpt-oss",
     ):
+        router.route_team(_team("solver", "critic"))
+
+
+def test_route_team_uses_thin_quota_independent_critic_instead_of_failing(
+    tmp_path: Path,
+) -> None:
+    """A forbidden affordable provider must not hide a usable thin-quota critic."""
+    providers = {
+        "pa": [
+            {
+                "id": "pa-fast",
+                "family": "gpt-oss",
+                "roles": ["solver", "critic"],
+                "limits": {"rpm": 60, "rpd": 1000, "tpm": 10000},
+            }
+        ],
+        "pb": [
+            {
+                "id": "pb-thin",
+                "family": "qwen",
+                "roles": ["solver", "critic"],
+                "limits": {"rpm": 60, "rpd": 1, "tpm": 10000},
+            }
+        ],
+    }
+    router, limiter = _router(tmp_path, providers, {"pa": "k1", "pb": "k2"})
+    assert router._affordable(5) == {"pa": True, "pb": False}
+    routing = router.route_team(_team("solver", "critic"))
+    assert [d.family for d in routing.decisions] == ["gpt-oss", "qwen"]
+    assert routing.decisions[0].provider_name == "pa"
+    assert routing.decisions[1].provider_name == "pb"
+
+    # Once the thin-quota independent critic is exhausted, _candidates excludes
+    # the forbidden solver family and routing fails loudly instead of falling back.
+    limiter.report_429("pb", fingerprint_key("k2"), "pb-thin", retry_after=60.0)
+    assert router._candidates("critic", 5, forbid_families={"gpt-oss"}) == []
+    with pytest.raises(RuntimeError):
         router.route_team(_team("solver", "critic"))
 
 
