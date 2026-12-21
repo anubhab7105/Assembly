@@ -22,7 +22,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
+from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -47,6 +47,7 @@ from src.research.sanitize import (
     UNTRUSTED_OPEN,
     UNTRUSTED_SYSTEM_NOTE,
     SanitizedSource,
+    escape_delimiters,
     sanitize_source,
     truncate_to_budget,
 )
@@ -120,8 +121,27 @@ class ClaimVerificationRun:
     failed: bool = False
 
 
+_UNRESERVED_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
+_PCT_RE = re.compile(r"%([0-9a-fA-F]{2})")
+
+
+def _normalize_pct_triplet(match: re.Match[str]) -> str:
+    hex_pair = match.group(1)
+    byte_val = int(hex_pair, 16)
+    char = chr(byte_val)
+    if byte_val < 0x80 and char in _UNRESERVED_CHARS:
+        return char
+    return f"%{hex_pair.upper()}"
+
+
+def _normalize_query_token(token: str) -> str:
+    return _PCT_RE.sub(_normalize_pct_triplet, token)
+
+
 def verifier_resource_key(url: str) -> str:
-    """Resource-bound HTTP(S) key preserving host (incl. www.) and encoded query."""
+    """Resource-bound HTTP(S) key preserving host, IPv6 brackets, path slashes, and query order."""
     safe_url = safe_source_url(url)
     if not safe_url:
         return ""
@@ -136,14 +156,21 @@ def verifier_resource_key(url: str) -> str:
     scheme = parts.scheme.lower()
     if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
         port = None
-    netloc = host if port is None else f"{host}:{port}"
-    kept = sorted(
-        (quote(k, safe=""), quote(v, safe=""))
-        for k, v in parse_qsl(parts.query, keep_blank_values=True)
-        if k not in TRACKING_PARAMS
-    )
-    query = "&".join(f"{k}={v}" if v else k for k, v in kept)
-    path = parts.path.rstrip("/") or ""
+    host_netloc = f"[{host}]" if ":" in host else host
+    netloc = host_netloc if port is None else f"{host_netloc}:{port}"
+    kept_segments: list[str] = []
+    if parts.query:
+        for segment in parts.query.split("&"):
+            raw_key, sep, raw_val = segment.partition("=")
+            if unquote_plus(raw_key) in TRACKING_PARAMS:
+                continue
+            norm_key = _normalize_query_token(raw_key)
+            if sep:
+                kept_segments.append(f"{norm_key}={_normalize_query_token(raw_val)}")
+            else:
+                kept_segments.append(norm_key)
+    query = "&".join(kept_segments)
+    path = "/" if parts.path in {"", "/"} else parts.path
     return urlunsplit((scheme, netloc, path, query, ""))
 
 
@@ -205,8 +232,10 @@ def _parse_pool_index(source_id: str) -> int | None:
 
 
 def _format_verifier_block(source_id: str, source: SanitizedSource) -> str:
-    heading = f"{UNTRUSTED_OPEN} [{source_id}] title={source.title or 'Untitled'}>"
-    return f"{heading}\nURL: {source.url}\n{source.text}\n{UNTRUSTED_CLOSE}"
+    safe_title = escape_delimiters(source.title or "Untitled")
+    safe_url = escape_delimiters(source.url)
+    heading = f"{UNTRUSTED_OPEN} [{source_id}] title={safe_title}>"
+    return f"{heading}\nURL: {safe_url}\n{source.text}\n{UNTRUSTED_CLOSE}"
 
 
 def _fit_first_block(source_id: str, source: SanitizedSource) -> str | None:

@@ -44,7 +44,8 @@ These assessments check consistency with the bounded retrieved excerpt only; the
 
 ### CodeRabbit review hardening
 
-- Resource matching uses `verifier_resource_key()` (preserving exact hostname including `www.` and percent-encoded query keys/values so reserved characters like `%26` vs `&` never collide); retrieved URLs yielding differing non-empty excerpts are treated as ambiguous and stay `not_assessed`. `canonical_url()` likewise percent-encodes rebuilt query components while continuing to drop tracking parameters.
+- Resource matching uses `verifier_resource_key()`, preserving exact hostname (including `www.` and bracketed IPv6 literals), non-root trailing slashes (while keeping root `/` equivalence), and raw query-parameter order/encoding while dropping tracking parameters and normalizing unreserved percent-triplets. Retrieved URLs yielding differing non-empty excerpts are treated as ambiguous and stay `not_assessed`. `canonical_url()` likewise brackets IPv6 literals and percent-encodes rebuilt query components while continuing to drop tracking parameters.
+- Verifier prompt blocks escape reserved delimiters inside titles, URLs, and excerpts (`escape_delimiters()`).
 - Overlong claims (`> 500` normalized chars) and claims containing reserved block delimiters stay `not_assessed` rather than being prefix-truncated before evaluation.
 - If the first source block's metadata alone leaves no usable excerpt budget within `6,000` chars, that pair remains `not_assessed`.
 - Conflicting duplicate judgments for the same `(claim_id, source_id)` pair fail closed to `not_assessed`; identical duplicates retain one judgment.

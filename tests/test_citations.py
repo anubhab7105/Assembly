@@ -366,6 +366,17 @@ def test_canonical_url_preserves_query_component_identity() -> None:
     assert canonical_url("https://example.test/?a=x%26b=y&utm_source=news") == encoded
 
 
+def test_canonical_url_restores_ipv6_brackets() -> None:
+    explicit_port = canonical_url("https://[2001:db8::1]:8443/p")
+    hextet_host = canonical_url("https://[2001:db8::1:8443]/p")
+    assert explicit_port == "https://[2001:db8::1]:8443/p"
+    assert hextet_host == "https://[2001:db8::1:8443]/p"
+    assert explicit_port != hextet_host
+    assert canonical_url("https://[2001:db8::1]:443/p") == canonical_url(
+        "https://[2001:db8::1]/p"
+    )
+
+
 def test_unsafe_url_excluded_from_supported_domains_but_contradiction_vetoes() -> None:
     manager = _manager()
     manager.add_source("FTP", "ftp://one.test/a")

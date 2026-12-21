@@ -249,7 +249,8 @@ def canonical_url(url: str) -> str:
         parts.scheme.lower() == "https" and port == 443
     ):
         port = None
-    netloc = host if port is None else f"{host}:{port}"
+    host_netloc = f"[{host}]" if ":" in host else host
+    netloc = host_netloc if port is None else f"{host_netloc}:{port}"
     kept = sorted(
         (quote(k, safe=""), quote(v, safe=""))
         for k, v in parse_qsl(parts.query, keep_blank_values=True)
