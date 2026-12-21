@@ -17,6 +17,7 @@ Independent solve (PRD Section 6.1): run() with no critique context never
 sees other agents' answers — prompts are built from the question alone.
 """
 
+import inspect
 import json
 import math
 import re
@@ -174,6 +175,24 @@ def add_attachment_context(question: str, context: dict[str, Any] | None = None)
     return f"{question}{block}\n"
 
 
+def _call_fallback_for(
+    fallback_for: Any, current: Any, error: Exception, forbid: set[str]
+) -> Any:
+    """Invoke router.fallback_for, passing forbid_families when supported."""
+    if forbid:
+        try:
+            params = inspect.signature(fallback_for).parameters.values()
+        except (TypeError, ValueError):
+            pass
+        else:
+            if any(
+                p.name == "forbid_families" or p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in params
+            ):
+                return fallback_for(current, error, forbid_families=forbid)
+    return fallback_for(current, error)
+
+
 class BaseAgent:
     """
     Abstract base for all Assembly agents.
@@ -195,6 +214,7 @@ class BaseAgent:
         routing: Any = None,
         family: str = "",
         allowed_families: list[str] | tuple[str, ...] | set[str] | None = None,
+        forbid_families: list[str] | tuple[str, ...] | set[str] | None = None,
         max_tokens: int | None = None,
     ):
         self.agent_id = agent_id
@@ -219,6 +239,9 @@ class BaseAgent:
                 {str(f).strip() for f in allowed_families if str(f).strip()}
             )
             self._allowed_families = cleaned or None
+        self._forbid_families: set[str] = {
+            str(f).strip() for f in (forbid_families or ()) if str(f).strip()
+        }
         self.last_usage = self._zero_usage()
 
     @staticmethod
@@ -439,11 +462,21 @@ class BaseAgent:
         if router is None or routing is None or not callable(fallback_for):
             return None
         allowed = self._allowed_families
+        forbid = set(self._forbid_families) | {
+            str(f).strip()
+            for f in (getattr(routing, "forbid_families", ()) or ())
+            if str(f).strip()
+        }
         current = routing
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, str]] = {
+            (
+                str(getattr(routing, "provider_name", "")),
+                str(getattr(routing, "model", "")),
+            )
+        }
         for _ in range(3):
             try:
-                candidate = fallback_for(current, error)
+                candidate = _call_fallback_for(fallback_for, current, error, forbid)
             except Exception as e:  # noqa: BLE001 — fallback routing must not kill the run
                 logger.warning(
                     "Agent   │ %s — fallback routing failed (type=%s)",
@@ -460,10 +493,15 @@ class BaseAgent:
             if pair in seen:
                 return None
             seen.add(pair)
-            if (
-                allowed is not None
-                and str(getattr(candidate, "family", "")) not in allowed
-            ):
+            candidate_family = str(getattr(candidate, "family", ""))
+            if forbid and candidate_family in forbid:
+                logger.info(
+                    f"Agent   │ {self.agent_id} — fallback family in forbidden "
+                    f"set ({', '.join(sorted(forbid))}); trying the next fallback"
+                )
+                current = candidate
+                continue
+            if allowed is not None and candidate_family not in allowed:
                 logger.info(
                     f"Agent   │ {self.agent_id} — fallback family outside "
                     f"pins ({', '.join(allowed)}); trying the next fallback"

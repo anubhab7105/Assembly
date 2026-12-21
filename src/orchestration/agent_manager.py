@@ -6,6 +6,9 @@ Runs agents concurrently using asyncio.
 """
 
 import asyncio
+import dataclasses
+import inspect
+from typing import Any
 
 from src.agents.base_agent import AgentOutput, BaseAgent
 from src.agents.critic import CriticAgent
@@ -49,6 +52,26 @@ _COMPLEXITY_MAX_TOKENS: dict[str, int] = {
     "medium": 2048,
     "high": 3072,
 }
+
+
+def _accepts_kwarg(target: Any, name: str) -> bool:
+    """True when `target` explicitly accepts keyword argument `name` or **kwargs."""
+    try:
+        params = inspect.signature(target).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.name == name or p.kind == inspect.Parameter.VAR_KEYWORD for p in params
+    )
+
+
+def _call_fallback_for(
+    fallback_for: Any, current: Any, error: Exception, forbid: set[str]
+) -> Any:
+    """Invoke router.fallback_for, passing forbid_families when supported."""
+    if forbid and _accepts_kwarg(fallback_for, "forbid_families"):
+        return fallback_for(current, error, forbid_families=forbid)
+    return fallback_for(current, error)
 
 
 def _max_tokens_for_complexity(complexity: str) -> int:
@@ -126,12 +149,18 @@ class AgentManager:
         decision,
         agent_id: str | None = None,
         max_tokens: int = 2048,
+        forbid_families: list[str] | tuple[str, ...] | set[str] | None = None,
     ) -> BaseAgent:
         """Build one agent from a routing decision, keeping the agent id stable."""
         if agent_id is None:
             self._agent_counter += 1
             agent_id = f"agent_{self._agent_counter:02d}"
 
+        effective_forbid = (
+            forbid_families
+            if forbid_families is not None
+            else (getattr(decision, "forbid_families", ()) or None)
+        )
         agent_cls = AGENT_CLASSES.get(spec["agent_type"], SolverAgent)
         agent = agent_cls(
             agent_id=agent_id,
@@ -142,6 +171,7 @@ class AgentManager:
             routing=decision,
             family=getattr(decision, "family", ""),
             allowed_families=self._allowed_families,
+            forbid_families=effective_forbid,
             max_tokens=max_tokens,
         )
 
@@ -199,10 +229,12 @@ class AgentManager:
         )
         self.last_routing = routing
         agent_max_tokens = _max_tokens_for_complexity(complexity)
-        return [
+        agents = [
             self._instantiate(spec, decision, max_tokens=agent_max_tokens)
             for spec, decision in zip(specs, routing.decisions)
         ]
+        self._sync_critic_forbid_families()
+        return agents
 
     def _create_team_legacy(
         self,
@@ -372,21 +404,27 @@ class AgentManager:
                 f"AgentMgr │ {agent.agent_id} retrying on "
                 f"{fallback.provider_name}/{fallback.model} after {type(e).__name__}"
             )
-            retry_agent = type(agent)(
-                agent_id=agent.agent_id,
-                provider=fallback.provider,
-                model=fallback.model,
-                role_description=agent.role_description,
-                router=self.router,
-                routing=fallback,
-                family=getattr(fallback, "family", ""),
-                allowed_families=self._allowed_families,
-                max_tokens=getattr(agent, "max_tokens", 2048),
-            )
+            retry_kwargs: dict[str, Any] = {
+                "agent_id": agent.agent_id,
+                "provider": fallback.provider,
+                "model": fallback.model,
+                "role_description": agent.role_description,
+                "router": self.router,
+                "routing": fallback,
+                "family": getattr(fallback, "family", ""),
+                "allowed_families": self._allowed_families,
+                "max_tokens": getattr(agent, "max_tokens", 2048),
+            }
+            retry_forbid = self._forbid_families_for(fallback, agent.agent_type)
+            if _accepts_kwarg(type(agent).__init__, "forbid_families"):
+                retry_kwargs["forbid_families"] = retry_forbid or None
+            retry_agent = type(agent)(**retry_kwargs)
             if hasattr(agent, "search_results"):
                 retry_agent.search_results = agent.search_results
             self.agents[agent.agent_id] = retry_agent
             self._decisions[agent.agent_id] = fallback
+            if agent.agent_type == "solver":
+                self._sync_critic_forbid_families()
             try:
                 out = await retry_agent.run(question)
                 out.outcome = "fallback_success"
@@ -406,6 +444,64 @@ class AgentManager:
             model, role
         )
 
+    def _solver_families(self) -> set[str]:
+        """Collect all non-empty model families currently assigned to solvers."""
+        families: set[str] = set()
+        for agent in self.agents.values():
+            if agent.agent_type == "solver":
+                fam = str(getattr(agent, "family", "") or "").strip()
+                if fam:
+                    families.add(fam)
+        for decision in self._decisions.values():
+            if getattr(decision, "role", "") == "solver":
+                fam = str(getattr(decision, "family", "") or "").strip()
+                if fam:
+                    families.add(fam)
+        return families
+
+    def _forbid_families_for(self, decision: object | None, role: str) -> set[str]:
+        """Forbidden families for a role's retries (critics avoid solver families)."""
+        forbid = {
+            str(fam).strip()
+            for fam in (getattr(decision, "forbid_families", ()) or ())
+            if str(fam).strip()
+        }
+        if role == "critic":
+            forbid.update(self._solver_families())
+        return forbid
+
+    def _sync_critic_forbid_families(self) -> None:
+        """Keep every critic agent and decision aware of current solver families."""
+        solver_families = self._solver_families()
+        if not solver_families:
+            return
+        for agent_id, agent in self.agents.items():
+            if agent.agent_type != "critic":
+                continue
+            existing = getattr(agent, "_forbid_families", None)
+            if isinstance(existing, set):
+                existing.update(solver_families)
+            decision = self._decisions.get(agent_id)
+            if (
+                decision is not None
+                and dataclasses.is_dataclass(decision)
+                and not isinstance(decision, type)
+                and hasattr(decision, "forbid_families")
+            ):
+                merged = tuple(
+                    sorted(
+                        {
+                            *(getattr(decision, "forbid_families", ()) or ()),
+                            *solver_families,
+                        }
+                    )
+                )
+                self._decisions[agent_id] = dataclasses.replace(
+                    decision, forbid_families=merged
+                )
+                if getattr(agent, "_routing", None) is decision:
+                    agent._routing = self._decisions[agent_id]
+
     def _fallback_skipping_open(
         self, decision: object | None, error: Exception, role: str
     ) -> object | None:
@@ -416,8 +512,9 @@ class AgentManager:
         window). Under bench family pins (`self._allowed_families`),
         candidates outside the pins are skipped the same way, so a
         quota-starved run degrades on pinned models instead of
-        substituting an outside family silently. Walks the router's
-        fallback chain (each step excludes the previous pair, so it
+        substituting an outside family silently. Critics also skip every
+        solver family so retries never break critic independence. Walks the
+        router's fallback chain (each step excludes the previous pair, so it
         terminates) and returns the first healthy candidate. None when
         routing is unavailable, no candidate exists, every candidate is
         unhealthy, or the chain cycles.
@@ -427,11 +524,17 @@ class AgentManager:
             return None
         memory = cross_run_health()
         allowed = self._allowed_families
+        forbid = self._forbid_families_for(decision, role)
         current = decision
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, str]] = {
+            (
+                str(getattr(decision, "provider_name", "")),
+                str(getattr(decision, "model", "")),
+            )
+        }
         for _ in range(3):
             try:
-                candidate = router_fallback(current, error)
+                candidate = _call_fallback_for(router_fallback, current, error, forbid)
             except Exception:  # noqa: BLE001 — fall through to the error path
                 return None
             if candidate is None:
@@ -445,6 +548,14 @@ class AgentManager:
             seen.add(pair)
             candidate_model = str(getattr(candidate, "model", ""))
             candidate_family = str(getattr(candidate, "family", ""))
+            if forbid and candidate_family in forbid:
+                logger.info(
+                    f"AgentMgr │ Skipping {candidate_family} for {role}: "
+                    "family is forbidden for independence "
+                    f"({', '.join(sorted(forbid))}); trying the next fallback."
+                )
+                current = candidate
+                continue
             if allowed is not None and candidate_family not in allowed:
                 logger.info(
                     f"AgentMgr │ Skipping {candidate_family} for {role}: "
@@ -491,9 +602,13 @@ class AgentManager:
             fallback,
             agent_id=agent.agent_id,
             max_tokens=getattr(agent, "max_tokens", 2048),
+            forbid_families=self._forbid_families_for(fallback, agent.agent_type)
+            or None,
         )
         if pending_results:
             fresh.search_results = pending_results
+        if agent.agent_type == "solver":
+            self._sync_critic_forbid_families()
         label = f"{fallback.provider_name}/{fallback.model}"
         logger.info(
             f"AgentMgr │ {agent.agent_id} rerouted to {label} "

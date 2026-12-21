@@ -21,8 +21,10 @@ import asyncio
 import collections
 import copy
 import dataclasses
+import inspect
 import json
 import time
+from collections.abc import Collection
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -401,9 +403,33 @@ class RecordingRouter:
             pass
         return routing
 
-    def fallback_for(self, decision: Any, error: Exception) -> Any:
+    def fallback_for(
+        self,
+        decision: Any,
+        error: Exception,
+        *,
+        forbid_families: Collection[str] | None = None,
+    ) -> Any:
         """Fall back through the inner router, wrapping the replacement."""
-        fallback = self._inner.fallback_for(decision, error)
+        if forbid_families is not None:
+            inner_fallback = self._inner.fallback_for
+            try:
+                params = inspect.signature(inner_fallback).parameters.values()
+            except (TypeError, ValueError):
+                fallback = inner_fallback(decision, error)
+            else:
+                if any(
+                    p.name == "forbid_families"
+                    or p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in params
+                ):
+                    fallback = inner_fallback(
+                        decision, error, forbid_families=forbid_families
+                    )
+                else:
+                    fallback = inner_fallback(decision, error)
+        else:
+            fallback = self._inner.fallback_for(decision, error)
         if fallback is None:
             return None
         return self._wrap(fallback)

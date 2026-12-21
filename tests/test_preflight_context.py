@@ -214,6 +214,198 @@ def test_unpinned_fallback_delegates_to_wrapped_router() -> None:
     assert "RuntimeError" in fallback.reason
 
 
+def _ctx_with_catalog(catalog: dict, **over: object) -> object:
+    """Build a request context against a custom synthetic catalog."""
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from src.api.request_context import build_request_context
+    from src.providers.config import load_models_config
+    from src.providers.quota import QuotaLimiter
+    from tests.conftest import make_models_yaml
+
+    args: dict = {
+        "provider_keys": {},
+        "search_keys": None,
+        "selected": [],
+        "pins": {},
+        "usage_snapshot": [],
+    }
+    args.update(over)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = make_models_yaml(Path(tmp), catalog)
+        isolated_limiter = QuotaLimiter(config=load_models_config(path))
+        with (
+            patch("src.providers.config.default_catalog_path", return_value=path),
+            patch("src.providers.router.get_limiter", return_value=isolated_limiter),
+            patch("src.api.request_context.get_limiter", return_value=isolated_limiter),
+        ):
+            return build_request_context(
+                args["provider_keys"],
+                args["search_keys"],
+                args["selected"],
+                args["pins"],
+                args["usage_snapshot"],
+            )
+
+
+def test_solver_pin_allows_valid_team_when_catalog_first_is_only_critic() -> None:
+    """Solver pin on non-critic family must participate before team routing."""
+    catalog = {
+        "groq": [
+            {
+                "id": "openai/gpt-oss-20b",
+                "family": "gpt-oss",
+                "roles": ["solver", "critic", "planner"],
+            }
+        ],
+        "openrouter": [
+            {
+                "id": "google/gemma-4-26b-a4b-it:free",
+                "family": "gemma",
+                "roles": ["solver"],
+            }
+        ],
+    }
+    ctx = _ctx_with_catalog(
+        catalog,
+        provider_keys={"groq": CANARY_PROV, "openrouter": "sk-TEST-KEY-456"},
+        pins={"solver": "google/gemma-4-26b-a4b-it:free"},
+    )
+    routing = ctx.router.route_team(
+        [
+            {"agent_type": "solver", "role_description": "Solve"},
+            {"agent_type": "critic", "role_description": "Critique"},
+        ]
+    )
+    assert [(d.role, d.provider_name, d.family) for d in routing.decisions] == [
+        ("solver", "openrouter", "gemma"),
+        ("critic", "groq", "gpt-oss"),
+    ]
+
+
+def test_critic_pin_on_catalog_first_family_steers_solver_away() -> None:
+    """Pinning the catalog-first family to critic routes solvers to other families."""
+    ctx = _ctx(
+        provider_keys={"groq": CANARY_PROV, "openrouter": "sk-TEST-KEY-456"},
+        pins={"critic": "openai/gpt-oss-20b"},
+    )
+    routing = ctx.router.route_team(
+        [
+            {"agent_type": "solver", "role_description": "Solve"},
+            {"agent_type": "critic", "role_description": "Critique"},
+        ]
+    )
+    assert [(d.role, d.provider_name, d.family) for d in routing.decisions] == [
+        ("solver", "openrouter", "gemma"),
+        ("critic", "groq", "gpt-oss"),
+    ]
+
+
+def test_solver_pin_on_only_critic_capable_family_raises_pin_violation() -> None:
+    """Pinning solver to the only critic-capable family fails loudly."""
+    from src.providers.router import PinViolationError
+
+    catalog = {
+        "groq": [
+            {
+                "id": "openai/gpt-oss-20b",
+                "family": "gpt-oss",
+                "roles": ["solver", "critic", "planner"],
+            }
+        ],
+        "openrouter": [
+            {
+                "id": "google/gemma-4-26b-a4b-it:free",
+                "family": "gemma",
+                "roles": ["solver"],
+            }
+        ],
+    }
+    ctx = _ctx_with_catalog(
+        catalog,
+        provider_keys={"groq": CANARY_PROV, "openrouter": "sk-TEST-KEY-456"},
+        pins={"solver": "openai/gpt-oss-20b"},
+    )
+    with pytest.raises(PinViolationError, match="critic in a solver's family"):
+        ctx.router.route_team(
+            [
+                {"agent_type": "solver", "role_description": "Solve"},
+                {"agent_type": "critic", "role_description": "Critique"},
+            ]
+        )
+
+
+def test_conflicting_pins_reducing_diversity_are_rejected() -> None:
+    """Pinning solver and researcher to the same family reduces diversity."""
+    from src.providers.router import PinViolationError
+
+    catalog = {
+        "groq": [
+            {
+                "id": "openai/gpt-oss-20b",
+                "family": "gpt-oss",
+                "roles": ["solver", "researcher", "critic"],
+            }
+        ],
+        "openrouter": [
+            {
+                "id": "google/gemma-4-26b-a4b-it:free",
+                "family": "gemma",
+                "roles": ["solver", "researcher", "critic"],
+            }
+        ],
+        "cerebras": [
+            {
+                "id": "gpt-oss-120b",
+                "family": "qwen",
+                "roles": ["solver", "researcher", "critic"],
+            }
+        ],
+    }
+    ctx = _ctx_with_catalog(
+        catalog,
+        provider_keys={
+            "groq": CANARY_PROV,
+            "openrouter": "sk-TEST-KEY-456",
+            "cerebras": "csk-TEST-KEY-789",
+        },
+        pins={
+            "solver": "openai/gpt-oss-20b",
+            "researcher": "openai/gpt-oss-20b",
+        },
+    )
+    with pytest.raises(
+        PinViolationError, match="reduce the team's final model-family diversity"
+    ):
+        ctx.router.route_team(
+            [
+                {"agent_type": "solver", "role_description": "Solve"},
+                {"agent_type": "researcher", "role_description": "Research"},
+                {"agent_type": "critic", "role_description": "Critique"},
+            ]
+        )
+
+
+def test_pinned_solver_keeps_unpinned_critic_fallback_independent() -> None:
+    """Critic fallback under a pinned solver must never select the solver family."""
+    ctx = _ctx(
+        provider_keys={"groq": CANARY_PROV, "openrouter": "sk-TEST-KEY-456"},
+        pins={"solver": "openai/gpt-oss-20b"},
+    )
+    routing = ctx.router.route_team(
+        [
+            {"agent_type": "solver", "role_description": "Solve"},
+            {"agent_type": "critic", "role_description": "Critique"},
+        ]
+    )
+    solver, critic = routing.decisions
+    assert solver.family == "gpt-oss"
+    assert critic.family == "gemma"
+    assert ctx.router.fallback_for(critic, RuntimeError("boom")) is None
+
+
 def test_preflight_uses_request_keys(monkeypatch, caplog, tmp_path) -> None:
     """Verify preflight receives request keys without echoing or persisting them."""
     from src.core.config import settings
