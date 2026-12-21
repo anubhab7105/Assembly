@@ -760,6 +760,9 @@ class ModelRouter:
         - The critic avoids every solver family (it reviews those positions).
         - Other roles spread across unused families, then reuse.
         - 2 available families → proceed with a warning; fewer than 2 → blocked by the gate.
+        - Missing an independent critic family raises PinViolationError (when
+          pinned) or RuntimeError (when unpinned) rather than assigning a
+          same-family critic.
         - `allowed_families` (bench pins) constrains every assignment to
           those families; a role with zero pinned candidates raises
           PinViolationError instead of substituting silently.
@@ -803,24 +806,15 @@ class ModelRouter:
             if decision is None:
                 if allowed is not None:
                     raise pin_error_for_role(agent_type, allowed)
+                if agent_type == "critic" and forbid:
+                    raise RuntimeError(
+                        "No independent critic model family available outside "
+                        f"solver families ({', '.join(sorted(forbid))})."
+                    )
                 decision = self._last_resort(agent_type, today=today)
                 warnings.append(
                     f"No usable {agent_type} model available; "
                     f"fell back to {decision.provider_name}/{decision.model}."
-                )
-            elif (
-                allowed is not None
-                and agent_type == "critic"
-                and decision.family in forbid
-            ):
-                # Same-family critic stays inside the pins but destroys the
-                # independence the pins are meant to guarantee — fail loud.
-                raise pin_error_for_role(agent_type, allowed)
-            if agent_type == "critic" and decision.family in forbid:
-                warnings.append(
-                    f"No independent critic family available outside "
-                    f"({', '.join(sorted(forbid))}); critic shares solver family "
-                    f"{decision.family} and is not independent."
                 )
             by_index[index] = decision
             used_families.append(decision.family)
@@ -852,7 +846,7 @@ class ModelRouter:
         used_families: list[str],
         forbid_families: set[str],
     ) -> RoutingDecision | None:
-        """Best candidate: fresh family, then allowed family, then anything."""
+        """Best candidate: fresh family, then any non-forbidden family."""
         if not candidates:
             return None
         fresh = [
@@ -866,18 +860,9 @@ class ModelRouter:
             reason = f"first {agent_type} model on unused family {family}"
         elif allowed:
             provider_id, model_id, family = allowed[0]
-            if family in forbid_families:
-                reason = (
-                    f"only {agent_type} models left are on reviewed family {family}"
-                )
-            else:
-                reason = f"all families in use; reusing {family} for {agent_type}"
+            reason = f"all families in use; reusing {family} for {agent_type}"
         else:
-            provider_id, model_id, family = candidates[0]
-            reason = (
-                f"no {agent_type} model outside reviewed families "
-                f"({', '.join(sorted(forbid_families)) or 'none'}); using {family}"
-            )
+            return None
         return RoutingDecision(
             provider=self._providers[provider_id],
             model=model_id,

@@ -128,13 +128,86 @@ def test_critic_avoids_solver_families(tmp_path) -> None:
 
 def test_critic_forced_when_no_spare_family(tmp_path) -> None:
     router, _ = _router(tmp_path, _fam2(), {"pa": "k1", "pb": "k2", "pc": "k3"})
-    routing = router.route_team(_team("solver", "solver", "critic"))
-    solver_families = {d.family for d in routing.decisions[:2]}
-    assert solver_families == {"gpt-oss", "qwen"}
-    critic = routing.decisions[2]
-    assert critic.family in solver_families
-    assert "reviewed" in critic.reason
-    assert any("not independent" in w for w in routing.warnings)
+    with pytest.raises(
+        RuntimeError,
+        match=r"No independent critic model family available.*gpt-oss, qwen",
+    ):
+        router.route_team(_team("solver", "solver", "critic"))
+
+
+def test_pick_returns_none_when_all_candidates_forbidden(tmp_path) -> None:
+    router, _ = _router(tmp_path, _fam2(), {"pa": "k1", "pb": "k2", "pc": "k3"})
+    candidates = [
+        ("pa", "pa-fast", "gpt-oss"),
+        ("pc", "pc-flash", "qwen"),
+    ]
+    assert (
+        router._pick("critic", candidates, ["gpt-oss", "qwen"], {"gpt-oss", "qwen"})
+        is None
+    )
+
+
+def test_route_team_rejects_critic_when_metadata_exclusion_leaves_only_solver_family(
+    tmp_path,
+) -> None:
+    from datetime import date, timedelta
+
+    providers = {
+        "pa": [{"id": "pa-fast", "family": "gpt-oss", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver"]}],
+        "pc": [{"id": "pc-gem", "family": "gemini", "roles": ["solver", "critic"]}],
+    }
+    path = make_models_yaml(tmp_path, providers)
+    raw = path.read_text(encoding="utf-8")
+    # Expire only pc (the third occurrence) so pa and pb remain routable.
+    marker = f"quota_last_verified: '{date.today().isoformat()}'"
+    parts = raw.split(marker)
+    assert len(parts) == 4
+    expired = (
+        f"quota_last_verified: '{(date.today() - timedelta(days=15)).isoformat()}'"
+    )
+    raw = marker.join(parts[:3]) + expired + parts[3]
+    path.write_text(raw, encoding="utf-8")
+
+    config = load_models_config(path)
+    router = ModelRouter(
+        config=config,
+        keys={"pa": "k1", "pb": "k2", "pc": "k3"},
+        limiter=QuotaLimiter(config=config),
+    )
+    gate = router.diversity_gate()
+    assert gate.level == "WARN"
+    assert gate.families_ready == ["gpt-oss", "qwen"]
+
+    with pytest.raises(
+        RuntimeError,
+        match=r"No independent critic model family available.*gpt-oss",
+    ):
+        router.route_team(_team("solver", "critic"))
+
+
+def test_route_team_does_not_last_resort_critic_into_solver_family(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router, _ = _router(tmp_path, _fam2(), {"pa": "k1", "pb": "k2", "pc": "k3"})
+    orig_candidates = router._candidates
+
+    def _no_critic_candidates(role, *args, **kwargs):
+        if role == "critic":
+            return []
+        return orig_candidates(role, *args, **kwargs)
+
+    def _unexpected_last_resort(*args, **kwargs):
+        raise AssertionError("_last_resort must not be called for critic with forbid")
+
+    monkeypatch.setattr(router, "_candidates", _no_critic_candidates)
+    monkeypatch.setattr(router, "_last_resort", _unexpected_last_resort)
+
+    with pytest.raises(
+        RuntimeError,
+        match=r"No independent critic model family available.*gpt-oss",
+    ):
+        router.route_team(_team("solver", "critic"))
 
 
 # ── Degraded modes ──────────────────────────────────────────────────
