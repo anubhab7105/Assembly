@@ -175,6 +175,7 @@ def _excluded_for_headroom(
     *,
     ready_families: set[str],
     required_roles: set[str] | None = None,
+    need_more_families: bool = False,
 ) -> dict[str, list[str]]:
     """Enabled non-fresh providers relevant to a family-headroom gap."""
     excluded: dict[str, list[str]] = {}
@@ -183,9 +184,15 @@ def _excluded_for_headroom(
             continue
         spec = config.providers[entry.provider_id]
         if required_roles is not None:
-            relevant = any(
+            covers_missing_role = any(
                 required_roles.intersection(model.roles) for model in spec.models
             )
+            adds_distinct_family = need_more_families and any(
+                CORE_DIVERSITY_ROLES.intersection(model.roles)
+                and model.family not in ready_families
+                for model in spec.models
+            )
+            relevant = covers_missing_role or adds_distinct_family
         else:
             relevant = any(
                 CORE_DIVERSITY_ROLES.intersection(model.roles)
@@ -228,6 +235,7 @@ def _evaluate_family_headroom(
         providers,
         ready_families=set(families),
         required_roles=set(missing_roles) if missing_roles else None,
+        need_more_families=bool(missing_roles) and count < warn_at,
     )
     excluded_summary = format_metadata_exclusion_summary(excluded_by_state)
     metadata_note = (
@@ -235,6 +243,7 @@ def _evaluate_family_headroom(
     )
 
     if missing_roles:
+        missing_role_set = set(missing_roles)
         excluded_roles = {
             role
             for pids in excluded_by_state.values()
@@ -242,15 +251,60 @@ def _evaluate_family_headroom(
             for model in config.providers[pid].models
             for role in CORE_DIVERSITY_ROLES.intersection(model.roles)
         }
-        if not excluded_summary:
-            remediation = "Runs are blocked until enabled catalog models cover them."
-        elif set(missing_roles) <= excluded_roles:
-            remediation = "Runs are blocked until verified quota metadata covers them."
+        excluded_families = {
+            model.family
+            for pids in excluded_by_state.values()
+            for pid in pids
+            for model in config.providers[pid].models
+            if CORE_DIVERSITY_ROLES.intersection(model.roles)
+        }
+        potential_families = set(families) | excluded_families
+        family_shortfall = len(potential_families) < warn_at
+        covered_missing_roles = missing_role_set & excluded_roles
+        if not covered_missing_roles:
+            if not excluded_summary:
+                if family_shortfall:
+                    remediation = (
+                        "Runs are blocked until enabled catalog models cover them "
+                        f"and provide at least {warn_at} distinct usable model families."
+                    )
+                else:
+                    remediation = (
+                        "Runs are blocked until enabled catalog models cover them."
+                    )
+            elif family_shortfall:
+                remediation = (
+                    "Runs are blocked until enabled catalog models cover them "
+                    f"and at least {warn_at} distinct usable model families are ready."
+                )
+            else:
+                remediation = (
+                    "Runs are blocked until enabled catalog models cover them "
+                    "and verified quota metadata restores another distinct model family."
+                )
+        elif missing_role_set <= excluded_roles:
+            if family_shortfall:
+                remediation = (
+                    "Runs are blocked until verified quota metadata covers them "
+                    "and another distinct model family is enabled "
+                    f"(at least {warn_at} distinct usable model families required)."
+                )
+            else:
+                remediation = (
+                    "Runs are blocked until verified quota metadata covers them."
+                )
         else:
-            remediation = (
-                "Runs are blocked until enabled catalog models and verified "
-                "quota metadata cover them."
-            )
+            if family_shortfall:
+                remediation = (
+                    "Runs are blocked until enabled catalog models and verified "
+                    "quota metadata cover them and provide at least "
+                    f"{warn_at} distinct usable model families."
+                )
+            else:
+                remediation = (
+                    "Runs are blocked until enabled catalog models and verified "
+                    "quota metadata cover them."
+                )
         warning = (
             "No usable model is available for the required "
             + " and ".join(missing_roles)
@@ -275,8 +329,8 @@ def _evaluate_family_headroom(
 
     if count < warn_at:
         warning = (
-            f"Only {count} distinct solver/critic model family"
-            f"{' is' if count == 1 else 'ies are'} ready ({', '.join(families) or 'none'}). "
+            f"Only {count} distinct solver/critic model "
+            f"{'family is' if count == 1 else 'families are'} ready ({', '.join(families) or 'none'}). "
             f"Assembly requires at least {warn_at} distinct usable model families to run."
             + metadata_note
         )

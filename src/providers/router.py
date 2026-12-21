@@ -306,6 +306,7 @@ class ModelRouter:
         *,
         ready_families: set[str] | None = None,
         required_roles: set[str] | None = None,
+        allowed_models: set[str] | None = None,
         today: date | None = None,
     ) -> dict[str, list[str]]:
         """Enabled providers excluded by quota metadata, grouped by state."""
@@ -319,13 +320,20 @@ class ModelRouter:
             issue = provider_limits_issue(provider_id, spec, today=current_date)
             if issue is None:
                 continue
+            candidate_models = [
+                model
+                for model in spec.models
+                if not allowed_models or model.id in allowed_models
+            ]
             if required_roles is not None:
-                relevant = any(roles.intersection(model.roles) for model in spec.models)
+                relevant = any(
+                    roles.intersection(model.roles) for model in candidate_models
+                )
             else:
                 relevant = any(
                     CORE_DIVERSITY_ROLES.intersection(model.roles)
                     and model.family not in ready
-                    for model in spec.models
+                    for model in candidate_models
                 )
             if not relevant:
                 continue
@@ -375,7 +383,9 @@ class ModelRouter:
         unconfigured = [f for f in unconfigured if f not in seen_configured]
         excluded_summary = format_metadata_exclusion_summary(
             self._metadata_excluded_providers(
-                ready_families=set(ready), today=current_date
+                ready_families=set(ready),
+                allowed_models=allowed,
+                today=current_date,
             )
         )
         metadata_note = (
@@ -464,7 +474,9 @@ class ModelRouter:
             level = "BLOCKED"
             excluded_summary = format_metadata_exclusion_summary(
                 self._metadata_excluded_providers(
-                    required_roles=missing_roles, today=current_date
+                    required_roles=missing_roles,
+                    allowed_models=allowed,
+                    today=current_date,
                 )
             )
             metadata_note = (
@@ -493,8 +505,8 @@ class ModelRouter:
         else:
             level = "BLOCKED"
             reasons = [
-                f"Only {count} distinct solver/critic model family"
-                f"{' is' if count == 1 else 'ies are'} ready ({', '.join(families) or 'none'}). "
+                f"Only {count} distinct solver/critic model "
+                f"{'family is' if count == 1 else 'families are'} ready ({', '.join(families) or 'none'}). "
                 "Assembly requires at least 2 distinct usable model families to run. "
                 + self._suggest_families(families, allowed, today=current_date)
             ]
@@ -1070,9 +1082,10 @@ class ModelRouter:
         self, allowed_families: list[str] | None = None
     ) -> RoutingDecision:
         """Route specifically for the Planner (cheap classification call)."""
-        self._enforce_minimum()
+        today = date.today()
+        self._enforce_minimum(today=today)
         allowed = normalize_allowed_families(allowed_families)
-        candidates = self._candidates("planner", allowed_families=allowed)
+        candidates = self._candidates("planner", allowed_families=allowed, today=today)
         if candidates:
             provider_id, model_id, family = candidates[0]
             return RoutingDecision(
@@ -1085,6 +1098,6 @@ class ModelRouter:
             )
         if allowed is not None:
             raise pin_error_for_role("planner", allowed)
-        decision = self._last_resort("planner")
+        decision = self._last_resort("planner", today=today)
         logger.warning(f"Router  │ {decision.reason} for planner")
         return decision

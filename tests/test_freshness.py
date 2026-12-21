@@ -924,6 +924,190 @@ def test_family_headroom_missing_roles_with_partial_metadata_exclusion(
     assert "stale: solver_stale" in hr.warning
 
 
+def test_family_headroom_missing_critic_same_family_warns_family_shortfall(
+    tmp_path: Path,
+) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "solver_fresh": {
+                "family": "llama",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "critic_stale": {
+                "family": "llama",
+                "roles": ["critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.blocked is True
+    assert hr.missing_roles == ["critic"]
+    assert hr.warning is not None
+    assert "stale: critic_stale" in hr.warning
+    assert (
+        "Runs are blocked until verified quota metadata covers them "
+        "and another distinct model family is enabled "
+        "(at least 2 distinct usable model families required)."
+    ) in hr.warning
+
+
+def test_family_headroom_non_core_stale_family_does_not_suppress_shortfall(
+    tmp_path: Path,
+) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "solver_fresh": {
+                "family": "llama",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "critic_stale": {
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+                "models": [
+                    {
+                        "id": "critic-llama",
+                        "family": "llama",
+                        "roles": ["critic"],
+                        "scope": "model",
+                        "limits": dict(_FILLED_LIMITS),
+                    },
+                    {
+                        "id": "researcher-qwen",
+                        "family": "qwen",
+                        "roles": ["researcher"],
+                        "scope": "model",
+                        "limits": dict(_FILLED_LIMITS),
+                    },
+                ],
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.blocked is True
+    assert hr.missing_roles == ["critic"]
+    assert hr.warning is not None
+    assert "stale: critic_stale" in hr.warning
+    assert (
+        "another distinct model family is enabled "
+        "(at least 2 distinct usable model families required)."
+    ) in hr.warning
+
+
+def test_family_headroom_missing_critic_distinct_stale_family_no_extra_family(
+    tmp_path: Path,
+) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "solver_fresh": {
+                "family": "llama",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "critic_stale": {
+                "family": "qwen",
+                "roles": ["critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.blocked is True
+    assert hr.missing_roles == ["critic"]
+    assert hr.warning is not None
+    assert "stale: critic_stale" in hr.warning
+    assert "Runs are blocked until verified quota metadata covers them." in hr.warning
+    assert "another distinct model family" not in hr.warning
+
+
+def test_family_headroom_missing_critic_lists_stale_critic_and_distinct_solver(
+    tmp_path: Path,
+) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "solver_fresh": {
+                "family": "llama",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "critic_stale": {
+                "family": "llama",
+                "roles": ["critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+            },
+            "solver_stale": {
+                "family": "qwen",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.blocked is True
+    assert hr.missing_roles == ["critic"]
+    assert hr.warning is not None
+    assert (
+        "Excluded by quota metadata — stale: critic_stale, solver_stale." in hr.warning
+    )
+    assert "Runs are blocked until verified quota metadata covers them." in hr.warning
+    assert "another distinct model family" not in hr.warning
+
+
+def test_family_headroom_missing_critic_with_stale_distinct_solver_only(
+    tmp_path: Path,
+) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "solver_fresh": {
+                "family": "llama",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "solver_stale": {
+                "family": "qwen",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.blocked is True
+    assert hr.missing_roles == ["critic"]
+    assert hr.warning is not None
+    assert "stale: solver_stale" in hr.warning
+    assert (
+        "Runs are blocked until enabled catalog models cover them "
+        "and verified quota metadata restores another distinct model family."
+    ) in hr.warning
+
+
 def test_family_headroom_matches_router_diversity_gate(tmp_path: Path) -> None:
     from src.providers.router import ModelRouter
 

@@ -594,7 +594,7 @@ def test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up(
     def _fake_build(*args: Any, **kwargs: Any) -> _TrackingContext:
         return _TrackingContext(
             router=router,
-            allowed={"fresh_a-m"},
+            allowed=set(),
             quota_snapshot_token="tok-123",
         )
 
@@ -648,7 +648,7 @@ def test_api_run_blocked_includes_router_metadata_exclusion_detail(
         return {"fresh_a": fake_key}, ["fresh_a-m"], []
 
     def _fake_build(*args: Any, **kwargs: Any) -> req_ctx.RequestContext:
-        return req_ctx.RequestContext(router=router, allowed={"fresh_a-m"})
+        return req_ctx.RequestContext(router=router, allowed=set())
 
     monkeypatch.setattr(run_api, "verify_run_provider_keys", _fake_verify)
     monkeypatch.setattr(run_api, "build_request_context", _fake_build)
@@ -1089,4 +1089,197 @@ def test_route_team_uses_single_date_snapshot_across_midnight_rollover(
     monkeypatch.setattr(router_mod, "date", _RolloverFromDayTwo)
     with pytest.raises(RuntimeError, match="at least 2 distinct usable model families"):
         router.route_team([{"agent_type": "solver"}, {"agent_type": "critic"}])
+    assert calls == 1
+
+
+def test_metadata_exclusions_respect_allowed_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date, timedelta
+
+    import src.providers.config as config_mod
+    import src.providers.router as router_mod
+
+    day_one = date(2026, 12, 19)
+    stale_date = (day_one - timedelta(days=30)).isoformat()
+
+    class _FrozenDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return day_one
+
+    monkeypatch.setattr(config_mod, "date", _FrozenDate)
+    monkeypatch.setattr(router_mod, "date", _FrozenDate)
+
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "fresh_a": {
+                "family": "gpt-oss",
+                "quota_last_verified": day_one.isoformat(),
+            },
+            "fresh_b": {"family": "qwen", "quota_last_verified": day_one.isoformat()},
+            "stale_p": {"family": "gemma", "quota_last_verified": stale_date},
+        },
+    )
+    router = ModelRouter(config=config, keys={"fresh_a": "k1", "fresh_b": "k2"})
+
+    # WARN: excluding stale_p's model omits it from the suggestion.
+    warn_excluded = router.diversity_gate(allowed_models={"fresh_a-m", "fresh_b-m"})
+    assert warn_excluded.level == "WARN"
+    assert "stale_p" not in warn_excluded.reasons[0]
+
+    # WARN: including stale_p's model reports it.
+    warn_included = router.diversity_gate(
+        allowed_models={"fresh_a-m", "fresh_b-m", "stale_p-m"}
+    )
+    assert warn_included.level == "WARN"
+    assert "stale: stale_p" in warn_included.reasons[0]
+
+    # BLOCKED (1 family): excluding stale_p's model omits it.
+    blocked_excluded = router.diversity_gate(allowed_models={"fresh_a-m"})
+    assert blocked_excluded.level == "BLOCKED"
+    assert "stale_p" not in blocked_excluded.reasons[0]
+    assert (
+        "1 distinct solver/critic model family is ready" in blocked_excluded.reasons[0]
+    )
+
+    # BLOCKED (1 family): including stale_p's model reports it.
+    blocked_included = router.diversity_gate(allowed_models={"fresh_a-m", "stale_p-m"})
+    assert blocked_included.level == "BLOCKED"
+    assert "stale: stale_p" in blocked_included.reasons[0]
+
+    # BLOCKED (0 families): missing roles branch omits stale_p when excluded.
+    empty_router = ModelRouter(config=config, keys={})
+    empty_gate = empty_router.diversity_gate(allowed_models={"fresh_a-m"})
+    assert empty_gate.level == "BLOCKED"
+    assert "stale_p" not in empty_gate.reasons[0]
+    assert "critic and solver role(s)" in empty_gate.reasons[0]
+
+
+def test_missing_role_metadata_exclusions_respect_allowed_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date, timedelta
+
+    import src.providers.config as config_mod
+    import src.providers.router as router_mod
+
+    day_one = date(2026, 12, 19)
+    stale_date = (day_one - timedelta(days=30)).isoformat()
+
+    class _FrozenDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return day_one
+
+    monkeypatch.setattr(config_mod, "date", _FrozenDate)
+    monkeypatch.setattr(router_mod, "date", _FrozenDate)
+
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "solver_a": {
+                "family": "llama",
+                "roles": ["solver"],
+                "quota_last_verified": day_one.isoformat(),
+            },
+            "solver_b": {
+                "family": "qwen",
+                "roles": ["solver"],
+                "quota_last_verified": day_one.isoformat(),
+            },
+            "critic_stale": {
+                "family": "mistral",
+                "roles": ["critic"],
+                "quota_last_verified": stale_date,
+            },
+        },
+    )
+    router = ModelRouter(config=config, keys={"solver_a": "k1", "solver_b": "k2"})
+
+    gate_excluded = router.diversity_gate(allowed_models={"solver_a-m", "solver_b-m"})
+    assert gate_excluded.level == "BLOCKED"
+    assert "critic" in gate_excluded.reasons[0]
+    assert "critic_stale" not in gate_excluded.reasons[0]
+
+    gate_included = router.diversity_gate(
+        allowed_models={"solver_a-m", "solver_b-m", "critic_stale-m"}
+    )
+    assert gate_included.level == "BLOCKED"
+    assert "critic" in gate_included.reasons[0]
+    assert "stale: critic_stale" in gate_included.reasons[0]
+
+    gate_auto = router.diversity_gate(allowed_models=None)
+    assert gate_auto.level == "BLOCKED"
+    assert "critic" in gate_auto.reasons[0]
+    assert "stale: critic_stale" in gate_auto.reasons[0]
+
+
+def test_route_for_planning_uses_single_date_snapshot_across_midnight_rollover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date, timedelta
+
+    import src.providers.config as config_mod
+    import src.providers.router as router_mod
+    from src.providers.config import QUOTA_METADATA_MAX_AGE_DAYS
+
+    day_one = date(2026, 12, 19)
+    boundary_verified = day_one - timedelta(days=QUOTA_METADATA_MAX_AGE_DAYS)
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "gpt-oss",
+                "roles": ["solver", "critic", "planner"],
+                "quota_last_verified": boundary_verified.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver", "critic"],
+                "quota_last_verified": day_one.isoformat(),
+            },
+        },
+    )
+
+    class _FrozenDayOne(date):
+        @classmethod
+        def today(cls) -> date:
+            return day_one
+
+    monkeypatch.setattr(config_mod, "date", _FrozenDayOne)
+    monkeypatch.setattr(router_mod, "date", _FrozenDayOne)
+    limiter = QuotaLimiter(config=config)
+    router = ModelRouter(config=config, keys={"pa": "k1", "pb": "k2"}, limiter=limiter)
+
+    calls = 0
+
+    class _RolloverFromDayOne(date):
+        @classmethod
+        def today(cls) -> date:
+            nonlocal calls
+            calls += 1
+            return day_one if calls == 1 else day_one + timedelta(days=1)
+
+    monkeypatch.setattr(config_mod, "date", _RolloverFromDayOne)
+    monkeypatch.setattr(router_mod, "date", _RolloverFromDayOne)
+    decision = router.route_for_planning()
+    assert calls == 1
+    assert decision.provider_name == "pa"
+    assert decision.role == "planner"
+
+    calls = 0
+
+    class _RolloverFromDayTwo(date):
+        @classmethod
+        def today(cls) -> date:
+            nonlocal calls
+            calls += 1
+            return day_one + timedelta(days=1) if calls == 1 else day_one
+
+    monkeypatch.setattr(config_mod, "date", _RolloverFromDayTwo)
+    monkeypatch.setattr(router_mod, "date", _RolloverFromDayTwo)
+    with pytest.raises(RuntimeError, match="at least 2 distinct usable model families"):
+        router.route_for_planning()
     assert calls == 1
