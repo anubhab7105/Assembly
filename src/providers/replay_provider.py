@@ -401,9 +401,11 @@ class RecordingRouter:
             pass
         return routing
 
-    def fallback_for(self, decision: Any, error: Exception) -> Any:
+    def fallback_for(
+        self, decision: Any, error: Exception, *args: Any, **kwargs: Any
+    ) -> Any:
         """Fall back through the inner router, wrapping the replacement."""
-        fallback = self._inner.fallback_for(decision, error)
+        fallback = self._inner.fallback_for(decision, error, *args, **kwargs)
         if fallback is None:
             return None
         return self._wrap(fallback)
