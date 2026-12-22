@@ -92,12 +92,13 @@ providers:
   gemini:
     base: google-genai
     key_url: https://aistudio.google.com/apikey
-    # AI Studio project Rate Limit dashboard checked 2026-12-06 for the
+    # AI Studio project Rate Limit dashboard checked 2026-12-22 for the
     # exact configured text model gemini-3.8-flash: 5 RPM, 250K TPM, 20 RPD.
-    # The screenshot shows current usage 0 against each project limit.
+    # The 90-day dashboard view showed peak usage of 2/5 RPM, 2.19K/250K TPM,
+    # and 5/20 RPD. Usage is observational; the denominators are the limits.
     # Model context is taken from the official Gemini 3.8 Flash model docs.
     quota_source: https://aistudio.google.com/rate-limit
-    quota_last_verified: 2026-12-06
+    quota_last_verified: 2026-12-22
     enabled: true
     privacy_note: "Free-tier requests may be used by Google to improve its products. Avoid sending sensitive or confidential information."
     key_steps:
@@ -115,9 +116,9 @@ providers:
         roles: [solver, researcher, critic, synthesizer, planner]
         scope: model
         limits:
-          rpm: 5 # source: AI Studio project Rate Limit dashboard; checked: 2026-12-06
-          rpd: 20 # source: AI Studio project Rate Limit dashboard; checked: 2026-12-06
-          tpm: 250000 # source: AI Studio project Rate Limit dashboard; checked: 2026-12-06
+          rpm: 5 # source: AI Studio project Rate Limit dashboard; checked: 2026-12-22
+          rpd: 20 # source: AI Studio project Rate Limit dashboard; checked: 2026-12-22
+          tpm: 250000 # source: AI Studio project Rate Limit dashboard; checked: 2026-12-22
           context_tokens: 1048576 # source: https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash; checked: 2026-12-06
 
   cerebras:
