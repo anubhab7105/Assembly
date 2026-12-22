@@ -1113,3 +1113,134 @@ async def test_http_forward_proxy_fails_closed_for_http_targets() -> None:
         await transport.aclose()
 
     assert forwarded == []
+
+
+@pytest.mark.asyncio
+async def test_proxy_destination_tls_obeys_remaining_connect_deadline_and_preserves_rw_timeouts() -> (
+    None
+):
+    import ssl
+    from src.research.crawler import _PinnedTunnelHTTPConnection
+
+    seen_tls_timeouts: list[float | None] = []
+    seen_read_timeouts: list[float | None] = []
+    seen_write_timeouts: list[float | None] = []
+
+    class _DelayedConnectStalledTLSStream(httpcore.AsyncNetworkStream):
+        def __init__(self, *, stall_tls: bool) -> None:
+            self._stall_tls = stall_tls
+
+        async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            seen_read_timeouts.append(timeout)
+            return b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+
+        async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            seen_write_timeouts.append(timeout)
+
+        async def aclose(self) -> None:
+            return None
+
+        async def start_tls(
+            self,
+            ssl_context: ssl.SSLContext,
+            server_hostname: str | None = None,
+            timeout: float | None = None,
+        ) -> httpcore.AsyncNetworkStream:
+            seen_tls_timeouts.append(timeout)
+            if self._stall_tls:
+                await asyncio.Event().wait()
+            return self
+
+        def get_extra_info(self, info: str) -> object:
+            return None
+
+    transport = httpx.AsyncHTTPTransport(proxy="http://proxy.example:8080")
+    pool = transport._pool
+    assert isinstance(pool, httpcore.AsyncHTTPProxy)
+    orig_create_conn = pool.create_connection
+
+    def make_tunnel(stall_tls: bool) -> httpcore.AsyncConnectionInterface:
+        stream = _DelayedConnectStalledTLSStream(stall_tls=stall_tls)
+
+        class _DelayedConnectInner(httpcore.AsyncConnectionInterface):
+            async def handle_async_request(
+                self, request: httpcore.Request
+            ) -> httpcore.Response:
+                await asyncio.sleep(0.06)
+                return httpcore.Response(
+                    200,
+                    content=b"",
+                    extensions={"network_stream": stream},
+                )
+
+            async def aclose(self) -> None:
+                return None
+
+            def can_handle_request(self, origin: httpcore.Origin) -> bool:
+                return True
+
+            def is_available(self) -> bool:
+                return True
+
+            def has_expired(self) -> bool:
+                return False
+
+            def is_idle(self) -> bool:
+                return True
+
+            def is_closed(self) -> bool:
+                return False
+
+            def info(self) -> str:
+                return "DELAYED CONNECT"
+
+        tunnel = orig_create_conn(
+            httpcore.Origin(b"https", b"proxy-target.example", 443)
+        )
+        tunnel._connection = _DelayedConnectInner()  # type: ignore[attr-defined]
+        return tunnel
+
+    # 1) Stalled TLS after delayed CONNECT must time out within the shared connect budget.
+    stalled_conn = _PinnedTunnelHTTPConnection(
+        pool,
+        lambda _origin: make_tunnel(stall_tls=True),
+        httpcore.Origin(b"https", b"proxy-target.example", 443),
+        ["93.184.216.34"],
+    )
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(httpcore.ConnectTimeout, match="TLS handshake"):
+        await stalled_conn.handle_async_request(
+            httpcore.Request(
+                "GET",
+                "https://proxy-target.example/page",
+                extensions={"timeout": {"connect": 0.12, "read": 5.0, "write": 4.0}},
+            )
+        )
+    elapsed = asyncio.get_running_loop().time() - started
+    assert elapsed < 0.4
+    assert seen_tls_timeouts and seen_tls_timeouts[0] is not None
+    assert seen_tls_timeouts[0] < 0.1
+
+    # 2) Successful TLS after delayed CONNECT preserves normal read/write timeouts.
+    seen_tls_timeouts.clear()
+    ok_conn = _PinnedTunnelHTTPConnection(
+        pool,
+        lambda _origin: make_tunnel(stall_tls=False),
+        httpcore.Origin(b"https", b"proxy-target.example", 443),
+        ["93.184.216.34"],
+    )
+    response = await ok_conn.handle_async_request(
+        httpcore.Request(
+            "GET",
+            "https://proxy-target.example/page",
+            headers=[(b"Host", b"proxy-target.example")],
+            extensions={"timeout": {"connect": 0.25, "read": 5.0, "write": 4.0}},
+        )
+    )
+    body = await response.aread()
+    await ok_conn.aclose()
+    await transport.aclose()
+
+    assert body == b"ok"
+    assert seen_write_timeouts and seen_write_timeouts[0] == 4.0
+    assert seen_read_timeouts and seen_read_timeouts[0] == 5.0

@@ -12,11 +12,13 @@ import ipaddress
 import inspect
 import re
 import socket
+import ssl
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from typing import Any
 from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
@@ -412,6 +414,58 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
+class _DeadlineTLSStream(httpcore.AsyncNetworkStream):
+    """Bounds destination ``start_tls`` by the shared connect deadline.
+
+    Normal ``read`` and ``write`` timeouts are delegated untouched after TLS
+    upgrade completes.
+    """
+
+    def __init__(
+        self,
+        inner: httpcore.AsyncNetworkStream,
+        deadline: float,
+    ) -> None:
+        self._inner = inner
+        self._deadline = deadline
+
+    async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return await self._inner.read(max_bytes, timeout=timeout)
+
+    async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        await self._inner.write(buffer, timeout=timeout)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+    async def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        remaining = max(0.0, self._deadline - time.monotonic())
+        if remaining <= 0.0:
+            raise httpcore.ConnectTimeout(
+                "Timed out during proxy destination TLS handshake"
+            )
+        effective_timeout = remaining if timeout is None else min(timeout, remaining)
+        try:
+            async with asyncio.timeout(effective_timeout):
+                return await self._inner.start_tls(
+                    ssl_context=ssl_context,
+                    server_hostname=server_hostname,
+                    timeout=effective_timeout,
+                )
+        except TimeoutError as exc:
+            raise httpcore.ConnectTimeout(
+                "Timed out during proxy destination TLS handshake"
+            ) from exc
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._inner.get_extra_info(info)
+
+
 class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
     """Keep the logical CONNECT authority while the backend pins its socket IP."""
 
@@ -420,10 +474,12 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
         inner: httpcore.AsyncConnectionInterface,
         pinned_authority: str,
         port: int,
+        deadline: float | None = None,
     ) -> None:
         self._inner = inner
         self._pinned_authority = pinned_authority
         self._port = port
+        self._deadline = deadline
         self._closed = False
 
     async def handle_async_request(
@@ -458,16 +514,48 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
             extensions=request.extensions,
         )
 
-        connect_timeout = request.extensions.get("timeout", {}).get("connect")
+        deadline = self._deadline
+        if deadline is None:
+            connect_timeout = request.extensions.get("timeout", {}).get("connect")
+            if connect_timeout is not None:
+                deadline = time.monotonic() + connect_timeout
+
         try:
-            if connect_timeout is None:
-                return await self._inner.handle_async_request(request)
-            async with asyncio.timeout(connect_timeout):
-                return await self._inner.handle_async_request(request)
+            if deadline is None:
+                response = await self._inner.handle_async_request(request)
+            else:
+                remaining = max(0.0, deadline - time.monotonic())
+                if remaining <= 0.0:
+                    raise httpcore.ConnectTimeout(
+                        "Timed out establishing proxy CONNECT tunnel"
+                    )
+                async with asyncio.timeout(remaining):
+                    response = await self._inner.handle_async_request(request)
         except TimeoutError as exc:
             raise httpcore.ConnectTimeout(
                 "Timed out establishing proxy CONNECT tunnel"
             ) from exc
+
+        if deadline is not None:
+            response_extensions = getattr(response, "extensions", None)
+            network_stream = (
+                response_extensions.get("network_stream")
+                if isinstance(response_extensions, dict)
+                else None
+            )
+            if network_stream is not None:
+                extensions = dict(response_extensions)
+                extensions["network_stream"] = _DeadlineTLSStream(
+                    network_stream, deadline
+                )
+                response = httpcore.Response(
+                    status=response.status,
+                    headers=response.headers,
+                    content=response.stream,
+                    extensions=extensions,
+                )
+
+        return response
 
     async def aclose(self) -> None:
         if self._closed:
@@ -548,6 +636,7 @@ class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
                         tunnel._connection,
                         pinned_authority,
                         self._remote_origin.port,
+                        deadline=deadline,
                     )
                 activated = False
                 try:
