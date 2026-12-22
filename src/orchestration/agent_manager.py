@@ -10,7 +10,7 @@ import dataclasses
 import inspect
 from typing import Any
 
-from src.agents.base_agent import AgentOutput, BaseAgent
+from src.agents.base_agent import AgentOutput, BaseAgent, is_successful_output
 from src.agents.critic import CriticAgent
 from src.agents.researcher import ResearcherAgent
 from src.agents.solver import SolverAgent
@@ -102,9 +102,11 @@ class AgentManager:
         # Per-run health: trips never leak across executions because the
         # orchestrator builds a fresh AgentManager per execute().
         self.breaker = CircuitBreaker()
-        # Actual producing family when a solver's BaseAgent internal validation
-        # fallback succeeded without replacing self.agents[agent_id].
+        # Actual producing family when a solver's or critic's output came from
+        # a different family than its active agent assignment (e.g. BaseAgent
+        # validation fallback, or a pre-reroute output still active in debate).
         self._produced_solver_families: dict[str, str] = {}
+        self._produced_critic_families: dict[str, str] = {}
 
     def create_agent(
         self,
@@ -236,7 +238,7 @@ class AgentManager:
             self._instantiate(spec, decision, max_tokens=agent_max_tokens)
             for spec, decision in zip(specs, routing.decisions)
         ]
-        self._sync_critic_forbid_families()
+        self._sync_family_exclusions()
         return agents
 
     def _create_team_legacy(
@@ -310,6 +312,14 @@ class AgentManager:
             # Stragglers (timed-out or cancelled) are awaited here so none
             # leak past this phase, even when this task itself is cancelled.
             await own_tracker.drain()
+
+        # Reconcile caller's agent list with any manager-level retry
+        # replacements so downstream debate/adversarial rounds execute the
+        # active agent instances rather than stale pre-retry ones.
+        for idx, agent in enumerate(agents):
+            current = self.agents.get(agent.agent_id)
+            if current is not None and current is not agent:
+                agents[idx] = current
 
         outputs = []
         for i, result in enumerate(results):
@@ -395,7 +405,7 @@ class AgentManager:
                     out = await agent.run(question)
             if not getattr(out, "outcome", ""):
                 out.outcome = "primary_success"
-            self._record_solver_output_family(agent, out)
+            self._record_output_family(agent, out)
             return out
         except RETRYABLE_ERRORS as e:
             self.breaker.record_failure(agent.model, agent.agent_type)
@@ -429,11 +439,14 @@ class AgentManager:
             self._decisions[agent.agent_id] = fallback
             if agent.agent_type == "solver":
                 self._produced_solver_families.pop(agent.agent_id, None)
-                self._sync_critic_forbid_families()
+                self._sync_family_exclusions()
+            elif agent.agent_type == "critic":
+                self._produced_critic_families.pop(agent.agent_id, None)
+                self._sync_family_exclusions()
             try:
                 out = await retry_agent.run(question)
                 out.outcome = "fallback_success"
-                self._record_solver_output_family(retry_agent, out)
+                self._record_output_family(retry_agent, out)
                 return out
             except RETRYABLE_ERRORS as retry_error:
                 self.breaker.record_failure(fallback.model, agent.agent_type)
@@ -450,56 +463,118 @@ class AgentManager:
             model, role
         )
 
-    def _record_solver_output_family(self, agent: BaseAgent, out: AgentOutput) -> None:
+    def _record_output_family(self, agent: BaseAgent, out: AgentOutput) -> None:
         """Track the producing family when BaseAgent fell back internally."""
-        if agent.agent_type != "solver":
+        if agent.agent_type == "solver":
+            produced = self._produced_solver_families
+        elif agent.agent_type == "critic":
+            produced = self._produced_critic_families
+        else:
             return
         out_family = str(getattr(out, "family", "") or "").strip()
         agent_family = str(getattr(agent, "family", "") or "").strip()
+        prev = produced.get(agent.agent_id)
         if out_family and out_family != agent_family:
-            self._produced_solver_families[agent.agent_id] = out_family
-            self._sync_critic_forbid_families()
+            produced[agent.agent_id] = out_family
+        else:
+            produced.pop(agent.agent_id, None)
+        if produced.get(agent.agent_id) != prev:
+            self._sync_family_exclusions()
 
-    def _solver_families(self) -> set[str]:
-        """Collect model families of active or producing solvers."""
+    def _record_solver_output_family(self, agent: BaseAgent, out: AgentOutput) -> None:
+        """Backwards-compatible alias for _record_output_family."""
+        self._record_output_family(agent, out)
+
+    def sync_round_outputs(self, outputs: list[AgentOutput]) -> None:
+        """Sync produced solver/critic families from the latest round outputs.
+
+        Retains fallback producing families while those outputs remain active
+        and releases superseded ones once a subsequent round replaces them.
+        """
+        for out in outputs:
+            agent = self.agents.get(out.agent_id)
+            role = out.agent_type or (agent.agent_type if agent is not None else "")
+            if role == "solver":
+                produced = self._produced_solver_families
+            elif role == "critic":
+                produced = self._produced_critic_families
+            else:
+                continue
+            if is_successful_output(out):
+                out_family = str(getattr(out, "family", "") or "").strip()
+                active_family = (
+                    str(getattr(agent, "family", "") or "").strip()
+                    if agent is not None
+                    else ""
+                )
+                if out_family and out_family != active_family:
+                    produced[out.agent_id] = out_family
+                else:
+                    produced.pop(out.agent_id, None)
+            else:
+                produced.pop(out.agent_id, None)
+        self._sync_family_exclusions()
+
+    def _role_families(self, role: str, produced: dict[str, str]) -> set[str]:
+        """Collect active assignment families alongside live produced families."""
         families: set[str] = set()
         for agent_id, agent in self.agents.items():
-            if agent.agent_type != "solver":
+            if agent.agent_type != role:
                 continue
-            fam = (
-                self._produced_solver_families.get(agent_id)
-                or str(getattr(agent, "family", "") or "").strip()
-            )
-            if not fam:
+            active_fam = str(getattr(agent, "family", "") or "").strip()
+            if not active_fam:
                 decision = self._decisions.get(agent_id)
-                if getattr(decision, "role", "") == "solver":
-                    fam = str(getattr(decision, "family", "") or "").strip()
-            if fam:
-                families.add(fam)
+                if getattr(decision, "role", "") == role:
+                    active_fam = str(getattr(decision, "family", "") or "").strip()
+            if active_fam:
+                families.add(active_fam)
+        for fam in produced.values():
+            cleaned = str(fam or "").strip()
+            if cleaned:
+                families.add(cleaned)
         return families
 
+    def _solver_families(self) -> set[str]:
+        """Collect model families of active solvers and their live outputs."""
+        return self._role_families("solver", self._produced_solver_families)
+
+    def _critic_families(self) -> set[str]:
+        """Collect model families of active critics and their live outputs."""
+        return self._role_families("critic", self._produced_critic_families)
+
     def _forbid_families_for(self, decision: object | None, role: str) -> set[str]:
-        """Forbidden families for a role's retries (critics avoid solver families)."""
-        forbid = {
+        """Forbidden families for a role's retries (critics <-> solvers)."""
+        if role == "critic":
+            solver_fams = self._solver_families()
+            if solver_fams:
+                return solver_fams
+        elif role == "solver":
+            critic_fams = self._critic_families()
+            if critic_fams:
+                return critic_fams
+        return {
             str(fam).strip()
             for fam in (getattr(decision, "forbid_families", ()) or ())
             if str(fam).strip()
         }
-        if role == "critic":
-            forbid.update(self._solver_families())
-        return forbid
 
-    def _sync_critic_forbid_families(self) -> None:
-        """Keep every critic agent and decision synced to current solver families."""
+    def _sync_family_exclusions(self) -> None:
+        """Keep critic and solver agents/decisions synced to opposing families."""
         solver_families = self._solver_families()
-        synced = tuple(sorted(solver_families))
+        critic_families = self._critic_families()
+        role_targets = {
+            "critic": (solver_families, tuple(sorted(solver_families))),
+            "solver": (critic_families, tuple(sorted(critic_families))),
+        }
         for agent_id, agent in self.agents.items():
-            if agent.agent_type != "critic":
+            target = role_targets.get(agent.agent_type)
+            if target is None:
                 continue
+            forbid_set, synced = target
             existing = getattr(agent, "_forbid_families", None)
             if isinstance(existing, set):
                 existing.clear()
-                existing.update(solver_families)
+                existing.update(forbid_set)
             decision = self._decisions.get(agent_id)
             if (
                 decision is not None
@@ -512,6 +587,10 @@ class AgentManager:
                 )
                 if getattr(agent, "_routing", None) is decision:
                     agent._routing = self._decisions[agent_id]
+
+    def _sync_critic_forbid_families(self) -> None:
+        """Backwards-compatible alias for _sync_family_exclusions."""
+        self._sync_family_exclusions()
 
     def _fallback_skipping_open(
         self, decision: object | None, error: Exception, role: str
@@ -608,6 +687,19 @@ class AgentManager:
         pending_results = (
             agent.search_results if hasattr(agent, "search_results") else []
         )
+        prior_family = str(getattr(agent, "family", "") or "").strip()
+        if (
+            agent.agent_type == "solver"
+            and prior_family
+            and agent.agent_id not in self._produced_solver_families
+        ):
+            self._produced_solver_families[agent.agent_id] = prior_family
+        elif (
+            agent.agent_type == "critic"
+            and prior_family
+            and agent.agent_id not in self._produced_critic_families
+        ):
+            self._produced_critic_families[agent.agent_id] = prior_family
         fresh = self._instantiate(
             spec,
             fallback,
@@ -618,9 +710,8 @@ class AgentManager:
         )
         if pending_results:
             fresh.search_results = pending_results
-        if agent.agent_type == "solver":
-            self._produced_solver_families.pop(agent.agent_id, None)
-            self._sync_critic_forbid_families()
+        if agent.agent_type in ("solver", "critic"):
+            self._sync_family_exclusions()
         label = f"{fallback.provider_name}/{fallback.model}"
         logger.info(
             f"AgentMgr │ {agent.agent_id} rerouted to {label} "
@@ -633,16 +724,36 @@ class AgentManager:
         info = []
         for agent in self.agents.values():
             decision = self._decisions.get(agent.agent_id)
+            model = agent.model
+            provider_name = agent.provider.provider_name
+            family = getattr(decision, "family", "") or getattr(agent, "family", "")
+            reason = getattr(decision, "reason", "")
+            provenance = getattr(agent, "last_output_provenance", None)
+            if (
+                isinstance(provenance, dict)
+                and provenance.get("model")
+                and provenance.get("provider_name")
+            ):
+                model = str(provenance["model"])
+                provider_name = str(provenance["provider_name"])
+                family = str(provenance.get("family") or family)
+                if provenance.get("outcome") == "fallback_success":
+                    if "validation fallback" not in reason:
+                        reason = (
+                            f"{reason} (validation fallback)".strip()
+                            if reason
+                            else "validation fallback"
+                        )
             info.append(
                 {
                     "agent_id": agent.agent_id,
                     "agent_type": agent.agent_type,
-                    "model": agent.model,
-                    "provider_name": agent.provider.provider_name,
+                    "model": model,
+                    "provider_name": provider_name,
                     "role_description": agent.role_description,
-                    "family": getattr(decision, "family", ""),
+                    "family": family,
                     "role": getattr(decision, "role", "") or agent.agent_type,
-                    "reason": getattr(decision, "reason", ""),
+                    "reason": reason,
                 }
             )
         return info

@@ -1003,7 +1003,10 @@ async def test_manager_syncs_critic_forbid_to_internal_solver_fallback_family(
     tmp_path: Path,
 ) -> None:
     """When BaseAgent falls back internally from gpt-oss to gemini, critic
-    updates its exclusion to gemini (dropping failed gpt-oss)."""
+    retains both active gpt-oss and producing gemini, reports fallback
+    provenance, and releases gemini once debate supersedes the output."""
+    from src.agents.base_agent import AgentOutput
+
     providers = {
         "pa": [{"id": "pa-oss", "family": "gpt-oss", "roles": ["solver", "critic"]}],
         "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver", "critic"]}],
@@ -1024,7 +1027,48 @@ async def test_manager_syncs_critic_forbid_to_internal_solver_fallback_family(
 
     out = await manager._run_with_retry(solver, "Question?")
     assert out.family == "gemini"
-    assert manager._decisions[critic.agent_id].forbid_families == ("gemini",)
+    assert out.outcome == "fallback_success"
+    assert manager._decisions[critic.agent_id].forbid_families == (
+        "gemini",
+        "gpt-oss",
+    )
+
+    # Routing metadata and persisted AgentRun reflect the validation fallback model.
+    info = {e["agent_id"]: e for e in manager.get_agent_info()}
+    assert info[solver.agent_id]["provider_name"] == "pc"
+    assert info[solver.agent_id]["model"] == "pc-gem"
+    assert info[solver.agent_id]["family"] == "gemini"
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine)()
+    _persist_agent_runs(db, "exec-internal-fb", manager.get_agent_info())
+    db.commit()
+    solver_rows = (
+        db.query(AgentRun)
+        .filter(AgentRun.execution_id == "exec-internal-fb")
+        .filter(AgentRun.agent_type == "solver")
+        .all()
+    )
+    assert len(solver_rows) == 1
+    assert (solver_rows[0].provider, solver_rows[0].model) == ("pc", "pc-gem")
+    db.close()
+
+    # Once a later debate round produces an output on the solver's active
+    # gpt-oss family, the superseded gemini exclusion is released.
+    manager.sync_round_outputs(
+        [
+            AgentOutput(
+                agent_id=solver.agent_id,
+                agent_type="solver",
+                position="updated",
+                confidence=0.8,
+                family="gpt-oss",
+                outcome="primary_success",
+            )
+        ]
+    )
+    assert manager._decisions[critic.agent_id].forbid_families == ("gpt-oss",)
 
 
 async def test_debate_round_excludes_same_family_outputs_from_critic() -> None:
@@ -1044,7 +1088,13 @@ async def test_debate_round_excludes_same_family_outputs_from_critic() -> None:
             self.provider = SimpleNamespace(provider_name="p")
             self.model = "m"
 
-        async def critique(self, question, others, round_number, context=None):
+        async def critique(
+            self,
+            question: str,
+            others: list[AgentOutput],
+            round_number: int,
+            context: dict[str, Any] | None = None,
+        ) -> AgentOutput:
             captured[self.agent_id] = [o.agent_id for o in others]
             return AgentOutput(
                 agent_id=self.agent_id,
@@ -1092,3 +1142,179 @@ async def test_manager_critic_retry_fails_instead_of_using_solver_family(
     assert critic.family == "qwen"
     with pytest.raises(RateLimited):
         await manager._run_with_retry(critic, "Question?")
+
+
+async def test_run_all_independent_reconciles_caller_agents_after_retry(
+    tmp_path: Path,
+) -> None:
+    """Manager-level retry in run_all_independent updates caller's agents list."""
+    providers = {
+        "pa": [{"id": "pa-oss", "family": "gpt-oss", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver", "critic"]}],
+        "pc": [{"id": "pc-gem", "family": "gemini", "roles": ["solver", "critic"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    router._providers["pa"] = MockProvider(
+        always_fail={"solver": "rate_limit"}, provider_name="pa"
+    )
+    router._providers["pb"] = MockProvider(provider_name="pb", model="pb-qwen")
+    router._providers["pc"] = MockProvider(provider_name="pc", model="pc-gem")
+
+    manager = AgentManager(router, "exec-reconcile")
+    agents = manager.create_team(_team("solver", "critic"))
+    orig_solver = agents[0]
+    assert orig_solver.family == "gpt-oss"
+
+    await manager.run_all_independent(agents, "Question?")
+    assert agents[0] is manager.agents[orig_solver.agent_id]
+    assert agents[0] is not orig_solver
+    assert agents[0].family == "gemini"
+
+
+async def test_critic_replacement_updates_solver_forbid_families(
+    tmp_path: Path,
+) -> None:
+    """When a critic retries onto a new family, solver exclusions update so
+    the solver can recover onto the former critic family and avoids the new one."""
+    providers = {
+        "pa": [{"id": "pa-oss", "family": "gpt-oss", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver", "critic"]}],
+        "pc": [{"id": "pc-gem", "family": "gemini", "roles": ["solver", "critic"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    router._providers["pa"] = MockProvider(
+        always_fail={"solver": "malformed"}, provider_name="pa"
+    )
+    router._providers["pb"] = MockProvider(
+        always_fail={"critic": "rate_limit"}, provider_name="pb", model="pb-qwen"
+    )
+    router._providers["pc"] = MockProvider(provider_name="pc", model="pc-gem")
+
+    manager = AgentManager(router, "exec-critic-sync-solver")
+    solver, critic = manager.create_team(_team("solver", "critic"))
+    assert solver.family == "gpt-oss"
+    assert critic.family == "qwen"
+    assert manager._decisions[solver.agent_id].forbid_families == ("qwen",)
+
+    # Critic fails on qwen and retries onto gemini; solver now forbids gemini,
+    # freeing qwen as a valid independent recovery family for the solver.
+    await manager._run_with_retry(critic, "Question?")
+    assert manager.agents[critic.agent_id].family == "gemini"
+    assert manager._decisions[solver.agent_id].forbid_families == ("gemini",)
+    assert solver._forbid_families == {"gemini"}
+
+    out = await solver.run("Question?")
+    assert out.family == "qwen"
+    assert out.family != manager.agents[critic.agent_id].family
+
+
+async def test_circuit_reroute_retains_prior_output_family_until_replaced(
+    tmp_path: Path,
+) -> None:
+    """Rerouting an open-circuited solver keeps its prior output's family
+    excluded for critics until sync_round_outputs() replaces that output."""
+    from src.agents.base_agent import AgentOutput
+
+    router, _ = _router(
+        tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    manager = AgentManager(router, "exec-reroute-retain")
+    solver, critic = manager.create_team(_team("solver", "critic"))
+    assert solver.family == "gpt-oss"
+    assert critic.family == "qwen"
+
+    for _ in range(3):
+        manager.breaker.record_failure(solver.model, "solver")
+    label = manager.reroute_open_circuit(solver)
+    assert label is not None
+    new_solver = manager.agents[solver.agent_id]
+    assert new_solver.family == "gemini"
+    # Prior gpt-oss output is still active until debate replaces it.
+    assert manager._decisions[critic.agent_id].forbid_families == (
+        "gemini",
+        "gpt-oss",
+    )
+
+    manager.sync_round_outputs(
+        [
+            AgentOutput(
+                agent_id=solver.agent_id,
+                agent_type="solver",
+                position="fresh",
+                confidence=0.8,
+                family="gemini",
+                outcome="primary_success",
+            )
+        ]
+    )
+    assert manager._decisions[critic.agent_id].forbid_families == ("gemini",)
+
+
+async def test_critic_validation_fallback_rejects_attacked_peer_families(
+    tmp_path: Path,
+) -> None:
+    """During critique(), a critic validation fallback skips families of peer
+    outputs it is attacking (peer critics, researchers, debate-fallback solvers)."""
+    from src.agents.base_agent import AgentOutput, AgentValidationError
+    from src.agents.critic import CriticAgent
+
+    router, _ = _router(
+        tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    router._providers["pb"] = MockProvider(
+        always_fail={"critic": "malformed"}, provider_name="pb", model="pb-strong"
+    )
+    router._providers["pc"] = MockProvider(provider_name="pc", model="pc-flash")
+    router._providers["pd"] = MockProvider(provider_name="pd", model="pd-chat")
+
+    routing = router.route_team(_team("solver", "critic"))
+    _, critic_dec = routing.decisions
+    assert critic_dec.family == "qwen"
+
+    critic = CriticAgent(
+        agent_id="critic_01",
+        provider=router._providers["pb"],
+        model=critic_dec.model,
+        router=router,
+        routing=critic_dec,
+        family=critic_dec.family,
+        forbid_families=critic_dec.forbid_families,
+    )
+    others = [
+        AgentOutput(
+            agent_id="solver_01",
+            agent_type="solver",
+            position="p1",
+            confidence=0.8,
+            family="gpt-oss",
+            outcome="primary_success",
+        ),
+        AgentOutput(
+            agent_id="critic_02",
+            agent_type="critic",
+            position="p2",
+            confidence=0.7,
+            family="gemini",
+            outcome="primary_success",
+        ),
+    ]
+    # Critic must skip both gpt-oss (solver) and gemini (peer critic) -> mistral.
+    out = await critic.critique("Q?", others, round_number=1)
+    assert out.outcome == "fallback_success"
+    assert out.family == "mistral"
+
+    # When no non-peer family remains, fallback is rejected rather than
+    # critiquing a peer from the same family.
+    others_all = [
+        *others,
+        AgentOutput(
+            agent_id="researcher_01",
+            agent_type="researcher",
+            position="p3",
+            confidence=0.7,
+            family="mistral",
+            outcome="primary_success",
+        ),
+    ]
+    with pytest.raises(AgentValidationError):
+        await critic.critique("Q?", others_all, round_number=1)

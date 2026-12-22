@@ -242,6 +242,7 @@ class BaseAgent:
         self._forbid_families: set[str] = {
             str(f).strip() for f in (forbid_families or ()) if str(f).strip()
         }
+        self.last_output_provenance: dict[str, str] | None = None
         self.last_usage = self._zero_usage()
 
     @staticmethod
@@ -341,6 +342,7 @@ class BaseAgent:
         self._record_usage(response)
 
         valid_ids = self._valid_ids_from_context(context)
+        extra_forbid = self._peer_forbid_families_from_context(self.agent_type, context)
         try:
             output = self._parse_and_validate(response.content, valid_ids=valid_ids)
             output.outcome = "primary_success"
@@ -378,7 +380,11 @@ class BaseAgent:
                 output = self._parse_and_validate(response.content, valid_ids=valid_ids)
             except AgentValidationError as second_error:
                 output, response, latency_ms = await self._fallback_attempt(
-                    second_error, messages, temperature, valid_ids
+                    second_error,
+                    messages,
+                    temperature,
+                    valid_ids,
+                    extra_forbid_families=extra_forbid,
                 )
                 provider_name = output.provider
                 model = output.model
@@ -399,6 +405,12 @@ class BaseAgent:
         output.latency_ms = latency_ms
         output._numbered_sources = numbered_sources
         output.raw_content = response.content
+        self.last_output_provenance = {
+            "provider_name": output.provider,
+            "model": output.model,
+            "family": output.family,
+            "outcome": output.outcome,
+        }
         logger.info(
             f"Agent   │ {self.agent_id} → confidence: {output.confidence:.0%} "
             f"(raw {output.confidence_raw}), tokens: {output.tokens_used} "
@@ -413,13 +425,16 @@ class BaseAgent:
         messages: list[ChatMessage],
         temperature: float,
         valid_ids: list[str] | None,
+        extra_forbid_families: set[str] | None = None,
     ) -> tuple[AgentOutput, ProviderResponse, float]:
         """One attempt on another family via the router (or raise).
 
         Returns (output, response, latency_ms) with provenance pre-filled
         from the fallback decision.
         """
-        fallback = self._fallback_decision(error)
+        fallback = self._fallback_decision(
+            error, extra_forbid_families=extra_forbid_families
+        )
         if fallback is None:
             raise error
         logger.info(
@@ -447,7 +462,11 @@ class BaseAgent:
         output.outcome = "fallback_success"
         return output, response, latency_ms
 
-    def _fallback_decision(self, error: Exception) -> Any:
+    def _fallback_decision(
+        self,
+        error: Exception,
+        extra_forbid_families: set[str] | None = None,
+    ) -> Any:
         """Ask the router for another family, or None if unavailable.
 
         Fail-open: routers without fallback_for (e.g. test doubles) simply
@@ -462,11 +481,15 @@ class BaseAgent:
         if router is None or routing is None or not callable(fallback_for):
             return None
         allowed = self._allowed_families
-        forbid = set(self._forbid_families) | {
-            str(f).strip()
-            for f in (getattr(routing, "forbid_families", ()) or ())
-            if str(f).strip()
-        }
+        forbid = (
+            set(self._forbid_families)
+            | {
+                str(f).strip()
+                for f in (getattr(routing, "forbid_families", ()) or ())
+                if str(f).strip()
+            }
+            | {str(f).strip() for f in (extra_forbid_families or ()) if str(f).strip()}
+        )
         current = routing
         seen: set[tuple[str, str]] = {
             (
@@ -519,6 +542,31 @@ class BaseAgent:
         if context and isinstance(context.get("valid_agent_ids"), list):
             return [str(aid) for aid in context["valid_agent_ids"]]
         return None
+
+    @staticmethod
+    def _peer_forbid_families_from_context(
+        agent_type: str,
+        context: dict[str, Any] | None,
+    ) -> set[str]:
+        """Families of peer outputs a critic is attacking (critique/adversarial)."""
+        if agent_type != "critic" or not context:
+            return set()
+        if context.get("mode") not in ("critique", "adversarial"):
+            return set()
+        other_outputs = context.get("other_outputs")
+        if not isinstance(other_outputs, list):
+            return set()
+        families: set[str] = set()
+        for item in other_outputs:
+            fam = (
+                item.get("family", "")
+                if isinstance(item, dict)
+                else getattr(item, "family", "")
+            )
+            cleaned = str(fam or "").strip()
+            if cleaned:
+                families.add(cleaned)
+        return families
 
     def _parse_and_validate(
         self, content: str, valid_ids: list[str] | None = None

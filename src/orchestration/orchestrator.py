@@ -1079,6 +1079,10 @@ class Orchestrator:
                 question + attachment_context,
                 timeout_s=deadline.timeout_for_call(),
             )
+            agent_manager.sync_round_outputs(outputs)
+            providers_used = sorted(
+                {a.provider.provider_name for a in agent_manager.agents.values()}
+            )
 
             # Aggregate token usage from independent solving phase
             for o in outputs:
@@ -1300,6 +1304,7 @@ class Orchestrator:
                     await emit_breaker_trips()
                     if challenged is not None:
                         outputs, consensus_result, challenge = challenged
+                        agent_manager.sync_round_outputs(outputs)
                         if challenge is not None:
                             total_tokens += challenge.tokens_used
                             budget.record_tokens(challenge.tokens_used)
@@ -1379,6 +1384,7 @@ class Orchestrator:
                     timeout_s=deadline.timeout_for_call(),
                     attachment_context=attachment_context,
                 )
+                agent_manager.sync_round_outputs(outputs)
                 budget.record_debate_round()
 
                 # Debate critiques bypass the manager retry path, so record
