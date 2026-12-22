@@ -279,7 +279,7 @@ def test_provider_without_verification_date_is_rejected() -> None:
     )
     with pytest.raises(LimitsNotFilledError, match="quota_last_verified"):
         validate_provider_limits(
-            "fixture-provider", incomplete, today=date(2026, 12, 6)
+            "fixture-provider", incomplete, today=date(2026, 12, 22)
         )
 
 
