@@ -17,6 +17,7 @@ Fail-closed guarantees:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -62,6 +63,20 @@ MIN_VERIFICATION_BUDGET_SECONDS = 2.0
 DEFAULT_VERIFIER_TIMEOUT_SECONDS = 15.0
 _RECORDED_PAIR_RE = re.compile(
     r"^\d+\.\s+claim_id=([^\s|]+)\s+\|\s+source_id=([^\s|]+)\s+\|",
+    re.MULTILINE,
+)
+_RECORDED_SOURCE_BLOCK_RE = re.compile(
+    rf"^{re.escape(UNTRUSTED_OPEN)} \[(pool-\d+)\] title=[^\r\n]*>\r?\nURL: ([^\r\n]+)$",
+    re.MULTILINE,
+)
+_RECORDED_CLAIM_BLOCK_RE = re.compile(
+    rf"^\d+\.\s+claim_id=([^\s|]+)\s+\|\s+source_id=([^\s|]+)\s+\|"
+    rf"[^\r\n]*\r?\n{re.escape(UNTRUSTED_OPEN)} \[([^\]]+)\] kind=claim>\r?\n"
+    rf"([^\r\n]+)\r?\n{re.escape(UNTRUSTED_CLOSE)}$",
+    re.MULTILINE,
+)
+_RECORDED_LEGACY_CLAIM_RE = re.compile(
+    r"^\d+\.\s+claim_id=([^\s|]+)\s+\|\s+source_id=([^\s|]+)\s+\|\s+claim=(\".*\")$",
     re.MULTILINE,
 )
 
@@ -287,10 +302,27 @@ def _build_user_prompt(
     )
 
 
-def _recorded_verifier_pairs(
+@dataclass(frozen=True)
+class _RecordedVerifierSnapshot:
+    pairs: set[tuple[str, str]]
+    pair_claims: dict[tuple[str, str], str | None]
+    source_keys: dict[str, str | None]
+
+
+def _decode_recorded_claim(raw_json: str) -> str | None:
+    try:
+        decoded = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(decoded, str):
+        return None
+    return " ".join(decoded.split())
+
+
+def _recorded_verifier_snapshot(
     record: Mapping[str, Any] | None,
-) -> list[tuple[str, str]] | None:
-    """Return submitted (claim_id, source_id) pairs if record is a verifier call."""
+) -> _RecordedVerifierSnapshot | None:
+    """Extract recorded pair, claim text, and URL identity if record is a verifier call."""
     if not isinstance(record, Mapping):
         return None
     messages = record.get("messages")
@@ -303,15 +335,82 @@ def _recorded_verifier_pairs(
     )
     if not is_verifier:
         return None
-    pairs: list[tuple[str, str]] = []
+    pairs: set[tuple[str, str]] = set()
+    pair_claims: dict[tuple[str, str], str | None] = {}
+    source_keys: dict[str, str | None] = {}
+
+    def _record_claim(key: tuple[str, str], normalized: str | None) -> None:
+        if key not in pair_claims:
+            pair_claims[key] = normalized
+        elif pair_claims[key] != normalized:
+            pair_claims[key] = None
+
     for msg in messages:
         if not isinstance(msg, Mapping) or msg.get("role") != "user":
             continue
-        for claim_id, source_id in _RECORDED_PAIR_RE.findall(
-            str(msg.get("content", ""))
+        content = str(msg.get("content", ""))
+        for claim_id, source_id in _RECORDED_PAIR_RE.findall(content):
+            pairs.add((claim_id, source_id))
+        for source_id, raw_url in _RECORDED_SOURCE_BLOCK_RE.findall(content):
+            res_key = verifier_resource_key(raw_url) or None
+            if source_id not in source_keys:
+                source_keys[source_id] = res_key
+            elif source_keys[source_id] != res_key:
+                source_keys[source_id] = None
+        for (
+            claim_id,
+            source_id,
+            block_claim_id,
+            raw_json,
+        ) in _RECORDED_CLAIM_BLOCK_RE.findall(content):
+            key = (claim_id, source_id)
+            normalized = (
+                _decode_recorded_claim(raw_json) if block_claim_id == claim_id else None
+            )
+            _record_claim(key, normalized)
+        for claim_id, source_id, raw_json in _RECORDED_LEGACY_CLAIM_RE.findall(content):
+            _record_claim((claim_id, source_id), _decode_recorded_claim(raw_json))
+    return _RecordedVerifierSnapshot(
+        pairs=pairs,
+        pair_claims=pair_claims,
+        source_keys=source_keys,
+    )
+
+
+def _callable_accepts_kwarg(fn: Any, kwarg: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for name, param in sig.parameters.items():
+        if param.kind is inspect.Parameter.VAR_KEYWORD:
+            return True
+        if name == kwarg and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
         ):
-            pairs.append((claim_id, source_id))
-    return pairs
+            return True
+    return False
+
+
+def _router_method_accepts_kwarg(router: Any, method_name: str, kwarg: str) -> bool:
+    current = router
+    seen_ids: set[int] = set()
+    for _ in range(8):
+        if current is None or id(current) in seen_ids:
+            return False
+        seen_ids.add(id(current))
+        fn = getattr(current, method_name, None)
+        if not callable(fn) or not _callable_accepts_kwarg(fn, kwarg):
+            return False
+        obj_dict = getattr(current, "__dict__", None)
+        if isinstance(obj_dict, Mapping) and "_inner" in obj_dict:
+            current = obj_dict["_inner"]
+        elif isinstance(obj_dict, Mapping) and "_w" in obj_dict:
+            current = obj_dict["_w"]
+        else:
+            break
+    return True
 
 
 def _parse_reply(content: str) -> _ModelVerificationReply:
@@ -334,21 +433,17 @@ def _route_verifier(
     route_fn = getattr(router, "route", None)
     if not callable(route_fn):
         return None
+    supports_route_kwargs = _router_method_accepts_kwarg(
+        router, "route", "time_budget_minutes"
+    ) and _router_method_accepts_kwarg(router, "route", "allowed_families")
     try:
-        return route_fn(
-            "critic",
-            time_budget_minutes=time_budget_minutes,
-            allowed_families=allowed_families,
-        )
-    except TypeError:
-        try:
-            return route_fn("critic")
-        except Exception as exc:  # noqa: BLE001 — fail closed to not_assessed
-            logger.warning(
-                "Verify  │ Claim verification routing failed (type=%s)",
-                type(exc).__name__,
+        if supports_route_kwargs:
+            return route_fn(
+                "critic",
+                time_budget_minutes=time_budget_minutes,
+                allowed_families=allowed_families,
             )
-            return None
+        return route_fn("critic")
     except Exception as exc:  # noqa: BLE001 — fail closed to not_assessed
         logger.warning(
             "Verify  │ Claim verification routing failed (type=%s)",
@@ -365,7 +460,7 @@ def _fallback_decision(
 ) -> Any | None:
     if isinstance(router, ReplayRouter):
         nxt = router.peek_record()
-        if _recorded_verifier_pairs(nxt) is None:
+        if _recorded_verifier_snapshot(nxt) is None:
             return None
         prefer = str((nxt or {}).get("provider") or "") or None
         return router.route("critic", prefer_provider=prefer)
@@ -374,6 +469,9 @@ def _fallback_decision(
         return None
     current = decision
     allowed = set(allowed_families) if allowed_families else None
+    supports_allowed_kw = _router_method_accepts_kwarg(
+        router, "fallback_for", "allowed_families"
+    )
     seen: set[tuple[str, str]] = {
         (
             str(getattr(decision, "provider_name", "")),
@@ -382,11 +480,11 @@ def _fallback_decision(
     }
     for _ in range(100):
         try:
-            try:
+            if supports_allowed_kw:
                 candidate = fallback_for(
                     current, error, allowed_families=allowed_families
                 )
-            except TypeError:
+            else:
                 candidate = fallback_for(current, error)
         except Exception as exc:  # noqa: BLE001 — fail closed on router error
             logger.warning(
@@ -608,23 +706,51 @@ async def evaluate_claim_support(
     excerpt_index, ambiguous_keys = _build_excerpt_lookup(retrieved_sources)
     is_replay = isinstance(router, ReplayRouter)
     replay_record: Mapping[str, Any] | None = None
-    replay_pairs: list[tuple[str, str]] | None = None
+    replay_snapshot: _RecordedVerifierSnapshot | None = None
     if is_replay:
         replay_record = router.peek_record()
-        replay_pairs = _recorded_verifier_pairs(replay_record)
-        if replay_pairs is not None:
-            pair_set = set(replay_pairs)
+        replay_snapshot = _recorded_verifier_snapshot(replay_record)
+        if replay_snapshot is not None:
+            seen_keys: set[tuple[str, str]] = set()
             resolved = {}
             queued = []
             for candidate in candidates:
                 key = (candidate.claim_id, candidate.source_id)
-                if key in pair_set:
-                    queued.append(candidate)
-                else:
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                if key not in replay_snapshot.pairs:
                     resolved[key] = _make_unassessed(
                         candidate,
                         "Claim-source pair was not included in recorded verification.",
                     )
+                    continue
+                index = _parse_pool_index(candidate.source_id)
+                pool_source = pool.get(index) if index is not None else None
+                safe_url = (
+                    safe_source_url(pool_source.url) if pool_source is not None else ""
+                )
+                current_res_key = verifier_resource_key(safe_url) if safe_url else ""
+                recorded_res_key = replay_snapshot.source_keys.get(candidate.source_id)
+                if (
+                    not current_res_key
+                    or not recorded_res_key
+                    or current_res_key != recorded_res_key
+                ):
+                    resolved[key] = _make_unassessed(
+                        candidate,
+                        "Recorded verification source URL did not match current source.",
+                    )
+                    continue
+                normalized_claim = " ".join(candidate.claim.split())
+                recorded_claim = replay_snapshot.pair_claims.get(key)
+                if recorded_claim is None or normalized_claim != recorded_claim:
+                    resolved[key] = _make_unassessed(
+                        candidate,
+                        "Recorded verification claim text did not match current claim.",
+                    )
+                    continue
+                queued.append(candidate)
             blocks = []
         else:
             resolved, queued, blocks = _pack_candidates(
@@ -671,13 +797,13 @@ async def evaluate_claim_support(
             failed=failed,
         )
 
-    if is_replay and replay_pairs is None:
+    if is_replay and replay_snapshot is None:
         return _finish_unassessed(
             "Claim evaluation was not recorded for this replay.",
             called_model=False,
         )
 
-    if not queued:
+    if not queued and not is_replay:
         return _finish_unassessed("", called_model=False)
 
     if (

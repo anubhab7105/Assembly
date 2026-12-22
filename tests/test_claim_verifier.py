@@ -1437,3 +1437,200 @@ async def test_fallback_respects_family_pin_and_excludes_failed_primary() -> Non
         )
         is None
     )
+
+
+async def test_replay_enforces_recorded_url_and_claim_identity() -> None:
+    from src.providers.replay_provider import RecordingRouter, replay_router_for
+
+    pool = [
+        SourceRef(title="Alpha", url="https://alpha.example/study"),
+        SourceRef(title="Gamma", url="https://gamma.org/report"),
+    ]
+    retrieved = [
+        {
+            "title": "Alpha",
+            "url": "https://alpha.example/study",
+            "snippet": "Study confirms water boils at 100C.",
+        },
+        {
+            "title": "Gamma",
+            "url": "https://gamma.org/report",
+            "snippet": "Report confirms water boils at 100C.",
+        },
+    ]
+    evidence = [
+        EvidenceItem(claim="Water boils at 100C.", source_id="[1]"),
+        EvidenceItem(claim="Water boils at 100C.", source_id="[2]"),
+    ]
+    candidates, _, _, _ = extract_claim_source_candidates(
+        "Water boils at 100C [1] [2].", evidence, pool
+    )
+    provider = MockProvider(
+        provider_name="mock-rec",
+        scripts={
+            "verify_claims": {
+                "assessments": [
+                    {
+                        "claim_id": "claim-1",
+                        "source_id": "pool-1",
+                        "status": "supported",
+                        "reason": "Alpha confirms 100C.",
+                    },
+                    {
+                        "claim_id": "claim-1",
+                        "source_id": "pool-2",
+                        "status": "supported",
+                        "reason": "Gamma confirms 100C.",
+                    },
+                ]
+            }
+        },
+    )
+    recorder = RecordingRouter(_StubRouter(provider))
+    live_run = await evaluate_claim_support(candidates, pool, retrieved, recorder)
+    live_composed = _compose_with_assessments(
+        pool, "Water boils at 100C [1] [2].", evidence, live_run.assessments
+    )
+    assert live_composed.verification.sources_verified == 2
+    assert "claim-1" in live_composed.corroborated_claims
+    assert len(recorder.records) == 1
+
+    # Subcase A: swapped pool ordering fails closed on both URLs and consumes record.
+    swapped_pool = [
+        SourceRef(title="Gamma", url="https://gamma.org/report"),
+        SourceRef(title="Alpha", url="https://alpha.example/study"),
+    ]
+    replay_swapped = replay_router_for(recorder.records, delay_scale=0.0)
+    run_swapped = await evaluate_claim_support(
+        candidates, swapped_pool, [], replay_swapped
+    )
+    composed_swapped = _compose_with_assessments(
+        swapped_pool, "Water boils at 100C [1] [2].", evidence, run_swapped.assessments
+    )
+    assert replay_swapped.remaining == 0
+    assert run_swapped.called_model is True
+    assert all(a.status == "not_assessed" for a in run_swapped.assessments)
+    assert all("source URL did not match" in a.reason for a in run_swapped.assessments)
+    assert composed_swapped.verification.sources_verified == 0
+    assert composed_swapped.corroborated_claims == frozenset()
+
+    # Subcase B: partial URL drift blocks false corroboration; tracking param matches.
+    drifted_pool = [
+        SourceRef(title="Alpha", url="https://alpha.example/study?utm_source=feed"),
+        SourceRef(title="Other", url="https://other.net/unrelated"),
+    ]
+    replay_drifted = replay_router_for(recorder.records, delay_scale=0.0)
+    run_drifted = await evaluate_claim_support(
+        candidates, drifted_pool, [], replay_drifted
+    )
+    composed_drifted = _compose_with_assessments(
+        drifted_pool, "Water boils at 100C [1] [2].", evidence, run_drifted.assessments
+    )
+    drifted_by_id = {a.source_id: a for a in run_drifted.assessments}
+    assert replay_drifted.remaining == 0
+    assert drifted_by_id["pool-1"].status == "supported"
+    assert drifted_by_id["pool-2"].status == "not_assessed"
+    assert "source URL did not match" in drifted_by_id["pool-2"].reason
+    assert composed_drifted.verification.sources_verified == 1
+    assert composed_drifted.corroborated_claims == frozenset()
+
+    # Subcase C: matching URLs with changed claim text fail closed.
+    altered_evidence = [
+        EvidenceItem(claim="Water boils at 50C.", source_id="[1]"),
+        EvidenceItem(claim="Water boils at 50C.", source_id="[2]"),
+    ]
+    altered_candidates, _, _, _ = extract_claim_source_candidates(
+        "Water boils at 50C [1] [2].", altered_evidence, pool
+    )
+    replay_claim = replay_router_for(recorder.records, delay_scale=0.0)
+    run_claim = await evaluate_claim_support(altered_candidates, pool, [], replay_claim)
+    assert replay_claim.remaining == 0
+    assert all(a.status == "not_assessed" for a in run_claim.assessments)
+    assert all("claim text did not match" in a.reason for a in run_claim.assessments)
+
+
+async def test_router_signature_inspection_does_not_retry_internal_type_error() -> None:
+    from src.providers.replay_provider import RecordingRouter
+    from src.research.claim_verifier import _fallback_decision, _route_verifier
+
+    def _dec(pid: str, model: str, family: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            provider=MockProvider(provider_name=pid, model=model),
+            provider_name=pid,
+            model=model,
+            family=family,
+            role="critic",
+        )
+
+    primary = _dec("p0", "m0", "fam-pin")
+    pinned_backup = _dec("p1", "m1", "fam-pin")
+
+    # Pin-aware fallback_for raising internal TypeError must fail closed without retry.
+    fb_calls = 0
+
+    class _DefectivePinAwareRouter:
+        def fallback_for(
+            self,
+            decision: Any,
+            error: Exception,
+            allowed_families: list[str] | None = None,
+        ) -> Any | None:
+            nonlocal fb_calls
+            fb_calls += 1
+            raise TypeError("internal router defect")
+
+    assert (
+        _fallback_decision(
+            _DefectivePinAwareRouter(), primary, TimeoutError("t"), ["fam-pin"]
+        )
+        is None
+    )
+    assert fb_calls == 1
+
+    # Keyword-capable route() raising internal TypeError must fail closed without retry.
+    route_calls = 0
+
+    class _DefectiveRouteRouter:
+        def route(
+            self,
+            agent_type: str,
+            time_budget_minutes: int = 5,
+            allowed_families: list[str] | None = None,
+        ) -> Any:
+            nonlocal route_calls
+            route_calls += 1
+            raise TypeError("internal route defect")
+
+    assert _route_verifier(_DefectiveRouteRouter(), 5, ["fam-pin"]) is None
+    assert route_calls == 1
+
+    # Minimal 1-arg route() is called once without kwargs and succeeds.
+    minimal_calls = 0
+
+    class _MinimalRouteRouter:
+        def route(self, agent_type: str) -> Any:
+            nonlocal minimal_calls
+            minimal_calls += 1
+            return primary
+
+    assert _route_verifier(_MinimalRouteRouter(), 5, ["fam-pin"]) is primary
+    assert minimal_calls == 1
+
+    # RecordingRouter wrapping a legacy 2-arg fallback_for() unwraps _inner cleanly.
+    legacy_calls = 0
+
+    class _LegacyInnerRouter:
+        def fallback_for(self, decision: Any, error: Exception) -> Any | None:
+            nonlocal legacy_calls
+            legacy_calls += 1
+            return pinned_backup
+
+    wrapped = RecordingRouter(_LegacyInnerRouter())
+    picked = _fallback_decision(wrapped, primary, TimeoutError("t"), ["fam-pin"])
+    assert picked is not None
+    assert (picked.provider_name, picked.model, picked.family) == (
+        "p1",
+        "m1",
+        "fam-pin",
+    )
+    assert legacy_calls == 1
