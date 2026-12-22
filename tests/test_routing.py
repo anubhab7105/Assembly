@@ -1223,6 +1223,12 @@ async def test_circuit_reroute_retains_prior_output_family_until_replaced(
     assert solver.family == "gpt-oss"
     assert critic.family == "qwen"
 
+    solver.last_output_provenance = {
+        "provider_name": solver.provider.provider_name,
+        "model": solver.model,
+        "family": solver.family,
+        "outcome": "primary_success",
+    }
     for _ in range(3):
         manager.breaker.record_failure(solver.model, "solver")
     label = manager.reroute_open_circuit(solver)
@@ -1248,6 +1254,42 @@ async def test_circuit_reroute_retains_prior_output_family_until_replaced(
         ]
     )
     assert manager._decisions[critic.agent_id].forbid_families == ("gemini",)
+
+
+async def test_circuit_reroute_skips_unproduced_or_failed_family(
+    tmp_path: Path,
+) -> None:
+    """Rerouting an agent without a live successful output must not record its
+    assignment family in _produced_solver_families or _produced_critic_families."""
+    router, _ = _router(
+        tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    manager = AgentManager(router, "exec-reroute-no-output")
+    solver, critic = manager.create_team(_team("solver", "critic"))
+    assert solver.family == "gpt-oss"
+    assert critic.family == "qwen"
+
+    # Solver has never produced an output (last_output_provenance is None).
+    for _ in range(3):
+        manager.breaker.record_failure(solver.model, "solver")
+    assert manager.reroute_open_circuit(solver) is not None
+    assert solver.agent_id not in manager._produced_solver_families
+    assert manager._decisions[critic.agent_id].forbid_families == ("gemini",)
+
+    # Critic last output is a failed sentinel.
+    critic.last_output_provenance = {
+        "provider_name": critic.provider.provider_name,
+        "model": critic.model,
+        "family": critic.family,
+        "outcome": "failed",
+    }
+    for _ in range(3):
+        manager.breaker.record_failure(critic.model, "critic")
+    assert manager.reroute_open_circuit(critic) is not None
+    assert critic.agent_id not in manager._produced_critic_families
+    assert manager._decisions[solver.agent_id].forbid_families == (
+        manager.agents[critic.agent_id].family,
+    )
 
 
 async def test_critic_validation_fallback_rejects_attacked_peer_families(

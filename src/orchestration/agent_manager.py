@@ -687,19 +687,20 @@ class AgentManager:
         pending_results = (
             agent.search_results if hasattr(agent, "search_results") else []
         )
-        prior_family = str(getattr(agent, "family", "") or "").strip()
-        if (
-            agent.agent_type == "solver"
-            and prior_family
-            and agent.agent_id not in self._produced_solver_families
-        ):
-            self._produced_solver_families[agent.agent_id] = prior_family
-        elif (
-            agent.agent_type == "critic"
-            and prior_family
-            and agent.agent_id not in self._produced_critic_families
-        ):
-            self._produced_critic_families[agent.agent_id] = prior_family
+        produced = (
+            self._produced_solver_families
+            if agent.agent_type == "solver"
+            else self._produced_critic_families
+            if agent.agent_type == "critic"
+            else None
+        )
+        if produced is not None and agent.agent_id not in produced:
+            provenance = getattr(agent, "last_output_provenance", None)
+            if isinstance(provenance, dict):
+                prior_outcome = str(provenance.get("outcome") or "").strip()
+                prior_family = str(provenance.get("family") or "").strip()
+                if prior_family and prior_outcome not in ("failed", "not_run"):
+                    produced[agent.agent_id] = prior_family
         fresh = self._instantiate(
             spec,
             fallback,
