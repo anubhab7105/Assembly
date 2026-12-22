@@ -115,14 +115,22 @@ def test_catalog_freshness_gate_keeps_unknown_or_stale_providers_unroutable() ->
     from src.providers.config import provider_limits_issue
 
     config = load_models_config()
+    gemini_today = date(2026, 12, 22)
+    groq_today = date(2026, 12, 20)
     today = date(2026, 12, 6)
 
     # These dashboard-backed entries have all four required fields and a
-    # fresh verification date. Optional TPD must not block them.
-    assert (
-        provider_limits_issue("gemini", config.providers["gemini"], today=today) is None
+    # fresh verification date. Use a controlled date for each snapshot:
+    # Gemini was refreshed on Dec 22, while Groq remains fresh through Dec 20.
+    # Optional TPD must not block either provider.
+    gemini_issue = provider_limits_issue(
+        "gemini", config.providers["gemini"], today=gemini_today
     )
-    assert provider_limits_issue("groq", config.providers["groq"], today=today) is None
+    groq_issue = provider_limits_issue(
+        "groq", config.providers["groq"], today=groq_today
+    )
+    assert gemini_issue is None
+    assert groq_issue is None
 
     # Unknown required fields and stale verification dates must remain visible
     # as readiness issues rather than being silently treated as unlimited.
