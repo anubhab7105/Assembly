@@ -18,10 +18,10 @@ def test_catalog_includes_key_steps_and_fallback(monkeypatch) -> None:
     class FixedDate(date):
         @classmethod
         def today(cls):
-            return cls(2026, 12, 6)
+            return cls(2026, 12, 22)
 
-    # Keep this dashboard-backed catalog test deterministic beyond the
-    # metadata's 14-day freshness window.
+    # Use the refreshed Gemini verification date so its catalog readiness
+    # assertion remains deterministic after the metadata refresh.
     monkeypatch.setattr(provider_config, "date", FixedDate)
     client = TestClient(app)
     resp = client.get("/api/catalog")
