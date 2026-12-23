@@ -1555,3 +1555,9 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - **Decision:** `_note_if_disabled` now *appends* the disabled-provider note when a message is already present (replaces only when empty), so both facts survive. Regression test `test_huggingface_authorize_lapse_on_disabled_provider_keeps_note` asserts both substrings; verified failing on the pre-fix code at the new assertion.
 - **Verification:** adapter suite → 16 passed; combined keys/adapters/freshness/leak gate → 153 passed; `ruff check src/ tests/` and `ruff format --check` clean.
 
+
+## 2026-12-23 — PR #219 review round 3: narrow HF lapse fix + OpenRouter quota scope
+
+- **Context:** anubhab's follow-up review requested (1) the disabled-note composition be handled *narrowly in the Hugging Face path* rather than by changing the shared `_note_if_disabled` contract, and (2) corrected the OpenRouter observed-quota `scope` label — `GET /api/v1/key` reports a per-key allowance, not an account-wide one.
+- **Decision:** reverted `_note_if_disabled` in `base.py` to its original replace-when-empty behavior; `huggingface.py` now composes the disabled note onto the authorize-lapse message locally, so both facts (reauthorization stop + disabled-provider warning) reach the caller without widening the shared helper. The OpenRouter `ObservedQuota.scope` in `keys.py` is now `"key (free-model daily allowance)"` with the `/api/v1/key` source path unchanged.
+- **Verification:** regression proof — with the `src/` changes stashed, `test_openrouter_verification_keeps_free_daily_cap_distinct_from_rpd` fails on the old `account` scope; with the fix, both it and `test_huggingface_authorize_lapse_on_disabled_provider_keeps_note` pass. Suites: `test_provider_adapters.py` + `test_gemini_key_test.py` → 57 passed; combined with `test_key_auto_verification.py` + `test_key_handling.py` → 127 passed; `ruff check` and `ruff format --check` clean on all touched files.

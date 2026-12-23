@@ -489,7 +489,7 @@ def _build_key_metadata_verification(
                     field="free_model_requests_per_day",
                     value=value,
                     unit="requests/day",
-                    scope="account (free-model policy)",
+                    scope="key (free-model daily allowance)",
                     source="OpenRouter GET /api/v1/key data.free_model_daily_requests.limit",
                 )
             )

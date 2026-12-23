@@ -41,21 +41,28 @@ class HuggingFaceAdapter(ProviderAdapter):
                     else None
                 )
             if authorization_lapsed:
-                return self._note_if_disabled(
-                    spec,
-                    KeyTestResponse(
-                        provider=self.provider_id,
-                        valid=result.valid,
-                        rate_limited=False,
-                        error_code=result.error_code,
-                        model=model or None,
-                        model_available=result.model_available,
-                        message=(
-                            "Stored key changed during verification; remaining "
-                            "model checks were skipped."
-                        ),
+                lapse_result = KeyTestResponse(
+                    provider=self.provider_id,
+                    valid=result.valid,
+                    rate_limited=False,
+                    error_code=result.error_code,
+                    model=model or None,
+                    model_available=result.model_available,
+                    message=(
+                        "Stored key changed during verification; remaining "
+                        "model checks were skipped."
                     ),
                 )
+                if not spec.enabled and lapse_result.valid:
+                    # Narrow handling (maintainer review): compose the
+                    # disabled note here rather than changing the shared
+                    # ``_note_if_disabled`` contract, so both facts — the
+                    # reauthorization stop AND the disabled-provider
+                    # warning — reach the caller.
+                    lapse_result.message = (
+                        f"{lapse_result.message} {self._disabled_note()}"
+                    )
+                return lapse_result
             available_models = [
                 model_id
                 for model_id, available in model_availability.items()
