@@ -18,7 +18,9 @@ from sqlalchemy.pool import StaticPool
 
 from src.core.config import settings
 from src.core.keystore import (
+    CatalogUnavailableError,
     EnvKeyStore,
+    KeyringAccessError,
     KeyringKeyStore,
     RequestKeyStore,
     get_keystore,
@@ -87,6 +89,167 @@ def test_keyring_store_roundtrip_with_stub(monkeypatch, fake_key: str) -> None:
     assert fake_key not in repr(store) + repr(keys)
     store.clear()
     assert not store.has("groq")
+
+
+def test_delete_strict_is_idempotent_for_missing_entry(monkeypatch) -> None:
+    """Deleting a never-stored entry is success, not an error (PR #207
+    review: genuinely missing ≠ failed deletion)."""
+    monkeypatch.setitem(sys.modules, "keyring", _FakeKeyring)
+    _FakeKeyring._vault.clear()
+    KeyringKeyStore(service="AssemblyTest").delete_strict("never-stored")
+
+
+def test_delete_strict_raises_when_backend_delete_fails(
+    monkeypatch, fake_key: str
+) -> None:
+    """A failing keyring backend must surface as a retryable
+    KeyringAccessError — never a silent success while the credential
+    still exists (PR #207 review: deletion honesty)."""
+
+    class _LockedKeyring(_FakeKeyring):
+        @classmethod
+        def delete_password(cls, service: str, username: str) -> None:
+            raise PermissionError("keyring is locked")
+
+    monkeypatch.setitem(sys.modules, "keyring", _LockedKeyring)
+    _LockedKeyring._vault.clear()
+    store = KeyringKeyStore(service="AssemblyTest")
+    store.set_key("groq", fake_key)
+    with pytest.raises(KeyringAccessError, match="delete failed"):
+        store.delete_strict("groq")
+
+
+def test_delete_strict_raises_when_entry_survives_delete(
+    monkeypatch, fake_key: str
+) -> None:
+    """A backend that claims success but keeps the entry also fails loudly
+    (PR #207 review: deletion honesty)."""
+
+    class _NoOpKeyring(_FakeKeyring):
+        @classmethod
+        def delete_password(cls, service: str, username: str) -> None:
+            return  # pretends to delete while keeping the entry
+
+    monkeypatch.setitem(sys.modules, "keyring", _NoOpKeyring)
+    _NoOpKeyring._vault.clear()
+    store = KeyringKeyStore(service="AssemblyTest")
+    store.set_key("groq", fake_key)
+    with pytest.raises(KeyringAccessError, match="still reports"):
+        store.delete_strict("groq")
+
+
+def test_clear_strict_raises_when_catalog_unavailable(monkeypatch) -> None:
+    """A bulk clear that cannot enumerate the keyring (unreadable
+    catalog) fails loudly as CatalogUnavailableError — never a silent
+    empty sweep reported as success, and never a KeyringAccessError
+    that would send users to retry the keyring instead of repairing the
+    catalog (CodeRabbit round 3 + PR #207 codex review)."""
+    monkeypatch.setitem(sys.modules, "keyring", _FakeKeyring)
+    _FakeKeyring._vault.clear()
+    store = KeyringKeyStore(service="AssemblyTest")
+
+    def _boom() -> Any:
+        raise OSError("catalog unreadable")
+
+    monkeypatch.setattr("src.providers.config.load_models_config", _boom)
+    with pytest.raises(CatalogUnavailableError, match="catalog unavailable"):
+        store.clear_strict()
+    # The catalog failure must not masquerade as a keyring failure.
+    assert not issubclass(CatalogUnavailableError, KeyringAccessError)
+
+
+def test_clear_strict_sweeps_past_failures_and_names_survivors(
+    monkeypatch, fake_key: str
+) -> None:
+    """One failing entry never stops the bulk sweep: later entries are
+    still deleted, and the aggregated error names exactly the survivors
+    (CodeRabbit round 3: one failure must not stop the sweep)."""
+    from types import SimpleNamespace
+
+    class _FlakyKeyring(_FakeKeyring):
+        @classmethod
+        def delete_password(cls, service: str, username: str) -> None:
+            if username == "groq":
+                raise PermissionError("keyring is locked")
+            super().delete_password(service, username)
+
+    monkeypatch.setitem(sys.modules, "keyring", _FlakyKeyring)
+    _FlakyKeyring._vault.clear()
+    # Point the strict sweep at a tiny fake catalog instead of models.yaml.
+    monkeypatch.setattr(
+        "src.providers.config.load_models_config",
+        lambda: SimpleNamespace(providers=["groq", "gemini"]),
+    )
+    store = KeyringKeyStore(service="AssemblyTest")
+    store.set_key("groq", fake_key)
+    store.set_key("gemini", fake_key)
+    with pytest.raises(KeyringAccessError, match=r"groq.*last error"):
+        store.clear_strict()
+    # The sweep continued past the failing entry: gemini is really gone.
+    assert not store.has("gemini")
+    assert store.has("groq")  # honestly still stored — never claimed gone
+
+
+def test_clear_strict_succeeds_and_empties_every_entry(
+    monkeypatch, fake_key: str
+) -> None:
+    """A healthy keyring answers a clean success with nothing left."""
+    from types import SimpleNamespace
+
+    monkeypatch.setitem(sys.modules, "keyring", _FakeKeyring)
+    _FakeKeyring._vault.clear()
+    monkeypatch.setattr(
+        "src.providers.config.load_models_config",
+        lambda: SimpleNamespace(providers=["groq", "gemini"]),
+    )
+    store = KeyringKeyStore(service="AssemblyTest")
+    store.set_key("groq", fake_key)
+    store.set_key("gemini", fake_key)
+    store.clear_strict()  # no raise
+    assert not store.has("groq")
+    assert not store.has("gemini")
+
+
+def test_clear_strict_surfaces_unreadable_catalog(monkeypatch, fake_key: str) -> None:
+    """An unreadable catalog must not let bulk deletion claim success over
+    an unknown keyring — and the raised error diagnoses the catalog, not
+    the keyring (CodeRabbit round 3 + PR #207 codex review)."""
+    monkeypatch.setitem(sys.modules, "keyring", _FakeKeyring)
+    _FakeKeyring._vault.clear()
+    store = KeyringKeyStore(service="AssemblyTest")
+    store.set_key("groq", fake_key)
+
+    def _boom() -> list[str]:
+        raise OSError("models.yaml unreadable")
+
+    monkeypatch.setattr("src.providers.config.load_models_config", _boom)
+    with pytest.raises(CatalogUnavailableError, match="catalog unavailable"):
+        store.clear_strict()
+    assert store.get_key_strict("groq") is not None  # nothing was claimed gone
+
+
+def test_clear_strict_continues_past_first_failure(monkeypatch, fake_key: str) -> None:
+    """One failing entry never stops the sweep: the other entries are still
+    deleted and the aggregated error names what may remain (CodeRabbit
+    round 3)."""
+
+    class _PartiallyLockedKeyring(_FakeKeyring):
+        @classmethod
+        def delete_password(cls, service: str, username: str) -> None:
+            if username == "groq":
+                raise PermissionError("locked entry")
+            cls._vault.pop((service, username), None)
+
+    monkeypatch.setitem(sys.modules, "keyring", _PartiallyLockedKeyring)
+    _PartiallyLockedKeyring._vault.clear()
+    store = KeyringKeyStore(service="AssemblyTest")
+    store.set_key("groq", fake_key)
+    store.set_key("gemini", fake_key)
+    with pytest.raises(KeyringAccessError, match="groq"):
+        store.clear_strict()
+    # gemini was still removed even though groq's delete failed.
+    assert store.get_key_strict("gemini") is None
+    assert store.get_key_strict("groq") is not None
 
 
 def test_env_store_refuses_production(monkeypatch) -> None:

@@ -1456,6 +1456,22 @@ Final composition records unassessed claim/source pairs and preserves citation n
   - Playwright (`npx playwright test`) was not run locally; it ran and passed in clean CI run [`49841067538`](https://github.com/anubhab7105/Assembly/actions/runs/49841067538) (`build-and-test` in 2m33s, `backend-test` in 1m36s, 0 skipped checks).
 - Recorded the baseline decision in `docs/decisions.md`.
 
+## 2026-12-17 — Desktop key auto-verification lifecycle (Issue #39, phase 2)
+
+- Implemented the remaining scope B.2/B.4 backend triggers on top of the merged phase-1 freshness work (PR #176):
+  - `POST /api/keys` (desktop) now automatically verifies the key in the same request — no separate Test press. The key is persisted *before* verification so a failed or unreachable check can never lose the credential; the result rides along in the response. Unknown providers are rejected with 404 before any side effect, and the save consumes the same per-IP `test_keys` budget as `POST /api/keys/test` because it performs the same auth-only probe.
+  - `POST /api/keys/{provider}/verify` (desktop): manual re-verify of one stored key (retry after a transient failure) — reads from the keyring, never echoes the key.
+  - `POST /api/keys/verify-all` (desktop): manual refresh of every stored key with bounded concurrency (`asyncio.Semaphore(3)`) and a 30 s outer timeout per provider; one provider's timeout or crash never aborts the sweep, and catalog providers without a stored key are reported in `skipped`.
+- Offline tests in `tests/test_key_auto_verification.py` (12 tests): auto-verify on save, key survives failed verification, replacement re-verifies the latest key, removal → 404 on re-verify, unknown provider 404, verify-all bounded-concurrency and timeout behavior, web-mode 400 guards, and key-leak scans with the sentinel fake key. `verify_provider_key` is stubbed — no network.
+- Verification: `ruff check .` clean, `ruff format --check` clean on changed files, `pytest` 900 passed locally (2 pre-existing/environmental failures: `test_time_controller` cp1252 encoding on Windows, `test_mock_provider` 0.05 s timing flake — both confirmed failing on stashed `main` or flaky across repeated runs).
+
+## 2026-12-19 — PR #207 review round: destination binding + deletion honesty
+
+- Addressed the two blocking items from the CHANGES_REQUESTED review on PR #207:
+  - **Provider destination binding:** `POST /api/keys/verify-all` now snapshots each held provider's validated transport destination (`spec.url`) at sweep start; each queued task re-reads the live catalog and refuses — with a structured per-provider message — to send the stored credential if membership *or* destination changed, then passes the just-validated catalog into `verify_provider_key` (no third unvalidated reload). `POST /api/keys` and `POST /api/keys/{provider}/verify` pass their pre-validated catalog through as well.
+  - **Key deletion failures:** new `KeyringKeyStore.delete_strict()` (idempotent for genuinely missing entries; raises `KeyringAccessError` on backend failure *and* on an entry that silently survives deletion); `clear()` uses it. `DELETE /api/keys/{provider}` prefers the strict delete and answers 503 "the key may still be stored" on keyring failure instead of false success; `DELETE /api/keys` does the same for `clear()`.
+- Regression tests (each verified failing on the pre-fix code by stashing `src/`): destination changed mid-sweep → nothing dispatched, destination-unchanged sanity dispatch, single-delete 503 on keyring failure, single-delete success via strict delete, delete-all 503 on keyring failure (API level, `tests/test_key_auto_verification.py`); `delete_strict` idempotency / backend failure / silent-keep (keystore level, `tests/test_key_handling.py`).
+- Verification: `pytest tests/test_key_auto_verification.py tests/test_key_handling.py` → 52 passed; related suites (`test_gemini_key_test`, `test_key_leak`, `test_key_metadata_verification`, `test_key_setup`, `test_preflight_context`) → 70 passed; full suite → 937 passed, 1 skipped, plus the known Windows cp1252 `test_time_controller` environmental failure (passes with `PYTHONUTF8=1`; pre-existing). `ruff check` and `ruff format --check` clean on all changed files. Sentinel fake keys asserted absent from every response body (key-leak scans stay green).
 
 ## 2026-12-18 — Enforce single-worker topology and restart behavior (Issue #191)
 
@@ -1473,3 +1489,56 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Implemented Rust-owned sidecar supervision, OS CSPRNG token generation (`getrandom = "0.3"` from existing `Cargo.lock`), private stdin delivery, log sanitization, loopback-only allow-listed `desktop_backend_request`, scoped ticket minting (`mint_desktop_run_ticket`, `mint_desktop_ws_ticket`), and `RunEvent::Exit` shutdown/zeroing in `desktop/src-tauri/src/desktop_auth.rs` and `desktop/src-tauri/src/lib.rs` (with no generic token getter).
 - Updated `desktop/src/main.ts` to launch via Rust IPC and navigate cleanly to `/frontend/index.html` without `?token=`, removed `window.ASSEMBLY_TOKEN` / `env.desktopToken` from `frontend/src/lib/env.ts`, and added module-scoped `frontend/src/lib/desktop-auth.ts` wired into `api-client.ts` and `use-execution.ts`.
 - Added regression tests across Python (`tests/test_desktop.py`, `tests/test_exe.py`), Rust (`cargo test --lib`), desktop config (`desktop/scripts/desktop-config.test.mjs`), and frontend Vitest (`desktop-auth.test.ts`, `use-execution.test.ts`), and updated `docs/threat-model.md` and `docs/decisions.md`.
+
+## 2026-12-19 — CodeRabbit round 3: all majors fixed (pair binding, per-step authority, strict bulk clear)
+
+- Fixed every major/minor finding from the CodeRabbit re-review of `b37544d`:
+  - **Backend identity binding:** `_provider_destination` returns `(base, url)` so a spec switching backends (google-genai → huggingface, both URL-less) is rejected like a URL change — `None == None` can no longer smuggle a backend swap through.
+  - **Empty-key save honesty:** the legacy clear form on `POST /api/keys` now goes through `delete_strict` (lenient path retained for fake stores) and answers a retryable 503 on keyring failure instead of acknowledging removal.
+  - **Per-step authority:** `verify_provider_key` accepts an `authorize` hook; stored-key verify paths pass one that re-reads the keyring, and multi-step flows (OpenRouter key-metadata follow-up, Hugging Face per-model probes) check it before every outbound step after the first, skipping the step (with an explanatory message) once the stored credential changes.
+  - **Pair (not part) binding:** the verify-all sweep snapshots `(credential sha256, (base, url))` per held provider at dispatch and only sends at execution when the pair is unchanged or was itself validated by a later save/verify request (process-local `_VALIDATED_PAIRS` registry of fingerprints only). This closes the swap window where a replaced key meets a reverted catalog edit.
+  - **Bulk deletion honesty:** new `KeyringKeyStore.clear_strict()` — strict catalog load (unreadable catalog raises instead of sweeping nothing), continues past per-entry failures, raises one aggregated error naming survivors; `DELETE /api/keys` prefers it and maps failures to 503.
+  - **Event loop:** all keyring/catalog reads and deletes in the keys endpoints now run via `asyncio.to_thread`.
+- Regression tests: 13 new tests across `tests/test_key_auto_verification.py` and `tests/test_key_handling.py` (backend swap, empty-key 503/success, OpenRouter metadata skip, HF probe stop, replaced-key + reverted-catalog pair window, later-save validation, bulk-clear catalog-unavailable / partial-failure / clean success), each verified failing on the pre-fix code by stashing the two `src/` files. Also removed a duplicate test definition found by ruff (F811).
+- Verification: `ruff check` clean, `ruff format --check` clean; keys suites → 107 passed (`test_gemini_key_test` + auto-verification + handling); full suite → 951 passed, 1 skipped, plus the known Windows cp1252 `test_time_controller` environmental failure only. Sentinel keys asserted absent from every response body.
+
+
+
+## 2026-12-20 — Codex review round: catalog failures stay catalog failures
+
+- Addressed the two codex findings from the PR #207 re-review (plus the maintainer's merge-sync request):
+  - **P1 typing:** `_load_catalog_or_retryable_error()` now declares `-> ModelsConfig` (type imported from `src.providers.config`), matching the repo's type-hints-on-all-functions rule.
+  - **P2 diagnosis:** new `CatalogUnavailableError` in `src/core/keystore.py` — deliberately not a subclass of `KeyringAccessError`. `KeyringKeyStore.clear_strict()` raises it when the catalog cannot be loaded (instead of wrapping the failure as an OS-keyring error), and `DELETE /api/keys` maps it to a 503 saying the *server catalog* is unavailable, so users repair the right thing; genuine keyring failures keep the keyring diagnosis.
+- Regression tests: the bulk-delete catalog-down API test now asserts the catalog diagnosis and explicitly rejects a keyring mention; the two keystore-level catalog-down tests assert `CatalogUnavailableError` (and that it is not a `KeyringAccessError` subclass).
+- Verification: keys suites (`test_gemini_key_test`, `test_key_auto_verification`, `test_key_handling`, `test_key_leak`) → 108 passed; metadata/setup/preflight suites → 28 passed; `ruff check` + `ruff format --check` clean. Also re-synced with `upstream/main` (29 new commits, no overlap with the keys surface) per the review's mergeability request.
+
+## 2026-12-20 — Anubhab re-review: authorize on save + Issue #180 docs restore
+
+- Addressed the two items from anubhab's latest CHANGES_REQUESTED pass on PR #207:
+  - **`authorize` on the save path:** `POST /api/keys` now passes the same per-step authorize hook as the manual verify endpoint and verify-all — once the stored credential is replaced or removed locally while a multi-step check (OpenRouter metadata, HF probes) is outstanding, the follow-up step is never sent. All three `verify_provider_key` call sites for stored-key flows are now wired identically.
+  - **Issue #180 docs entry:** the `2026-12-18 — Issue #180: Role-based partial-completion policy` entry in `docs/decisions.md` was accidentally dropped during the upstream merge-conflict resolution; restored verbatim from `upstream/main` (programmatically verified to match exactly) in its chronological position.
+- Regression tests: two new tests in `tests/test_key_auto_verification.py` — the save path's authorize hook lapses when the stored key is replaced mid-verification (follow-up never sent, newer credential preserved), and holds True while the key is unchanged (multi-step checks complete).
+- Verification: keys suites → 138 passed (`test_gemini_key_test`, `test_key_auto_verification`, `test_key_handling`, `test_key_leak`, `test_key_metadata_verification`, `test_key_setup`, `test_preflight_context`); `ruff check` + `ruff format --check` clean; no sentinel key material in any response body.
+
+## 2026-12-20 — Codex P2: verify-all deadline must scale with probe steps
+
+- Addressed the last outstanding codex finding on PR #207: the verify-all outer deadline was a fixed 30 s, but a Hugging Face check probes every configured model serially (each probe already carries its own 15 s httpx timeout), so a legitimate multi-model check could be cancelled mid-flight and misreported as `unreachable`.
+- Fix: `_VERIFY_ALL_TIMEOUT_SECONDS` is now documented as the per-*step* ceiling, and new `_provider_probe_steps()` derives each provider's outbound step count (Hugging Face = number of configured models; OpenRouter = list + key-metadata; every other backend = 1). The `asyncio.wait_for` deadline in the sweep is the per-step ceiling × steps, so the outer bound still guards against a stuck coroutine without cancelling an otherwise-successful check.
+- Regression tests: `test_provider_probe_steps_reflects_outbound_step_count` (step-count derivation for every backend shape) and `test_verify_all_deadline_scales_with_probe_steps` (asserts the deadline passed to `wait_for` scales with the configured model count); both verified failing on the pre-fix code by stashing `src/api/keys.py`.
+- CI stability (pre-existing upstream time bomb, verified failing identically on a clean upstream/main worktree): `test_gemini_key_test.py::test_list_200_is_valid` asserts `quota_metadata_ready is True`, but quota freshness compares `quota_last_verified` (2026-12-06) against the wall clock with a 14-day window — the assertion expired on 2026-12-20 and makes every CI run red regardless of this PR. Fixed deterministically by pinning the catalog clock inside gemini's verification window (monkeypatched `date` in `src.providers/config.py` for that test only); no `models.yaml` quota data was altered, since refreshing `quota_last_verified` honestly requires re-checking the provider dashboard.
+- Verification: keys suites → 139 + 41 gemini tests passed (`test_gemini_key_test`, `test_key_auto_verification`, `test_key_handling`, `test_key_leak`, `test_key_metadata_verification`, `test_key_setup`, `test_preflight_context`); `ruff check` + `ruff format --check` clean; no sentinel key material in any response body.
+
+## 2026-12-23 — CI gate: newly published parse5 advisory (unrelated to this PR, fixed to unblock CI)
+
+- The `CI / build-and-test` job failed on its `npm run audit:high` step: the GitHub Advisory Database published `GHSA-wp8c-jm64-5g84` (high) against `parse5` 7.0.0–8.1.0 and `hast-util-from-html` ≤2.0.3. Both are transitive frontend dev-tooling dependencies — this PR (backend keys/keystore) has zero diff under `frontend/`, so the gate was a wall-clock time bomb that started failing repo-wide, not a regression from these changes.
+- Fix: in-range lockfile-only bump via `npm update parse5 hast-util-from-html --package-lock-only` → `parse5` 8.0.1→8.1.1 and `hast-util-from-html` 2.0.3→2.1.0 (plus its required `entities` 8.1.0→9.0.0 transitive). `package.json` is untouched — no direct dependency or version range changed, so there is no API/behavior surface for this PR.
+- Verification (CI-equivalent, all exit 0): `npm ci --legacy-peer-deps`, `npm run audit:high` (PASS, 3 pre-existing allowlisted exceptions, 0 blocking), `npm run audit:test`, `npm run lint`, `npm run build`, `npm run test:public-site`, `npm test`. A broader `npm audit fix` was rejected: it churned ~1,300 lockfile lines for the same result.
+
+## 2026-12-23 — Review round: close the last four unresolved PR threads
+
+- Swept the remaining unresolved review threads; three were already fixed in code by earlier commits and only lacked confirmation, one needed a small test change:
+  - **Codex P1 — catalog loader return annotation:** `_load_catalog_or_retryable_error() -> ModelsConfig` with the `ModelsConfig` import was already in place (verified by inspection).
+  - **Codex P2 — catalog failure class:** `CatalogUnavailableError` (distinct from `KeyringAccessError`) was already in place in `src/core/keystore.py` and used by the strict enumeration paths.
+  - **Codex P2 — verify-all deadline:** the sweep deadline already scales with each provider's outbound probe steps via `_provider_probe_steps` (commit 9391779), so a multi-model Hugging Face check can no longer be cancelled and misreported as unreachable.
+  - **CodeRabbit — log/DB leak assertions:** `test_failure_paths_write_no_key_to_any_database_row` now also captures logs (`caplog` at INFO on the `assembly` logger) for both failure paths, making the single test assert the full triad — sentinel absent from logs, responses, and every DB row — for a save whose verification crashes and a verify-all sweep whose probe fails.
+- Verification: keys suites (auto-verification, handling, gemini) → 111 passed; `ruff check` and `ruff format --check` clean on the touched test file.

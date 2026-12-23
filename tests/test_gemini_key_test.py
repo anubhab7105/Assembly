@@ -68,6 +68,11 @@ def _stub_list(
 
 
 def test_list_200_is_valid(monkeypatch: pytest.MonkeyPatch, fake_key: str) -> None:
+    # Freeze the catalog clock: quota readiness compares each provider's
+    # quota_last_verified against the wall clock (14-day freshness window
+    # in src/providers/config.py), so without a pinned date this assertion
+    # is a time bomb that expires the moment models.yaml ages out. Pin to
+    # gemini's verification date in models.yaml.
     from datetime import date
 
     import src.providers.config as config_mod
