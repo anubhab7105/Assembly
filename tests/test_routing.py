@@ -1369,8 +1369,9 @@ async def test_inflight_solver_validation_fallback_blocks_concurrent_critic_retr
     a concurrent critic transport retry must skip family C and pick family D."""
     import asyncio
     import json
+    from typing import Any, NoReturn
 
-    from src.providers.base import ProviderResponse
+    from src.providers.base import ChatMessage, ProviderResponse
     from src.providers.errors import ProviderDown
 
     router, _ = _router(
@@ -1382,12 +1383,12 @@ async def test_inflight_solver_validation_fallback_blocks_concurrent_critic_retr
     class _PausedSolverFallback(MockProvider):
         async def generate(
             self,
-            messages,
-            model=None,
-            temperature=0.2,
-            max_tokens=2048,
-            **kwargs,
-        ):
+            messages: list[ChatMessage],
+            model: str | None = None,
+            temperature: float = 0.2,
+            max_tokens: int = 2048,
+            **kwargs: Any,
+        ) -> ProviderResponse:
             fallback_entered.set()
             await release_solver.wait()
             return ProviderResponse(
@@ -1412,12 +1413,12 @@ async def test_inflight_solver_validation_fallback_blocks_concurrent_critic_retr
     class _GatedCriticPrimary(MockProvider):
         async def generate(
             self,
-            messages,
-            model=None,
-            temperature=0.2,
-            max_tokens=2048,
-            **kwargs,
-        ):
+            messages: list[ChatMessage],
+            model: str | None = None,
+            temperature: float = 0.2,
+            max_tokens: int = 2048,
+            **kwargs: Any,
+        ) -> NoReturn:
             await fallback_entered.wait()
             raise ProviderDown("pb", "pb down")
 
@@ -1483,3 +1484,101 @@ async def test_reroute_critic_family_collisions_repairs_healthy_collision(
 
     # No collision remains -> no-op.
     assert manager.reroute_critic_family_collisions(agents) == []
+
+
+async def test_direct_run_failed_fallback_releases_inflight_reservation(
+    tmp_path: Path,
+) -> None:
+    """When a direct agent.run() (debate/adversarial path) enters a validation
+    fallback that fails or times out, its in-flight family reservation is
+    released so a later critic reroute_open_circuit() can use that family."""
+    from typing import Any, NoReturn
+
+    from src.providers.base import ChatMessage
+    from src.providers.errors import ProviderDown
+
+    class _DownFallbackProvider(MockProvider):
+        async def generate(
+            self,
+            messages: list[ChatMessage],
+            model: str | None = None,
+            temperature: float = 0.2,
+            max_tokens: int = 2048,
+            **kwargs: Any,
+        ) -> NoReturn:
+            raise ProviderDown("pc", "pc down")
+
+    router, _ = _router(tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3"})
+    router._providers["pa"] = MockProvider(
+        always_fail={"solver": "malformed"}, provider_name="pa", model="pa-fast"
+    )
+    router._providers["pb"] = MockProvider(provider_name="pb", model="pb-strong")
+    router._providers["pc"] = _DownFallbackProvider(
+        provider_name="pc", model="pc-flash"
+    )
+
+    manager = AgentManager(router, "exec-direct-fallback-fail")
+    solver, critic = manager.create_team(_team("solver", "critic"))
+    assert solver.family == "gpt-oss"
+    assert critic.family == "qwen"
+
+    with pytest.raises(ProviderDown):
+        await solver.run("debate round question")
+
+    assert solver.agent_id not in manager._inflight_solver_families
+    assert "gemini" not in manager._solver_families()
+
+    manager.breaker.record_failure(critic.model, critic.agent_type)
+    label = manager.reroute_open_circuit(critic)
+    assert label is not None
+    assert manager.agents[critic.agent_id].family == "gemini"
+
+
+async def test_direct_run_superseded_fallback_releases_reservation_after_sync(
+    tmp_path: Path,
+) -> None:
+    """When a direct agent.run() validation fallback succeeds and is later
+    superseded by a round output from the primary family, sync_round_outputs()
+    releases both the in-flight reservation and the produced family override."""
+    from src.agents.base_agent import AgentOutput
+
+    router, _ = _router(tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3"})
+    router._providers["pa"] = MockProvider(
+        always_fail={"solver": "malformed"}, provider_name="pa", model="pa-fast"
+    )
+    router._providers["pb"] = MockProvider(provider_name="pb", model="pb-strong")
+    router._providers["pc"] = MockProvider(provider_name="pc", model="pc-flash")
+
+    manager = AgentManager(router, "exec-direct-fallback-superseded")
+    solver, critic = manager.create_team(_team("solver", "critic"))
+    assert solver.family == "gpt-oss"
+    assert critic.family == "qwen"
+
+    fallback_out = await solver.run("debate round 1")
+    assert fallback_out.family == "gemini"
+
+    manager.sync_round_outputs([fallback_out])
+    assert solver.agent_id not in manager._inflight_solver_families
+    assert manager._produced_solver_families[solver.agent_id] == "gemini"
+
+    superseded_out = AgentOutput(
+        agent_id=solver.agent_id,
+        agent_type="solver",
+        position="back on primary",
+        reasoning_summary="ok",
+        confidence=0.8,
+        confidence_raw=0.8,
+        provider="pa",
+        model="pa-fast",
+        family="gpt-oss",
+        outcome="primary_success",
+    )
+    manager.sync_round_outputs([superseded_out])
+    assert solver.agent_id not in manager._inflight_solver_families
+    assert solver.agent_id not in manager._produced_solver_families
+    assert "gemini" not in manager._solver_families()
+
+    manager.breaker.record_failure(critic.model, critic.agent_type)
+    label = manager.reroute_open_circuit(critic)
+    assert label is not None
+    assert manager.agents[critic.agent_id].family == "gemini"

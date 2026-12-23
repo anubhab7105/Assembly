@@ -449,20 +449,25 @@ class BaseAgent:
             f"{fallback.provider_name}/{fallback.model} "
             f"({getattr(fallback, 'family', '')})"
         )
-        started = time.perf_counter()
         try:
-            response = await fallback.provider.generate(
-                messages=messages,  # original messages: no error text leaks across families
-                model=fallback.model,
-                temperature=temperature,
-                max_tokens=self.max_tokens,
-            )
-        except Exception as exc:
-            self._record_exception_usage(exc)
+            started = time.perf_counter()
+            try:
+                response = await fallback.provider.generate(
+                    messages=messages,  # original messages: no error text leaks across families
+                    model=fallback.model,
+                    temperature=temperature,
+                    max_tokens=self.max_tokens,
+                )
+            except Exception as exc:
+                self._record_exception_usage(exc)
+                raise
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            self._record_usage(response)
+            output = self._parse_and_validate(response.content, valid_ids=valid_ids)
+        except BaseException:
+            if callable(self._on_fallback_selected):
+                self._on_fallback_selected(self.agent_id, "")
             raise
-        latency_ms = (time.perf_counter() - started) * 1000.0
-        self._record_usage(response)
-        output = self._parse_and_validate(response.content, valid_ids=valid_ids)
         output.provider = fallback.provider_name
         output.model = response.model or fallback.model
         output.family = getattr(fallback, "family", "")

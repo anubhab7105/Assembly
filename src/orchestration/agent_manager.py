@@ -533,6 +533,9 @@ class AgentManager:
                     produced.pop(out.agent_id, None)
             else:
                 produced.pop(out.agent_id, None)
+            inflight = self._inflight_for_role(role)
+            if inflight is not None:
+                inflight.pop(out.agent_id, None)
         self._sync_family_exclusions()
 
     def _inflight_for_role(self, role: str) -> dict[str, str] | None:
@@ -545,8 +548,11 @@ class AgentManager:
     def _record_inflight_fallback(self, role: str, agent_id: str, family: str) -> None:
         """Reserve a validation-fallback family before its provider call starts."""
         inflight = self._inflight_for_role(role)
+        if inflight is None:
+            return
         cleaned = str(family or "").strip()
-        if inflight is None or not cleaned:
+        if not cleaned:
+            self._clear_inflight_fallback(role, agent_id)
             return
         inflight[agent_id] = cleaned
         self._sync_family_exclusions()

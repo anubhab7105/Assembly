@@ -884,7 +884,25 @@ class Orchestrator:
             # Send agent info to frontend
             agent_info = agent_manager.get_agent_info()
 
-            # Track which providers are being used
+            # Track which providers are being used (active assignments plus
+            # any provider that produced a completed output).
+            completed_output_providers: set[str] = set()
+
+            def _refresh_providers_used(
+                new_outputs: list[AgentOutput] | None = None,
+            ) -> list[str]:
+                for out in new_outputs or ():
+                    if _output_succeeded(out):
+                        prov = str(getattr(out, "provider", "") or "").strip()
+                        if prov and prov != "unknown":
+                            completed_output_providers.add(prov)
+                active_providers = {
+                    a.provider.provider_name
+                    for a in agent_manager.agents.values()
+                    if getattr(getattr(a, "provider", None), "provider_name", "")
+                }
+                return sorted(completed_output_providers | active_providers)
+
             providers_used = list(
                 {a.get("provider_name", "unknown") for a in agent_info}
             )
@@ -1081,9 +1099,7 @@ class Orchestrator:
             )
             agent_manager.sync_round_outputs(outputs)
             agent_manager.reroute_critic_family_collisions(agents)
-            providers_used = sorted(
-                {a.provider.provider_name for a in agent_manager.agents.values()}
-            )
+            providers_used = _refresh_providers_used(outputs)
 
             # Aggregate token usage from independent solving phase
             for o in outputs:
@@ -1307,6 +1323,7 @@ class Orchestrator:
                         outputs, consensus_result, challenge = challenged
                         agent_manager.sync_round_outputs(outputs)
                         if challenge is not None:
+                            providers_used = _refresh_providers_used([challenge])
                             total_tokens += challenge.tokens_used
                             budget.record_tokens(challenge.tokens_used)
                             _record_call(
@@ -1347,12 +1364,7 @@ class Orchestrator:
                         label = agent_manager.reroute_open_circuit(agent)
                         if label is not None:
                             agents[idx] = agent_manager.agents[agent.agent_id]
-                            providers_used = sorted(
-                                {
-                                    a.provider.provider_name
-                                    for a in agent_manager.agents.values()
-                                }
-                            )
+                            providers_used = _refresh_providers_used()
                             await emit_event(
                                 ProgressEventType.AGENT_STATUS,
                                 {
@@ -1375,12 +1387,7 @@ class Orchestrator:
                     agents
                 )
                 if collision_reroutes:
-                    providers_used = sorted(
-                        {
-                            a.provider.provider_name
-                            for a in agent_manager.agents.values()
-                        }
-                    )
+                    providers_used = _refresh_providers_used()
                     for agent_id, label in collision_reroutes:
                         await emit_event(
                             ProgressEventType.AGENT_STATUS,
@@ -1432,6 +1439,7 @@ class Orchestrator:
                 # carry-forwards with failed_round == round_number reuse stale
                 # output and must not double-count tokens).
                 fresh = [o for o in outputs if o.failed_round != round_number]
+                providers_used = _refresh_providers_used(fresh)
                 round_tokens = sum(o.tokens_used for o in fresh)
                 total_tokens += round_tokens
                 budget.record_tokens(round_tokens)
@@ -1663,6 +1671,9 @@ class Orchestrator:
                 )
 
             # Aggregate token usage from synthesis
+            providers_used = _refresh_providers_used(
+                [final_output] if _output_succeeded(final_output) else None
+            )
             total_tokens += final_output.tokens_used
             budget.record_tokens(final_output.tokens_used)
             _record_call(
