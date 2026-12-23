@@ -1,0 +1,115 @@
+"use client"
+
+import { useCallback, useEffect, useState } from "react"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { ApiClient, type FreshnessReport } from "@/lib/api-client"
+import { PROVIDER_VERIFICATION_EVENT } from "@/lib/provider-verification-scheduler"
+
+/** Chip color per freshness state (mirrors src/providers/freshness.py). */
+const STATE_STYLES: Record<string, string> = {
+  fresh: "bg-emerald-500/15 text-emerald-400 border-emerald-500/40",
+  stale: "bg-amber-500/15 text-amber-400 border-amber-500/40",
+  missing: "bg-zinc-500/15 text-zinc-400 border-zinc-500/40",
+  invalid: "bg-red-500/15 text-red-400 border-red-500/40",
+  incomplete: "bg-amber-500/15 text-amber-400 border-amber-500/40",
+  disabled: "bg-zinc-500/15 text-zinc-400 border-zinc-500/40",
+}
+
+function stateChipClass(state: string): string {
+  return STATE_STYLES[state] ?? STATE_STYLES.missing
+}
+
+/**
+ * Surfaces GET /api/providers/freshness: metadata freshness, evidence
+ * sources and actionable failure reasons per provider, plus the backend
+ * scheduler's liveness. Reuses the PR #155 verification event to re-check
+ * whenever a key verification completes — no separate polling loop.
+ */
+export function ProviderFreshnessReport() {
+  const [report, setReport] = useState<FreshnessReport | null>(null)
+  const [failed, setFailed] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      const data = await ApiClient.freshness()
+      setReport(data)
+      setFailed(false)
+    } catch {
+      // Read-only status panel: a failed fetch degrades to nothing rather
+      // than blocking the keys UI.
+      setFailed(true)
+    }
+  }, [])
+
+  useEffect(() => {
+    // Defer the first state write so the effect only starts the external
+    // fetch (matches the models page pattern for the set-state-in-effect rule).
+    queueMicrotask(() => void load())
+    const onVerification = () => void load()
+    window.addEventListener(PROVIDER_VERIFICATION_EVENT, onVerification)
+    return () => window.removeEventListener(PROVIDER_VERIFICATION_EVENT, onVerification)
+  }, [load])
+
+  if (failed || !report) return null
+
+  const staleCount = report.stale_providers.length
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Quota metadata freshness</CardTitle>
+        <CardDescription>
+          {staleCount === 0
+            ? "All catalog quota metadata is verified and current."
+            : `${staleCount} provider${staleCount === 1 ? "" : "s"} need${
+                staleCount === 1 ? "s" : ""
+              } a dashboard re-check (limits are not counted until then).`}
+          {report.scheduler.running
+            ? ` Auto-refresh every ${Math.round(report.scheduler.refresh_interval_hours)}h${
+                report.scheduler.last_sweep_at
+                  ? `, last sweep ${new Date(report.scheduler.last_sweep_at).toLocaleString()}`
+                  : ""
+              }.`
+            : " Background auto-refresh is not running."}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {report.providers.map((provider) => (
+          <div
+            key={provider.provider_id}
+            className="flex flex-wrap items-center gap-2 rounded-md border border-zinc-800 px-3 py-2 text-sm"
+          >
+            <span className="font-medium">{provider.provider_id}</span>
+            <span
+              className={`rounded-full border px-2 py-0.5 text-xs ${stateChipClass(provider.state)}`}
+            >
+              {provider.state}
+            </span>
+            {!provider.routable && (
+              <span className="text-xs text-zinc-500">not routable</span>
+            )}
+            {provider.issue && (
+              <span className="text-xs text-amber-400">{provider.issue}</span>
+            )}
+            <span className="ml-auto text-xs text-zinc-500">
+              {provider.quota_source
+                ? `evidence: ${provider.quota_source}${
+                    provider.quota_last_verified
+                      ? ` (verified ${provider.quota_last_verified}${
+                          provider.expires_on ? `, expires ${provider.expires_on}` : ""
+                        })`
+                      : ""
+                  }`
+                : "evidence: none (dashboard-only)"}
+            </span>
+            {provider.capabilities.quota_evidence === "dashboard_manual" &&
+              provider.capabilities.manual_confirmation && (
+                <span className="w-full text-xs text-zinc-500">
+                  {provider.capabilities.manual_confirmation}
+                </span>
+              )}
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  )
+}

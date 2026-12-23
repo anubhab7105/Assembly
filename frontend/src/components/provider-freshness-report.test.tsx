@@ -1,0 +1,134 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import { ProviderFreshnessReport } from "./provider-freshness-report";
+import { ApiClient, type FreshnessReport } from "@/lib/api-client";
+import { PROVIDER_VERIFICATION_EVENT } from "@/lib/provider-verification-scheduler";
+
+vi.mock("@/lib/api-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api-client")>();
+  return {
+    ...actual,
+    ApiClient: {
+      ...actual.ApiClient,
+      freshness: vi.fn(),
+    },
+  };
+});
+
+const dashboardCapabilities = {
+  key_validation: true,
+  model_discovery: false,
+  quota_evidence: "dashboard_manual",
+  observable_quota_fields: [],
+  manual_confirmation: "Confirm limits in the provider dashboard.",
+};
+
+const fixture: FreshnessReport = {
+  checked_at: "2026-12-23T12:00:00Z",
+  stale_providers: ["groq"],
+  providers: [
+    {
+      provider_id: "groq",
+      enabled: true,
+      state: "stale",
+      routable: false,
+      quota_source: "groq console",
+      quota_last_verified: "2026-12-06",
+      stale_after_days: 14,
+      expires_on: "2026-12-20",
+      issue: "Quota metadata is stale; re-check the provider dashboard.",
+      capabilities: dashboardCapabilities,
+    },
+    {
+      provider_id: "gemini",
+      enabled: true,
+      state: "fresh",
+      routable: true,
+      quota_source: "ai studio",
+      quota_last_verified: "2026-12-22",
+      stale_after_days: 14,
+      expires_on: "2027-01-05",
+      issue: null,
+      capabilities: dashboardCapabilities,
+    },
+  ],
+  scheduler: {
+    running: true,
+    refresh_interval_hours: 24,
+    refresh_jitter: 0.2,
+    sweep_count: 3,
+    last_sweep_at: "2026-12-23T11:00:00Z",
+  },
+};
+
+beforeEach(() => {
+  vi.mocked(ApiClient.freshness).mockResolvedValue(fixture);
+});
+
+describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
+  it("surfaces stale providers, failure reasons, and evidence sources", async () => {
+    render(<ProviderFreshnessReport />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+
+    expect(screen.getByText(/1 provider needs a dashboard re-check/)).toBeTruthy();
+    expect(screen.getByText("groq")).toBeTruthy();
+    expect(screen.getByText("stale")).toBeTruthy();
+    expect(screen.getByText("not routable")).toBeTruthy();
+    expect(
+      screen.getByText("Quota metadata is stale; re-check the provider dashboard."),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/evidence: groq console \(verified 2026-12-06, expires 2026-12-20\)/),
+    ).toBeTruthy();
+    // Both fixture providers declare the same dashboard-only capability,
+    // so the manual confirmation line renders once per provider row.
+    const confirmations = screen.getAllByText(
+      "Confirm limits in the provider dashboard.",
+    );
+    expect(confirmations).toHaveLength(2);
+    expect(screen.getByText(/Auto-refresh every 24h/)).toBeTruthy();
+  });
+
+  it("shows a clean banner when every provider is current", async () => {
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      stale_providers: [],
+    });
+
+    render(<ProviderFreshnessReport />);
+
+    await waitFor(() => {
+      // Regex matcher: the banner shares its container with the
+      // scheduler sentence, so exact-string matching would fail.
+      expect(
+        screen.getByText(/All catalog quota metadata is verified and current\./),
+      ).toBeTruthy();
+    });
+  });
+
+  it("renders nothing when the freshness endpoint fails", async () => {
+    vi.mocked(ApiClient.freshness).mockRejectedValue(new Error("unavailable"));
+
+    const { container } = render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(screen.queryByText("Quota metadata freshness")).toBeNull();
+    });
+    expect(container.textContent).toBe("");
+  });
+
+  it("re-checks when a key verification completes (PR #155 event)", async () => {
+    render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(new Event(PROVIDER_VERIFICATION_EVENT));
+    await waitFor(() => {
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+    });
+  });
+});

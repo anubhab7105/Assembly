@@ -17,6 +17,7 @@ vi.mock("@/lib/api-client", async (importOriginal) => {
       catalog: vi.fn(),
       testKey: vi.fn(),
       clearAllKeys: vi.fn(),
+      freshness: vi.fn(),
     },
   };
 });

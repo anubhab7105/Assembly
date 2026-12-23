@@ -15,6 +15,7 @@ import {
 import { globalVault } from "@/lib/key-vault"
 import { env } from "@/lib/env"
 import { ApiClient, type Catalog, type KeyMetadataVerification } from "@/lib/api-client"
+import { ProviderFreshnessReport } from "@/components/provider-freshness-report"
 import {
   PROVIDER_VERIFICATION_EVENT,
   recordProviderVerification,
@@ -1227,6 +1228,8 @@ export function KeysManager() {
           })}
         </div>
       </div>
+
+      <ProviderFreshnessReport />
 
       {vaultError && <p role="alert" data-testid="vault-error" className="text-sm text-red-500">{vaultError}</p>}
       {needsUnlock && (

@@ -54,6 +54,7 @@ export interface DesktopStreamGrant {
 export type DesktopOperation =
   | { op: "catalog" }
   | { op: "providers_status" }
+  | { op: "providers_freshness" }
   | { op: "preflight"; body: Record<string, unknown> }
   | { op: "keys_list" }
   | { op: "keys_save"; body: Record<string, unknown> }
