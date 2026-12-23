@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-23 — Issue #188: Critic-capable family reservation, fallback independence, and pre-routing role pins
+
+- Context: Under tight multi-family free-tier budgets, `ModelRouter.route_team()` could assign solvers to the only critic-capable family before routing the critic, or allow retries/validation fallbacks and pre-applied role pins to collapse solver/critic independence. Concurrent validation fallbacks during parallel independent solving and adversarial strikes against non-consensus peer outputs could also expose a critic to same-family positions.
+- Decision: (1) **Critic-capable family reservation**: `_reserve_critic_family()` in `ModelRouter.route_team()` reserves a usable critic-capable family before solver assignment so solvers never consume the only independent critic family. (2) **Fallback independence**: carry `forbid_families` on `RoutingDecision` and `ModelRouter.fallback_for()`, enforce it across `BaseAgent._fallback_decision()` and `AgentManager._fallback_skipping_open()`/`_sync_family_exclusions()`, reserve in-flight `BaseAgent` validation-fallback families before the provider call starts, repair healthy solver/critic family collisions via `AgentManager.reroute_critic_family_collisions()` after independent solve and before debate, and filter same-family peer outputs in both `DebateManager.run_debate_round()` and `ConsensusEngine.adversarial_round()` (with `select_adversarial_critic()` preferring a critic independent of all peers). (3) **Pre-routing role pins**: pass validated `role_pins` into `ModelRouter.route_team(..., role_pins=...)` via `_PinRouter` so pins participate before solver/critic independence checks instead of post-hoc overriding.
+- Consequences: Solvers and critics maintain family independence across initial routing, in-flight validation fallbacks, transport retries, circuit reroutes, debate rounds, and adversarial strikes without silently substituting outside pinned families. When no independent family remains for a role or target, routing/fallback fails closed (or omits same-family peer outputs) rather than silently breaking independence.
+
 ## 2026-12-17 — Issue #172: one canonical origin for Assembly’s public site
 
 - Context: Deployment and discovery metadata disagreed about the public host. The maintainer confirmed `https://getassembly.vercel.app` for the landing site. [Issue #172](https://github.com/anubhab7105/Assembly/issues/172).

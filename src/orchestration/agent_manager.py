@@ -107,6 +107,10 @@ class AgentManager:
         # validation fallback, or a pre-reroute output still active in debate).
         self._produced_solver_families: dict[str, str] = {}
         self._produced_critic_families: dict[str, str] = {}
+        # In-flight BaseAgent validation-fallback families selected while an
+        # agent is still awaiting the fallback provider call.
+        self._inflight_solver_families: dict[str, str] = {}
+        self._inflight_critic_families: dict[str, str] = {}
 
     def create_agent(
         self,
@@ -167,18 +171,24 @@ class AgentManager:
             else (getattr(decision, "forbid_families", ()) or None)
         )
         agent_cls = AGENT_CLASSES.get(spec["agent_type"], SolverAgent)
-        agent = agent_cls(
-            agent_id=agent_id,
-            provider=decision.provider,
-            model=decision.model,
-            role_description=spec.get("role_description", ""),
-            router=self.router,
-            routing=decision,
-            family=getattr(decision, "family", ""),
-            allowed_families=self._allowed_families,
-            forbid_families=effective_forbid,
-            max_tokens=max_tokens,
-        )
+        init_kwargs: dict[str, Any] = {
+            "agent_id": agent_id,
+            "provider": decision.provider,
+            "model": decision.model,
+            "role_description": spec.get("role_description", ""),
+            "router": self.router,
+            "routing": decision,
+            "family": getattr(decision, "family", ""),
+            "allowed_families": self._allowed_families,
+            "forbid_families": effective_forbid,
+            "max_tokens": max_tokens,
+        }
+        if _accepts_kwarg(agent_cls.__init__, "on_fallback_selected"):
+            role = spec["agent_type"]
+            init_kwargs["on_fallback_selected"] = (
+                lambda aid, fam, r=role: self._record_inflight_fallback(r, aid, fam)
+            )
+        agent = agent_cls(**init_kwargs)
 
         self.agents[agent_id] = agent
         self._decisions[agent_id] = decision
@@ -398,15 +408,18 @@ class AgentManager:
             else None
         )
         try:
-            if attempt_cap is None:
-                out = await agent.run(question)
-            else:
-                async with asyncio.timeout(attempt_cap):
+            try:
+                if attempt_cap is None:
                     out = await agent.run(question)
-            if not getattr(out, "outcome", ""):
-                out.outcome = "primary_success"
-            self._record_output_family(agent, out)
-            return out
+                else:
+                    async with asyncio.timeout(attempt_cap):
+                        out = await agent.run(question)
+                if not getattr(out, "outcome", ""):
+                    out.outcome = "primary_success"
+                self._record_output_family(agent, out)
+                return out
+            finally:
+                self._clear_inflight_fallback(agent.agent_type, agent.agent_id)
         except RETRYABLE_ERRORS as e:
             self.breaker.record_failure(agent.model, agent.agent_type)
             cross_run_health().record_failure(agent.model, agent.agent_type)
@@ -432,6 +445,11 @@ class AgentManager:
             retry_forbid = self._forbid_families_for(fallback, agent.agent_type)
             if _accepts_kwarg(type(agent).__init__, "forbid_families"):
                 retry_kwargs["forbid_families"] = retry_forbid or None
+            if _accepts_kwarg(type(agent).__init__, "on_fallback_selected"):
+                role = agent.agent_type
+                retry_kwargs["on_fallback_selected"] = (
+                    lambda aid, fam, r=role: self._record_inflight_fallback(r, aid, fam)
+                )
             retry_agent = type(agent)(**retry_kwargs)
             if hasattr(agent, "search_results"):
                 retry_agent.search_results = agent.search_results
@@ -452,6 +470,8 @@ class AgentManager:
                 self.breaker.record_failure(fallback.model, agent.agent_type)
                 cross_run_health().record_failure(fallback.model, agent.agent_type)
                 raise retry_error from e
+            finally:
+                self._clear_inflight_fallback(agent.agent_type, agent.agent_id)
 
     def should_avoid(self, model: str, role: str) -> bool:
         """True when (model, role) is unhealthy this run or recently.
@@ -515,8 +535,35 @@ class AgentManager:
                 produced.pop(out.agent_id, None)
         self._sync_family_exclusions()
 
-    def _role_families(self, role: str, produced: dict[str, str]) -> set[str]:
-        """Collect active assignment families alongside live produced families."""
+    def _inflight_for_role(self, role: str) -> dict[str, str] | None:
+        if role == "solver":
+            return self._inflight_solver_families
+        if role == "critic":
+            return self._inflight_critic_families
+        return None
+
+    def _record_inflight_fallback(self, role: str, agent_id: str, family: str) -> None:
+        """Reserve a validation-fallback family before its provider call starts."""
+        inflight = self._inflight_for_role(role)
+        cleaned = str(family or "").strip()
+        if inflight is None or not cleaned:
+            return
+        inflight[agent_id] = cleaned
+        self._sync_family_exclusions()
+
+    def _clear_inflight_fallback(self, role: str, agent_id: str) -> None:
+        """Release an in-flight validation-fallback family reservation."""
+        inflight = self._inflight_for_role(role)
+        if inflight is not None and inflight.pop(agent_id, None) is not None:
+            self._sync_family_exclusions()
+
+    def _role_families(
+        self,
+        role: str,
+        produced: dict[str, str],
+        inflight: dict[str, str] | None = None,
+    ) -> set[str]:
+        """Collect active assignment, live produced, and in-flight fallback families."""
         families: set[str] = set()
         for agent_id, agent in self.agents.items():
             if agent.agent_type != role:
@@ -532,15 +579,28 @@ class AgentManager:
             cleaned = str(fam or "").strip()
             if cleaned:
                 families.add(cleaned)
+        if inflight:
+            for fam in inflight.values():
+                cleaned = str(fam or "").strip()
+                if cleaned:
+                    families.add(cleaned)
         return families
 
     def _solver_families(self) -> set[str]:
-        """Collect model families of active solvers and their live outputs."""
-        return self._role_families("solver", self._produced_solver_families)
+        """Collect model families of active solvers, live outputs, and in-flight fallbacks."""
+        return self._role_families(
+            "solver",
+            self._produced_solver_families,
+            self._inflight_solver_families,
+        )
 
     def _critic_families(self) -> set[str]:
-        """Collect model families of active critics and their live outputs."""
-        return self._role_families("critic", self._produced_critic_families)
+        """Collect model families of active critics, live outputs, and in-flight fallbacks."""
+        return self._role_families(
+            "critic",
+            self._produced_critic_families,
+            self._inflight_critic_families,
+        )
 
     def _forbid_families_for(self, decision: object | None, role: str) -> set[str]:
         """Forbidden families for a role's retries (critics <-> solvers)."""
@@ -668,15 +728,13 @@ class AgentManager:
             return candidate
         return None
 
-    def reroute_open_circuit(self, agent: BaseAgent) -> str | None:
-        """Swap an open-circuited agent onto a healthy model, same agent_id.
-
-        Returns the new "provider/model" label, or None when no closed
-        fallback exists (the caller keeps the original agent and logs it).
-        """
+    def _reroute_agent(
+        self, agent: BaseAgent, reason_error: Exception, reason_label: str
+    ) -> str | None:
+        """Swap an agent onto a healthy independent model, keeping agent_id."""
         decision = self._decisions.get(agent.agent_id)
         fallback = self._fallback_skipping_open(
-            decision, RuntimeError("circuit breaker open"), agent.agent_type
+            decision, reason_error, agent.agent_type
         )
         if fallback is None:
             return None
@@ -716,9 +774,40 @@ class AgentManager:
         label = f"{fallback.provider_name}/{fallback.model}"
         logger.info(
             f"AgentMgr │ {agent.agent_id} rerouted to {label} "
-            f"(circuit breaker open for {agent.model} on {agent.agent_type})"
+            f"({reason_label} for {agent.model} on {agent.agent_type})"
         )
         return label
+
+    def reroute_open_circuit(self, agent: BaseAgent) -> str | None:
+        """Swap an open-circuited agent onto a healthy model, same agent_id.
+
+        Returns the new "provider/model" label, or None when no closed
+        fallback exists (the caller keeps the original agent and logs it).
+        """
+        return self._reroute_agent(
+            agent, RuntimeError("circuit breaker open"), "circuit breaker open"
+        )
+
+    def reroute_critic_family_collisions(
+        self, agents: list[BaseAgent]
+    ) -> list[tuple[str, str]]:
+        """Reroute healthy critics whose active family collides with any solver family."""
+        solver_families = self._solver_families()
+        reroutes: list[tuple[str, str]] = []
+        for idx, agent in enumerate(agents):
+            if agent.agent_type != "critic":
+                continue
+            critic_family = str(getattr(agent, "family", "") or "").strip()
+            if critic_family and critic_family in solver_families:
+                label = self._reroute_agent(
+                    agent,
+                    RuntimeError("critic family collision"),
+                    "family collision with solver",
+                )
+                if label is not None:
+                    agents[idx] = self.agents[agent.agent_id]
+                    reroutes.append((agent.agent_id, label))
+        return reroutes
 
     def get_agent_info(self) -> list[dict]:
         """Get summary info about all created agents, incl. routing provenance."""

@@ -1080,6 +1080,7 @@ class Orchestrator:
                 timeout_s=deadline.timeout_for_call(),
             )
             agent_manager.sync_round_outputs(outputs)
+            agent_manager.reroute_critic_family_collisions(agents)
             providers_used = sorted(
                 {a.provider.provider_name for a in agent_manager.agents.values()}
             )
@@ -1369,6 +1370,29 @@ class Orchestrator:
                                 f"Exec    │ {agent.agent_id} circuit-open but no "
                                 "healthy fallback; keeping original model"
                             )
+
+                collision_reroutes = agent_manager.reroute_critic_family_collisions(
+                    agents
+                )
+                if collision_reroutes:
+                    providers_used = sorted(
+                        {
+                            a.provider.provider_name
+                            for a in agent_manager.agents.values()
+                        }
+                    )
+                    for agent_id, label in collision_reroutes:
+                        await emit_event(
+                            ProgressEventType.AGENT_STATUS,
+                            {
+                                "role": "critic",
+                                "activity": (
+                                    f"Rerouted {agent_id} (critic) to {label} to "
+                                    "preserve solver-critic family independence."
+                                )[:500],
+                                "state": state_machine.state.value,
+                            },
+                        )
 
                 # Run debate round
                 prev_outputs = list(outputs)

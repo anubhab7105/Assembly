@@ -22,6 +22,7 @@ import json
 import math
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
@@ -216,6 +217,7 @@ class BaseAgent:
         allowed_families: list[str] | tuple[str, ...] | set[str] | None = None,
         forbid_families: list[str] | tuple[str, ...] | set[str] | None = None,
         max_tokens: int | None = None,
+        on_fallback_selected: Callable[[str, str], None] | None = None,
     ):
         self.agent_id = agent_id
         self.provider = provider
@@ -242,6 +244,7 @@ class BaseAgent:
         self._forbid_families: set[str] = {
             str(f).strip() for f in (forbid_families or ()) if str(f).strip()
         }
+        self._on_fallback_selected = on_fallback_selected
         self.last_output_provenance: dict[str, str] | None = None
         self.last_usage = self._zero_usage()
 
@@ -437,6 +440,10 @@ class BaseAgent:
         )
         if fallback is None:
             raise error
+        if callable(self._on_fallback_selected):
+            self._on_fallback_selected(
+                self.agent_id, str(getattr(fallback, "family", "") or "").strip()
+            )
         logger.info(
             f"Agent   │ {self.agent_id} → falling back to "
             f"{fallback.provider_name}/{fallback.model} "

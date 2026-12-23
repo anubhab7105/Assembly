@@ -1360,3 +1360,126 @@ async def test_critic_validation_fallback_rejects_attacked_peer_families(
     ]
     with pytest.raises(AgentValidationError):
         await critic.critique("Q?", others_all, round_number=1)
+
+
+async def test_inflight_solver_validation_fallback_blocks_concurrent_critic_retry(
+    tmp_path: Path,
+) -> None:
+    """When a solver enters an in-flight validation fallback onto family C,
+    a concurrent critic transport retry must skip family C and pick family D."""
+    import asyncio
+    import json
+
+    from src.providers.base import ProviderResponse
+    from src.providers.errors import ProviderDown
+
+    router, _ = _router(
+        tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    fallback_entered = asyncio.Event()
+    release_solver = asyncio.Event()
+
+    class _PausedSolverFallback(MockProvider):
+        async def generate(
+            self,
+            messages,
+            model=None,
+            temperature=0.2,
+            max_tokens=2048,
+            **kwargs,
+        ):
+            fallback_entered.set()
+            await release_solver.wait()
+            return ProviderResponse(
+                content=json.dumps(
+                    {
+                        "position": "solver fallback ok",
+                        "reasoning_summary": "r",
+                        "confidence": 0.7,
+                        "evidence": [],
+                        "supports": [],
+                        "disagrees_with": [],
+                        "remaining_uncertainty": [],
+                    }
+                ),
+                model=model or self.model,
+                provider=self.provider_name,
+                input_tokens=1,
+                output_tokens=1,
+                total_tokens=2,
+            )
+
+    class _GatedCriticPrimary(MockProvider):
+        async def generate(
+            self,
+            messages,
+            model=None,
+            temperature=0.2,
+            max_tokens=2048,
+            **kwargs,
+        ):
+            await fallback_entered.wait()
+            raise ProviderDown("pb", "pb down")
+
+    router._providers["pa"] = MockProvider(
+        always_fail={"solver": "malformed"}, provider_name="pa", model="pa-fast"
+    )
+    router._providers["pb"] = _GatedCriticPrimary(provider_name="pb", model="pb-strong")
+    router._providers["pc"] = _PausedSolverFallback(
+        provider_name="pc", model="pc-flash"
+    )
+    router._providers["pd"] = MockProvider(provider_name="pd", model="pd-chat")
+
+    manager = AgentManager(router, "exec-inflight-fallback")
+    agents = manager.create_team(_team("solver", "critic"))
+    assert agents[0].family == "gpt-oss"
+    assert agents[1].family == "qwen"
+
+    async def _release_soon() -> None:
+        await asyncio.wait_for(fallback_entered.wait(), timeout=2.0)
+        # Allow the critic retry to observe the in-flight reservation while
+        # the solver fallback call is still blocked.
+        await asyncio.sleep(0.05)
+        release_solver.set()
+
+    releaser = asyncio.create_task(_release_soon())
+    try:
+        outputs = await manager.run_all_independent(agents, "Q?")
+    finally:
+        release_solver.set()
+        await releaser
+
+    solver_out = next(o for o in outputs if o.agent_type == "solver")
+    critic_out = next(o for o in outputs if o.agent_type == "critic")
+    assert solver_out.family == "gemini"
+    assert critic_out.family == "mistral"
+    assert solver_out.family != critic_out.family
+
+
+async def test_reroute_critic_family_collisions_repairs_healthy_collision(
+    tmp_path: Path,
+) -> None:
+    """reroute_critic_family_collisions() moves a healthy critic whose family
+    matches a solver's produced family onto an independent family, and is a
+    no-op when no independent family exists."""
+    router, _ = _router(
+        tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    manager = AgentManager(router, "exec-collision-repair")
+    agents = manager.create_team(_team("solver", "critic"))
+    solver, critic = agents
+    assert solver.family == "gpt-oss"
+    assert critic.family == "qwen"
+
+    # Simulate a solver output that came from the critic's family (qwen).
+    manager._produced_solver_families[solver.agent_id] = "qwen"
+    manager._sync_family_exclusions()
+
+    reroutes = manager.reroute_critic_family_collisions(agents)
+    assert len(reroutes) == 1
+    assert reroutes[0][0] == critic.agent_id
+    new_critic = agents[1]
+    assert new_critic.family not in {"gpt-oss", "qwen"}
+
+    # No collision remains -> no-op.
+    assert manager.reroute_critic_family_collisions(agents) == []

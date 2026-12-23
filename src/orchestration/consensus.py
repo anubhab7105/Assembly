@@ -250,11 +250,24 @@ class ConsensusEngine:
             for o in valid_outputs
             if o.position == block_position
         }
+        fallback_critic: Any | None = None
         for critic in critics:
             family = (getattr(critic, "family", "") or "").strip()
-            if family and family not in consensus_families:
+            if not family or family in consensus_families:
+                continue
+            peer_outputs = [o for o in valid_outputs if o.agent_id != critic.agent_id]
+            peer_families = {
+                (o.family or "").strip()
+                for o in peer_outputs
+                if (o.family or "").strip()
+            }
+            if peer_outputs and family not in peer_families:
                 return critic
-        return None
+            if fallback_critic is None and any(
+                (o.family or "").strip() != family for o in peer_outputs
+            ):
+                fallback_critic = critic
+        return fallback_critic
 
     async def adversarial_round(
         self,
@@ -277,11 +290,24 @@ class ConsensusEngine:
         """
         if critic is None:
             return None
-        others = [
+        critic_family = (getattr(critic, "family", "") or "").strip()
+        eligible = [
             o
             for o in outputs
             if o.agent_id != critic.agent_id and is_successful_output(o)
         ]
+        if critic_family:
+            others = [o for o in eligible if (o.family or "").strip() != critic_family]
+            if len(others) < len(eligible):
+                logger.warning(
+                    "Consensus │ Excluding %d same-family output(s) (%s) "
+                    "from adversarial critic %s to preserve independence",
+                    len(eligible) - len(others),
+                    critic_family,
+                    critic.agent_id,
+                )
+        else:
+            others = eligible
         if not others:
             return None
         challenge_fn = getattr(critic, "adversarial_challenge", None)
