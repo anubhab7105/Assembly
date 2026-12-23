@@ -35,6 +35,14 @@ from src.core.keystore import (
 )
 from src.core.logging_config import logger
 from src.core.rate_limit import check_rate_limit, client_ip
+from src.providers.adapters import AdapterDeps, adapter_for
+from src.providers.adapters.schemas import (
+    COPY_HINT as _COPY_HINT,
+    KeyMetadataVerification,
+    KeyTestResponse,
+    ObservedQuota,
+    VerifiedModelMetadata,
+)
 from src.providers.config import (
     ModelsConfig,
     load_models_config,
@@ -53,8 +61,6 @@ _HF_MODEL_URL = "https://huggingface.co/api/models/{model}"
 #: unreachable instead of hanging the setup UI (the old generation probe
 #: took 45-120 s and timed out the page).
 _LIST_TIMEOUT_SECONDS = 15.0
-
-_COPY_HINT = "Check the key was copied without spaces."
 
 
 class KeySaveRequest(BaseModel):
@@ -76,51 +82,6 @@ class KeyTestRequest(BaseModel):
 
     provider: str
     key: SecretStr
-
-
-class VerifiedModelMetadata(BaseModel):
-    id: str
-    available: bool | None
-    context_tokens: int | None = None
-    output_tokens: int | None = None
-
-
-class ObservedQuota(BaseModel):
-    field: str
-    value: int
-    unit: str
-    scope: str
-    source: str
-
-
-class KeyMetadataVerification(BaseModel):
-    checked_at: str
-    provider_enabled: bool
-    model_catalog_checked: bool
-    models: list[VerifiedModelMetadata]
-    observed_quotas: list[ObservedQuota]
-    unverified_fields: list[str]
-    quota_metadata_ready: bool
-    quota_metadata_issue: str | None = None
-    note: str
-
-
-class KeyTestResponse(BaseModel):
-    provider: str
-    valid: bool
-    rate_limited: bool
-    error_code: str | None = None
-    model: str | None = None
-    #: Plain-language reason for the UI (never contains key material).
-    message: str | None = None
-    #: Key validity vs model availability are reported separately: valid
-    #: answers "does Google accept this key", model_available answers
-    #: "can this key use the configured model".
-    model_available: bool | None = None
-    #: Model ids the key can use (set when the configured model is
-    #: unavailable but the key is valid).
-    available_models: list[str] | None = None
-    verification: KeyMetadataVerification | None = None
 
 
 class KeySaveResponse(BaseModel):
@@ -184,6 +145,12 @@ async def verify_provider_key(
     probes) call it before every outbound step after the first, so a
     credential that was replaced or removed locally while an earlier request
     was outstanding is never sent again (PR #207 review: per-step authority).
+
+    Provider-specific behaviour lives behind the common adapter interface
+    in ``src.providers.adapters`` (issue #39 phase 3): this function
+    resolves the catalog entry and dispatches; each adapter reports its
+    capabilities via ``src.providers.verification`` and never fabricates
+    quota values.
     """
     key = clean_key(raw_key)
     if not key:
@@ -210,91 +177,11 @@ async def verify_provider_key(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Unknown provider: {provider_id}",
         )
-    model = spec.models[0].id if spec.models else ""
-    label = "Google" if spec.base == "google-genai" else provider_id
-    model_metadata: dict[str, dict[str, int]] = {}
-    quota_headers: dict[str, str] = {}
-    openrouter_key_info: dict[str, int] = {}
-    openrouter_key_status: int | None = 200
-    # Distinct from the helper's transport-failure ``None`` status: this
-    # marks "the metadata step was deliberately skipped" only (PR #207
-    # review: per-step authority).
-    openrouter_metadata_skipped = False
-    if spec.base == "google-genai":
-        list_status, listed, invalid_key_signal, model_metadata = await _list_gemini(
-            key
-        )
-    elif spec.base == "openai-compatible":
-        (
-            list_status,
-            listed,
-            invalid_key_signal,
-            model_metadata,
-            quota_headers,
-        ) = await _list_openai(spec.url or "", key, dict(spec.headers))
-        if provider_id == "openrouter" and list_status == 200:
-            if authorize is not None and not await authorize():
-                # The credential may have been replaced/removed locally while
-                # the list call was outstanding: never send it on the
-                # follow-up metadata request. The list result stands without
-                # key metadata.
-                openrouter_metadata_skipped = True
-            else:
-                openrouter_key_status, openrouter_key_info = await _openrouter_key_info(
-                    key
-                )
-    elif spec.base == "huggingface":
-        result = await _test_huggingface(provider_id, model, key)
-        if result.valid:
-            model_availability: dict[str, bool | None] = {model: result.model_available}
-            authorization_lapsed = False
-            for configured in spec.models[1:]:
-                if authorize is not None and not await authorize():
-                    # Stop probing: the stored credential may have changed
-                    # while the previous probe was outstanding.
-                    authorization_lapsed = True
-                    break
-                probe = await _test_huggingface(provider_id, configured.id, key)
-                model_availability[configured.id] = (
-                    probe.model_available
-                    if probe.valid or probe.error_code == "model_not_found"
-                    else None
-                )
-            if authorization_lapsed:
-                return KeyTestResponse(
-                    provider=provider_id,
-                    valid=result.valid,
-                    rate_limited=False,
-                    error_code=result.error_code,
-                    model=model or None,
-                    model_available=result.model_available,
-                    message=(
-                        "Stored key changed during verification; remaining "
-                        "model checks were skipped."
-                    ),
-                )
-            available_models = [
-                model_id
-                for model_id, available in model_availability.items()
-                if available is True
-            ]
-            result.available_models = available_models
-            result.verification = _build_key_metadata_verification(
-                provider_id,
-                spec,
-                available_models,
-                {},
-                {},
-                {},
-                model_availability=model_availability,
-            )
-        if not spec.enabled and result.valid:
-            result.message = (
-                f"Key verified; {provider_id} is still disabled in models.yaml "
-                "and will not be used for runs."
-            )
-        return result
-    else:  # Unreachable: config validation restricts base to known backends.
+    try:
+        adapter = adapter_for(provider_id, spec, _adapter_deps())
+    except ValueError:
+        # Unreachable today: config validation restricts base to known
+        # backends. Kept as a defensive, retryable error path.
         return KeyTestResponse(
             provider=provider_id,
             valid=False,
@@ -302,67 +189,24 @@ async def verify_provider_key(
             error_code="error",
             message="Server catalog is unavailable; try again.",
         )
+    return await adapter.verify(key, spec, authorize=authorize)
 
-    result = _classify_list_result(
-        provider_id, label, model, list_status, listed, invalid_key_signal
+
+def _adapter_deps() -> AdapterDeps:
+    """Bind the module's transports at call time so patch seams work.
+
+    Referencing the module globals here (not at import time) keeps
+    ``monkeypatch.setattr(keys_mod, "_list_gemini", ...)`` style test
+    seams effective for adapter dispatch too.
+    """
+    return AdapterDeps(
+        list_gemini=_list_gemini,
+        list_openai=_list_openai,
+        openrouter_key_info=_openrouter_key_info,
+        test_huggingface=_test_huggingface,
+        classify_list_result=_classify_list_result,
+        build_key_metadata_verification=_build_key_metadata_verification,
     )
-    if (
-        provider_id == "openrouter"
-        and list_status == 200
-        and not openrouter_metadata_skipped
-    ):
-        if openrouter_key_status in (401, 403):
-            result = KeyTestResponse(
-                provider=provider_id,
-                valid=False,
-                rate_limited=False,
-                error_code="auth_error",
-                model=model or None,
-                model_available=None,
-                message=f"Key was rejected by {provider_id}. {_COPY_HINT}",
-            )
-        elif openrouter_key_status != 200:
-            # Transient, rate-limited, malformed and unexpected responses are
-            # retryable rather than evidence that the credential is invalid.
-            result = KeyTestResponse(
-                provider=provider_id,
-                valid=False,
-                rate_limited=openrouter_key_status == 429,
-                error_code=(
-                    "rate_limited" if openrouter_key_status == 429 else "unreachable"
-                ),
-                model=model or None,
-                model_available=None,
-                message=(
-                    "OpenRouter key verification was rate-limited; try again shortly."
-                    if openrouter_key_status == 429
-                    else "Couldn't verify the OpenRouter key right now; try again."
-                ),
-            )
-        else:
-            result.verification = _build_key_metadata_verification(
-                provider_id,
-                spec,
-                listed,
-                model_metadata,
-                quota_headers,
-                openrouter_key_info,
-            )
-    elif list_status == 200:
-        result.verification = _build_key_metadata_verification(
-            provider_id,
-            spec,
-            listed,
-            model_metadata,
-            quota_headers,
-            openrouter_key_info,
-        )
-    if not spec.enabled and result.valid:
-        result.message = (
-            f"Key verified; {provider_id} is still disabled in models.yaml "
-            "and will not be used for runs."
-        )
-    return result
 
 
 @router.post("/keys/test", response_model=KeyTestResponse)
