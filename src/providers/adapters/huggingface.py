@@ -41,16 +41,19 @@ class HuggingFaceAdapter(ProviderAdapter):
                     else None
                 )
             if authorization_lapsed:
-                return KeyTestResponse(
-                    provider=self.provider_id,
-                    valid=result.valid,
-                    rate_limited=False,
-                    error_code=result.error_code,
-                    model=model or None,
-                    model_available=result.model_available,
-                    message=(
-                        "Stored key changed during verification; remaining "
-                        "model checks were skipped."
+                return self._note_if_disabled(
+                    spec,
+                    KeyTestResponse(
+                        provider=self.provider_id,
+                        valid=result.valid,
+                        rate_limited=False,
+                        error_code=result.error_code,
+                        model=model or None,
+                        model_available=result.model_available,
+                        message=(
+                            "Stored key changed during verification; remaining "
+                            "model checks were skipped."
+                        ),
                     ),
                 )
             available_models = [

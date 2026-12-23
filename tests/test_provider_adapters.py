@@ -93,6 +93,11 @@ class _Transports:
         self.probe_results = probe_results or {}
         self.calls: list[str] = []
         self.labels: list[str] = []
+        # Recorded metadata-builder arguments so tests can assert the
+        # adapter forwarded the transport's evidence verbatim (CodeRabbit:
+        # the fake must not silently accept wrong arguments).
+        self.metadata_args: list[tuple[Any, ...]] = []
+        self.metadata_kwargs: list[dict[str, Any]] = []
 
     async def list_gemini(self, key: str) -> Any:
         self.calls.append(f"list_gemini:{key}")
@@ -130,6 +135,8 @@ class _Transports:
 
     def build_key_metadata_verification(self, *args: Any, **kwargs: Any) -> Any:
         self.calls.append("build_metadata")
+        self.metadata_args.append(args)
+        self.metadata_kwargs.append(kwargs)
         return _verification()
 
     def deps(self) -> AdapterDeps:
@@ -224,6 +231,11 @@ async def test_openai_compat_adapter_forwards_quota_headers() -> None:
         "list_openai:https://api.groq.example/v1:sk-ADAPTER-TEST-KEY",
         "build_metadata",
     ]
+    # The transport's quota headers must reach the metadata builder verbatim
+    # (CodeRabbit: the fake previously discarded arguments, so a broken
+    # forwarding pass would still look green).
+    assert transports.metadata_args, "metadata builder was never called"
+    assert transports.metadata_args[-1][4] == {"x-limit": "5"}
 
 
 @pytest.mark.asyncio
@@ -341,6 +353,25 @@ async def test_huggingface_authorize_lapse_stops_remaining_probes() -> None:
 
 
 @pytest.mark.asyncio
+async def test_huggingface_authorize_lapse_on_disabled_provider_keeps_note() -> None:
+    """A valid key for a *disabled* provider that also hit an authorize
+    lapse must still surface the disabled-provider note (CodeRabbit: the
+    lapse return previously bypassed ``_note_if_disabled``)."""
+    transports = _Transports()
+
+    async def _deny() -> bool:
+        return False
+
+    result = await HuggingFaceAdapter("huggingface", transports.deps()).verify(
+        FAKE_KEY,
+        _spec("huggingface", url=None, enabled=False, models=["model-a", "model-b"]),
+        authorize=_deny,
+    )
+    assert result.valid is True
+    assert "still disabled in models.yaml" in (result.message or "")
+
+
+@pytest.mark.asyncio
 async def test_huggingface_failed_probe_is_not_availability_evidence() -> None:
     """A probe that errors (rather than answering 404) must not count as
     either available or unavailable."""
@@ -361,6 +392,9 @@ async def test_huggingface_failed_probe_is_not_availability_evidence() -> None:
     assert result.valid is True
     assert "model-b" not in (result.available_models or [])
     assert "build_metadata" in transports.calls  # partial evidence recorded
+    # A failed probe is recorded as unknown (None), never as evidence of
+    # unavailability (CodeRabbit: asserted on the forwarded arguments).
+    assert transports.metadata_kwargs[-1]["model_availability"]["model-b"] is None
 
 
 # ── Dispatcher seam: keys.py monkeypatch seams survive ─────────────────
