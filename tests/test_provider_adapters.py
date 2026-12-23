@@ -340,16 +340,18 @@ async def test_huggingface_authorize_lapse_stops_remaining_probes() -> None:
     async def _deny() -> bool:
         return False
 
-    result = await HuggingFaceAdapter("huggingface", transports.deps()).verify(
+    adapter = HuggingFaceAdapter("huggingface", transports.deps())
+    result = await adapter.verify(
         FAKE_KEY,
         _spec("huggingface", url=None, models=["model-a", "model-b", "model-c"]),
         authorize=_deny,
     )
     assert result.valid is True
-    assert "remaining model checks were skipped" in (result.message or "")
+    assert result.message is not None
+    assert result.message.startswith("Stored key changed during verification")
     probe_calls = [c for c in transports.calls if c.startswith("test_huggingface")]
     assert probe_calls == ["test_huggingface:model-a:sk-ADAPTER-TEST-KEY"]
-    assert FAKE_KEY not in (result.message or "")
+    assert FAKE_KEY not in result.message
 
 
 @pytest.mark.asyncio
@@ -368,6 +370,9 @@ async def test_huggingface_authorize_lapse_on_disabled_provider_keeps_note() -> 
         authorize=_deny,
     )
     assert result.valid is True
+    # Both facts must survive (CodeRabbit: preserve the reauthorization-stop
+    # explanation AND the disabled-provider notice in the same message).
+    assert "remaining model checks were skipped" in (result.message or "")
     assert "still disabled in models.yaml" in (result.message or "")
 
 

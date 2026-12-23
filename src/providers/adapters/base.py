@@ -85,12 +85,22 @@ class ProviderAdapter(ABC):
     def _note_if_disabled(
         self, spec: AdapterProviderSpec, result: KeyTestResponse
     ) -> KeyTestResponse:
-        """A valid key for a disabled provider must not be routed silently."""
+        """A valid key for a disabled provider must not be routed silently.
+
+        The note is *appended* to any existing message rather than replacing
+        it, so caller-relevant facts (e.g. the HF authorize-lapse
+        "remaining model checks were skipped" explanation) survive alongside
+        the disabled-provider note.
+        """
         if not spec.enabled and result.valid:
-            result.message = (
+            note = (
                 f"Key verified; {self.provider_id} is still disabled in "
                 "models.yaml and will not be used for runs."
             )
+            if result.message:
+                result.message = f"{result.message} {note}"
+            else:
+                result.message = note
         return result
 
     @abstractmethod
