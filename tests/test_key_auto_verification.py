@@ -597,23 +597,26 @@ def test_failure_paths_write_no_key_to_any_database_row(
     desktop_app_with_db: tuple[FastAPI, Any],
     fake_store: FakeKeyStore,
     fake_key: str,
+    caplog,
 ) -> None:
     """Issue #39 review: leak assertions must cover DB writes too. After
     a save whose verification crashes and a verify-all sweep whose
-    provider probe fails, no row in any table holds the raw key."""
+    provider probe fails, no row in any table holds the raw key — and
+    the sentinel appears in neither the logs nor the responses."""
     app, engine = desktop_app_with_db
 
     async def _crashing(provider: str, key: str, **_: Any) -> KeyTestResponse:
         raise RuntimeError("probe exploded")
 
     monkeypatch.setattr(keys_mod, "verify_provider_key", _crashing)
-    with TestClient(app) as client:
-        save = client.post("/api/keys", json={"provider": "groq", "key": fake_key})
-        assert save.status_code == 200
-        assert fake_key not in save.text
-        sweep = client.post("/api/keys/verify-all")
-        assert sweep.status_code == 200
-        assert fake_key not in sweep.text
+    with caplog.at_level(logging.INFO, logger="assembly"):
+        with TestClient(app) as client:
+            save = client.post("/api/keys", json={"provider": "groq", "key": fake_key})
+            assert save.status_code == 200
+            assert fake_key not in save.text
+            sweep = client.post("/api/keys/verify-all")
+            assert sweep.status_code == 200
+            assert fake_key not in sweep.text
 
     hits: list[str] = []
     with engine.connect() as conn:
@@ -623,6 +626,8 @@ def test_failure_paths_write_no_key_to_any_database_row(
                     if fake_key in str(value):
                         hits.append(f"{table.name}.{column}")
     assert hits == []
+    # Key-leak scan: the failure paths log context, never key material.
+    assert fake_key not in caplog.text
     # Store-first still holds: the key lives only in the (fake) keyring.
     assert fake_store.get_keys()["groq"] == fake_key
 
