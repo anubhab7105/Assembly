@@ -1104,9 +1104,12 @@ async def verify_stored_key(provider: str, request: Request) -> KeyTestResponse:
 #: Bounded concurrency for verify-all: providers are checked in parallel
 #: but never all at once (issue #39 scope B.4).
 _VERIFY_ALL_CONCURRENCY = 3
-#: Outer bound per provider: the list probes already carry a 15 s httpx
-#: timeout, and OpenRouter adds a second call, so 30 s is the safe worst
-#: case rather than a target.
+#: Outer ceiling per outbound step: every probe already carries a 15 s
+#: httpx timeout, so 30 s per step is the safe worst case, never a
+#: target. The verify-all deadline is this ceiling scaled to the
+#: provider's step count (see _provider_probe_steps) — a single fixed
+#: ceiling would cancel an otherwise-successful multi-model Hugging
+#: Face check and misreport it as unreachable (PR #207 review).
 _VERIFY_ALL_TIMEOUT_SECONDS = 30.0
 
 
@@ -1126,6 +1129,29 @@ def _provider_destination(spec: object) -> tuple[str, str | None]:
     if base != "openai-compatible":
         return (base, None)
     return (base, getattr(spec, "url", None))
+
+
+def _provider_probe_steps(provider_id: str, spec: object) -> int:
+    """Outbound steps one verification of this provider can make.
+
+    Hugging Face probes every configured model serially; OpenRouter adds
+    a key-metadata call after its list request; every other backend
+    makes a single auth-only call. The verify-all outer deadline is
+    scaled to this count — every step already carries its own 15 s httpx
+    timeout, so the outer bound only guards against a stuck coroutine
+    and must never cancel a legitimate multi-step check mid-flight
+    (PR #207 review).
+    """
+    base = getattr(spec, "base", None)
+    if base == "huggingface":
+        models = getattr(spec, "models", None) or ()
+        try:
+            return max(1, len(models))
+        except TypeError:
+            return 1
+    if base == "openai-compatible" and provider_id == "openrouter":
+        return 2
+    return 1
 
 
 #: Latest (credential fingerprint, destination) pair each stored-key check
@@ -1336,6 +1362,14 @@ async def verify_all_keys(request: Request) -> VerifyAllResponse:
                     return False
                 return current == key
 
+            # Outer deadline scaled to the provider's step count: every
+            # outbound step already carries its own 15 s httpx timeout,
+            # so a fixed 30 s ceiling would cancel an otherwise-successful
+            # multi-model Hugging Face check and misreport it as
+            # unreachable (PR #207 review).
+            steps = _provider_probe_steps(
+                provider_id, live_catalog.providers[provider_id]
+            )
             try:
                 return await asyncio.wait_for(
                     verify_provider_key(
@@ -1344,7 +1378,7 @@ async def verify_all_keys(request: Request) -> VerifyAllResponse:
                         catalog=live_catalog,
                         authorize=_authorize_current,
                     ),
-                    timeout=_VERIFY_ALL_TIMEOUT_SECONDS,
+                    timeout=_VERIFY_ALL_TIMEOUT_SECONDS * steps,
                 )
             except asyncio.TimeoutError:
                 return KeyTestResponse(

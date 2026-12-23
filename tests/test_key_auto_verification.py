@@ -1296,3 +1296,76 @@ def test_save_authorize_holds_while_key_unchanged(
     assert checks["authorized"] is True
     assert response.json()["verification"]["valid"] is True
     assert fake_key not in response.text
+
+
+# ── Review round: verify-all deadline must scale with probe steps ────
+
+
+def test_provider_probe_steps_reflects_outbound_step_count() -> None:
+    """HF = one probe per configured model; OpenRouter = list + metadata;
+    every other backend = a single auth-only call (PR #207 review)."""
+
+    class _HfSpec:
+        base = "huggingface"
+        models = ["org/a", "org/b", "org/c"]
+
+    class _HfNoModels:
+        base = "huggingface"
+
+    class _OrSpec:
+        base = "openai-compatible"
+        url = "https://openrouter.example/api/v1"
+
+    class _OaiSpec:
+        base = "openai-compatible"
+        url = "https://llm.example/api/v1"
+
+    class _GeminiSpec:
+        base = "google-genai"
+
+    assert keys_mod._provider_probe_steps("huggingface", _HfSpec()) == 3
+    assert keys_mod._provider_probe_steps("huggingface", _HfNoModels()) == 1
+    assert keys_mod._provider_probe_steps("openrouter", _OrSpec()) == 2
+    assert keys_mod._provider_probe_steps("groq", _OaiSpec()) == 1
+    assert keys_mod._provider_probe_steps("gemini", _GeminiSpec()) == 1
+    assert keys_mod._provider_probe_steps("groq", object()) == 1
+
+
+def test_verify_all_deadline_scales_with_probe_steps(
+    desktop_client: TestClient,
+    fake_store: FakeKeyStore,
+    monkeypatch: pytest.MonkeyPatch,
+    verify_calls: list[tuple[str, str]],
+    fake_key: str,
+) -> None:
+    """The outer deadline is the per-step ceiling times the provider's
+    step count, so a multi-model Hugging Face check is never cancelled
+    mid-flight and misreported as unreachable (PR #207 review)."""
+
+    class _HfSpec:
+        base = "huggingface"
+        url = None
+        models = [f"org/m{i}" for i in range(4)]
+
+    class _HfCatalog:
+        providers: dict[str, Any] = {"huggingface": _HfSpec()}
+
+    monkeypatch.setattr(keys_mod, "load_models_config", lambda: _HfCatalog())
+    fake_store.set_key("huggingface", fake_key)
+
+    import asyncio
+
+    captured: dict[str, float] = {}
+
+    async def _recording(awaitable: Any, timeout: float | None) -> Any:
+        captured["timeout"] = float(timeout or 0.0)
+        return await awaitable
+
+    monkeypatch.setattr(asyncio, "wait_for", _recording)
+    response = desktop_client.post("/api/keys/verify-all")
+    assert response.status_code == 200, response.text
+    # 4 configured models → the deadline is 4 × the per-step ceiling, not
+    # the single fixed ceiling that would cancel the check mid-flight.
+    assert captured["timeout"] == keys_mod._VERIFY_ALL_TIMEOUT_SECONDS * 4
+    assert verify_calls == [("huggingface", fake_key)]
+    assert fake_key not in response.text
