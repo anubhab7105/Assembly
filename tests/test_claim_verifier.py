@@ -1634,3 +1634,91 @@ async def test_router_signature_inspection_does_not_retry_internal_type_error() 
         "fam-pin",
     )
     assert legacy_calls == 1
+
+
+async def test_non_string_provider_response_retries_and_fails_closed() -> None:
+    pool = [SourceRef(title="Doc", url="https://doc.test/page")]
+    retrieved = [
+        {
+            "title": "Doc",
+            "url": "https://doc.test/page",
+            "snippet": "Water boils at 100C.",
+        }
+    ]
+    evidence = [EvidenceItem(claim="Water boils at 100C.", source_id="[1]")]
+    candidates, _, _, _ = extract_claim_source_candidates("See [1].", evidence, pool)
+
+    # Attempt 1 returns a non-string list payload; attempt 2 recovers with valid JSON.
+    retrying_provider = MockProvider()
+    attempt = 0
+
+    async def list_then_valid(
+        messages: list[ChatMessage], **kwargs: Any
+    ) -> ProviderResponse:
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            return ProviderResponse(
+                content=[{"type": "text", "text": "unexpected"}],  # type: ignore[arg-type]
+                model="mock-model",
+                provider="mock",
+                input_tokens=10,
+                output_tokens=5,
+                total_tokens=15,
+            )
+        return ProviderResponse(
+            content=json.dumps(
+                {
+                    "assessments": [
+                        {
+                            "claim_id": "claim-1",
+                            "source_id": "pool-1",
+                            "status": "supported",
+                            "reason": "Recovered after retry.",
+                        }
+                    ]
+                }
+            ),
+            model="mock-model",
+            provider="mock",
+            input_tokens=12,
+            output_tokens=6,
+            total_tokens=18,
+        )
+
+    retrying_provider.generate = list_then_valid  # type: ignore[method-assign]
+    recovered = await evaluate_claim_support(
+        candidates, pool, retrieved, _StubRouter(retrying_provider)
+    )
+    assert attempt == 2
+    assert recovered.failed is False
+    assert recovered.total_tokens == 33
+    assert recovered.assessments[0].status == "supported"
+
+    # Non-string payloads on every attempt fail closed without raising AttributeError.
+    failing_provider = MockProvider()
+    fail_attempts = 0
+
+    async def always_dict(
+        messages: list[ChatMessage], **kwargs: Any
+    ) -> ProviderResponse:
+        nonlocal fail_attempts
+        fail_attempts += 1
+        return ProviderResponse(
+            content={"unexpected": True},  # type: ignore[arg-type]
+            model="mock-model",
+            provider="mock",
+            input_tokens=4,
+            output_tokens=2,
+            total_tokens=6,
+        )
+
+    failing_provider.generate = always_dict  # type: ignore[method-assign]
+    failed = await evaluate_claim_support(
+        candidates, pool, retrieved, _StubRouter(failing_provider)
+    )
+    assert fail_attempts == 2
+    assert failed.failed is True
+    assert failed.called_model is True
+    assert failed.total_tokens == 12
+    assert failed.assessments[0].status == "not_assessed"

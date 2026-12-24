@@ -413,8 +413,13 @@ def _router_method_accepts_kwarg(router: Any, method_name: str, kwarg: str) -> b
     return True
 
 
-def _parse_reply(content: str) -> _ModelVerificationReply:
-    json_str = BaseAgent._extract_json((content or "").strip())
+def _parse_reply(content: Any) -> _ModelVerificationReply:
+    if not isinstance(content, str):
+        raise ValueError(
+            "Claim verification reply content must be a string, "
+            f"got {type(content).__name__}"
+        )
+    json_str = BaseAgent._extract_json(content.strip())
     if json_str is None:
         raise ValueError("No JSON object found in claim verification reply")
     data = json.loads(json_str)
