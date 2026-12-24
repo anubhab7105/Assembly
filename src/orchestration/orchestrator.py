@@ -62,7 +62,11 @@ from src.providers.router import (
     PinViolationError,
     normalize_allowed_families,
 )
-from src.research.claim_verifier import VerifierAttemptUsage, evaluate_claim_support
+from src.research.claim_verifier import (
+    VerifierAttemptUsage,
+    evaluate_claim_support,
+    has_recorded_verifier_call,
+)
 from src.research.crawler import crawl_search_results, normalize_search_results
 from src.research.router import SearchRouter, default_providers
 from src.research.sanitize import sanitize_search_results, summarize_flags
@@ -1675,7 +1679,9 @@ class Orchestrator:
                 numbered_sources,
             )
             evaluated_assessments = None
-            if claim_candidates and not deadline.cancel_requested:
+            if (
+                claim_candidates or has_recorded_verifier_call(router)
+            ) and not deadline.cancel_requested:
                 verify_meta = {"provider": "", "model": "", "family": ""}
                 verify_tokens = {
                     "input_tokens": 0,

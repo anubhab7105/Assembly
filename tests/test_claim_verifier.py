@@ -1985,3 +1985,108 @@ async def test_cancellation_during_verifier_retry_preserves_usage_once(
     assert result.total_tokens == sum(
         int(entry.get("total_tokens", 0)) for entry in (result.call_log or [])
     )
+
+
+async def test_offline_replay_consumes_verifier_on_researcher_fallback_with_empty_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    from src.providers.replay_provider import (
+        RecordingRouter,
+        load_recording,
+        replay_router_for,
+    )
+    from tests.conftest import MockRouter
+
+    rows = [
+        {
+            "title": "Fallback Source",
+            "url": "https://fallback.test/doc",
+            "snippet": "Water boils at 100C.",
+        }
+    ]
+    researcher_reply = {
+        "position": "Water boils at 100C [1].",
+        "confidence": 0.95,
+        "sources": rows,
+        "evidence": [{"claim": "Water boils at 100C.", "source_id": "[1]"}],
+    }
+    solver_reply = {
+        "position": "Water boils at 100C.",
+        "confidence": 0.7,
+        "sources": [],
+        "evidence": [],
+    }
+
+    async def live_search(
+        self: Any, query: str, problem_type: str = "general"
+    ) -> list[dict]:
+        self._last_used = ["mock-search"]
+        return list(rows)
+
+    async def passthrough_crawl(results: list[dict], **kwargs: Any) -> list[dict]:
+        return list(results)
+
+    monkeypatch.setattr("src.research.router.SearchRouter.search", live_search)
+    monkeypatch.setattr(
+        "src.orchestration.orchestrator.crawl_search_results", passthrough_crawl
+    )
+
+    scripts = {
+        "plan": {
+            "problem_type": "general",
+            "complexity": "medium",
+            "needs_research": True,
+            "team": [
+                {"agent_type": "solver", "role_description": "Solver"},
+                {"agent_type": "researcher", "role_description": "Research"},
+            ],
+            "reasoning": "Researcher fallback replay check.",
+        },
+        "solver": solver_reply,
+        "researcher": researcher_reply,
+        "critic": solver_reply,
+        "verify_claims": {
+            "assessments": [
+                {
+                    "claim_id": "claim-1",
+                    "source_id": "pool-1",
+                    "status": "supported",
+                    "reason": "Excerpt matches 100C.",
+                }
+            ]
+        },
+    }
+    provider = MockProvider(
+        provider_name="mock-a",
+        scripts=scripts,
+        always_fail={"synthesize": "timeout"},
+    )
+    recorder = RecordingRouter(MockRouter([provider]))
+    orch = Orchestrator()
+    orch.router = recorder
+    recorded = await orch.execute("test-rec-fb-empty", "Boiling point?", 3)
+    assert recorded.status == "completed"
+    assert recorded.verification["sources_verified"] == 1
+    rec_path = tmp_path / "researcher-fallback.json"
+    recorder.save(rec_path, question="Boiling point?", time_budget_minutes=3)
+
+    # Offline replay has no search results, so researcher fallback rebuilds an empty
+    # numbered pool (claim_candidates == []); the recorded verifier call must still be
+    # consumed without inventing sources or marking anything supported.
+    async def offline_search(
+        self: Any, query: str, problem_type: str = "general"
+    ) -> list[dict]:
+        self._last_used = []
+        return []
+
+    monkeypatch.setattr("src.research.router.SearchRouter.search", offline_search)
+    data = load_recording(rec_path)
+    replay_router = replay_router_for(data["records"], delay_scale=0.0)
+    replay_orch = Orchestrator()
+    replay_orch.router = replay_router
+    replayed = await replay_orch.execute("test-replay-fb-empty", "Boiling point?", 3)
+    assert replayed.status == "completed"
+    assert replayed.sources == []
+    assert replayed.verification["sources_verified"] == 0
+    assert replay_router.remaining == 0

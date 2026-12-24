@@ -753,6 +753,14 @@ def _apply_judgments(
     return results
 
 
+def has_recorded_verifier_call(router: Any) -> bool:
+    """Return True when a ReplayRouter's next record is a recorded verifier call."""
+    return (
+        isinstance(router, ReplayRouter)
+        and _recorded_verifier_snapshot(router.peek_record()) is not None
+    )
+
+
 def _partition_replay_candidates(
     candidates: Sequence[ClaimSourceAssessment],
     pool: Mapping[int, SourceRef],
@@ -814,7 +822,14 @@ async def evaluate_claim_support(
     on_usage: Callable[[VerifierAttemptUsage], None] | None = None,
 ) -> ClaimVerificationRun:
     """Evaluate claim-source candidates against sanitized retrieved excerpts."""
-    if not candidates:
+    is_replay = isinstance(router, ReplayRouter)
+    replay_record: Mapping[str, Any] | None = (
+        router.peek_record() if is_replay else None
+    )
+    replay_snapshot: _RecordedVerifierSnapshot | None = (
+        _recorded_verifier_snapshot(replay_record) if is_replay else None
+    )
+    if not candidates and not (is_replay and replay_snapshot is not None):
         return ClaimVerificationRun(assessments=[])
 
     pool: Mapping[int, SourceRef] = (
@@ -823,21 +838,11 @@ async def evaluate_claim_support(
         else dict(enumerate(sources_pool or (), start=1))
     )
     excerpt_index, ambiguous_keys = _build_excerpt_lookup(retrieved_sources)
-    is_replay = isinstance(router, ReplayRouter)
-    replay_record: Mapping[str, Any] | None = None
-    replay_snapshot: _RecordedVerifierSnapshot | None = None
-    if is_replay:
-        replay_record = router.peek_record()
-        replay_snapshot = _recorded_verifier_snapshot(replay_record)
-        if replay_snapshot is not None:
-            resolved, queued = _partition_replay_candidates(
-                candidates, pool, replay_snapshot
-            )
-            blocks = []
-        else:
-            resolved, queued, blocks = _pack_candidates(
-                candidates, pool, excerpt_index, ambiguous_keys
-            )
+    if is_replay and replay_snapshot is not None:
+        resolved, queued = _partition_replay_candidates(
+            candidates, pool, replay_snapshot
+        )
+        blocks = []
     else:
         resolved, queued, blocks = _pack_candidates(
             candidates, pool, excerpt_index, ambiguous_keys
