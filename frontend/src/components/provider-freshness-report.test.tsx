@@ -83,13 +83,15 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     expect(
       screen.getByText(/evidence: groq console \(verified 2026-12-06, expires 2026-12-20\)/),
     ).toBeTruthy();
-    // Both fixture providers declare the same dashboard-only capability,
-    // so the manual confirmation line renders once per provider row.
+    // Both fixture providers declare the same manual-confirmation
+    // capability, so the confirmation line renders once per provider row.
     const confirmations = screen.getAllByText(
       "Confirm limits in the provider dashboard.",
     );
     expect(confirmations).toHaveLength(2);
-    expect(screen.getByText(/Auto-refresh every 24h/)).toBeTruthy();
+    // The scheduler sentence describes the backend sweep, not this panel:
+    // point 1 of review #6494518731 — keep the cadences distinguishable.
+    expect(screen.getByText(/Backend catalog sweep runs every 24h/)).toBeTruthy();
   });
 
   it("shows a clean banner when every enabled provider is fresh", async () => {
@@ -104,6 +106,8 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
         state: "fresh",
         routable: true,
         issue: null,
+        quota_last_verified: "2026-12-23",
+        expires_on: "2027-01-06",
       })),
     });
 
@@ -118,6 +122,8 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
         ),
       ).toBeTruthy();
     });
+    expect(screen.queryByText(/needs a dashboard re-check/)).toBeNull();
+    expect(screen.queryByText("not routable")).toBeNull();
   });
 
   it("renders nothing when the freshness endpoint fails", async () => {
@@ -162,11 +168,32 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
       expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
     });
     expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("not routable")).toBeTruthy();
 
+    // The event-triggered refresh returns an updated report: the panel
+    // must display the new data, not merely re-fetch it.
+    vi.mocked(ApiClient.freshness).mockResolvedValueOnce({
+      ...fixture,
+      stale_providers: [],
+      providers: fixture.providers.map((provider) => ({
+        ...provider,
+        state: "fresh",
+        routable: true,
+        issue: null,
+      })),
+    });
     window.dispatchEvent(new Event(PROVIDER_VERIFICATION_EVENT));
     await waitFor(() => {
       expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
     });
+    await waitFor(() => {
+      expect(screen.queryByText("not routable")).toBeNull();
+    });
+    expect(
+      screen.getByText(
+        /All enabled providers' catalog quota metadata is verified and current\./,
+      ),
+    ).toBeTruthy();
   });
 
   it("derives the banner remediation from the provider state (Codex P3)", async () => {

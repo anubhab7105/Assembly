@@ -1594,3 +1594,12 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - **Fix (test-only, component unchanged):** the initial-failure test now waits for the fetch call, flushes the pending rejection via `act`, then asserts the panel stays empty. New regression test `clears the report when a refresh fails after a successful load`: loads successfully, dispatches `PROVIDER_VERIFICATION_EVENT` with a rejecting mock, and asserts the previously rendered report is cleared rather than kept visible.
 - **Verification:** `npx tsc --noEmit` exit 0; `npm run lint` clean; `npm run build` exit 0; targeted vitest suites (`provider-freshness-report` 6 tests + `keys-manager` 5 tests) → 11 passed.
 
+## 2026-12-24 — PR #220 review round 4 (anubhab CHANGES_REQUESTED #6494518731): five findings closed
+
+- **Frontend refresh semantics:** the component docblock and the rendered scheduler sentence now distinguish the backend catalog sweep's 24-hour cadence ("Backend catalog sweep runs every 24h, last sweep …") from this panel's actual behaviour (re-fetch on mount + on the PR #155 verification event); the banner no longer says "Auto-refresh every 24h", which was ambiguous about which layer refreshes.
+- **Evidence-source accuracy:** a missing `quota_source` now renders "evidence: none (Not recorded)" instead of implying dashboard-only verification.
+- **Incomplete provider handling:** already fixed in `9ed6317` — the banner remediation is derived from each provider's state (`bannerSummary` splits dashboard-recheck states from models.yaml-fix states), with its regression test.
+- **Documentation accuracy:** `docs/decisions.md` phase-4 entry corrected — the false "no key material" frontend-test claim is replaced by the actual coverage list; key-leak coverage is explicitly attributed to the backend leak triad (`test_key_leak.py` etc.), which is where the key-handling boundary lives.
+- **Test completeness:** the all-fresh fixture now uses current verification dates (`quota_last_verified: 2026-12-23`, `expires_on: 2027-01-06`), asserts no "not routable" row and no stale banner, and the PR #155 event test asserts the **displayed** report updates (not just a second fetch).
+- **Verification:** targeted vitest (`provider-freshness-report` + `keys-manager`) → all passed; `npx tsc --noEmit` exit 0; `npm run lint` clean.
+

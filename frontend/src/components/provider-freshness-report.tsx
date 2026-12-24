@@ -5,7 +5,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { ApiClient, type FreshnessReport } from "@/lib/api-client"
 import { PROVIDER_VERIFICATION_EVENT } from "@/lib/provider-verification-scheduler"
 
-/** Chip color per freshness state (mirrors src/providers/freshness.py). */
+/**
+ * Catalog quota-metadata freshness panel (GET /api/providers/freshness).
+ *
+ * Refresh semantics: re-fetches on mount and whenever the existing verification
+ * store emits PROVIDER_VERIFICATION_EVENT (display-only); it does not follow the
+ * backend scheduler's 24-hour cadence.
+ */
 const STATE_STYLES: Record<string, string> = {
   fresh: "bg-emerald-500/15 text-emerald-400 border-emerald-500/40",
   stale: "bg-amber-500/15 text-amber-400 border-amber-500/40",
@@ -102,12 +108,12 @@ export function ProviderFreshnessReport() {
             ? "All enabled providers' catalog quota metadata is verified and current."
             : bannerSummary(dashboardRecheck, catalogFix)}
           {report.scheduler.running
-            ? ` Auto-refresh every ${Math.round(report.scheduler.refresh_interval_hours)}h${
+            ? ` Backend catalog sweep runs every ${Math.round(report.scheduler.refresh_interval_hours)}h${
                 report.scheduler.last_sweep_at
                   ? `, last sweep ${new Date(report.scheduler.last_sweep_at).toLocaleString()}`
                   : ""
-              }.`
-            : " Background auto-refresh is not running."}
+              }. This panel re-checks when a key verification completes.`
+            : " Backend catalog sweep is not running."}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
@@ -137,7 +143,7 @@ export function ProviderFreshnessReport() {
                         })`
                       : ""
                   }`
-                : "evidence: none (dashboard-only)"}
+                : "evidence: none (Not recorded)"}
             </span>
             {/* Actionable manual steps render for every evidence type that
                 declares one — not just dashboard_manual (e.g. OpenRouter's
