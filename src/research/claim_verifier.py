@@ -17,6 +17,7 @@ Fail-closed guarantees:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import re
@@ -67,7 +68,8 @@ _RECORDED_PAIR_RE = re.compile(
     re.MULTILINE,
 )
 _RECORDED_SOURCE_BLOCK_RE = re.compile(
-    rf"^{re.escape(UNTRUSTED_OPEN)} \[(pool-\d+)\] title=[^\r\n]*>\r?\nURL: ([^\r\n]+)$",
+    rf"^{re.escape(UNTRUSTED_OPEN)} \[(pool-\d+)\] title=[^\r\n]*>\r?\n"
+    rf"URL: ([^\r\n]+)(?:\r?\nURL-SHA256: ([0-9a-f]{{64}}))?$",
     re.MULTILINE,
 )
 _RECORDED_CLAIM_BLOCK_RE = re.compile(
@@ -133,6 +135,7 @@ class VerifierAttemptUsage:
     output_tokens: int = 0
     reasoning_tokens: int = 0
     total_tokens: int = 0
+    ok: bool = True
 
 
 @dataclass(frozen=True)
@@ -262,10 +265,21 @@ def _parse_pool_index(source_id: str) -> int | None:
     return int(raw)
 
 
+def _resource_key_digest(resource_key: str) -> str:
+    return hashlib.sha256(resource_key.encode("utf-8")).hexdigest()
+
+
 def _format_verifier_block(source_id: str, source: SanitizedSource) -> str:
     safe_title = escape_delimiters(source.title or "Untitled")
     safe_url = escape_delimiters(source.url)
+    resource_key = verifier_resource_key(source.url)
     heading = f"{UNTRUSTED_OPEN} [{source_id}] title={safe_title}>"
+    if resource_key:
+        digest = _resource_key_digest(resource_key)
+        return (
+            f"{heading}\nURL: {safe_url}\nURL-SHA256: {digest}\n"
+            f"{source.text}\n{UNTRUSTED_CLOSE}"
+        )
     return f"{heading}\nURL: {safe_url}\n{source.text}\n{UNTRUSTED_CLOSE}"
 
 
@@ -320,7 +334,7 @@ def _build_user_prompt(
 class _RecordedVerifierSnapshot:
     pairs: set[tuple[str, str]]
     pair_claims: dict[tuple[str, str], str | None]
-    source_keys: dict[str, str | None]
+    source_keys: dict[str, tuple[str | None, str | None] | None]
 
 
 def _decode_recorded_claim(raw_json: str) -> str | None:
@@ -351,7 +365,7 @@ def _recorded_verifier_snapshot(
         return None
     pairs: set[tuple[str, str]] = set()
     pair_claims: dict[tuple[str, str], str | None] = {}
-    source_keys: dict[str, str | None] = {}
+    source_keys: dict[str, tuple[str | None, str | None] | None] = {}
 
     def _record_claim(key: tuple[str, str], normalized: str | None) -> None:
         if key not in pair_claims:
@@ -368,11 +382,18 @@ def _recorded_verifier_snapshot(
         )
         if not sep:
             continue
-        for source_id, raw_url in _RECORDED_SOURCE_BLOCK_RE.findall(excerpts_section):
-            res_key = verifier_resource_key(raw_url) or None
+        for source_id, raw_url, raw_digest in _RECORDED_SOURCE_BLOCK_RE.findall(
+            excerpts_section
+        ):
+            entry: tuple[str | None, str | None] | None = (
+                verifier_resource_key(raw_url) or None,
+                raw_digest or None,
+            )
+            if entry == (None, None):
+                entry = None
             if source_id not in source_keys:
-                source_keys[source_id] = res_key
-            elif source_keys[source_id] != res_key:
+                source_keys[source_id] = entry
+            elif source_keys[source_id] != entry:
                 source_keys[source_id] = None
         for claim_id, source_id in _RECORDED_PAIR_RE.findall(claims_section):
             pairs.add((claim_id, source_id))
@@ -540,6 +561,8 @@ def _with_usage(
     response: ProviderResponse,
     target: Any = None,
     on_usage: Callable[[VerifierAttemptUsage], None] | None = None,
+    *,
+    ok: bool = True,
 ) -> None:
     in_tok = int(getattr(response, "input_tokens", 0) or 0)
     out_tok = int(getattr(response, "output_tokens", 0) or 0)
@@ -559,6 +582,7 @@ def _with_usage(
                 output_tokens=out_tok,
                 reasoning_tokens=reas_tok,
                 total_tokens=tot_tok,
+                ok=ok,
             )
         )
 
@@ -589,6 +613,7 @@ def _with_exc_usage(
                 output_tokens=out_tok,
                 reasoning_tokens=reas_tok,
                 total_tokens=tot_tok,
+                ok=False,
             )
         )
 
@@ -788,12 +813,29 @@ def _partition_replay_candidates(
         pool_source = pool.get(index) if index is not None else None
         safe_url = safe_source_url(pool_source.url) if pool_source is not None else ""
         current_res_key = verifier_resource_key(safe_url) if safe_url else ""
-        recorded_res_key = snapshot.source_keys.get(candidate.source_id)
-        if (
-            not current_res_key
-            or not recorded_res_key
-            or current_res_key != recorded_res_key
-        ):
+        recorded_source = snapshot.source_keys.get(candidate.source_id)
+        if not current_res_key or recorded_source is None:
+            resolved[key] = _make_unassessed(
+                candidate,
+                "Recorded verification source URL did not match current source.",
+            )
+            continue
+        recorded_url_key, recorded_digest = recorded_source
+        digest_matches = (
+            recorded_digest is not None
+            and recorded_digest == _resource_key_digest(current_res_key)
+        )
+        url_matches = (
+            recorded_url_key is not None and recorded_url_key == current_res_key
+        )
+        if recorded_digest is not None:
+            # Lossless digest must match; for URLs without prompt-escaped delimiters,
+            # the recorded URL line must also agree with the current resource key.
+            url_consistent = escape_delimiters(safe_url) != safe_url or url_matches
+            matched_source = digest_matches and url_consistent
+        else:
+            matched_source = url_matches
+        if not matched_source:
             resolved[key] = _make_unassessed(
                 candidate,
                 "Recorded verification source URL did not match current source.",
@@ -952,8 +994,13 @@ async def evaluate_claim_support(
             temperature=0.0,
             max_tokens=MAX_VERIFIER_TOKENS,
         )
-        _with_usage(totals, response, target, on_usage)
-        return _parse_reply(response.content)
+        try:
+            parsed = _parse_reply(response.content)
+        except (json.JSONDecodeError, ValidationError, ValueError):
+            _with_usage(totals, response, target, on_usage, ok=False)
+            raise
+        _with_usage(totals, response, target, on_usage, ok=True)
+        return parsed
 
     try:
         async with asyncio.timeout_at(deadline_at):

@@ -2090,3 +2090,286 @@ async def test_offline_replay_consumes_verifier_on_researcher_fallback_with_empt
     assert replayed.sources == []
     assert replayed.verification["sources_verified"] == 0
     assert replay_router.remaining == 0
+
+
+async def test_orchestrator_preserves_answer_on_unexpected_verifier_exception(
+    orchestrator: Orchestrator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        {
+            "title": "Good Source",
+            "url": "https://good.test/doc",
+            "snippet": "Water boils at 100C.",
+        }
+    ]
+    reply = {
+        "position": "Water boils at 100C [1].",
+        "confidence": 0.9,
+        "sources": rows,
+        "evidence": [{"claim": "Water boils at 100C.", "source_id": "[1]"}],
+    }
+
+    async def fake_search(
+        self: Any, query: str, problem_type: str = "general"
+    ) -> list[dict]:
+        self._last_used = ["mock-search"]
+        return list(rows)
+
+    async def fake_crawl(results: list[dict], **kwargs: Any) -> list[dict]:
+        return list(results)
+
+    monkeypatch.setattr("src.research.router.SearchRouter.search", fake_search)
+    monkeypatch.setattr(
+        "src.orchestration.orchestrator.crawl_search_results", fake_crawl
+    )
+    for provider in orchestrator.router._providers.values():
+        provider._scripts["plan"] = {
+            "problem_type": "general",
+            "complexity": "medium",
+            "needs_research": True,
+            "team": [
+                {"agent_type": "solver", "role_description": "Solver"},
+                {"agent_type": "researcher", "role_description": "Research"},
+            ],
+            "reasoning": "Unexpected verifier exception check.",
+        }
+        provider._scripts["solver"] = reply
+        provider._scripts["researcher"] = reply
+        provider._scripts["synthesize"] = reply
+        orig_generate = provider.generate
+
+        async def _boom_on_verifier(
+            messages: list[ChatMessage],
+            *args: Any,
+            _orig: Any = orig_generate,
+            **kwargs: Any,
+        ) -> ProviderResponse:
+            if any("Claim-Support Verifier" in m.content for m in messages):
+                raise AttributeError("'NoneType' object has no attribute 'get'")
+            return await _orig(messages, *args, **kwargs)
+
+        provider.generate = _boom_on_verifier  # type: ignore[method-assign]
+
+    result = await orchestrator.execute(
+        execution_id="test-verify-unexpected-exc",
+        question="Boiling point?",
+        time_budget_minutes=3,
+    )
+    assert result.status == "completed"
+    assert "Water boils at 100C [1]." in result.answer
+    assert result.verification["sources_verified"] == 0
+    verify_entries = [
+        entry
+        for entry in (result.call_log or [])
+        if entry.get("stage") == "verification"
+    ]
+    assert len(verify_entries) == 1
+    assert verify_entries[0]["ok"] is False
+
+
+async def test_orchestrator_records_per_provider_verifier_attempt_usage(
+    orchestrator: Orchestrator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        {
+            "title": "Attr Source",
+            "url": "https://attr.test/doc",
+            "snippet": "Water boils at 100C.",
+        }
+    ]
+    reply = {
+        "position": "Water boils at 100C [1].",
+        "confidence": 0.9,
+        "sources": rows,
+        "evidence": [{"claim": "Water boils at 100C.", "source_id": "[1]"}],
+    }
+
+    async def fake_search(
+        self: Any, query: str, problem_type: str = "general"
+    ) -> list[dict]:
+        self._last_used = ["mock-search"]
+        return list(rows)
+
+    async def fake_crawl(results: list[dict], **kwargs: Any) -> list[dict]:
+        return list(results)
+
+    monkeypatch.setattr("src.research.router.SearchRouter.search", fake_search)
+    monkeypatch.setattr(
+        "src.orchestration.orchestrator.crawl_search_results", fake_crawl
+    )
+    providers = list(orchestrator.router._providers.values())
+    primary_prov, fallback_prov = providers[0], providers[1]
+    primary_attempts = 0
+
+    for provider in providers:
+        provider._scripts["plan"] = {
+            "problem_type": "general",
+            "complexity": "medium",
+            "needs_research": True,
+            "team": [
+                {"agent_type": "solver", "role_description": "Solver"},
+                {"agent_type": "researcher", "role_description": "Research"},
+            ],
+            "reasoning": "Per-provider verifier attribution check.",
+        }
+        provider._scripts["solver"] = reply
+        provider._scripts["researcher"] = reply
+        provider._scripts["synthesize"] = reply
+
+    orig_primary = primary_prov.generate
+
+    async def _primary_bad(
+        messages: list[ChatMessage], *args: Any, **kwargs: Any
+    ) -> ProviderResponse:
+        nonlocal primary_attempts
+        if any("Claim-Support Verifier" in m.content for m in messages):
+            primary_attempts += 1
+            tok = 10 if primary_attempts == 1 else 12
+            return ProviderResponse(
+                content="not-json",
+                model=primary_prov._model,
+                provider=primary_prov.provider_name,
+                input_tokens=tok - 2,
+                output_tokens=2,
+                total_tokens=tok,
+            )
+        return await orig_primary(messages, *args, **kwargs)
+
+    orig_fallback = fallback_prov.generate
+
+    async def _fallback_ok(
+        messages: list[ChatMessage], *args: Any, **kwargs: Any
+    ) -> ProviderResponse:
+        if any("Claim-Support Verifier" in m.content for m in messages):
+            return ProviderResponse(
+                content=json.dumps(
+                    {
+                        "assessments": [
+                            {
+                                "claim_id": "claim-1",
+                                "source_id": "pool-1",
+                                "status": "supported",
+                                "reason": "Fallback verified.",
+                            }
+                        ]
+                    }
+                ),
+                model=fallback_prov._model,
+                provider=fallback_prov.provider_name,
+                input_tokens=14,
+                output_tokens=4,
+                total_tokens=18,
+            )
+        return await orig_fallback(messages, *args, **kwargs)
+
+    primary_prov.generate = _primary_bad  # type: ignore[method-assign]
+    fallback_prov.generate = _fallback_ok  # type: ignore[method-assign]
+
+    def _route_critic_to_primary(agent_type: str, *args: Any, **kwargs: Any) -> Any:
+        if agent_type == "critic":
+            return SimpleNamespace(
+                provider=primary_prov,
+                model=primary_prov._model,
+                provider_name=primary_prov.provider_name,
+                family="fam-a",
+                role="critic",
+            )
+        return orig_route(agent_type, *args, **kwargs)
+
+    orig_route = orchestrator.router.route
+    monkeypatch.setattr(orchestrator.router, "route", _route_critic_to_primary)
+    monkeypatch.setattr(
+        orchestrator.router,
+        "fallback_for",
+        lambda decision, error, allowed_families=None: SimpleNamespace(
+            provider=fallback_prov,
+            model=fallback_prov._model,
+            provider_name=fallback_prov.provider_name,
+            family="fam-b",
+            role="critic",
+        )
+        if decision.provider_name == primary_prov.provider_name
+        else None,
+        raising=False,
+    )
+
+    result = await orchestrator.execute(
+        execution_id="test-verify-per-provider-usage",
+        question="Boiling point?",
+        time_budget_minutes=3,
+    )
+    assert result.status == "completed"
+    assert result.verification["sources_verified"] == 1
+    verify_entries = [
+        entry
+        for entry in (result.call_log or [])
+        if entry.get("stage") == "verification"
+    ]
+    assert [(e["provider"], e["total_tokens"], e["ok"]) for e in verify_entries] == [
+        (primary_prov.provider_name, 10, False),
+        (primary_prov.provider_name, 12, False),
+        (fallback_prov.provider_name, 18, True),
+    ]
+    assert result.total_tokens == sum(
+        int(entry.get("total_tokens", 0)) for entry in (result.call_log or [])
+    )
+
+
+async def test_replay_preserves_lossless_url_identity_for_delimiter_bearing_url() -> (
+    None
+):
+    from src.providers.replay_provider import RecordingRouter, replay_router_for
+
+    url_with_delim = "https://doc.test/page?q=>>>"
+    pool = [SourceRef(title="Doc", url=url_with_delim)]
+    retrieved = [
+        {"title": "Doc", "url": url_with_delim, "snippet": "Water boils at 100C."}
+    ]
+    evidence = [EvidenceItem(claim="Water boils at 100C.", source_id="[1]")]
+    candidates, _, _, _ = extract_claim_source_candidates(
+        "Water boils at 100C [1].", evidence, pool
+    )
+    provider = MockProvider(
+        provider_name="mock-delim",
+        scripts={
+            "verify_claims": {
+                "assessments": [
+                    {
+                        "claim_id": "claim-1",
+                        "source_id": "pool-1",
+                        "status": "supported",
+                        "reason": "Confirmed.",
+                    }
+                ]
+            }
+        },
+    )
+    recorder = RecordingRouter(_StubRouter(provider))
+    live_run = await evaluate_claim_support(candidates, pool, retrieved, recorder)
+    assert live_run.assessments[0].status == "supported"
+    assert len(recorder.records) == 1
+
+    # Recorded prompt still escapes >>> in URL: while emitting lossless URL-SHA256.
+    user_prompt = next(
+        m["content"] for m in recorder.records[0]["messages"] if m["role"] == "user"
+    )
+    assert "URL: https://doc.test/page?q=]" in user_prompt
+    assert "URL-SHA256: " in user_prompt
+
+    # Replay with the same original URL succeeds.
+    replay_ok = replay_router_for(recorder.records, delay_scale=0.0)
+    replayed_ok = await evaluate_claim_support(candidates, pool, [], replay_ok)
+    assert replay_ok.remaining == 0
+    assert replayed_ok.assessments[0].status == "supported"
+
+    # Replay with a different URL fails closed.
+    other_pool = [SourceRef(title="Doc", url="https://doc.test/page?q=<<<")]
+    replay_mismatch = replay_router_for(recorder.records, delay_scale=0.0)
+    replayed_mismatch = await evaluate_claim_support(
+        candidates, other_pool, [], replay_mismatch
+    )
+    assert replay_mismatch.remaining == 0
+    assert replayed_mismatch.assessments[0].status == "not_assessed"
+    assert "source URL did not match" in replayed_mismatch.assessments[0].reason

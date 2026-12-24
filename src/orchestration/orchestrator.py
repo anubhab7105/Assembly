@@ -1682,25 +1682,75 @@ class Orchestrator:
             if (
                 claim_candidates or has_recorded_verifier_call(router)
             ) and not deadline.cancel_requested:
-                verify_meta = {"provider": "", "model": "", "family": ""}
-                verify_tokens = {
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "reasoning_tokens": 0,
-                    "total_tokens": 0,
-                }
-                verify_called = False
+                verify_attempts: list[VerifierAttemptUsage] = []
+                verify_usage_recorded = False
 
                 def _track_verify_usage(attempt: VerifierAttemptUsage) -> None:
-                    nonlocal verify_called
-                    verify_called = True
-                    verify_meta["provider"] = attempt.provider
-                    verify_meta["model"] = attempt.model
-                    verify_meta["family"] = attempt.family
-                    verify_tokens["input_tokens"] += attempt.input_tokens
-                    verify_tokens["output_tokens"] += attempt.output_tokens
-                    verify_tokens["reasoning_tokens"] += attempt.reasoning_tokens
-                    verify_tokens["total_tokens"] += attempt.total_tokens
+                    verify_attempts.append(attempt)
+
+                def _flush_verify_usage(
+                    *, fallback_run: object = None, force_failed: bool = False
+                ) -> None:
+                    nonlocal total_tokens, verify_usage_recorded
+                    if verify_usage_recorded:
+                        return
+                    verify_usage_recorded = True
+                    if verify_attempts:
+                        for attempt in verify_attempts:
+                            total_tokens += attempt.total_tokens
+                            budget.record_tokens(attempt.total_tokens)
+                            _record_call(
+                                "verification",
+                                "claim_verifier",
+                                "claim_verifier",
+                                attempt.provider,
+                                attempt.model,
+                                attempt.family,
+                                attempt.input_tokens,
+                                attempt.output_tokens,
+                                attempt.reasoning_tokens,
+                                attempt.total_tokens,
+                                round_number,
+                                ok=False if force_failed else attempt.ok,
+                            )
+                    elif fallback_run is not None and (
+                        getattr(fallback_run, "called_model", False)
+                        or getattr(fallback_run, "total_tokens", 0)
+                    ):
+                        run_tokens = int(getattr(fallback_run, "total_tokens", 0) or 0)
+                        total_tokens += run_tokens
+                        budget.record_tokens(run_tokens)
+                        _record_call(
+                            "verification",
+                            "claim_verifier",
+                            "claim_verifier",
+                            str(getattr(fallback_run, "provider", "") or ""),
+                            str(getattr(fallback_run, "model", "") or ""),
+                            str(getattr(fallback_run, "family", "") or ""),
+                            int(getattr(fallback_run, "input_tokens", 0) or 0),
+                            int(getattr(fallback_run, "output_tokens", 0) or 0),
+                            int(getattr(fallback_run, "reasoning_tokens", 0) or 0),
+                            run_tokens,
+                            round_number,
+                            ok=False
+                            if force_failed
+                            else (not bool(getattr(fallback_run, "failed", False))),
+                        )
+                    elif force_failed:
+                        _record_call(
+                            "verification",
+                            "claim_verifier",
+                            "claim_verifier",
+                            "",
+                            "",
+                            "",
+                            0,
+                            0,
+                            0,
+                            0,
+                            round_number,
+                            ok=False,
+                        )
 
                 try:
                     verify_run = await evaluate_claim_support(
@@ -1714,43 +1764,22 @@ class Orchestrator:
                         on_usage=_track_verify_usage,
                     )
                 except asyncio.CancelledError:
-                    if verify_called or verify_tokens["total_tokens"]:
-                        total_tokens += verify_tokens["total_tokens"]
-                        budget.record_tokens(verify_tokens["total_tokens"])
-                        _record_call(
-                            "verification",
-                            "claim_verifier",
-                            "claim_verifier",
-                            verify_meta["provider"],
-                            verify_meta["model"],
-                            verify_meta["family"],
-                            verify_tokens["input_tokens"],
-                            verify_tokens["output_tokens"],
-                            verify_tokens["reasoning_tokens"],
-                            verify_tokens["total_tokens"],
-                            round_number,
-                            ok=False,
-                        )
+                    if verify_attempts:
+                        _flush_verify_usage(force_failed=True)
                     raise
-                if verify_run.called_model or verify_run.total_tokens:
-                    total_tokens += verify_run.total_tokens
-                    budget.record_tokens(verify_run.total_tokens)
-                    _record_call(
-                        "verification",
-                        "claim_verifier",
-                        "claim_verifier",
-                        verify_run.provider,
-                        verify_run.model,
-                        verify_run.family,
-                        verify_run.input_tokens,
-                        verify_run.output_tokens,
-                        verify_run.reasoning_tokens,
-                        verify_run.total_tokens,
-                        round_number,
-                        ok=not verify_run.failed,
+                except Exception as verify_exc:  # noqa: BLE001 — preserve synthesized answer on unexpected verifier error
+                    logger.warning(
+                        "Verify  │ Claim verification raised unexpected %s; keeping answer unassessed",
+                        type(verify_exc).__name__,
                     )
-                warnings.extend(verify_run.warnings)
-                evaluated_assessments = verify_run.assessments
+                    _flush_verify_usage(force_failed=True)
+                    warnings.append(
+                        "Claim-support evaluation failed; cited sources remain unassessed."
+                    )
+                else:
+                    _flush_verify_usage(fallback_run=verify_run)
+                    warnings.extend(verify_run.warnings)
+                    evaluated_assessments = verify_run.assessments
 
             composed = compose_final_answer(
                 agent_outputs=valid_outputs,
