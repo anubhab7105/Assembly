@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { ApiClient, type FreshnessReport } from "@/lib/api-client"
 import { PROVIDER_VERIFICATION_EVENT } from "@/lib/provider-verification-scheduler"
@@ -20,21 +20,30 @@ function stateChipClass(state: string): string {
 }
 
 /**
- * Surfaces GET /api/providers/freshness: metadata freshness, evidence
- * sources and actionable failure reasons per provider, plus the backend
- * scheduler's liveness. Reuses the PR #155 verification event to re-check
+ * Surfaces GET /api/providers/freshness: catalog quota-metadata
+ * freshness, evidence sources and actionable failure reasons per
+ * provider, plus the backend scheduler's liveness. This panel reports
+ * catalog metadata only — keyring/key verification verdicts live in the
+ * keys list, not here. Reuses the PR #155 verification event to re-check
  * whenever a key verification completes — no separate polling loop.
  */
 export function ProviderFreshnessReport() {
   const [report, setReport] = useState<FreshnessReport | null>(null)
   const [failed, setFailed] = useState(false)
+  // Request generation: a superseded in-flight request (e.g. a
+  // verification event fired while an earlier fetch was still pending)
+  // must never overwrite a newer report or flip the failed state.
+  const generation = useRef(0)
 
   const load = useCallback(async () => {
+    const request = ++generation.current
     try {
       const data = await ApiClient.freshness()
+      if (request !== generation.current) return
       setReport(data)
       setFailed(false)
     } catch {
+      if (request !== generation.current) return
       // Read-only status panel: a failed fetch degrades to nothing rather
       // than blocking the keys UI.
       setFailed(true)
@@ -52,16 +61,21 @@ export function ProviderFreshnessReport() {
 
   if (failed || !report) return null
 
-  const staleCount = report.stale_providers.length
+  // The "all current" banner is scoped to enabled providers: a disabled
+  // provider's unverified metadata is not actionable and must not turn
+  // the whole banner red.
+  const staleEnabled = report.providers.filter(
+    (provider) => provider.enabled && provider.state !== "fresh",
+  ).length
   return (
     <Card>
       <CardHeader>
         <CardTitle className="text-base">Quota metadata freshness</CardTitle>
         <CardDescription>
-          {staleCount === 0
-            ? "All catalog quota metadata is verified and current."
-            : `${staleCount} provider${staleCount === 1 ? "" : "s"} need${
-                staleCount === 1 ? "s" : ""
+          {staleEnabled === 0
+            ? "All enabled providers' catalog quota metadata is verified and current."
+            : `${staleEnabled} provider${staleEnabled === 1 ? "" : "s"} need${
+                staleEnabled === 1 ? "s" : ""
               } a dashboard re-check (limits are not counted until then).`}
           {report.scheduler.running
             ? ` Auto-refresh every ${Math.round(report.scheduler.refresh_interval_hours)}h${
@@ -101,12 +115,14 @@ export function ProviderFreshnessReport() {
                   }`
                 : "evidence: none (dashboard-only)"}
             </span>
-            {provider.capabilities.quota_evidence === "dashboard_manual" &&
-              provider.capabilities.manual_confirmation && (
-                <span className="w-full text-xs text-zinc-500">
-                  {provider.capabilities.manual_confirmation}
-                </span>
-              )}
+            {/* Actionable manual steps render for every evidence type that
+                declares one — not just dashboard_manual (e.g. OpenRouter's
+                account-api note and Groq's header-evidence note). */}
+            {provider.capabilities.manual_confirmation && (
+              <span className="w-full text-xs text-zinc-500">
+                {provider.capabilities.manual_confirmation}
+              </span>
+            )}
           </div>
         ))}
       </CardContent>

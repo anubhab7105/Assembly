@@ -92,10 +92,19 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     expect(screen.getByText(/Auto-refresh every 24h/)).toBeTruthy();
   });
 
-  it("shows a clean banner when every provider is current", async () => {
+  it("shows a clean banner when every enabled provider is fresh", async () => {
+    // Genuinely fresh response: the backend derives stale_providers from
+    // enabled providers whose state is not "fresh", so keeping a stale row
+    // here would model a state the endpoint never returns.
     vi.mocked(ApiClient.freshness).mockResolvedValue({
       ...fixture,
       stale_providers: [],
+      providers: fixture.providers.map((provider) => ({
+        ...provider,
+        state: "fresh",
+        routable: true,
+        issue: null,
+      })),
     });
 
     render(<ProviderFreshnessReport />);
@@ -104,7 +113,9 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
       // Regex matcher: the banner shares its container with the
       // scheduler sentence, so exact-string matching would fail.
       expect(
-        screen.getByText(/All catalog quota metadata is verified and current\./),
+        screen.getByText(
+          /All enabled providers' catalog quota metadata is verified and current\./,
+        ),
       ).toBeTruthy();
     });
   });
