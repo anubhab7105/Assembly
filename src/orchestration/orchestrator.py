@@ -62,7 +62,7 @@ from src.providers.router import (
     PinViolationError,
     normalize_allowed_families,
 )
-from src.research.claim_verifier import evaluate_claim_support
+from src.research.claim_verifier import VerifierAttemptUsage, evaluate_claim_support
 from src.research.crawler import crawl_search_results, normalize_search_results
 from src.research.router import SearchRouter, default_providers
 from src.research.sanitize import sanitize_search_results, summarize_flags
@@ -1676,15 +1676,56 @@ class Orchestrator:
             )
             evaluated_assessments = None
             if claim_candidates and not deadline.cancel_requested:
-                verify_run = await evaluate_claim_support(
-                    candidates=claim_candidates,
-                    sources_pool=numbered_sources,
-                    retrieved_sources=search_results,
-                    router=router,
-                    time_budget_minutes=time_budget_minutes,
-                    allowed_families=allowed_families,
-                    remaining_seconds=deadline.remaining(),
-                )
+                verify_meta = {"provider": "", "model": "", "family": ""}
+                verify_tokens = {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "reasoning_tokens": 0,
+                    "total_tokens": 0,
+                }
+                verify_called = False
+
+                def _track_verify_usage(attempt: VerifierAttemptUsage) -> None:
+                    nonlocal verify_called
+                    verify_called = True
+                    verify_meta["provider"] = attempt.provider
+                    verify_meta["model"] = attempt.model
+                    verify_meta["family"] = attempt.family
+                    verify_tokens["input_tokens"] += attempt.input_tokens
+                    verify_tokens["output_tokens"] += attempt.output_tokens
+                    verify_tokens["reasoning_tokens"] += attempt.reasoning_tokens
+                    verify_tokens["total_tokens"] += attempt.total_tokens
+
+                try:
+                    verify_run = await evaluate_claim_support(
+                        candidates=claim_candidates,
+                        sources_pool=numbered_sources,
+                        retrieved_sources=search_results,
+                        router=router,
+                        time_budget_minutes=time_budget_minutes,
+                        allowed_families=allowed_families,
+                        remaining_seconds=deadline.remaining(),
+                        on_usage=_track_verify_usage,
+                    )
+                except asyncio.CancelledError:
+                    if verify_called or verify_tokens["total_tokens"]:
+                        total_tokens += verify_tokens["total_tokens"]
+                        budget.record_tokens(verify_tokens["total_tokens"])
+                        _record_call(
+                            "verification",
+                            "claim_verifier",
+                            "claim_verifier",
+                            verify_meta["provider"],
+                            verify_meta["model"],
+                            verify_meta["family"],
+                            verify_tokens["input_tokens"],
+                            verify_tokens["output_tokens"],
+                            verify_tokens["reasoning_tokens"],
+                            verify_tokens["total_tokens"],
+                            round_number,
+                            ok=False,
+                        )
+                    raise
                 if verify_run.called_model or verify_run.total_tokens:
                     total_tokens += verify_run.total_tokens
                     budget.record_tokens(verify_run.total_tokens)

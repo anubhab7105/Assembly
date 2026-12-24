@@ -20,7 +20,7 @@ import asyncio
 import inspect
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
@@ -120,6 +120,19 @@ class _ModelVerificationReply(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     assessments: list[_ModelClaimJudgment] = Field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class VerifierAttemptUsage:
+    """Token usage reported by one claim-verifier model attempt."""
+
+    provider: str = ""
+    model: str = ""
+    family: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int = 0
+    total_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -522,20 +535,62 @@ def _fallback_decision(
     return None
 
 
-def _with_usage(totals: dict[str, int], response: ProviderResponse) -> None:
-    totals["input_tokens"] += int(getattr(response, "input_tokens", 0) or 0)
-    totals["output_tokens"] += int(getattr(response, "output_tokens", 0) or 0)
-    totals["reasoning_tokens"] += int(getattr(response, "reasoning_tokens", 0) or 0)
-    totals["total_tokens"] += int(getattr(response, "total_tokens", 0) or 0)
+def _with_usage(
+    totals: dict[str, int],
+    response: ProviderResponse,
+    target: Any = None,
+    on_usage: Callable[[VerifierAttemptUsage], None] | None = None,
+) -> None:
+    in_tok = int(getattr(response, "input_tokens", 0) or 0)
+    out_tok = int(getattr(response, "output_tokens", 0) or 0)
+    reas_tok = int(getattr(response, "reasoning_tokens", 0) or 0)
+    tot_tok = int(getattr(response, "total_tokens", 0) or 0)
+    totals["input_tokens"] += in_tok
+    totals["output_tokens"] += out_tok
+    totals["reasoning_tokens"] += reas_tok
+    totals["total_tokens"] += tot_tok
+    if on_usage is not None:
+        on_usage(
+            VerifierAttemptUsage(
+                provider=str(getattr(target, "provider_name", "") or ""),
+                model=str(getattr(target, "model", "") or ""),
+                family=str(getattr(target, "family", "") or ""),
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                reasoning_tokens=reas_tok,
+                total_tokens=tot_tok,
+            )
+        )
 
 
-def _with_exc_usage(totals: dict[str, int], exc: Exception) -> None:
-    totals["input_tokens"] += int(getattr(exc, "input_tokens", 0) or 0)
-    totals["output_tokens"] += int(getattr(exc, "output_tokens", 0) or 0)
-    totals["reasoning_tokens"] += int(getattr(exc, "reasoning_tokens", 0) or 0)
-    totals["total_tokens"] += int(
+def _with_exc_usage(
+    totals: dict[str, int],
+    exc: Exception,
+    target: Any = None,
+    on_usage: Callable[[VerifierAttemptUsage], None] | None = None,
+) -> None:
+    in_tok = int(getattr(exc, "input_tokens", 0) or 0)
+    out_tok = int(getattr(exc, "output_tokens", 0) or 0)
+    reas_tok = int(getattr(exc, "reasoning_tokens", 0) or 0)
+    tot_tok = int(
         getattr(exc, "total_tokens", 0) or getattr(exc, "tokens_used", 0) or 0
     )
+    totals["input_tokens"] += in_tok
+    totals["output_tokens"] += out_tok
+    totals["reasoning_tokens"] += reas_tok
+    totals["total_tokens"] += tot_tok
+    if on_usage is not None and (in_tok or out_tok or reas_tok or tot_tok):
+        on_usage(
+            VerifierAttemptUsage(
+                provider=str(getattr(target, "provider_name", "") or ""),
+                model=str(getattr(target, "model", "") or ""),
+                family=str(getattr(target, "family", "") or ""),
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                reasoning_tokens=reas_tok,
+                total_tokens=tot_tok,
+            )
+        )
 
 
 def _make_unassessed(
@@ -756,6 +811,7 @@ async def evaluate_claim_support(
     time_budget_minutes: int = 5,
     allowed_families: list[str] | None = None,
     remaining_seconds: float | None = None,
+    on_usage: Callable[[VerifierAttemptUsage], None] | None = None,
 ) -> ClaimVerificationRun:
     """Evaluate claim-source candidates against sanitized retrieved excerpts."""
     if not candidates:
@@ -891,7 +947,7 @@ async def evaluate_claim_support(
             temperature=0.0,
             max_tokens=MAX_VERIFIER_TOKENS,
         )
-        _with_usage(totals, response)
+        _with_usage(totals, response, target, on_usage)
         return _parse_reply(response.content)
 
     try:
@@ -931,7 +987,7 @@ async def evaluate_claim_support(
         ValidationError,
         ValueError,
     ) as exc:
-        _with_exc_usage(totals, exc)
+        _with_exc_usage(totals, exc, decision, on_usage)
         fallback = _fallback_decision(router, decision, exc, allowed_families)
         if fallback is not None and (deadline_at - loop.time()) > 0.05:
             try:
@@ -954,7 +1010,7 @@ async def evaluate_claim_support(
                 ValidationError,
                 ValueError,
             ) as fb_exc:
-                _with_exc_usage(totals, fb_exc)
+                _with_exc_usage(totals, fb_exc, decision, on_usage)
                 logger.warning(
                     "Verify  │ Claim verification failed after fallback (type=%s)",
                     type(fb_exc).__name__,

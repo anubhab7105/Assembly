@@ -1887,3 +1887,101 @@ async def test_replay_validates_identity_on_retry_and_fallback_attempts() -> Non
     assert replay_fb.remaining == 0
     assert replayed_fb.assessments[0].status == "not_assessed"
     assert "claim text did not match" in replayed_fb.assessments[0].reason
+
+
+async def test_cancellation_during_verifier_retry_preserves_usage_once(
+    orchestrator: Orchestrator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    rows = [
+        {
+            "title": "Cancel Source",
+            "url": "https://cancel.test/doc",
+            "snippet": "Water boils at 100C.",
+        }
+    ]
+    reply = {
+        "position": "Water boils at 100C [1].",
+        "confidence": 0.9,
+        "sources": rows,
+        "evidence": [{"claim": "Water boils at 100C.", "source_id": "[1]"}],
+    }
+
+    async def fake_search(
+        self: Any, query: str, problem_type: str = "general"
+    ) -> list[dict]:
+        self._last_used = ["mock-search"]
+        return list(rows)
+
+    async def fake_crawl(results: list[dict], **kwargs: Any) -> list[dict]:
+        return list(results)
+
+    monkeypatch.setattr("src.research.router.SearchRouter.search", fake_search)
+    monkeypatch.setattr(
+        "src.orchestration.orchestrator.crawl_search_results", fake_crawl
+    )
+    verify_calls = 0
+
+    for provider in orchestrator.router._providers.values():
+        provider._scripts["plan"] = {
+            "problem_type": "general",
+            "complexity": "medium",
+            "needs_research": True,
+            "team": [
+                {"agent_type": "solver", "role_description": "Solver"},
+                {"agent_type": "researcher", "role_description": "Research"},
+            ],
+            "reasoning": "Cancellation usage check.",
+        }
+        provider._scripts["solver"] = reply
+        provider._scripts["researcher"] = reply
+        provider._scripts["synthesize"] = reply
+
+        orig_generate = provider.generate
+
+        async def _wrap_generate(
+            messages: list[ChatMessage],
+            *args: Any,
+            _orig: Any = orig_generate,
+            _prov: Any = provider,
+            **kwargs: Any,
+        ) -> ProviderResponse:
+            nonlocal verify_calls
+            if any("Claim-Support Verifier" in m.content for m in messages):
+                verify_calls += 1
+                if verify_calls == 1:
+                    return ProviderResponse(
+                        content="malformed-json",
+                        model=_prov._model,
+                        provider=_prov.provider_name,
+                        input_tokens=19,
+                        output_tokens=11,
+                        total_tokens=30,
+                    )
+                raise asyncio.CancelledError()
+            return await _orig(messages, *args, **kwargs)
+
+        provider.generate = _wrap_generate  # type: ignore[method-assign]
+
+    result = await orchestrator.execute(
+        execution_id="test-verify-cancel-usage",
+        question="Boiling point?",
+        time_budget_minutes=3,
+    )
+    assert verify_calls == 2
+    assert result.status == "cancelled"
+    verify_entries = [
+        entry
+        for entry in (result.call_log or [])
+        if entry.get("stage") == "verification"
+    ]
+    assert len(verify_entries) == 1
+    assert verify_entries[0]["ok"] is False
+    assert verify_entries[0]["input_tokens"] == 19
+    assert verify_entries[0]["output_tokens"] == 11
+    assert verify_entries[0]["total_tokens"] == 30
+    assert result.total_tokens == sum(
+        int(entry.get("total_tokens", 0)) for entry in (result.call_log or [])
+    )
