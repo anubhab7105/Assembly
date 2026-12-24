@@ -463,7 +463,9 @@ class AgentManager:
                 self._sync_family_exclusions()
             try:
                 out = await retry_agent.run(question)
-                out.outcome = "fallback_success"
+                out.outcome = (
+                    "fallback_success" if is_successful_output(out) else "failed"
+                )
                 self._record_output_family(retry_agent, out)
                 return out
             except RETRYABLE_ERRORS as retry_error:
@@ -494,7 +496,7 @@ class AgentManager:
         out_family = str(getattr(out, "family", "") or "").strip()
         agent_family = str(getattr(agent, "family", "") or "").strip()
         prev = produced.get(agent.agent_id)
-        if out_family and out_family != agent_family:
+        if is_successful_output(out) and out_family and out_family != agent_family:
             produced[agent.agent_id] = out_family
         else:
             produced.pop(agent.agent_id, None)
@@ -533,6 +535,8 @@ class AgentManager:
                     produced.pop(out.agent_id, None)
             else:
                 produced.pop(out.agent_id, None)
+                if agent is not None:
+                    agent.last_output_provenance = None
             inflight = self._inflight_for_role(role)
             if inflight is not None:
                 inflight.pop(out.agent_id, None)

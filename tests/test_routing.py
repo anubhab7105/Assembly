@@ -1582,3 +1582,81 @@ async def test_direct_run_superseded_fallback_releases_reservation_after_sync(
     label = manager.reroute_open_circuit(critic)
     assert label is not None
     assert manager.agents[critic.agent_id].family == "gemini"
+
+
+@pytest.mark.parametrize(
+    "bad_position",
+    [
+        "   ",
+        "Unable to complete analysis due to an error.",
+    ],
+)
+async def test_unusable_fallback_output_does_not_block_critic_reroute(
+    tmp_path: Path, bad_position: str
+) -> None:
+    """A schema-valid fallback reply with whitespace-only or FAILED_POSITION
+    position must not be recorded as a successful provenance family or restored
+    during a later solver reroute to block the critic's only healthy replacement."""
+    import json
+    from src.providers.base import ProviderResponse
+
+    class _UnusableReplyProvider(MockProvider):
+        async def generate(self, *args, **kwargs):
+            return ProviderResponse(
+                content=json.dumps(
+                    {
+                        "position": bad_position,
+                        "reasoning_summary": "placeholder",
+                        "confidence": 0.5,
+                    }
+                ),
+                model=kwargs.get("model", "pc-flash"),
+                provider="pc",
+                input_tokens=1,
+                output_tokens=1,
+                total_tokens=2,
+            )
+
+    router, _ = _router(
+        tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    router._providers["pa"] = MockProvider(
+        always_fail={"solver": "malformed"}, provider_name="pa", model="pa-fast"
+    )
+    # pc (gemini) returns schema-valid but unusable reply.
+    router._providers["pb"] = MockProvider(provider_name="pb", model="pb-strong")
+    router._providers["pc"] = _UnusableReplyProvider(
+        provider_name="pc", model="pc-flash"
+    )
+    router._providers["pd"] = MockProvider(provider_name="pd", model="pd-chat")
+
+    manager = AgentManager(router, "exec-unusable-fallback-provenance")
+    solver, critic = manager.create_team(_team("solver", "critic"))
+    assert solver.family == "gpt-oss"
+    assert critic.family == "qwen"
+
+    out = await solver.run("Question?")
+    assert out.family == "gemini"
+    assert out.outcome == "failed"
+    assert solver.last_output_provenance is not None
+    assert solver.last_output_provenance["outcome"] == "failed"
+
+    manager._record_output_family(solver, out)
+    assert solver.agent_id not in manager._produced_solver_families
+
+    manager.sync_round_outputs([out])
+    assert solver.agent_id not in manager._produced_solver_families
+    assert solver.last_output_provenance is None
+
+    # Trip critic breaker: pc (gemini) is its only healthy independent
+    # replacement and must remain available after solver's unusable fallback.
+    for _ in range(3):
+        manager.breaker.record_failure(critic.model, "critic")
+        manager.breaker.record_failure("pa-fast", "critic")
+
+    assert solver.agent_id not in manager._produced_solver_families
+    assert "gemini" not in manager._solver_families()
+
+    label = manager.reroute_open_circuit(critic)
+    assert label is not None
+    assert manager.agents[critic.agent_id].family == "gemini"

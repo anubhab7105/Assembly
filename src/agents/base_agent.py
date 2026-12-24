@@ -408,6 +408,8 @@ class BaseAgent:
         output.latency_ms = latency_ms
         output._numbered_sources = numbered_sources
         output.raw_content = response.content
+        if not is_successful_output(output):
+            output.outcome = "failed"
         self.last_output_provenance = {
             "provider_name": output.provider,
             "model": output.model,

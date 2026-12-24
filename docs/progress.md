@@ -1543,3 +1543,11 @@ Final composition records unassessed claim/source pairs and preserves citation n
   - **Codex P2 — verify-all deadline:** the sweep deadline already scales with each provider's outbound probe steps via `_provider_probe_steps` (commit 9391779), so a multi-model Hugging Face check can no longer be cancelled and misreported as unreachable.
   - **CodeRabbit — log/DB leak assertions:** `test_failure_paths_write_no_key_to_any_database_row` now also captures logs (`caplog` at INFO on the `assembly` logger) for both failure paths, making the single test assert the full triad — sentinel absent from logs, responses, and every DB row — for a save whose verification crashes and a verify-all sweep whose probe fails.
 - Verification: keys suites (auto-verification, handling, gemini) → 111 passed; `ruff check` and `ruff format --check` clean on the touched test file.
+
+## 2026-12-24 — Review round: prevent unusable fallback outputs from blocking critic reroutes
+
+- Fixed `BaseAgent.run()` (`src/agents/base_agent.py`) to normalize `output.outcome = "failed"` whenever `not is_successful_output(output)` (whitespace-only or `FAILED_POSITION`) before recording `self.last_output_provenance`.
+- Fixed `AgentManager._run_with_retry()` and `_record_output_family()` (`src/orchestration/agent_manager.py`) to gate `"fallback_success"` and `_produced_*_families` updates on `is_successful_output(out)`, and `sync_round_outputs()` to clear `agent.last_output_provenance` on unusable outputs so a later solver reroute cannot restore a rejected reply's family and block an independent critic replacement.
+- Added parametrized regression test `test_unusable_fallback_output_does_not_block_critic_reroute` in `tests/test_routing.py`.
+- Fixed `_filtered_router()` (`src/api/request_context.py`) to construct an empty-catalog `ModelRouter` when both `allowed` and `revealed` are empty so zero-verified and partially-verified blocked runs report consistent metadata-exclusion diagnostics (never naming unkeyed stale catalog providers like `stale_p`).
+- Updated `test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up` and added parametrized `test_api_run_blocked_metadata_exclusion_consistent_zero_and_partial_verified` in `tests/test_diversity_gate.py`.

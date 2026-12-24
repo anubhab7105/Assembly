@@ -302,6 +302,12 @@ def _filtered_router(
             base_router = ModelRouter(
                 config=ModelsConfig(providers=filtered_providers), keys=revealed
             )
+    elif not revealed:
+        from src.providers.config import ModelsConfig
+
+        base_router = ModelRouter(
+            config=ModelsConfig.model_construct(providers={}), keys={}
+        )
     if base_router is None:
         base_router = ModelRouter(keys=revealed)
 

@@ -564,7 +564,10 @@ def test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up(
             "stale_p": {"family": "gemma", "quota_last_verified": stale_date},
         },
     )
-    router = ModelRouter(config=config, keys={"fresh_a": fake_key})
+    from src.providers.config import ModelsConfig
+
+    filtered_config = ModelsConfig(providers={"fresh_a": config.providers["fresh_a"]})
+    router = ModelRouter(config=filtered_config, keys={"fresh_a": fake_key})
     calls = 0
     original_gate = router.diversity_gate
 
@@ -594,7 +597,7 @@ def test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up(
     def _fake_build(*args: Any, **kwargs: Any) -> _TrackingContext:
         return _TrackingContext(
             router=router,
-            allowed=set(),
+            allowed={"fresh_a-m"},
             quota_snapshot_token="tok-123",
         )
 
@@ -617,7 +620,60 @@ def test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up(
     assert calls == 1
     assert reset_tokens == ["tok-123"]
     assert closed is True
-    assert "stale: stale_p" in res.json()["detail"]
+    assert "stale: stale_p" not in res.json()["detail"]
+    assert fake_key not in res.text
+
+
+@pytest.mark.parametrize("verified_count", [0, 1])
+def test_api_run_blocked_metadata_exclusion_consistent_zero_and_partial_verified(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_key: str,
+    verified_count: int,
+) -> None:
+    """Zero-verified and partially-verified automatic runs must report the same
+    metadata-exclusion diagnostics for unkeyed stale catalog providers."""
+    from datetime import date, timedelta
+
+    from fastapi.testclient import TestClient
+
+    import src.api.request_context as req_ctx
+    import src.api.run as run_api
+    from src.main import app
+
+    stale_date = (date.today() - timedelta(days=30)).isoformat()
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "fresh_a": {"family": "gpt-oss"},
+            "stale_p": {"family": "gemma", "quota_last_verified": stale_date},
+        },
+    )
+
+    async def _fake_verify(
+        provider_keys: dict[str, str], selected: list[str]
+    ) -> tuple[dict[str, str], list[str], list[str]]:
+        if verified_count == 0:
+            return {}, [], ["No API keys were supplied for this run."]
+        return {"fresh_a": fake_key}, ["fresh_a-m"], []
+
+    monkeypatch.setattr(run_api, "verify_run_provider_keys", _fake_verify)
+    monkeypatch.setattr(req_ctx, "load_models_config", lambda: config)
+
+    res = TestClient(app).post(
+        "/api/run",
+        json={
+            "question": "Is 2+2 equal to 4?",
+            "time_budget_minutes": 3,
+            "provider_keys": {"fresh_a": fake_key} if verified_count else {},
+            "model_selection": {"selected": [], "pins": {}},
+            "usage_snapshot": [],
+        },
+    )
+    assert res.status_code == 400
+    body = res.json()
+    assert body["code"] == "blocked_no_usable_keys"
+    assert "stale: stale_p" not in body["detail"]
     assert fake_key not in res.text
 
 
