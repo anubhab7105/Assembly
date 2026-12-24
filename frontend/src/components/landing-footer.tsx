@@ -30,7 +30,7 @@ export function LandingFooter() {
               A local-first workspace for independent first passes, structured challenge, and final synthesis with sources where available.
             </p>
             <div className="assembly-rich-footer-maintainer">
-              <span>Lead Developer &amp; Maintainer</span>
+              <span>Creator &amp; Lead Maintainer</span>
               <a
                 href="https://www.anubhab.xyz"
                 target="_blank"
