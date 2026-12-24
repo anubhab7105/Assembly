@@ -27,6 +27,10 @@ Assembly is for developers, researchers, and curious users who want to experimen
 
 ## Architecture at a glance
 
+For a clickable, component-level view of the repository, explore the [interactive Assembly architecture diagram on GitDiagram](https://gitdiagram.com/anubhab7105/assembly). The preview below opens that diagram.
+
+[![Interactive architecture diagram of Assembly](https://gitdiagram.com/anubhab7105/assembly/diagram.png)](https://gitdiagram.com/anubhab7105/assembly?utm_source=readme&utm_medium=picture)
+
 The hosted website is an introduction to Assembly. The supported local workspace combines the Next.js frontend with a FastAPI backend started by the repository launcher; the optional stateless APP_MODE=web backend can still be self-hosted separately.
 
 ```mermaid
