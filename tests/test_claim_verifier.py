@@ -69,7 +69,10 @@ class _StubRouter:
         return self._decision
 
     def fallback_for(self, decision: Any, error: Exception) -> Any | None:
-        if decision is self._decision:
+        if (
+            getattr(decision, "provider_name", None) == self._decision.provider_name
+            and getattr(decision, "model", None) == self._decision.model
+        ):
             return self._fallback
         return None
 
@@ -1776,3 +1779,111 @@ async def test_replay_ignores_legacy_claim_row_inside_untrusted_excerpt() -> Non
     replayed = await evaluate_claim_support(candidates, pool, [], replay_router)
     assert replay_router.remaining == 0
     assert replayed.assessments[0].status == "supported"
+
+
+async def test_replay_validates_identity_on_retry_and_fallback_attempts() -> None:
+    from src.providers.replay_provider import RecordingRouter, replay_router_for
+
+    pool = [SourceRef(title="Alpha", url="https://alpha.example/study")]
+    retrieved = [
+        {
+            "title": "Alpha",
+            "url": "https://alpha.example/study",
+            "snippet": "Study confirms water boils at 100C.",
+        }
+    ]
+    evidence = [EvidenceItem(claim="Water boils at 100C.", source_id="[1]")]
+    candidates, _, _, _ = extract_claim_source_candidates(
+        "Water boils at 100C [1].", evidence, pool
+    )
+
+    # Scenario A: malformed primary record followed by retry record with a different URL.
+    retry_provider = MockProvider(provider_name="mock-retry")
+    retry_attempt = 0
+
+    async def bad_then_good(
+        messages: list[ChatMessage], **kwargs: Any
+    ) -> ProviderResponse:
+        nonlocal retry_attempt
+        retry_attempt += 1
+        if retry_attempt == 1:
+            return ProviderResponse(
+                content="not-json",
+                model="mock-model",
+                provider="mock-retry",
+            )
+        return ProviderResponse(
+            content=json.dumps(
+                {
+                    "assessments": [
+                        {
+                            "claim_id": "claim-1",
+                            "source_id": "pool-1",
+                            "status": "supported",
+                            "reason": "Retry confirmed.",
+                        }
+                    ]
+                }
+            ),
+            model="mock-model",
+            provider="mock-retry",
+        )
+
+    retry_provider.generate = bad_then_good  # type: ignore[method-assign]
+    retry_recorder = RecordingRouter(_StubRouter(retry_provider))
+    live_retry = await evaluate_claim_support(
+        candidates, pool, retrieved, retry_recorder
+    )
+    assert live_retry.assessments[0].status == "supported"
+    assert len(retry_recorder.records) == 2
+
+    mismatched_retry_records = json.loads(json.dumps(retry_recorder.records))
+    for msg in mismatched_retry_records[1]["messages"]:
+        if msg["role"] == "user":
+            msg["content"] = msg["content"].replace(
+                "https://alpha.example/study",
+                "https://different.example/other",
+            )
+    replay_retry = replay_router_for(mismatched_retry_records, delay_scale=0.0)
+    replayed_retry = await evaluate_claim_support(candidates, pool, [], replay_retry)
+    assert replay_retry.remaining == 0
+    assert replayed_retry.assessments[0].status == "not_assessed"
+    assert "source URL did not match" in replayed_retry.assessments[0].reason
+
+    # Scenario B: primary rate-limit followed by fallback record with different claim text.
+    primary_fail = MockProvider(
+        provider_name="mock-p1",
+        always_fail={"verify_claims": "rate_limit"},
+    )
+    fallback_ok = MockProvider(
+        provider_name="mock-p2",
+        scripts={
+            "verify_claims": {
+                "assessments": [
+                    {
+                        "claim_id": "claim-1",
+                        "source_id": "pool-1",
+                        "status": "supported",
+                        "reason": "Fallback confirmed.",
+                    }
+                ]
+            }
+        },
+    )
+    fb_recorder = RecordingRouter(_StubRouter(primary_fail, fallback_ok))
+    live_fb = await evaluate_claim_support(candidates, pool, retrieved, fb_recorder)
+    assert live_fb.assessments[0].status == "supported"
+    assert len(fb_recorder.records) == 2
+
+    mismatched_fb_records = json.loads(json.dumps(fb_recorder.records))
+    for msg in mismatched_fb_records[1]["messages"]:
+        if msg["role"] == "user":
+            msg["content"] = msg["content"].replace(
+                '"Water boils at 100C."',
+                '"Water boils at 50C."',
+            )
+    replay_fb = replay_router_for(mismatched_fb_records, delay_scale=0.0)
+    replayed_fb = await evaluate_claim_support(candidates, pool, [], replay_fb)
+    assert replay_fb.remaining == 0
+    assert replayed_fb.assessments[0].status == "not_assessed"
+    assert "claim text did not match" in replayed_fb.assessments[0].reason

@@ -698,6 +698,56 @@ def _apply_judgments(
     return results
 
 
+def _partition_replay_candidates(
+    candidates: Sequence[ClaimSourceAssessment],
+    pool: Mapping[int, SourceRef],
+    snapshot: _RecordedVerifierSnapshot,
+) -> tuple[
+    dict[tuple[str, str], ClaimSourceAssessment],
+    list[ClaimSourceAssessment],
+]:
+    """Validate candidate pair IDs, URLs, and claim text against one recorded snapshot."""
+    seen_keys: set[tuple[str, str]] = set()
+    resolved: dict[tuple[str, str], ClaimSourceAssessment] = {}
+    queued: list[ClaimSourceAssessment] = []
+    for candidate in candidates:
+        key = (candidate.claim_id, candidate.source_id)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        if key not in snapshot.pairs:
+            resolved[key] = _make_unassessed(
+                candidate,
+                "Claim-source pair was not included in recorded verification.",
+            )
+            continue
+        index = _parse_pool_index(candidate.source_id)
+        pool_source = pool.get(index) if index is not None else None
+        safe_url = safe_source_url(pool_source.url) if pool_source is not None else ""
+        current_res_key = verifier_resource_key(safe_url) if safe_url else ""
+        recorded_res_key = snapshot.source_keys.get(candidate.source_id)
+        if (
+            not current_res_key
+            or not recorded_res_key
+            or current_res_key != recorded_res_key
+        ):
+            resolved[key] = _make_unassessed(
+                candidate,
+                "Recorded verification source URL did not match current source.",
+            )
+            continue
+        normalized_claim = " ".join(candidate.claim.split())
+        recorded_claim = snapshot.pair_claims.get(key)
+        if recorded_claim is None or normalized_claim != recorded_claim:
+            resolved[key] = _make_unassessed(
+                candidate,
+                "Recorded verification claim text did not match current claim.",
+            )
+            continue
+        queued.append(candidate)
+    return resolved, queued
+
+
 async def evaluate_claim_support(
     candidates: Sequence[ClaimSourceAssessment],
     sources_pool: Sequence[SourceRef] | Mapping[int, SourceRef],
@@ -724,46 +774,9 @@ async def evaluate_claim_support(
         replay_record = router.peek_record()
         replay_snapshot = _recorded_verifier_snapshot(replay_record)
         if replay_snapshot is not None:
-            seen_keys: set[tuple[str, str]] = set()
-            resolved = {}
-            queued = []
-            for candidate in candidates:
-                key = (candidate.claim_id, candidate.source_id)
-                if key in seen_keys:
-                    continue
-                seen_keys.add(key)
-                if key not in replay_snapshot.pairs:
-                    resolved[key] = _make_unassessed(
-                        candidate,
-                        "Claim-source pair was not included in recorded verification.",
-                    )
-                    continue
-                index = _parse_pool_index(candidate.source_id)
-                pool_source = pool.get(index) if index is not None else None
-                safe_url = (
-                    safe_source_url(pool_source.url) if pool_source is not None else ""
-                )
-                current_res_key = verifier_resource_key(safe_url) if safe_url else ""
-                recorded_res_key = replay_snapshot.source_keys.get(candidate.source_id)
-                if (
-                    not current_res_key
-                    or not recorded_res_key
-                    or current_res_key != recorded_res_key
-                ):
-                    resolved[key] = _make_unassessed(
-                        candidate,
-                        "Recorded verification source URL did not match current source.",
-                    )
-                    continue
-                normalized_claim = " ".join(candidate.claim.split())
-                recorded_claim = replay_snapshot.pair_claims.get(key)
-                if recorded_claim is None or normalized_claim != recorded_claim:
-                    resolved[key] = _make_unassessed(
-                        candidate,
-                        "Recorded verification claim text did not match current claim.",
-                    )
-                    continue
-                queued.append(candidate)
+            resolved, queued = _partition_replay_candidates(
+                candidates, pool, replay_snapshot
+            )
             blocks = []
         else:
             resolved, queued, blocks = _pack_candidates(
@@ -890,6 +903,14 @@ async def evaluate_claim_support(
                     "Verify  │ Claim verification reply invalid (type=%s); retrying once",
                     type(first_err).__name__,
                 )
+                if is_replay:
+                    retry_snapshot = _recorded_verifier_snapshot(router.peek_record())
+                    if retry_snapshot is None:
+                        raise
+                    retry_resolved, queued = _partition_replay_candidates(
+                        queued, pool, retry_snapshot
+                    )
+                    resolved.update(retry_resolved)
                 retry_messages = [
                     *messages,
                     ChatMessage(
@@ -914,6 +935,14 @@ async def evaluate_claim_support(
         fallback = _fallback_decision(router, decision, exc, allowed_families)
         if fallback is not None and (deadline_at - loop.time()) > 0.05:
             try:
+                if is_replay:
+                    fb_snapshot = _recorded_verifier_snapshot(router.peek_record())
+                    if fb_snapshot is None:
+                        raise ValueError("Missing recorded verifier fallback snapshot")
+                    fb_resolved, queued = _partition_replay_candidates(
+                        queued, pool, fb_snapshot
+                    )
+                    resolved.update(fb_resolved)
                 async with asyncio.timeout_at(deadline_at):
                     reply = await _invoke(fallback, messages)
             except (
