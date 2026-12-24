@@ -41,6 +41,18 @@ export function LandingFooter() {
                 <ArrowUpRight className="size-3" aria-hidden="true" />
               </a>
             </div>
+            <div className="assembly-rich-footer-maintainer">
+              <span>Maintainer</span>
+              <a
+                href="https://portfolio-blue-five-15.vercel.app/"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Visit Piyush Barua's portfolio"
+              >
+                Piyush Barua
+                <ArrowUpRight className="size-3" aria-hidden="true" />
+              </a>
+            </div>
           </div>
 
           {/* Column 2: Product */}
