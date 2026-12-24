@@ -1638,6 +1638,8 @@ async def test_unusable_fallback_output_does_not_block_critic_reroute(
     out = await solver.run("Question?")
     assert out.family == "gemini"
     assert out.outcome == "failed"
+    assert solver.agent_id not in manager._inflight_solver_families
+    assert "gemini" not in manager._solver_families()
     assert solver.last_output_provenance is not None
     assert solver.last_output_provenance["outcome"] == "failed"
 

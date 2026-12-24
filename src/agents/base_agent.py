@@ -410,6 +410,8 @@ class BaseAgent:
         output.raw_content = response.content
         if not is_successful_output(output):
             output.outcome = "failed"
+            if provider_obj is None and callable(self._on_fallback_selected):
+                self._on_fallback_selected(self.agent_id, "")
         self.last_output_provenance = {
             "provider_name": output.provider,
             "model": output.model,
