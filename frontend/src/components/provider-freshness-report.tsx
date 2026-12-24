@@ -26,6 +26,18 @@ function stateChipClass(state: string): string {
 }
 
 /**
+ * Renders ", last sweep <time>" only when the backend's last_sweep_at
+ * parses to a real date — a missing or malformed value must never
+ * surface as "last sweep Invalid Date" in the UI.
+ */
+function lastSweepSuffix(lastSweepAt: string | null | undefined): string {
+  if (!lastSweepAt) return ""
+  const parsed = new Date(lastSweepAt)
+  if (Number.isNaN(parsed.getTime())) return ""
+  return `, last sweep ${parsed.toLocaleString()}`
+}
+
+/**
  * Actionable banner summary derived from the providers' states, not
  * assumed: a dashboard re-check only clears stale/missing quota
  * metadata, while invalid or incomplete rows (e.g. an enabled provider
@@ -82,7 +94,13 @@ export function ProviderFreshnessReport() {
     queueMicrotask(() => void load())
     const onVerification = () => void load()
     window.addEventListener(PROVIDER_VERIFICATION_EVENT, onVerification)
-    return () => window.removeEventListener(PROVIDER_VERIFICATION_EVENT, onVerification)
+    return () => {
+      window.removeEventListener(PROVIDER_VERIFICATION_EVENT, onVerification)
+      // Retire the in-flight request on unmount so its late response is
+      // ignored (also covers StrictMode remounts, where the remount's
+      // fetch owns the panel).
+      generation.current += 1
+    }
   }, [load])
 
   if (failed || !report) return null
@@ -108,11 +126,9 @@ export function ProviderFreshnessReport() {
             ? "All enabled providers' catalog quota metadata is verified and current."
             : bannerSummary(dashboardRecheck, catalogFix)}
           {report.scheduler.running
-            ? ` Backend catalog sweep runs every ${Math.round(report.scheduler.refresh_interval_hours)}h${
-                report.scheduler.last_sweep_at
-                  ? `, last sweep ${new Date(report.scheduler.last_sweep_at).toLocaleString()}`
-                  : ""
-              }. This panel re-checks when a key verification completes.`
+            ? ` Backend catalog sweep runs every ${Math.round(report.scheduler.refresh_interval_hours)}h${lastSweepSuffix(
+                report.scheduler.last_sweep_at,
+              )}. This panel re-checks when a key verification completes.`
             : " Backend catalog sweep is not running."}
         </CardDescription>
       </CardHeader>

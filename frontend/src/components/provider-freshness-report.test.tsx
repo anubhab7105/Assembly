@@ -62,6 +62,9 @@ const fixture: FreshnessReport = {
 };
 
 beforeEach(() => {
+  // vitest.config.mts has no global clearMocks — reset here so
+  // call-count assertions stay isolated between tests.
+  vi.clearAllMocks();
   vi.mocked(ApiClient.freshness).mockResolvedValue(fixture);
 });
 
@@ -237,5 +240,48 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
       ),
     ).toBeTruthy();
     expect(screen.getByText("not routable")).toBeTruthy();
+  });
+
+  it("excludes disabled providers from the attention banner", async () => {
+    // A disabled provider can be stale without turning the banner red:
+    // its unverified metadata is not actionable, so needsAttention
+    // filters on provider.enabled while the row itself still renders.
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      providers: [
+        { ...fixture.providers[0]!, enabled: false },
+        fixture.providers[1]!,
+      ],
+    });
+
+    render(<ProviderFreshnessReport />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          /All enabled providers' catalog quota metadata is verified and current\./,
+        ),
+      ).toBeTruthy();
+    });
+    expect(screen.queryByText(/needs a dashboard re-check/)).toBeNull();
+    // The disabled provider's row is still listed with its stale chip.
+    expect(screen.getByText("groq")).toBeTruthy();
+    expect(screen.getByText("stale")).toBeTruthy();
+  });
+
+  it("never renders 'last sweep Invalid Date' for a malformed timestamp", async () => {
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      scheduler: { ...fixture.scheduler, last_sweep_at: "not-a-date" },
+    });
+
+    render(<ProviderFreshnessReport />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+    expect(screen.queryByText(/Invalid Date/)).toBeNull();
+    // The cadence sentence still renders without the sweep suffix.
+    expect(screen.getByText(/Backend catalog sweep runs every 24h\./)).toBeTruthy();
   });
 });

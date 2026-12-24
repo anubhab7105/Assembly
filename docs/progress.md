@@ -1603,3 +1603,11 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - **Test completeness:** the all-fresh fixture now uses current verification dates (`quota_last_verified: 2026-12-23`, `expires_on: 2027-01-06`), asserts no "not routable" row and no stale banner, and the PR #155 event test asserts the **displayed** report updates (not just a second fetch).
 - **Verification:** targeted vitest (`provider-freshness-report` + `keys-manager`) → all passed; `npx tsc --noEmit` exit 0; `npm run lint` clean.
 
+## 2026-12-24 — PR #220 review round: community review (piyushbaruadebug) follow-ups
+
+- **Unmount race guard:** the mount effect's cleanup now increments the request `generation` ref, so an in-flight `ApiClient.freshness()` call is ignored after unmount (covers StrictMode remounts, where the remount's fetch owns the panel).
+- **Malformed-timestamp guard:** `lastSweepSuffix()` renders ", last sweep <time>" only when `scheduler.last_sweep_at` parses to a real date — a malformed value can no longer surface as "last sweep Invalid Date".
+- **Test isolation:** `vi.clearAllMocks()` added in `beforeEach` (`vitest.config.mts` has no global `clearMocks`) so call-count assertions stay isolated.
+- **New coverage:** disabled-provider test (enabled filter on `needsAttention` — a stale disabled provider must not turn the banner red but its row still renders) and the malformed-`last_sweep_at` regression test (fails on the pre-fix component with "last sweep Invalid Date" rendered).
+- **Verification:** vitest (`provider-freshness-report` → 8, `keys-manager` → 5) → 13 passed; `npx tsc --noEmit` exit 0; `npm run lint` clean.
+
