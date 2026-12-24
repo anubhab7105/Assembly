@@ -1588,3 +1588,9 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - **Regression test:** `derives the banner remediation from the provider state (Codex P3)` — an enabled `incomplete` nvidia provider asserts the "models.yaml fix" phrase, explicitly asserts the dashboard phrase is absent, and checks the per-provider issue text plus `not routable`. Verified failing on the pre-fix component (it rendered "1 provider needs a dashboard re-check" for the no-models case).
 - **Verification:** frontend-only change. `npx tsc --noEmit` exit 0; `npm run lint` clean; `npm run build` exit 0; targeted vitest suites (`provider-freshness-report` 5 tests + `keys-manager` 5 tests) → 10 passed; full vitest run → 288 passed with only the two documented pre-existing failures (`reduced-motion`, `diversity-gate`) that reproduce on the clean base.
 
+## 2026-12-24 — PR #220 CodeRabbit minor round 2: failure-path test timing and coverage
+
+- **Finding (minor):** the initial-failure test asserted on an empty container without waiting for the mocked rejection to settle, so it would pass even if the catch handler never ran; and there was no regression coverage for a refresh that fails *after* a successful load (the event-fired fetch rejecting while the old report was already rendered).
+- **Fix (test-only, component unchanged):** the initial-failure test now waits for the fetch call, flushes the pending rejection via `act`, then asserts the panel stays empty. New regression test `clears the report when a refresh fails after a successful load`: loads successfully, dispatches `PROVIDER_VERIFICATION_EVENT` with a rejecting mock, and asserts the previously rendered report is cleared rather than kept visible.
+- **Verification:** `npx tsc --noEmit` exit 0; `npm run lint` clean; `npm run build` exit 0; targeted vitest suites (`provider-freshness-report` 6 tests + `keys-manager` 5 tests) → 11 passed.
+

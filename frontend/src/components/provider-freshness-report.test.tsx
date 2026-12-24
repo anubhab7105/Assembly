@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, act } from "@testing-library/react";
 import { ProviderFreshnessReport } from "./provider-freshness-report";
 import { ApiClient, type FreshnessReport } from "@/lib/api-client";
 import { PROVIDER_VERIFICATION_EVENT } from "@/lib/provider-verification-scheduler";
@@ -124,10 +124,36 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     vi.mocked(ApiClient.freshness).mockRejectedValue(new Error("unavailable"));
 
     const { container } = render(<ProviderFreshnessReport />);
+    // The panel renders null until a report loads, so an empty container
+    // would pass at first render whether or not the rejection handler
+    // ran. Wait for the fetch call, then flush the pending rejection so
+    // the catch block settles before asserting.
     await waitFor(() => {
-      expect(screen.queryByText("Quota metadata freshness")).toBeNull();
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
     });
+    await act(async () => {});
+    expect(screen.queryByText("Quota metadata freshness")).toBeNull();
     expect(container.textContent).toBe("");
+  });
+
+  it("clears the report when a refresh fails after a successful load", async () => {
+    render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+    expect(screen.getByText("groq")).toBeTruthy();
+
+    // A later verification-event refresh rejects: the panel must clear
+    // instead of keeping the already-rendered (stale) report visible.
+    vi.mocked(ApiClient.freshness).mockRejectedValueOnce(new Error("unavailable"));
+    window.dispatchEvent(new Event(PROVIDER_VERIFICATION_EVENT));
+    await waitFor(() => {
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+    });
+    await act(async () => {});
+
+    expect(screen.queryByText("Quota metadata freshness")).toBeNull();
+    expect(screen.queryByText("groq")).toBeNull();
   });
 
   it("re-checks when a key verification completes (PR #155 event)", async () => {
