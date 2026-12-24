@@ -843,6 +843,6 @@ Append-only log of significant technical and product decisions.
 
 ## 2026-12-24 — Add Piyush Barua as an Assembly maintainer
 
-- Context: Assembly is adding a second maintainer with repository-management responsibilities. The public site should recognize this role immediately after the existing Lead Developer & Maintainer credit for Anubhab Das.
+- Context: Assembly is adding a second maintainer with repository-management responsibilities. The public site should recognize this role immediately after the existing Creator & Lead Maintainer credit for Anubhab Das.
 - Decision: Display Piyush Barua as **Maintainer** in the global footer, linking the name to the supplied portfolio at https://portfolio-blue-five-15.vercel.app/. Reuse the existing maintainer-credit styling so the new entry remains visually consistent with the Assembly theme.
 - Consequences: The public site recognizes both project maintainers without changing contributor eligibility or PR-based contribution statistics. The footer credit is a public role attribution; repository access must be granted separately through GitHub permissions.
