@@ -251,7 +251,7 @@ describe("getAssemblyContributors", () => {
     expect(laterPage.requestedProfiles()).toEqual([]);
   });
 
-  it("uses trimmed profile names and keeps contributors whose profile lookup fails", async () => {
+  it("uses trimmed profile names and falls back to the login when a name is blank or unavailable", async () => {
     mockGitHub({
       pages: [
         {
@@ -259,6 +259,7 @@ describe("getAssemblyContributors", () => {
             mergedPullRequest("alice", "2026-12-12T10:00:00Z"),
             mergedPullRequest("bob", "2026-12-11T10:00:00Z"),
             mergedPullRequest("carol", "2026-12-10T10:00:00Z"),
+            mergedPullRequest("dave", "2026-12-09T10:00:00Z"),
           ],
         },
       ],
@@ -266,6 +267,7 @@ describe("getAssemblyContributors", () => {
         alice: { body: { name: "  Alice Example  " } },
         bob: { status: 500, body: { name: "Not Used" } },
         carol: new TypeError("network down"),
+        dave: { body: { name: "   " } },
       },
     });
 
@@ -276,6 +278,7 @@ describe("getAssemblyContributors", () => {
       { login: "alice", name: "Alice Example" },
       { login: "bob", name: "bob" },
       { login: "carol", name: "carol" },
+      { login: "dave", name: "dave" },
     ]);
   });
 
@@ -316,7 +319,9 @@ describe("getAssemblyContributors", () => {
     await getAssemblyContributors();
 
     expect(github.fetchMock).toHaveBeenCalledTimes(3);
-    for (const [, init] of github.fetchMock.mock.calls) {
+    for (const [input, init] of github.fetchMock.mock.calls) {
+      // The token must only ever be sent to GitHub's API.
+      expect(new URL(input).origin).toBe("https://api.github.com");
       expect(init?.headers).toEqual({
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
