@@ -20,6 +20,26 @@ function stateChipClass(state: string): string {
 }
 
 /**
+ * Actionable banner summary derived from the providers' states, not
+ * assumed: a dashboard re-check only clears stale/missing quota
+ * metadata, while invalid or incomplete rows (e.g. an enabled provider
+ * with no models) need a models.yaml fix — a dashboard visit would not
+ * make those routable. Each provider's note says exactly what failed.
+ */
+function bannerSummary(dashboardCount: number, catalogCount: number): string {
+  const phrase = (count: number, action: string) =>
+    `${count} provider${count === 1 ? "" : "s"} need${count === 1 ? "s" : ""} ${action}`
+  const parts: string[] = []
+  if (dashboardCount > 0) {
+    parts.push(phrase(dashboardCount, "a dashboard re-check"))
+  }
+  if (catalogCount > 0) {
+    parts.push(phrase(catalogCount, "a models.yaml fix"))
+  }
+  return `${parts.join(" and ")} (limits are not counted until then).`
+}
+
+/**
  * Surfaces GET /api/providers/freshness: catalog quota-metadata
  * freshness, evidence sources and actionable failure reasons per
  * provider, plus the backend scheduler's liveness. This panel reports
@@ -63,20 +83,24 @@ export function ProviderFreshnessReport() {
 
   // The "all current" banner is scoped to enabled providers: a disabled
   // provider's unverified metadata is not actionable and must not turn
-  // the whole banner red.
-  const staleEnabled = report.providers.filter(
+  // the whole banner red. Remediation is derived from each provider's
+  // state (see bannerSummary) so non-quota failures never get told to
+  // re-check a dashboard that cannot fix them.
+  const needsAttention = report.providers.filter(
     (provider) => provider.enabled && provider.state !== "fresh",
+  )
+  const dashboardRecheck = needsAttention.filter(
+    (provider) => provider.state === "stale" || provider.state === "missing",
   ).length
+  const catalogFix = needsAttention.length - dashboardRecheck
   return (
     <Card>
       <CardHeader>
         <CardTitle className="text-base">Quota metadata freshness</CardTitle>
         <CardDescription>
-          {staleEnabled === 0
+          {needsAttention.length === 0
             ? "All enabled providers' catalog quota metadata is verified and current."
-            : `${staleEnabled} provider${staleEnabled === 1 ? "" : "s"} need${
-                staleEnabled === 1 ? "s" : ""
-              } a dashboard re-check (limits are not counted until then).`}
+            : bannerSummary(dashboardRecheck, catalogFix)}
           {report.scheduler.running
             ? ` Auto-refresh every ${Math.round(report.scheduler.refresh_interval_hours)}h${
                 report.scheduler.last_sweep_at

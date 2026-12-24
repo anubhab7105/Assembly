@@ -142,4 +142,47 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
       expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
     });
   });
+
+  it("derives the banner remediation from the provider state (Codex P3)", async () => {
+    // An enabled provider with no models is 'incomplete' — a dashboard
+    // re-check cannot make it routable, so the banner must point at a
+    // models.yaml fix instead, and the provider's note says exactly what.
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      stale_providers: ["nvidia"],
+      providers: [
+        {
+          provider_id: "nvidia",
+          enabled: true,
+          state: "incomplete",
+          routable: false,
+          quota_source: "provider console: build.nvidia.com",
+          quota_last_verified: "2026-12-22",
+          stale_after_days: 14,
+          expires_on: "2027-01-05",
+          issue:
+            "NO MODELS CONFIGURED for provider 'nvidia': add at least one model or set enabled: false",
+          capabilities: dashboardCapabilities,
+        },
+      ],
+    });
+
+    render(<ProviderFreshnessReport />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+    expect(screen.getByText(/1 provider needs a models\.yaml fix/)).toBeTruthy();
+    // The dashboard phrase must not appear: a dashboard visit cannot
+    // fix a missing-models provider, so implying it would restore
+    // routability would be misleading.
+    expect(screen.queryByText(/dashboard re-check/)).toBeNull();
+    expect(screen.getByText(/limits are not counted until then/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "NO MODELS CONFIGURED for provider 'nvidia': add at least one model or set enabled: false",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("not routable")).toBeTruthy();
+  });
 });

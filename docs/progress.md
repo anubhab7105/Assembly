@@ -1581,3 +1581,10 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - **Hidden manual steps (minor):** `manual_confirmation` guidance now renders for every evidence type that declares one — not just `dashboard_manual` (e.g. OpenRouter's account-api note, Groq's header-evidence note).
 - **Verification:** frontend-only + docs changes; backend suites unaffected. `npx tsc --noEmit` exit 0; `npm run lint` clean; `npm run build` exit 0; vitest `provider-freshness-report` + `keys-manager` suites → 9 passed.
 
+## 2026-12-24 — PR #220 Codex review: action-neutral banner remediation (P3)
+
+- **Codex P3 finding:** when an enabled provider is `incomplete` (e.g. `models: []`), the stale banner still said "needs a dashboard re-check", implying a dashboard visit would restore routability — but only stale/missing quota metadata is fixable that way; the provider's own note (add a model or disable it) is the real remediation.
+- **Fix:** the banner summary is now derived from each provider's state — `stale`/`missing` rows are told to re-check the dashboard, every other non-fresh state (`invalid`, `incomplete`) is told a models.yaml fix is needed; per-provider issue text is unchanged and already says exactly what failed. The misleading dashboard phrase no longer renders for non-quota failures.
+- **Regression test:** `derives the banner remediation from the provider state (Codex P3)` — an enabled `incomplete` nvidia provider asserts the "models.yaml fix" phrase, explicitly asserts the dashboard phrase is absent, and checks the per-provider issue text plus `not routable`. Verified failing on the pre-fix component (it rendered "1 provider needs a dashboard re-check" for the no-models case).
+- **Verification:** frontend-only change. `npx tsc --noEmit` exit 0; `npm run lint` clean; `npm run build` exit 0; targeted vitest suites (`provider-freshness-report` 5 tests + `keys-manager` 5 tests) → 10 passed; full vitest run → 288 passed with only the two documented pre-existing failures (`reduced-motion`, `diversity-gate`) that reproduce on the clean base.
+
