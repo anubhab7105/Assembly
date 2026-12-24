@@ -30,7 +30,7 @@ export function LandingFooter() {
               A local-first workspace for independent first passes, structured challenge, and final synthesis with sources where available.
             </p>
             <div className="assembly-rich-footer-maintainer">
-              <span>Lead Developer &amp; Maintainer</span>
+              <span>Creator &amp; Lead Maintainer</span>
               <a
                 href="https://www.anubhab.xyz"
                 target="_blank"
@@ -38,6 +38,18 @@ export function LandingFooter() {
                 aria-label="Visit Anubhab Das's portfolio"
               >
                 Anubhab Das
+                <ArrowUpRight className="size-3" aria-hidden="true" />
+              </a>
+            </div>
+            <div className="assembly-rich-footer-maintainer">
+              <span>Maintainer</span>
+              <a
+                href="https://portfolio-blue-five-15.vercel.app/"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Visit Piyush Barua's portfolio"
+              >
+                Piyush Barua
                 <ArrowUpRight className="size-3" aria-hidden="true" />
               </a>
             </div>

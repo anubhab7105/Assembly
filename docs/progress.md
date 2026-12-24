@@ -1617,3 +1617,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - **Verification-event fixture consistency:** the mocked refresh in the PR #155 event test now updates the provider's verification/expiry dates along with its `state: "fresh"` flip (`quota_last_verified: 2026-12-23`, `expires_on: 2027-01-06`), so the fixture reflects a response the backend could actually return — a fresh row never carries stale dates.
 - **Verification:** vitest (`provider-freshness-report` → 8, `keys-manager` → 5) → 13 passed; `npx tsc --noEmit` exit 0; `npm run lint` clean.
 
+## 2026-12-24 — PR #228: add Piyush Barua maintainer credit
+
+- Updated the global footer to credit Anubhab Das as **Creator & Lead Maintainer** and Piyush Barua as **Maintainer**, in that order. Piyush's name links to the portfolio supplied for this change; both credits reuse the existing footer maintainer styling. The corresponding decision is recorded in `docs/decisions.md`.
+- Verification at the time of the initial PR implementation: the PR branch was inspected to confirm both labels, their order, and the portfolio link; the Vercel preview deployment completed successfully and GitGuardian reported no secrets. The `backend-test` and `build-and-test` jobs were still in progress, and CodeRabbit was rate-limited (no review result was produced). No local automated tests were run; the in-progress CI jobs and rate-limited review are not recorded as passing.
