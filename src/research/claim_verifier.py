@@ -61,6 +61,7 @@ MAX_VERIFIER_TOKENS = 1024
 MAX_CLAIM_CHARS = 500
 MIN_VERIFICATION_BUDGET_SECONDS = 2.0
 DEFAULT_VERIFIER_TIMEOUT_SECONDS = 15.0
+_CLAIMS_SECTION_MARKER = "\n\nCLAIM-SOURCE PAIRS TO EVALUATE"
 _RECORDED_PAIR_RE = re.compile(
     r"^\d+\.\s+claim_id=([^\s|]+)\s+\|\s+source_id=([^\s|]+)\s+\|",
     re.MULTILINE,
@@ -349,26 +350,33 @@ def _recorded_verifier_snapshot(
         if not isinstance(msg, Mapping) or msg.get("role") != "user":
             continue
         content = str(msg.get("content", ""))
-        for claim_id, source_id in _RECORDED_PAIR_RE.findall(content):
-            pairs.add((claim_id, source_id))
-        for source_id, raw_url in _RECORDED_SOURCE_BLOCK_RE.findall(content):
+        excerpts_section, sep, claims_section = content.rpartition(
+            _CLAIMS_SECTION_MARKER
+        )
+        if not sep:
+            continue
+        for source_id, raw_url in _RECORDED_SOURCE_BLOCK_RE.findall(excerpts_section):
             res_key = verifier_resource_key(raw_url) or None
             if source_id not in source_keys:
                 source_keys[source_id] = res_key
             elif source_keys[source_id] != res_key:
                 source_keys[source_id] = None
+        for claim_id, source_id in _RECORDED_PAIR_RE.findall(claims_section):
+            pairs.add((claim_id, source_id))
         for (
             claim_id,
             source_id,
             block_claim_id,
             raw_json,
-        ) in _RECORDED_CLAIM_BLOCK_RE.findall(content):
+        ) in _RECORDED_CLAIM_BLOCK_RE.findall(claims_section):
             key = (claim_id, source_id)
             normalized = (
                 _decode_recorded_claim(raw_json) if block_claim_id == claim_id else None
             )
             _record_claim(key, normalized)
-        for claim_id, source_id, raw_json in _RECORDED_LEGACY_CLAIM_RE.findall(content):
+        for claim_id, source_id, raw_json in _RECORDED_LEGACY_CLAIM_RE.findall(
+            claims_section
+        ):
             _record_claim((claim_id, source_id), _decode_recorded_claim(raw_json))
     return _RecordedVerifierSnapshot(
         pairs=pairs,
