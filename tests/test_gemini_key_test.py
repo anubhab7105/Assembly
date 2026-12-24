@@ -515,7 +515,7 @@ def test_openrouter_verification_keeps_free_daily_cap_distinct_from_rpd() -> Non
     assert len(result.observed_quotas) == 1
     assert result.observed_quotas[0].field == "free_model_requests_per_day"
     assert result.observed_quotas[0].value == 50
-    assert result.observed_quotas[0].scope == "account (free-model policy)"
+    assert result.observed_quotas[0].scope == "key (free-model daily allowance)"
     assert "rpd" in result.unverified_fields
 
 
