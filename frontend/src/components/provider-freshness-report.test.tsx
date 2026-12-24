@@ -174,7 +174,9 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     expect(screen.getByText("not routable")).toBeTruthy();
 
     // The event-triggered refresh returns an updated report: the panel
-    // must display the new data, not merely re-fetch it.
+    // must display the new data, not merely re-fetch it. A provider whose
+    // state flips to "fresh" also carries current verification and expiry
+    // dates — the backend would never report stale dates on a fresh row.
     vi.mocked(ApiClient.freshness).mockResolvedValueOnce({
       ...fixture,
       stale_providers: [],
@@ -183,6 +185,8 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
         state: "fresh",
         routable: true,
         issue: null,
+        quota_last_verified: "2026-12-23",
+        expires_on: "2027-01-06",
       })),
     });
     window.dispatchEvent(new Event(PROVIDER_VERIFICATION_EVENT));
