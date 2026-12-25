@@ -325,10 +325,15 @@ def test_idn_and_punycode_hostnames_do_not_corroborate_each_other() -> None:
 
     assert registrable_domain("bücher.de") == "xn--bcher-kva.de"
     assert registrable_domain("xn--bcher-kva.de") == "xn--bcher-kva.de"
+    # Non-transitional IDNA2008 / UTS #46 deviation character (ß -> xn--fa-hia.de, not fass.de).
+    assert registrable_domain("faß.de") == "xn--fa-hia.de"
+    assert registrable_domain("xn--fa-hia.de") == "xn--fa-hia.de"
 
     manager = CitationManager()
     manager.add_source("Books A", "https://bücher.de/a")
     manager.add_source("Books B", "https://xn--bcher-kva.de/b")
+    manager.add_source("Deviation A", "https://faß.de/a")
+    manager.add_source("Deviation B", "https://xn--fa-hia.de/b")
     manager.record_assessment("idn-claim", "https://bücher.de/a", "supported")
     manager.record_assessment("idn-claim", "https://xn--bcher-kva.de/b", "supported")
     verdict = manager.verification_for("idn-claim")
@@ -336,10 +341,19 @@ def test_idn_and_punycode_hostnames_do_not_corroborate_each_other() -> None:
     assert verdict["corroborated"] is False
     assert verdict["supported_domains"] == ["xn--bcher-kva.de"]
 
+    manager.record_assessment("deviation-claim", "https://faß.de/a", "supported")
+    manager.record_assessment("deviation-claim", "https://xn--fa-hia.de/b", "supported")
+    dev_verdict = manager.verification_for("deviation-claim")
+    assert dev_verdict["verified"] is True
+    assert dev_verdict["corroborated"] is False
+    assert dev_verdict["supported_domains"] == ["xn--fa-hia.de"]
+
     pool = {
         1: SourceRef(title="Books A", url="https://bücher.de/a"),
         2: SourceRef(title="Books B", url="https://xn--bcher-kva.de/b"),
         3: SourceRef(title="Independent", url="https://example.org/c"),
+        4: SourceRef(title="Deviation A", url="https://faß.de/a"),
+        5: SourceRef(title="Deviation B", url="https://xn--fa-hia.de/b"),
     }
     same_idn_assessments = [
         ClaimSourceAssessment(
@@ -356,6 +370,22 @@ def test_idn_and_punycode_hostnames_do_not_corroborate_each_other() -> None:
         ),
     ]
     assert corroborated_claim_ids(same_idn_assessments, pool) == frozenset()
+
+    same_deviation_assessments = [
+        ClaimSourceAssessment(
+            claim_id="claim-2",
+            claim="Deviation claim",
+            source_id="pool-4",
+            status="supported",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-2",
+            claim="Deviation claim",
+            source_id="pool-5",
+            status="supported",
+        ),
+    ]
+    assert corroborated_claim_ids(same_deviation_assessments, pool) == frozenset()
 
     independent_assessments = [
         ClaimSourceAssessment(

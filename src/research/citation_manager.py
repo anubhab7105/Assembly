@@ -31,6 +31,8 @@ import difflib
 import re
 from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
 
+import idna
+
 # ── Credibility rule table ──────────────────────────────────────────
 
 OFFICIAL_DOMAINS: frozenset[str] = frozenset(
@@ -284,17 +286,22 @@ def titles_match(first: str, second: str) -> bool:
 def registrable_domain(host: str) -> str:
     """Heuristic eTLD+1 used to judge source independence.
 
-    Normalizes IDN hostnames to ASCII punycode before taking the last two
-    DNS labels, or three when the suffix is a known two-part public suffix
-    (``co.uk`` and friends).
+    Normalizes IDN hostnames using non-transitional IDNA2008 / UTS #46
+    punycode (consistent with browser URL handling) before taking the last
+    two DNS labels, or three when the suffix is a known two-part public
+    suffix (``co.uk`` and friends).
     """
     cleaned = (host or "").strip().strip(".").lower()
     if not cleaned:
         return ""
     if not cleaned.isascii():
         try:
-            cleaned = cleaned.encode("idna").decode("ascii").lower()
-        except UnicodeError:
+            cleaned = (
+                idna.encode(cleaned, uts46=True, transitional=False)
+                .decode("ascii")
+                .lower()
+            )
+        except (idna.IDNAError, UnicodeError):
             pass
     labels = [part for part in cleaned.split(".") if part]
     if len(labels) <= 2:
