@@ -368,6 +368,48 @@ async def test_strike_failure_survives_a_cancel_while_sending(blocked_on: str) -
     assert recorded == [("m", "critic"), ("m", "critic")]
 
 
+@pytest.mark.parametrize(
+    ("behavior", "completed", "failed"),
+    [("ok", 1, 0), ("raise", 0, 1), ("sentinel", 0, 1), ("hang", 0, 1)],
+)
+async def test_cancel_after_the_strike_ended_keeps_its_outcome(
+    behavior: str, completed: int, failed: int
+) -> None:
+    """The run is cancelled while the outcome waits for the started report."""
+    reports: list[dict] = []
+    sending = asyncio.Event()
+
+    async def blocked_start(counts: dict) -> None:
+        reports.append(counts)
+        if len(reports) == 1:
+            await asyncio.sleep(0.1)  # let the strike end first
+            sending.set()
+            await asyncio.sleep(30)
+
+    async def emit_event(event_type: Any, payload: dict) -> None:
+        return None
+
+    run = asyncio.create_task(
+        Orchestrator()._run_adversarial_round(
+            ConsensusEngine(),
+            [_Agent("critic", behavior)],
+            "Q?",
+            [_output("a")],
+            1,
+            BudgetController(3),
+            emit_event,
+            timeout_s=0.02,
+            on_critique_activity=blocked_start,
+        )
+    )
+    await _cancel_when_set(run, sending)
+    assert run.cancelled()
+    assert [(r["completed"], r["failed"]) for r in reports] == [
+        (0, 0),
+        (completed, failed),
+    ]
+
+
 async def test_adversarial_strike_without_peers_reports_nothing() -> None:
     assert await _strike(_Agent("critic"), [_output("critic")]) == []
 

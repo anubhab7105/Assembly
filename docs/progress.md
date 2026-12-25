@@ -1586,6 +1586,12 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Added `src/lib/github-contributors.test.ts` to `frontend/vitest.storage.config.mts`, so `npm test` and the existing CI step run it. No application code or dependencies changed.
 - Verification: `npm test` → 87 passed; `npx tsc --noEmit` and ESLint on both changed frontend files → clean. The production build, Playwright and backend suites were not run locally because only tests and test configuration changed.
 
+## 2026-12-26 — Issue #182: review follow-up (PR #230)
+
+- `src/orchestration/orchestrator.py`: an adversarial critique that ended just before a cancellation keeps its outcome, which is reported before `execution.cancelled`.
+- `src/api/executions.py`: live events are held while a reconnecting WebSocket replays, then sent in order. A client that stalls during replay is dropped like any other.
+- `tests/test_critique_telemetry.py`, `tests/test_executions_ws.py`: cover both, and check that a healthy socket receives an event before a stalled one times out.
+
 ## 2026-12-25 — Issue #182: real consensus metrics and critique activity in the sidebar
 
 - `consensus.updated` now carries the consensus engine's factors, weights and score basis. New `critique.activity` events and `execution.completed.critique_activity` count attempted, completed and failed critiques per round. The adversarial strike is counted under its own kind, and solo re-runs are not counted as critiques. The scoring algorithm and weights are unchanged.

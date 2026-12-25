@@ -45,6 +45,8 @@ router = APIRouter(prefix="/api/executions", tags=["executions"])
 
 _ws_connections: dict[str, list[WebSocket]] = {}
 _ws_seq: dict[int, int] = {}
+# Live events held back per socket until its replay has finished.
+_ws_replaying: dict[int, list[tuple[str, object]]] = {}
 _run_tasks: dict[str, asyncio.Task] = {}
 MAX_WS_CONNECTIONS_PER_EXEC: int = 20
 # Longest wait for one event to reach one socket. Kept below the
@@ -96,6 +98,7 @@ async def close_all_websockets(
         sockets.extend(conns)
     _ws_connections.clear()
     _ws_seq.clear()
+    _ws_replaying.clear()
     for ws in sockets:
         try:
             await ws.close(code=code, reason=reason)
@@ -456,23 +459,33 @@ async def websocket_progress(websocket: WebSocket, execution_id: str):
         _ws_connections[execution_id] = []
     _ws_connections[execution_id].append(websocket)
     _ws_seq[id(websocket)] = after_seq
+    held: list[tuple[str, object]] = []
+    _ws_replaying[id(websocket)] = held
 
     logger.info(f"WS      | Client connected for execution {execution_id[:8]}...")
 
     db = SessionLocal()
     try:
         rows = fetch_events(db, execution_id, after_seq=after_seq)
+    except Exception:
+        # Otherwise live events would be held for it without end.
+        _cleanup_ws(execution_id, websocket)
+        raise
     finally:
         db.close()
     try:
         for row in rows:
-            await websocket.send_text(json.dumps(event_to_wire(row)))
-            _ws_seq[id(websocket)] = max(_ws_seq.get(id(websocket), after_seq), row.seq)
-    except Exception:
-        _cleanup_ws(execution_id, websocket)
-        return
+            message = json.dumps(event_to_wire(row))
+            if not await _deliver_to_ws(execution_id, websocket, message, row.seq):
+                return
+        # Clients ignore an event older than the last one they saw, so events
+        # that arrived during the replay follow it, in order.
+        while held:
+            if not await _deliver_to_ws(execution_id, websocket, *held.pop(0)):
+                return
+        # No await since the last check, so nothing can slip in between.
+        _ws_replaying.pop(id(websocket), None)
 
-    try:
         while True:
             data = await websocket.receive_text()
             if data == "ping":
@@ -499,7 +512,7 @@ async def websocket_progress(websocket: WebSocket, execution_id: str):
 
 
 def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
-    """Unregister one socket and drop its replay watermark."""
+    """Unregister one socket and drop its replay state."""
     conns = _ws_connections.get(execution_id)
     if conns is not None:
         remaining = [ws for ws in conns if ws != websocket]
@@ -508,6 +521,7 @@ def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
         else:
             _ws_connections.pop(execution_id, None)
     _ws_seq.pop(id(websocket), None)
+    _ws_replaying.pop(id(websocket), None)
 
 
 async def _close_stalled_ws(websocket: WebSocket) -> None:
@@ -524,10 +538,24 @@ async def _close_stalled_ws(websocket: WebSocket) -> None:
 async def _send_to_ws(
     execution_id: str, websocket: WebSocket, message: str, seq: object
 ) -> None:
-    """Send one event to one socket; drop the socket if it fails or stalls."""
+    """Send one live event, or hold it while the socket is still replaying."""
+    held = _ws_replaying.get(id(websocket))
+    if held is not None:
+        held.append((message, seq))
+        return
+    await _deliver_to_ws(execution_id, websocket, message, seq)
+
+
+async def _deliver_to_ws(
+    execution_id: str, websocket: WebSocket, message: str, seq: object
+) -> bool:
+    """Send one event to one socket; drop the socket if it fails or stalls.
+
+    Returns False when the socket was dropped.
+    """
     watermark = _ws_seq.get(id(websocket), 0)
     if isinstance(seq, int) and seq <= watermark:
-        return
+        return True
     try:
         async with asyncio.timeout(WS_SEND_SECONDS):
             await websocket.send_text(message)
@@ -538,11 +566,13 @@ async def _send_to_ws(
         task = asyncio.create_task(_close_stalled_ws(websocket))
         _ws_close_tasks.add(task)
         task.add_done_callback(_ws_close_tasks.discard)
+        return False
     except Exception:  # noqa: BLE001 — a dead socket must not affect the others
         _cleanup_ws(execution_id, websocket)
-    else:
-        if isinstance(seq, int):
-            _ws_seq[id(websocket)] = max(watermark, seq)
+        return False
+    if isinstance(seq, int):
+        _ws_seq[id(websocket)] = max(watermark, seq)
+    return True
 
 
 # ═════════════════════════════════════════════════════════════════════

@@ -100,12 +100,14 @@ def ws_env(
 
     exec_mod._ws_connections.clear()
     exec_mod._ws_seq.clear()
+    exec_mod._ws_replaying.clear()
     exec_mod._run_tasks.clear()
     try:
         yield testing_session
     finally:
         exec_mod._ws_connections.clear()
         exec_mod._ws_seq.clear()
+        exec_mod._ws_replaying.clear()
         exec_mod._run_tasks.clear()
         Base.metadata.drop_all(bind=engine)
 
@@ -223,10 +225,16 @@ class _StalledWebSocket(_FakeWebSocket):
     def __init__(self) -> None:
         super().__init__()
         self.send_attempts = 0
+        self.healthy: _FakeWebSocket | None = None
+        self.healthy_count_when_dropped: int | None = None
 
     async def send_text(self, data: str) -> None:
         self.send_attempts += 1
-        await asyncio.sleep(30)
+        try:
+            await asyncio.sleep(30)
+        finally:
+            if self.healthy is not None:
+                self.healthy_count_when_dropped = len(self.healthy.sent_texts)
 
 
 async def test_stalled_socket_does_not_affect_healthy_ones(
@@ -237,6 +245,7 @@ async def test_stalled_socket_does_not_affect_healthy_ones(
     _create_execution_row(ws_env, execution_id)
     monkeypatch.setattr(exec_mod, "WS_SEND_SECONDS", 0.05)
     stalled, healthy = _StalledWebSocket(), _FakeWebSocket()
+    stalled.healthy = healthy
     exec_mod._ws_connections[execution_id] = [stalled, healthy]  # type: ignore[list-item]
     names = ["round.started", "synthesis.started", "execution.completed"]
 
@@ -259,8 +268,107 @@ async def test_stalled_socket_does_not_affect_healthy_ones(
     assert [json.loads(m)["event_type"] for m in healthy.sent_texts] == names
     assert not healthy.closed
     assert stalled.send_attempts == 1
+    # Delivered in parallel: it did not wait for the stalled send to time out.
+    assert stalled.healthy_count_when_dropped == 1
     await asyncio.gather(*exec_mod._ws_close_tasks)
     assert stalled.close_code == status.WS_1013_TRY_AGAIN_LATER
+
+
+class _SlowWebSocket(_FakeWebSocket):
+    """A client whose first send waits for ``release``; later ones yield."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sending = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def send_text(self, data: str) -> None:
+        if not self.sending.is_set():
+            self.sending.set()
+            await self.release.wait()
+        await asyncio.sleep(0)
+        await super().send_text(data)
+
+
+async def test_live_events_wait_until_replay_has_finished(
+    ws_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reconnecting client gets every event once, in order."""
+    execution_id = "exec-ws-replay-1"
+    _create_execution_row(ws_env, execution_id)
+    ws = _SlowWebSocket()
+    handlers: list[asyncio.Task[None]] = []
+
+    async def fake_execute(*, on_progress: Any, **kwargs: Any) -> SimpleNamespace:
+        async def emit(seq: int) -> None:
+            await on_progress({"event_type": "timer.tick", "seq": seq, "data": {}})
+
+        await emit(1)
+        await emit(2)
+        handlers.append(
+            asyncio.create_task(exec_mod.websocket_progress(ws, execution_id))  # type: ignore[arg-type]
+        )
+        await asyncio.wait_for(ws.sending.wait(), timeout=2)
+        await emit(3)  # while event 1 is still being replayed
+        ws.release.set()
+        for seq in range(4, 12):  # during and after the switch to live delivery
+            await emit(seq)
+            await asyncio.sleep(0)
+        return _make_result()
+
+    monkeypatch.setattr(exec_mod._orchestrator, "execute", fake_execute)
+    await rl.execution_tracker.acquire("127.0.0.1")
+    await asyncio.wait_for(
+        exec_mod._run_execution(
+            execution_id=execution_id,
+            question="Q?",
+            time_budget_minutes=3,
+            ip="127.0.0.1",
+        ),
+        timeout=5,
+    )
+    await asyncio.sleep(0.05)
+    assert [json.loads(m)["seq"] for m in ws.sent_texts] == list(range(1, 12))
+    assert exec_mod._ws_replaying == {}  # switched to live delivery
+    await ws.disconnect_client()
+    await asyncio.wait_for(handlers[0], timeout=2)
+
+
+async def test_client_that_stalls_during_replay_is_dropped(
+    ws_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Held events must not pile up for a client that stopped reading."""
+    execution_id = "exec-ws-replay-2"
+    _create_execution_row(ws_env, execution_id)
+    exec_mod._persist_progress_event(
+        execution_id, {"event_type": "timer.tick", "seq": 1, "data": {}}
+    )
+    monkeypatch.setattr(exec_mod, "WS_SEND_SECONDS", 0.05)
+    ws = _StalledWebSocket()
+    await asyncio.wait_for(
+        exec_mod.websocket_progress(ws, execution_id),  # type: ignore[arg-type]
+        timeout=2,
+    )
+    await asyncio.gather(*exec_mod._ws_close_tasks)
+    assert ws.send_attempts == 1
+    assert ws.close_code == status.WS_1013_TRY_AGAIN_LATER
+    assert exec_mod._ws_connections == {}
+    assert exec_mod._ws_replaying == {}
+
+
+async def test_failed_replay_lookup_unregisters_the_socket(
+    ws_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _create_execution_row(ws_env, "exec-ws-replay-3")
+
+    def broken(*args: Any, **kwargs: Any) -> list:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(exec_mod, "fetch_events", broken)
+    with pytest.raises(RuntimeError):
+        await exec_mod.websocket_progress(_FakeWebSocket(), "exec-ws-replay-3")  # type: ignore[arg-type]
+    assert exec_mod._ws_connections == {}
+    assert exec_mod._ws_replaying == {}
 
 
 async def test_cancel_during_a_send_still_propagates(

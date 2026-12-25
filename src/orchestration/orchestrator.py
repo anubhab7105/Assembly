@@ -2165,15 +2165,20 @@ class Orchestrator:
         async def report_outcome(completed: int = 0, failed: int = 0) -> None:
             # The started event comes first, but delivery is best effort: a
             # blocked subscriber must not hold up recovery or synthesis.
-            await asyncio.wait({started}, timeout=PROGRESS_SEND_SECONDS)
-            started.cancel()
             try:
-                async with asyncio.timeout(PROGRESS_SEND_SECONDS):
-                    await report_critique(completed=completed, failed=failed)
-            except TimeoutError:
-                logger.warning(
-                    "Orchestrator │ Critique outcome not delivered in time; continuing"
-                )
+                await asyncio.wait({started}, timeout=PROGRESS_SEND_SECONDS)
+            finally:
+                # Also when the run is cancelled during the wait: the strike has
+                # ended, so its outcome is still reported before the run closes.
+                started.cancel()
+                try:
+                    async with asyncio.timeout(PROGRESS_SEND_SECONDS):
+                        await report_critique(completed=completed, failed=failed)
+                except TimeoutError:
+                    logger.warning(
+                        "Orchestrator │ Critique outcome not delivered in time; "
+                        "continuing"
+                    )
 
         try:
             async with asyncio.timeout(timeout_s):

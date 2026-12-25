@@ -870,3 +870,9 @@ Append-only log of significant technical and product decisions.
 - Context: The orchestrator waited without a limit for each progress event to reach its subscriber. A stalled desktop WebSocket could hold a run after the adversarial critic had already timed out, and use up the time reserved for synthesis.
 - Decision: Send each event to all desktop sockets in parallel, with 2 seconds per socket (`WS_SEND_SECONDS`). A socket that stalls is dropped and closed. The orchestrator also limits each whole delivery to 3 seconds (`PROGRESS_SEND_SECONDS`) as a backstop. Critique outcomes are counted before delivery is attempted.
 - Consequences: A stalled socket delays a run once, briefly, and does not affect other clients. Desktop events are stored before they are sent, so a closed client can reconnect and replay them. The hosted stream uses an in-memory queue and is unaffected.
+
+## 2026-12-26 — Issue #182: live events wait for a reconnecting client's replay
+
+- Context: A desktop WebSocket was registered for live events before its replay had finished, so a new event could arrive ahead of older ones. Clients ignore events older than the last one they saw, so those updates were lost. This was already the case before #182.
+- Decision: Hold live events for a socket while it is replaying, send them in order after the replay, then switch to live delivery. Replayed events use the same 2-second limit as live ones (`WS_SEND_SECONDS`), so a client that stops reading is closed instead of collecting held events.
+- Consequences: A reconnecting client gets each event once, in order. A slow replay does not delay the run. A client that takes over 2 seconds to accept one replayed event must reconnect.
