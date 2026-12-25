@@ -36,11 +36,11 @@ Before presenting the deployed R1 website as reliable, complete the [Hosted Web 
 1. **What is the cost of running this?**
    - *Answer*: Practically zero. We exclusively use free-tier API models. Since keys are brought by the user, there's no central operator cost.
 2. **How is security handled with user API keys?**
-   - *Answer*: In the Desktop app, keys are securely stored in the OS Keyring and never touch plain text files. On Web, they are held purely in memory for the duration of the run and immediately wiped.
+   - *Answer*: New keys are saved in the user's browser profile. Assembly does not encrypt them, so anyone who can use that profile, or a script running on the page, may be able to read them. Preflight checks, key tests and runs send keys to the configured backend. For these requests it does not write keys to a database or disk, and it sends a provider its own key only when it has to call that provider. A separate desktop endpoint can save keys in the OS keyring (Windows Credential Manager on Windows), but Settings does not save keys there.
 3. **Why not just use one large, capable model (like GPT-4)?**
    - *Answer*: Our benchmark ablation study (once verified — see `bench/results/demo/README.md`; demo numbers are synthetic) shows [insert verified number] for a team of diverse free-tier models vs [insert verified number] for the best single free model. Diversity catches blind spots.
 4. **How exactly is the "consensus" computed?**
-   - *Answer*: A deterministic engine scores answers based on five weighted factors: agreement (0.4), confidence (0.2), contradiction (0.175), stability (0.125), and evidence (0.1).
+   - *Answer*: A deterministic engine scores answers based on five weighted factors: agreement (0.30), confidence (0.20), evidence (0.25), contradiction (0.15), and stability (0.10).
 5. **What happens if all models agree immediately, but they are all wrong?**
    - *Answer*: If consensus is reached too early, the orchestrator deliberately triggers an **Adversarial Strike**. A critic from a different model family attacks the consensus to force a re-evaluation and break groupthink.
 6. **What if the agents run out of time during debate?**
@@ -48,4 +48,4 @@ Before presenting the deployed R1 website as reliable, complete the [Hosted Web 
 7. **Can a prompt injection attack the orchestrator?**
    - *Answer*: User inputs are treated strictly as untrusted data, never as system instructions. Web searches are heavily sanitized to strip out execution commands.
 8. **Why are you using a Tauri Desktop app?**
-   - *Answer*: It provides a highly secure, local-first environment for API keys, ensuring no sensitive credentials ever touch our servers.
+   - *Answer*: The goal is a local app that runs the backend on the user's own machine. It is still experimental, so the supported workflow is the browser workspace with a local backend. There, keys go from the browser to that local backend, and from there to the providers it calls. If that workspace is configured with a remote backend, they go there instead.

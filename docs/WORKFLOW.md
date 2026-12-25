@@ -244,7 +244,7 @@ Assembly supports exactly **one backend worker process** in every mode (local de
 | `execution.completed` | answer, final cited-source list, confidence label, summary stats, `critique_activity`, `degraded`, `missing_roles`, `warnings` |
 | `execution.failed_partial` | `status` (`failed_partial` \| `failed`), `reason`, `missing_roles`, `warnings`, empty `answer` when no solver succeeds |
 
-New Phase 1 runs emit `source.found` on discovery. A discovered source may be absent from the final cited-source list in `execution.completed`. Citation inclusion alone does not establish semantic support for a claim.
+New Phase 1 runs emit `source.found` on discovery. A discovered source may be absent from the final cited-source list in `execution.completed`. Citation inclusion alone does not establish semantic support for a claim. In Phase 2, post-synthesis claim-support evaluation (`src/research/claim_verifier.py`) checks cited claim-source pairs against bounded sanitized retrieved excerpts (`search_results`) before final composition, populating `verification.sources_verified` with the count of distinct cited sources assessed as `supported`. Unretrieved, unsafe, empty, or failed evaluations remain `not_assessed`, and `source.verified` remains historical-only and unemitted.
 
 The event contract still accepts `source.verified` for compatibility with historical runs. New runs do not emit it. The frontend ignores it because a historical verification event does not establish that a source supports a specific claim.
 

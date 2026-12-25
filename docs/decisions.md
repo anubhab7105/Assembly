@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-20 — Issue #181 (Phase 2): bounded claim-support verification over retrieved excerpts
+
+- Context: Phase 1 (PR #202) corrected false verification indicators and introduced the backend `ClaimSourceAssessment` contract defaulting every pair to `not_assessed`, but did not yet evaluate whether retrieved source content supports, contradicts, or fails to settle each claim, nor separate independent-domain corroboration from unassessed domain counts.
+- Decision: Add a bounded evaluator (`src/research/claim_verifier.py`) wired into `Orchestrator.execute()` after synthesis (or synthesis fallback) and before `compose_final_answer()`. Match cited pool URLs strictly against sanitized backend `search_results` by canonical safe HTTP(S) URL; never evaluate against model-authored `AgentOutput.sources` snippets. Cap each run to one batched call (`<= 12` pairs, `1,500` chars/excerpt, `6,000` chars total web budget), isolate excerpts in `UNTRUSTED_WEB_CONTENT` blocks with `UNTRUSTED_SYSTEM_NOTE`, validate output strictly (`extra="forbid"`), and fail closed to `not_assessed` on missing content, low remaining deadline, timeouts, quota exhaustion, or validation failure (with at most one retry and one pin-aware fallback). Define corroboration separately in `corroborated_claim_ids()` and `CitationManager.verification_for()`: `>= 2` distinct registrable domains assessed `supported` for the same claim with zero `contradicted` assessments. Keep `VerificationSummary.to_dict()` keys stable until Phase 3 updates the event contract, history, and UI together.
+- Consequences: `sources_verified` now counts only distinct cited sources with `supported` assessments grounded in retrieved excerpts, while contradicted, insufficient, unretrieved, and failed checks never inflate verification counts. All token usage is accounted under the `"verification"` stage. Default CI tests stay completely offline via `MockProvider`'s `verify_claims` script marker. Assessment checks consistency with bounded retrieved excerpts only, not external truth beyond them.
+
 ## 2026-12-17 — Issue #172: one canonical origin for Assembly’s public site
 
 - Context: Deployment and discovery metadata disagreed about the public host. The maintainer confirmed `https://getassembly.vercel.app` for the landing site. [Issue #172](https://github.com/anubhab7105/Assembly/issues/172).
