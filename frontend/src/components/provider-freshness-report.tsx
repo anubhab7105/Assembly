@@ -1,16 +1,24 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card"
+import { Button } from "@/components/ui/button"
 import { ApiClient, type FreshnessReport } from "@/lib/api-client"
 import { PROVIDER_VERIFICATION_EVENT } from "@/lib/provider-verification-scheduler"
 
 /**
  * Catalog quota-metadata freshness panel (GET /api/providers/freshness).
  *
- * Refresh semantics: re-fetches on mount and whenever the existing verification
- * store emits PROVIDER_VERIFICATION_EVENT (display-only); it does not follow the
- * backend scheduler's 24-hour cadence.
+ * Refresh semantics: re-fetches on mount, whenever the existing verification
+ * store emits PROVIDER_VERIFICATION_EVENT, and when the view becomes active
+ * again while the displayed snapshot is older than the backend's sweep
+ * interval (display-only); it does not run its own verification scheduler.
  */
 const STATE_STYLES: Record<string, string> = {
   fresh: "bg-emerald-500/15 text-emerald-400 border-emerald-500/40",
@@ -38,21 +46,47 @@ function lastSweepSuffix(lastSweepAt: string | null | undefined): string {
 }
 
 /**
- * Actionable banner summary derived from the providers' states, not
- * assumed: a dashboard re-check only clears stale/missing quota
- * metadata, while invalid or incomplete rows (e.g. an enabled provider
- * with no models) need a models.yaml fix — a dashboard visit would not
- * make those routable. Each provider's note says exactly what failed.
+ * True when the displayed snapshot is at least as old as the backend's
+ * sweep interval — i.e. the panel could be showing pre-sweep
+ * classifications. A missing or malformed checked_at counts as outdated
+ * so an active view re-checks once. Used only on window-activity events:
+ * no polling loop of our own (issue #39: reuse the backend lifecycle).
  */
-function bannerSummary(dashboardCount: number, catalogCount: number): string {
+function snapshotOutdated(report: FreshnessReport | null): boolean {
+  if (!report) return true
+  const checked = new Date(report.checked_at)
+  if (Number.isNaN(checked.getTime())) return true
+  const intervalMs =
+    Math.max(1, report.scheduler.refresh_interval_hours) * 3_600_000
+  return Date.now() - checked.getTime() >= intervalMs
+}
+
+/**
+ * Actionable banner summary derived from the providers' states, not
+ * assumed: only `stale` rows (evidence exists but has aged out) are told
+ * to re-check a dashboard — the backend's own issue text for stale rows
+ * says exactly that. `missing` rows never had quota evidence recorded in
+ * models.yaml, so their remediation is recording that evidence, not a
+ * dashboard visit; invalid or incomplete rows (e.g. an enabled provider
+ * with no models) need a models.yaml fix. Each provider's note says
+ * exactly what failed.
+ */
+function bannerSummary(
+  staleCount: number,
+  missingEvidenceCount: number,
+  catalogFixCount: number,
+): string {
   const phrase = (count: number, action: string) =>
     `${count} provider${count === 1 ? "" : "s"} need${count === 1 ? "s" : ""} ${action}`
   const parts: string[] = []
-  if (dashboardCount > 0) {
-    parts.push(phrase(dashboardCount, "a dashboard re-check"))
+  if (staleCount > 0) {
+    parts.push(phrase(staleCount, "a dashboard re-check"))
   }
-  if (catalogCount > 0) {
-    parts.push(phrase(catalogCount, "a models.yaml fix"))
+  if (missingEvidenceCount > 0) {
+    parts.push(phrase(missingEvidenceCount, "quota evidence recorded"))
+  }
+  if (catalogFixCount > 0) {
+    parts.push(phrase(catalogFixCount, "a models.yaml fix"))
   }
   return `${parts.join(" and ")} (limits are not counted until then).`
 }
@@ -72,18 +106,24 @@ export function ProviderFreshnessReport() {
   // verification event fired while an earlier fetch was still pending)
   // must never overwrite a newer report or flip the failed state.
   const generation = useRef(0)
+  // Latest report for the activity listeners — reading state inside a
+  // window event handler would close over a stale snapshot.
+  const reportRef = useRef<FreshnessReport | null>(null)
 
   const load = useCallback(async () => {
     const request = ++generation.current
     try {
       const data = await ApiClient.freshness()
       if (request !== generation.current) return
+      reportRef.current = data
       setReport(data)
       setFailed(false)
     } catch {
       if (request !== generation.current) return
-      // Read-only status panel: a failed fetch degrades to nothing rather
-      // than blocking the keys UI.
+      // Read-only status panel: a failed fetch degrades to the small
+      // unavailable state below (with a manual retry) rather than
+      // blocking the keys UI — issue #39 keeps network failures visible.
+      reportRef.current = null
       setFailed(true)
     }
   }, [])
@@ -93,9 +133,22 @@ export function ProviderFreshnessReport() {
     // fetch (matches the models page pattern for the set-state-in-effect rule).
     queueMicrotask(() => void load())
     const onVerification = () => void load()
+    // Lightweight freshness follow-up (issue #39): when the window becomes
+    // active again and the displayed snapshot is older than the backend's
+    // sweep interval, re-fetch once. This reuses the backend lifecycle —
+    // no timer, no second scheduler; a fresh snapshot is left untouched.
+    const onWindowActive = () => {
+      if (typeof document === "undefined") return
+      if (document.visibilityState !== "visible") return
+      if (snapshotOutdated(reportRef.current)) void load()
+    }
     window.addEventListener(PROVIDER_VERIFICATION_EVENT, onVerification)
+    window.addEventListener("focus", onWindowActive)
+    document.addEventListener("visibilitychange", onWindowActive)
     return () => {
       window.removeEventListener(PROVIDER_VERIFICATION_EVENT, onVerification)
+      window.removeEventListener("focus", onWindowActive)
+      document.removeEventListener("visibilitychange", onWindowActive)
       // Retire the in-flight request on unmount so its late response is
       // ignored (also covers StrictMode remounts, where the remount's
       // fetch owns the panel).
@@ -103,7 +156,26 @@ export function ProviderFreshnessReport() {
     }
   }, [load])
 
-  if (failed || !report) return null
+  if (failed) {
+    // Non-blocking unavailable state: the keys UI stays fully usable and
+    // the user can retry the read-only report fetch manually.
+    return (
+      <Card>
+        <CardContent className="flex flex-wrap items-center gap-3 py-3 text-sm text-zinc-500">
+          <span>Quota metadata freshness is unavailable right now.</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void load()}
+          >
+            Retry
+          </Button>
+        </CardContent>
+      </Card>
+    )
+  }
+  if (!report) return null
 
   // The "all current" banner is scoped to enabled providers: a disabled
   // provider's unverified metadata is not actionable and must not turn
@@ -113,10 +185,13 @@ export function ProviderFreshnessReport() {
   const needsAttention = report.providers.filter(
     (provider) => provider.enabled && provider.state !== "fresh",
   )
-  const dashboardRecheck = needsAttention.filter(
-    (provider) => provider.state === "stale" || provider.state === "missing",
+  const staleEvidence = needsAttention.filter(
+    (provider) => provider.state === "stale",
   ).length
-  const catalogFix = needsAttention.length - dashboardRecheck
+  const missingEvidence = needsAttention.filter(
+    (provider) => provider.state === "missing",
+  ).length
+  const catalogFix = needsAttention.length - staleEvidence - missingEvidence
   return (
     <Card>
       <CardHeader>
@@ -124,11 +199,11 @@ export function ProviderFreshnessReport() {
         <CardDescription>
           {needsAttention.length === 0
             ? "All enabled providers' catalog quota metadata is verified and current."
-            : bannerSummary(dashboardRecheck, catalogFix)}
+            : bannerSummary(staleEvidence, missingEvidence, catalogFix)}
           {report.scheduler.running
             ? ` Backend catalog sweep runs every ${Math.round(report.scheduler.refresh_interval_hours)}h${lastSweepSuffix(
                 report.scheduler.last_sweep_at,
-              )}. This panel re-checks when a key verification completes.`
+              )}. This panel re-checks when a key verification completes or the view becomes active with an outdated snapshot.`
             : " Backend catalog sweep is not running."}
         </CardDescription>
       </CardHeader>

@@ -129,31 +129,43 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     expect(screen.queryByText("not routable")).toBeNull();
   });
 
-  it("renders nothing when the freshness endpoint fails", async () => {
+  it("shows a non-blocking unavailable state with a retry when the endpoint fails", async () => {
     vi.mocked(ApiClient.freshness).mockRejectedValue(new Error("unavailable"));
 
-    const { container } = render(<ProviderFreshnessReport />);
-    // The panel renders null until a report loads, so an empty container
-    // would pass at first render whether or not the rejection handler
-    // ran. Wait for the fetch call, then flush the pending rejection so
-    // the catch block settles before asserting.
+    render(<ProviderFreshnessReport />);
+    // The unavailable card must be visible (issue #39: network failures
+    // stay visible without affecting the usability of the keys UI).
     await waitFor(() => {
-      expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByText("Quota metadata freshness is unavailable right now."),
+      ).toBeTruthy();
     });
-    await act(async () => {});
-    expect(screen.queryByText("Quota metadata freshness")).toBeNull();
-    expect(container.textContent).toBe("");
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry).toBeTruthy();
+
+    // Retrying re-fetches and restores the panel when the endpoint
+    // recovers — the failure state must not stick.
+    vi.mocked(ApiClient.freshness).mockResolvedValue(fixture);
+    retry.click();
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+    expect(screen.getByText("groq")).toBeTruthy();
+    expect(
+      screen.queryByText("Quota metadata freshness is unavailable right now."),
+    ).toBeNull();
   });
 
-  it("clears the report when a refresh fails after a successful load", async () => {
+  it("shows the unavailable state when a refresh fails after a successful load", async () => {
     render(<ProviderFreshnessReport />);
     await waitFor(() => {
       expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
     });
     expect(screen.getByText("groq")).toBeTruthy();
 
-    // A later verification-event refresh rejects: the panel must clear
-    // instead of keeping the already-rendered (stale) report visible.
+    // A later verification-event refresh rejects: the panel must switch to
+    // the unavailable state instead of keeping the already-rendered
+    // (potentially outdated) report visible.
     vi.mocked(ApiClient.freshness).mockRejectedValueOnce(new Error("unavailable"));
     window.dispatchEvent(new Event(PROVIDER_VERIFICATION_EVENT));
     await waitFor(() => {
@@ -161,8 +173,10 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     });
     await act(async () => {});
 
-    expect(screen.queryByText("Quota metadata freshness")).toBeNull();
     expect(screen.queryByText("groq")).toBeNull();
+    expect(
+      screen.getByText("Quota metadata freshness is unavailable right now."),
+    ).toBeTruthy();
   });
 
   it("re-checks when a key verification completes (PR #155 event)", async () => {
@@ -287,5 +301,112 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     expect(screen.queryByText(/Invalid Date/)).toBeNull();
     // The cadence sentence still renders without the sweep suffix.
     expect(screen.getByText(/Backend catalog sweep runs every 24h\./)).toBeTruthy();
+  });
+
+  it("derives the missing-state remediation from the provider's actual gap", async () => {
+    // A 'missing' provider never had quota evidence recorded in
+    // models.yaml — the backend issue says "add quota_source" — so the
+    // banner must not send the user to a dashboard that cannot fix it.
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      stale_providers: ["cerebras"],
+      providers: [
+        {
+          provider_id: "cerebras",
+          enabled: true,
+          state: "missing",
+          routable: false,
+          quota_source: null,
+          quota_last_verified: null,
+          stale_after_days: 14,
+          expires_on: null,
+          issue:
+            "QUOTA METADATA MISSING for provider 'cerebras': add quota_source",
+          capabilities: dashboardCapabilities,
+        },
+      ],
+    });
+
+    render(<ProviderFreshnessReport />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+    expect(
+      screen.getByText(/1 provider needs quota evidence recorded/),
+    ).toBeTruthy();
+    // A dashboard visit cannot record evidence that was never captured —
+    // the missing state must not imply a dashboard re-check.
+    expect(screen.queryByText(/dashboard re-check/)).toBeNull();
+    expect(
+      screen.getByText(
+        "QUOTA METADATA MISSING for provider 'cerebras': add quota_source",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("evidence: none (Not recorded)")).toBeTruthy();
+  });
+
+  it("re-checks when the view becomes active with an outdated snapshot", async () => {
+    // checked_at older than the 24h sweep interval: the displayed
+    // snapshot predates the backend's latest sweep, so an active view
+    // must refresh it (issue #39 review: no stale "all current" banner).
+    const outdated = new Date(Date.now() - 25 * 3_600_000).toISOString();
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      checked_at: outdated,
+    });
+
+    render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("not routable")).toBeTruthy();
+
+    // The event-triggered refresh returns the post-sweep report: the
+    // panel must display the new snapshot, not merely re-fetch it.
+    vi.mocked(ApiClient.freshness).mockResolvedValueOnce({
+      ...fixture,
+      stale_providers: [],
+      providers: fixture.providers.map((provider) => ({
+        ...provider,
+        state: "fresh",
+        routable: true,
+        issue: null,
+        quota_last_verified: "2026-12-23",
+        expires_on: "2027-01-06",
+      })),
+    });
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => {
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("not routable")).toBeNull();
+    });
+    expect(
+      screen.getByText(
+        /All enabled providers' catalog quota metadata is verified and current\./,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("leaves a current snapshot untouched when the view becomes active", async () => {
+    // checked_at is one minute old — well inside the sweep interval — so
+    // an active view must not spam the endpoint with redundant fetches.
+    const current = new Date(Date.now() - 60_000).toISOString();
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      checked_at: current,
+    });
+
+    render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => {});
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
   });
 });
