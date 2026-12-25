@@ -108,8 +108,8 @@ async def test_independent_rerun_is_not_a_critique() -> None:
     }
 
 
-async def test_cancel_during_the_started_report_leaves_no_critique_running() -> None:
-    """A cancel while the started event is being sent must end the round at once."""
+async def test_cancel_during_the_started_report_stops_the_critiques() -> None:
+    """Reported attempts really began, and a cancel stops them at once."""
     sending = asyncio.Event()
 
     async def blocked_send(counts: dict) -> None:
@@ -117,13 +117,18 @@ async def test_cancel_during_the_started_report_leaves_no_critique_running() -> 
         await asyncio.sleep(30)
 
     calls: list[str] = []
+    stopped: list[str] = []
 
     class _Recording(_Agent):
         async def critique(
             self, question: str, others: list, round_number: int
         ) -> AgentOutput:
             calls.append(self.agent_id)
-            await asyncio.sleep(5)
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                stopped.append(self.agent_id)
+                raise
             return _output(self.agent_id)
 
     debate = asyncio.create_task(
@@ -141,7 +146,26 @@ async def test_cancel_during_the_started_report_leaves_no_critique_running() -> 
     done, _ = await asyncio.wait({debate}, timeout=1)
     assert done, "cancellation waited for critiques to finish"
     assert debate.cancelled()
-    assert calls == []
+    assert calls == stopped == ["a", "b"]
+
+
+async def test_cancel_mid_round_keeps_failures_that_already_happened() -> None:
+    """The failed call is recorded once; the call stopped by the cancel is not."""
+    failed: list[str] = []
+    round_task = asyncio.create_task(
+        DebateManager("exec-mid").run_debate_round(
+            [_Agent("down", "raise"), _Agent("slow", "hang")],
+            [_output("down"), _output("slow")],
+            "Q?",
+            2,
+            on_agent_failed=lambda agent: failed.append(agent.agent_id),
+        )
+    )
+    await asyncio.sleep(0.05)
+    round_task.cancel()
+    await asyncio.wait({round_task}, timeout=1)
+    assert round_task.cancelled()
+    assert failed == ["down"]
 
 
 # ── Adversarial strike ─────────────────────────────────────────────
@@ -193,13 +217,53 @@ async def _cancel_when_set(run: asyncio.Task, sending: asyncio.Event) -> None:
     assert run.done()
 
 
-async def test_strike_failure_is_recorded_before_its_event_is_sent() -> None:
-    """Cancelling while the event is being sent must not lose the failure."""
+async def test_cancel_during_the_strike_report_stops_the_strike() -> None:
+    stopped = asyncio.Event()
+    sending = asyncio.Event()
+
+    async def blocked_send(counts: dict) -> None:
+        sending.set()
+        await asyncio.sleep(30)
+
+    class _SlowCritic(_Agent):
+        async def critique(
+            self, question: str, others: list, round_number: int
+        ) -> AgentOutput:
+            try:
+                await asyncio.sleep(30)
+            finally:
+                stopped.set()
+            return _output(self.agent_id)
+
+    async def emit_event(event_type: Any, payload: dict) -> None:
+        return None
+
+    run = asyncio.create_task(
+        Orchestrator()._run_adversarial_round(
+            ConsensusEngine(),
+            [_SlowCritic("critic")],
+            "Q?",
+            [_output("a")],
+            1,
+            BudgetController(3),
+            emit_event,
+            on_critique_activity=blocked_send,
+        )
+    )
+    await _cancel_when_set(run, sending)
+    assert run.cancelled()
+    assert stopped.is_set()
+
+
+@pytest.mark.parametrize("blocked_on", ["attempted", "failed"])
+async def test_strike_failure_survives_a_cancel_while_sending(blocked_on: str) -> None:
+    """The failure is kept whether the first or the final event is blocked."""
     recorded: list[tuple[str, str]] = []
     sending = asyncio.Event()
 
     async def blocked_send(counts: dict) -> None:
-        if counts["failed"]:
+        if counts[blocked_on]:
+            await asyncio.sleep(0.05)  # let the strike fail first
             sending.set()
             await asyncio.sleep(30)
 

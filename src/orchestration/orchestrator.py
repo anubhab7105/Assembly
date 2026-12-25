@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from src.agents.base_agent import (
     AgentOutput,
     FAILED_POSITION,
+    BaseAgent,
     is_successful_output,
     AgentValidationError,
 )
@@ -1413,6 +1414,14 @@ class Orchestrator:
                     (consensus_result.factors or {}).get("contradiction_ratio", 0.0)
                     or 0.0
                 )
+
+                # Debate critiques bypass the manager retry path, so record
+                # this round's transport failures here for the breaker,
+                # per-run and cross-run alike.
+                def record_agent_failure(agent: BaseAgent) -> None:
+                    agent_manager.breaker.record_failure(agent.model, agent.agent_type)
+                    cross_run_health().record_failure(agent.model, agent.agent_type)
+
                 outputs = await debate_manager.run_debate_round(
                     agents=agents,
                     current_outputs=outputs,
@@ -1423,26 +1432,9 @@ class Orchestrator:
                     on_critiques_started=partial(
                         emit_critique_activity, round_number, "debate"
                     ),
+                    on_agent_failed=record_agent_failure,
                 )
                 budget.record_debate_round()
-
-                # Debate critiques bypass the manager retry path, so record
-                # this round's transport failures here (carry-forwards with
-                # failed_round == round_number) for the breaker, per-run
-                # and cross-run alike.
-                agents_by_id = {a.agent_id: a for a in agents}
-                for o in outputs:
-                    if o.failed_round == round_number:
-                        failed_agent = agents_by_id.get(o.agent_id)
-                        if failed_agent is not None:
-                            agent_manager.breaker.record_failure(
-                                failed_agent.model, failed_agent.agent_type
-                            )
-                            cross_run_health().record_failure(
-                                failed_agent.model, failed_agent.agent_type
-                            )
-                # Only after the failures are recorded: a cancellation while
-                # this event is being sent must not lose them.
                 await emit_critique_activity(
                     round_number, "debate", debate_manager.last_critique_activity
                 )
@@ -2041,9 +2033,16 @@ class Orchestrator:
                     }
                 )
 
-        await report_critique()
+        # Runs alongside the strike: the critic's call has begun by the time the
+        # attempt is reported, and it never waits for event delivery.
+        started = asyncio.create_task(report_critique())
+
+        async def report_outcome(completed: int = 0, failed: int = 0) -> None:
+            await started  # the started event always comes first
+            await report_critique(completed=completed, failed=failed)
+
         try:
-            if timeout_s is None:
+            async with asyncio.timeout(timeout_s):
                 new_outputs, report = await consensus_engine.adversarial_round(
                     critic,
                     question,
@@ -2053,21 +2052,10 @@ class Orchestrator:
                     quota_ok=not budget.is_token_limited(),
                     planned_agent_count=len(agents),
                 )
-            else:
-                async with asyncio.timeout(timeout_s):
-                    new_outputs, report = await consensus_engine.adversarial_round(
-                        critic,
-                        question,
-                        outputs,
-                        round_number,
-                        time_for_round=budget.has_time_for_debate(),
-                        quota_ok=not budget.is_token_limited(),
-                        planned_agent_count=len(agents),
-                    )
         except TimeoutError:
             # Let the caller route directly to synthesis; falling back to a
             # normal debate round here could consume the reserved final window.
-            await report_critique(failed=1)
+            await report_outcome(failed=1)
             raise
         except Exception as e:  # noqa: BLE001 — a failed strike must not kill the run
             logger.error(
@@ -2083,16 +2071,21 @@ class Orchestrator:
                     )
                     cross_run_health().record_failure(critic.model, critic.agent_type)
             # After the failure is recorded, so a cancelled send cannot lose it.
-            await report_critique(failed=1)
+            await report_outcome(failed=1)
             return None
-        challenge = next(
-            (o for o in new_outputs if o.agent_id == critic.agent_id), None
-        )
-        if _output_succeeded(challenge):
-            await report_critique(completed=1)
         else:
-            await report_critique(failed=1)
-        return new_outputs, report, challenge
+            challenge = next(
+                (o for o in new_outputs if o.agent_id == critic.agent_id), None
+            )
+            if _output_succeeded(challenge):
+                await report_outcome(completed=1)
+            else:
+                await report_outcome(failed=1)
+            return new_outputs, report, challenge
+        finally:
+            # Only still pending when the run was cancelled.
+            started.cancel()
+            await asyncio.gather(started, return_exceptions=True)
 
     async def _send_event(
         self,

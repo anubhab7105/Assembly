@@ -61,6 +61,7 @@ class DebateManager:
         tracker: TaskTracker | None = None,
         attachment_context: str = "",
         on_critiques_started: Callable[[dict[str, int]], Awaitable[None]] | None = None,
+        on_agent_failed: Callable[[BaseAgent], None] | None = None,
     ) -> list[AgentOutput]:
         """
         Run one debate round: all agents review each other's work in parallel.
@@ -74,9 +75,11 @@ class DebateManager:
                 stale carry-forwards instead of hanging the run).
             tracker: task registry for bulk cancel + leak detection.
             on_critiques_started: receives this round's critique counts
-                before the calls start. The final counts are left in
-                ``last_critique_activity``, so the caller can record
-                failures before waiting on event delivery.
+                once the calls have started. The final counts are left in
+                ``last_critique_activity``.
+            on_agent_failed: called once for each agent whose call raised,
+                also when the round is cancelled after that failure. Calls
+                stopped by the cancellation itself are not failures.
 
         Returns:
             Updated list of AgentOutput after debate.
@@ -111,11 +114,6 @@ class DebateManager:
             "failed": 0,
             "independent_reruns": len(agents) - attempted,
         }
-        if on_critiques_started is not None:
-            # Report before creating the tasks: a cancellation during this
-            # wait must not leave critiques running.
-            await on_critiques_started(dict(activity))
-
         tasks = []
         for agent, others_raw in zip(agents, peer_outputs, strict=True):
             if others_raw:
@@ -150,7 +148,20 @@ class DebateManager:
 
         # Run all critiques concurrently
         try:
+            if on_critiques_started is not None:
+                await on_critiques_started(dict(activity))
             results = await asyncio.gather(*tasks, return_exceptions=True)
+        except asyncio.CancelledError:
+            # gather() cancels its tasks, but a cancellation during the
+            # started report arrives before gather() owns them.
+            for task in tasks:
+                task.cancel()
+            await own_tracker.drain()
+            if on_agent_failed is not None:
+                for agent, task in zip(agents, tasks, strict=True):
+                    if task.done() and not task.cancelled() and task.exception():
+                        on_agent_failed(agent)
+            raise
         finally:
             # No orphaned tasks: stragglers are awaited here even when this
             # task itself is cancelled (user cancel / deadline).
@@ -177,6 +188,8 @@ class DebateManager:
                     agents[i].agent_id,
                     type(result).__name__,
                 )
+                if on_agent_failed is not None:
+                    on_agent_failed(agents[i])
                 # Keep the agent's previous output, marked as failed
                 prev = output_map.get(agents[i].agent_id)
                 if prev:
