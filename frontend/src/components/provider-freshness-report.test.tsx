@@ -472,17 +472,45 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
   });
 
   it("leaves a current snapshot untouched when the view becomes active", async () => {
-    // checked_at is one minute old and no enabled provider's evidence has
-    // expired — snapshotOutdated is false, so an active view must not
-    // spam the endpoint with redundant fetches. (The base fixture's groq
-    // row has an already-expired expires_on, so it is overridden here.)
+    // checked_at is one minute old — well inside the sweep interval. The
+    // base fixture's groq row is *stale* with an already-expired
+    // expires_on: non-fresh rows are excluded from the expiry gate, so
+    // a stale provider must never force continuous re-fetches on focus
+    // or the 60s tick (review: avoid endless re-check loops).
     const current = new Date(Date.now() - 60_000).toISOString();
     vi.mocked(ApiClient.freshness).mockResolvedValue({
       ...fixture,
       checked_at: current,
+    });
+
+    render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => {});
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats the expiry day itself as still verified (backend: today > expires_on)", async () => {
+    // The backend only marks a row stale when current_date is strictly
+    // greater than expires_on (src/providers/freshness.py), so fresh rows
+    // expiring *today* are still verified — no activity re-check.
+    const current = new Date(Date.now() - 60_000).toISOString();
+    const today = new Date();
+    const iso = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      checked_at: current,
+      stale_providers: [],
       providers: fixture.providers.map((provider) => ({
         ...provider,
-        expires_on: "2027-01-06",
+        state: "fresh",
+        routable: true,
+        issue: null,
+        expires_on: iso(today),
       })),
     });
 
@@ -494,6 +522,73 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     window.dispatchEvent(new Event("focus"));
     await act(async () => {});
     expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-checks a fresh provider whose evidence expired yesterday (backend: today > expires_on)", async () => {
+    // The day after expiry the backend classifies the row stale, so an
+    // active view re-checks — but only while the fetch is not already
+    // pending (duplicate guard on the activity handlers).
+    const current = new Date(Date.now() - 60_000).toISOString();
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const iso = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      checked_at: current,
+      stale_providers: [],
+      providers: fixture.providers.map((provider) => ({
+        ...provider,
+        state: "fresh",
+        routable: true,
+        issue: null,
+        expires_on: iso(yesterday),
+      })),
+    });
+
+    render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => {
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("does not stack a duplicate fetch when the view becomes active while one is pending", async () => {
+    // Focus while the initial fetch is still in flight must not start a
+    // second request; once it settles, the next activity re-check is
+    // allowed again (review: pendingLoads guard).
+    let release: ((value: FreshnessReport) => void) | undefined;
+    vi.mocked(ApiClient.freshness).mockImplementation(
+      () =>
+        new Promise<FreshnessReport>((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+    });
+
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => {});
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    // Settle the pending fetch with an outdated snapshot, then the next
+    // focus re-check runs — the guard must not stick.
+    const outdated = new Date(Date.now() - 25 * 3_600_000).toISOString();
+    release?.({ ...fixture, checked_at: outdated });
+    await act(async () => {});
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => {
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("re-checks an outdated snapshot on the visible-only interval tick (continuously-open views)", async () => {

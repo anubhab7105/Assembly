@@ -1112,7 +1112,7 @@ export function KeysManager() {
       </div>
 
       {/* ─── AVAILABLE PROVIDERS & WEB SEARCH (Kept in DOM for testing contracts) ─── */}
-      <div style={{ position: "fixed", bottom: 0, right: 0, width: "400px", height: "200px", opacity: 0.001, zIndex: 99999, overflow: "hidden" }}>
+      <div style={{ position: "fixed", bottom: 0, right: 0, width: "400px", height: "200px", opacity: 0.001, zIndex: 99999, overflow: "hidden", pointerEvents: "none" }}>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {TARGET_PROVIDERS.filter((p) => !savedKeys[p.id]).map((provider) => {
             const catProv = catalog?.providers.find((p) => p.id === provider.id)

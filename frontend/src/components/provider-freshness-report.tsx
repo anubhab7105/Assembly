@@ -50,14 +50,36 @@ function lastSweepSuffix(lastSweepAt: string | null | undefined): string {
 }
 
 /**
+ * True when the backend has *already* classified a fresh provider's
+ * evidence as stale: the backend only marks a row stale when
+ * `today > expires_on` (src/providers/freshness.py) — a date-only,
+ * strictly-greater comparison where the expiry day itself still counts
+ * as verified. A naive timestamp check would flip at UTC midnight of
+ * expires_on instead. Non-fresh rows are excluded on purpose: a stale/
+ * missing/incomplete row already displays its issue, and re-fetching
+ * cannot change it — including it here would keep the gate true forever
+ * and re-fetch on every tick and focus event.
+ */
+function evidenceExpired(expiresOn: string): boolean {
+  // Date-only, local-clock comparison mirroring the backend's
+  // `today > expires_on` check — no time-of-day component.
+  const expiry = new Date(`${expiresOn}T00:00:00`)
+  if (Number.isNaN(expiry.getTime())) return false
+  const now = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  return expiry.getTime() < today.getTime()
+}
+
+/**
  * True when the displayed snapshot could predate the backend's latest
  * classifications: either the snapshot is at least as old as the backend's
- * sweep interval, or an enabled provider's quota evidence has already
- * expired (the endpoint classifies live on each request, so an expiry
- * inside the sweep interval still warrants a re-check). A missing or
- * malformed checked_at counts as outdated so an active view re-checks
- * once. Used only while the view is visible: no polling loop of our own
- * (issue #39: reuse the backend lifecycle).
+ * sweep interval, or a *fresh* enabled provider's quota evidence has
+ * already crossed the backend's staleness boundary (the endpoint
+ * classifies live on each request, so an expiry inside the sweep
+ * interval still warrants a re-check). A missing or malformed checked_at
+ * counts as outdated so an active view re-checks once. Used only while
+ * the view is visible: no polling loop of our own (issue #39: reuse the
+ * backend lifecycle).
  */
 function snapshotOutdated(report: FreshnessReport | null): boolean {
   if (!report) return true
@@ -69,9 +91,9 @@ function snapshotOutdated(report: FreshnessReport | null): boolean {
   return report.providers.some(
     (provider) =>
       provider.enabled &&
-      provider.expires_on !== null &&
-      provider.expires_on !== undefined &&
-      new Date(provider.expires_on).getTime() <= Date.now(),
+      provider.state === "fresh" &&
+      typeof provider.expires_on === "string" &&
+      evidenceExpired(provider.expires_on),
   )
 }
 
@@ -159,9 +181,14 @@ export function ProviderFreshnessReport() {
   // Latest report for the activity listeners — reading state inside a
   // window event handler would close over a stale snapshot.
   const reportRef = useRef<FreshnessReport | null>(null)
+  // In-flight request flag for the activity handlers (focus /
+  // visibilitychange / tick): while a fetch is pending, activity events
+  // must not stack a duplicate request on top of it.
+  const pending = useRef(false)
 
   const load = useCallback(async () => {
     const request = ++generation.current
+    pending.current = true
     try {
       const data = await ApiClient.freshness()
       if (request !== generation.current) return
@@ -175,21 +202,38 @@ export function ProviderFreshnessReport() {
       // blocking the keys UI — issue #39 keeps network failures visible.
       reportRef.current = null
       setFailed(true)
+    } finally {
+      // Only the newest request owns the flag; a superseded request's
+      // finally must not clear it while the newer fetch is still in
+      // flight.
+      if (request === generation.current) pending.current = false
     }
   }, [])
 
   useEffect(() => {
+    // StrictMode remounts run mount → cleanup → mount: the first mount's
+    // deferred load must not fire after cleanup retired its generation.
+    let mounted = true
     // Defer the first state write so the effect only starts the external
     // fetch (matches the models page pattern for the set-state-in-effect rule).
-    queueMicrotask(() => void load())
+    queueMicrotask(() => {
+      if (mounted) void load()
+    })
     const onVerification = () => void load()
+    // Activity-gated re-check shared by focus, visibilitychange and the
+    // tick: never while a fetch is already in flight (duplicate guard),
+    // and only when the displayed snapshot is actually outdated.
+    const maybeLoad = () => {
+      if (pending.current) return
+      if (snapshotOutdated(reportRef.current)) void load()
+    }
     // Lightweight freshness follow-up (issue #39): when the window becomes
     // active again and the displayed snapshot is outdated, re-fetch once.
     // This reuses the backend lifecycle — no second scheduler.
     const onWindowActive = () => {
       if (typeof document === "undefined") return
       if (document.visibilityState !== "visible") return
-      if (snapshotOutdated(reportRef.current)) void load()
+      maybeLoad()
     }
     // Continuously-open views (review 6505630379): a Keys Manager that
     // stays open past the sweep interval never fires a focus event, so a
@@ -200,12 +244,13 @@ export function ProviderFreshnessReport() {
     const tick = window.setInterval(() => {
       if (typeof document === "undefined") return
       if (document.visibilityState !== "visible") return
-      if (snapshotOutdated(reportRef.current)) void load()
+      maybeLoad()
     }, VISIBILITY_TICK_MS)
     window.addEventListener(PROVIDER_VERIFICATION_EVENT, onVerification)
     window.addEventListener("focus", onWindowActive)
     document.addEventListener("visibilitychange", onWindowActive)
     return () => {
+      mounted = false
       window.clearInterval(tick)
       window.removeEventListener(PROVIDER_VERIFICATION_EVENT, onVerification)
       window.removeEventListener("focus", onWindowActive)
