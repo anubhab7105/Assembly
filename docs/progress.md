@@ -1576,6 +1576,11 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - **Decision:** reverted `_note_if_disabled` in `base.py` to its original replace-when-empty behavior; `huggingface.py` now composes the disabled note onto the authorize-lapse message locally, so both facts (reauthorization stop + disabled-provider warning) reach the caller without widening the shared helper. The OpenRouter `ObservedQuota.scope` in `keys.py` is now `"key (free-model daily allowance)"` with the `/api/v1/key` source path unchanged.
 - **Verification:** regression proof — with the `src/` changes stashed, `test_openrouter_verification_keeps_free_daily_cap_distinct_from_rpd` fails on the old `account` scope; with the fix, both it and `test_huggingface_authorize_lapse_on_disabled_provider_keeps_note` pass. Suites: `test_provider_adapters.py` + `test_gemini_key_test.py` → 57 passed; combined with `test_key_auto_verification.py` + `test_key_handling.py` → 127 passed; `ruff check` and `ruff format --check` clean on all touched files.
 
+## 2026-12-24 — PR #228: add Piyush Barua maintainer credit
+
+- Updated the global footer to credit Anubhab Das as **Creator & Lead Maintainer** and Piyush Barua as **Maintainer**, in that order. Piyush's name links to the portfolio supplied for this change; both credits reuse the existing footer maintainer styling. The corresponding decision is recorded in `docs/decisions.md`.
+- Verification at the time of the initial PR implementation: the PR branch was inspected to confirm both labels, their order, and the portfolio link; the Vercel preview deployment completed successfully and GitGuardian reported no secrets. The `backend-test` and `build-and-test` jobs were still in progress, and CodeRabbit was rate-limited (no review result was produced). No local automated tests were run; the in-progress CI jobs and rate-limited review are not recorded as passing.
+
 ## 2026-12-24 — Review round: prevent unusable fallback outputs from blocking critic reroutes
 
 - Fixed `BaseAgent.run()` (`src/agents/base_agent.py`) to normalize `output.outcome = "failed"` whenever `not is_successful_output(output)` (whitespace-only or `FAILED_POSITION`) before recording `self.last_output_provenance`.
