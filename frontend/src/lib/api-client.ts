@@ -69,6 +69,11 @@ export interface FreshnessSchedulerStatus {
 
 export interface FreshnessReport {
   checked_at: string
+  /** Server calendar date the states were classified with (ISO date) —
+   * the authoritative comparison date for expiry re-checks, never the
+   * browser's local clock. Optional so older cached snapshots keep
+   * rendering when it is absent. */
+  classified_on?: string | null
   stale_providers: string[]
   providers: FreshnessProvider[]
   scheduler: FreshnessSchedulerStatus

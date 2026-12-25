@@ -69,6 +69,10 @@ class SchedulerStatus(BaseModel):
 
 class FreshnessResponse(BaseModel):
     checked_at: str
+    #: Server calendar date the states were classified with (ISO date) —
+    #: lets clients reuse the backend's own comparison date for expiry
+    #: checks instead of their local clock (timezone-skew safety).
+    classified_on: str
     stale_providers: list[str]
     providers: list[FreshnessProvider]
     scheduler: SchedulerStatus
@@ -108,6 +112,7 @@ def provider_freshness_status() -> FreshnessResponse:
     ]
     return FreshnessResponse(
         checked_at=sweep.checked_at.isoformat(),
+        classified_on=sweep.classified_on.isoformat(),
         stale_providers=sweep.stale_providers,
         providers=providers,
         scheduler=scheduler_status,

@@ -54,20 +54,42 @@ function lastSweepSuffix(lastSweepAt: string | null | undefined): string {
  * evidence as stale: the backend only marks a row stale when
  * `today > expires_on` (src/providers/freshness.py) — a date-only,
  * strictly-greater comparison where the expiry day itself still counts
- * as verified. A naive timestamp check would flip at UTC midnight of
- * expires_on instead. Non-fresh rows are excluded on purpose: a stale/
- * missing/incomplete row already displays its issue, and re-fetching
- * cannot change it — including it here would keep the gate true forever
- * and re-fetch on every tick and focus event.
+ * as verified. The comparison date comes from backendToday (the
+ * backend's own classification date), never the browser's local
+ * calendar, so browser/server timezone skew can neither force endless
+ * re-fetches nor keep an expired row displayed as current. Non-fresh
+ * rows are excluded on purpose: a stale/missing/incomplete row already
+ * displays its issue, and re-fetching cannot change it — including it
+ * here would keep the gate true forever and re-fetch on every tick and
+ * focus event.
  */
-function evidenceExpired(expiresOn: string): boolean {
-  // Date-only, local-clock comparison mirroring the backend's
-  // `today > expires_on` check — no time-of-day component.
-  const expiry = new Date(`${expiresOn}T00:00:00`)
-  if (Number.isNaN(expiry.getTime())) return false
-  const now = new Date()
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  return expiry.getTime() < today.getTime()
+function evidenceExpired(expiresOn: string, backendDate: Date): boolean {
+  // Date-only, UTC comparison mirroring the backend's
+  // `today > expires_on` check — no local clock, no time-of-day.
+  const expiry = Date.parse(`${expiresOn}T00:00:00Z`)
+  if (Number.isNaN(expiry)) return false
+  return backendDate.getTime() > expiry
+}
+
+/**
+ * The backend's calendar date as of now, estimated from the snapshot:
+ * the backend's own classification date (report.classified_on — the
+ * authoritative `today` it used for `today > expires_on`) advanced by
+ * the absolute time elapsed since the snapshot was taken. Elapsed time
+ * is a UTC-instant difference, so no browser timezone can skew the
+ * estimate: a browser ahead of the server cannot force endless
+ * re-fetches, and a browser behind cannot keep expired evidence
+ * displayed as current. A missing or malformed value returns null and
+ * the expiry sub-check is skipped (the checked_at interval gate still
+ * applies).
+ */
+function backendToday(report: FreshnessReport): Date | null {
+  if (!report.classified_on) return null
+  const classified = Date.parse(`${report.classified_on}T00:00:00Z`)
+  const checked = new Date(report.checked_at).getTime()
+  if (Number.isNaN(classified) || Number.isNaN(checked)) return null
+  const elapsedDays = Math.floor((Date.now() - checked) / 86_400_000)
+  return new Date(classified + elapsedDays * 86_400_000)
 }
 
 /**
@@ -88,12 +110,18 @@ function snapshotOutdated(report: FreshnessReport | null): boolean {
   const intervalMs =
     Math.max(1, report.scheduler.refresh_interval_hours) * 3_600_000
   if (Date.now() - checked.getTime() >= intervalMs) return true
-  return report.providers.some(
-    (provider) =>
-      provider.enabled &&
-      provider.state === "fresh" &&
-      typeof provider.expires_on === "string" &&
-      evidenceExpired(provider.expires_on),
+  // Expiry uses the backend's classification date, never the browser's
+  // local calendar (review: timezone consistency with date.today()).
+  const backendDate = backendToday(report)
+  return (
+    backendDate !== null &&
+    report.providers.some(
+      (provider) =>
+        provider.enabled &&
+        provider.state === "fresh" &&
+        typeof provider.expires_on === "string" &&
+        evidenceExpired(provider.expires_on, backendDate),
+    )
   )
 }
 

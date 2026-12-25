@@ -508,6 +508,10 @@ def test_freshness_endpoint_exposes_states_and_capabilities(
     assert body["stale_providers"] == ["openrouter"]
     assert "STALE" in by_id["openrouter"]["issue"]
     assert body["scheduler"]["running"] is False
+    # The response carries the server's own classification date so clients
+    # mirror the backend's `today > expires_on` comparison instead of
+    # their local calendar (timezone-skew safety, review 6505630379).
+    assert date.fromisoformat(body["classified_on"]) <= date.today()
     # Key-leak scan: no key material on this surface (none is used).
     assert fake_key not in response.text
 

@@ -25,6 +25,9 @@ const dashboardCapabilities = {
 
 const fixture: FreshnessReport = {
   checked_at: "2026-12-23T12:00:00Z",
+  // The backend's own classification date for this snapshot — the
+  // authoritative comparison date for expiry checks.
+  classified_on: "2026-12-23",
   stale_providers: ["groq"],
   providers: [
     {
@@ -494,9 +497,11 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
   });
 
   it("treats the expiry day itself as still verified (backend: today > expires_on)", async () => {
-    // The backend only marks a row stale when current_date is strictly
-    // greater than expires_on (src/providers/freshness.py), so fresh rows
-    // expiring *today* are still verified — no activity re-check.
+    // The backend only marks a row stale when the classification date is
+    // strictly greater than expires_on (src/providers/freshness.py), so
+    // fresh rows expiring *today* are still verified — no activity
+    // re-check. classified_on is the backend's own classification date,
+    // so the comparison never touches the browser's local calendar.
     const current = new Date(Date.now() - 60_000).toISOString();
     const today = new Date();
     const iso = (d: Date) =>
@@ -504,6 +509,7 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     vi.mocked(ApiClient.freshness).mockResolvedValue({
       ...fixture,
       checked_at: current,
+      classified_on: iso(today),
       stale_providers: [],
       providers: fixture.providers.map((provider) => ({
         ...provider,
@@ -529,6 +535,7 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     // active view re-checks — but only while the fetch is not already
     // pending (duplicate guard on the activity handlers).
     const current = new Date(Date.now() - 60_000).toISOString();
+    const today = new Date();
     const yesterday = new Date();
     yesterday.setDate(yesterday.getDate() - 1);
     const iso = (d: Date) =>
@@ -536,6 +543,7 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     vi.mocked(ApiClient.freshness).mockResolvedValue({
       ...fixture,
       checked_at: current,
+      classified_on: iso(today),
       stale_providers: [],
       providers: fixture.providers.map((provider) => ({
         ...provider,
@@ -543,6 +551,72 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
         routable: true,
         issue: null,
         expires_on: iso(yesterday),
+      })),
+    });
+
+    render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => {
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("never re-fetches just because the browser is ahead of the server's classification date", async () => {
+    // Timezone-skew regression (Codex P3 / review 6505630379): the server
+    // classified this snapshot on 2020-01-01 and the evidence expires
+    // that same day — per the backend's own date the row is still
+    // verified. A browser in a far-ahead timezone (or just later in
+    // time) must not force continuous re-fetches; the old local-calendar
+    // comparison would have re-fetched here on every tick and focus.
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      checked_at: new Date(Date.now() - 60_000).toISOString(),
+      classified_on: "2020-01-01",
+      stale_providers: [],
+      providers: fixture.providers.map((provider) => ({
+        ...provider,
+        state: "fresh",
+        routable: true,
+        issue: null,
+        quota_last_verified: "2019-12-18",
+        expires_on: "2020-01-01",
+      })),
+    });
+
+    render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => {});
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+  });
+
+  it("still re-checks expired evidence when the server is ahead of the browser's clock", async () => {
+    // The mirror direction: the backend's classification date says the
+    // evidence is already expired (2099-01-02 > 2099-01-01), so an
+    // active view must re-check even though the browser's own calendar
+    // is far behind — a behind browser must not keep an expired row
+    // displayed as current.
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      checked_at: new Date(Date.now() - 60_000).toISOString(),
+      classified_on: "2099-01-02",
+      stale_providers: [],
+      providers: fixture.providers.map((provider) => ({
+        ...provider,
+        state: "fresh",
+        routable: true,
+        issue: null,
+        quota_last_verified: "2098-12-19",
+        expires_on: "2099-01-01",
       })),
     });
 
