@@ -1,3 +1,5 @@
+/** @vitest-environment jsdom */
+
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ProcessSidebar } from "./process-sidebar"
@@ -127,5 +129,88 @@ describe("ProcessSidebar", () => {
 
     expect(screen.getByTestId("execution-details-sidebar")).toBeDefined()
     expect(container.querySelector("#source-run-a-1")).not.toBeNull()
+  })
+
+  describe("metrics and critiques", () => {
+    const renderCompleted = (overrides: Partial<ExecutionState>) =>
+      render(
+        <ProcessSidebar
+          sessionKey="sess-metrics"
+          activeRunId="run-m"
+          runs={[
+            { runId: "run-m", question: "Q", state: makeRunState({ status: "completed", ...overrides }) },
+          ]}
+        />,
+      )
+    const meter = (label: string) =>
+      screen.getByText(label, { selector: ".ag-meter-row > span" }).parentElement?.querySelector("b")
+        ?.textContent
+    const source = (n: number) => ({ id: `s${n}`, url: `https://example.com/${n}` })
+
+    it("shows backend values, not estimates from the label, sources or disagreements", () => {
+      renderCompleted({
+        confidence: "High",
+        sources: [source(1), source(2), source(3)],
+        disagreements: [{ id: "d1", agent_id: "a1", issue: "Open conflict" }],
+        consensusMetrics: {
+          factors: {
+            agreement: 0.9,
+            calibrated_confidence: 0.71,
+            evidence_quality: 0.42,
+            contradiction_ratio: 0.17,
+            stability: 1,
+          },
+          weights: { agreement: 0.4, confidence: 0.1, evidence: 0.25, contradiction: 0.15, stability: 0.1 },
+          new_info_rate: 0,
+          score_basis: "weighted",
+        },
+      })
+
+      expect(meter("Confidence")).toBe("71%")
+      expect(meter("Evidence quality")).toBe("42%")
+      expect(meter("Contradictions")).toBe("17%")
+      expect(meter("New info")).toBe("0%")
+      // The explanation uses the weights that were applied, not fixed text.
+      expect(screen.getByText(/agreement 40%, confidence 10%/)).toBeDefined()
+    })
+
+    it("shows Not recorded for older runs instead of a percentage", () => {
+      renderCompleted({ confidence: "High", consensusScore: 0.9, sources: [source(1)] })
+
+      for (const label of ["Confidence", "Evidence quality", "Contradictions", "New info"]) {
+        expect(meter(label)).toBe("Not recorded")
+      }
+      expect(screen.getByText("Not recorded for this run.")).toBeDefined()
+    })
+
+    it("shows critiques without disagreements and separates failures and solo re-runs", () => {
+      renderCompleted({
+        disagreements: [],
+        critiqueActivity: [
+          { round: 1, kind: "adversarial", attempted: 1, completed: 1, failed: 0, independent_reruns: 0 },
+          { round: 2, kind: "debate", attempted: 3, completed: 1, failed: 1, independent_reruns: 1 },
+        ],
+      })
+
+      const section = screen.getByRole("region", { name: "Critiques" })
+      expect(section.textContent).toContain("2/4 completed")
+      expect(section.textContent).toContain("Round 1 (adversarial): 1 attempted · 1 completed · 0 failed")
+      expect(section.textContent).toContain(
+        "Round 2: 3 attempted · 1 completed · 1 failed · 1 without a recorded outcome · 1 re-ran alone (not a critique)",
+      )
+      expect(screen.queryByRole("region", { name: "Disagreements" })).toBeNull()
+    })
+
+    it("does not present disagreements as critiques", () => {
+      renderCompleted({
+        critiqueActivity: [],
+        disagreements: [{ id: "d1", agent_id: "a1", issue: "Conflict", resolved: true }],
+      })
+
+      expect(screen.getByRole("region", { name: "Critiques" }).textContent).toContain(
+        "No critique round ran.",
+      )
+      expect(screen.getByRole("region", { name: "Disagreements" }).textContent).toContain("1/1 resolved")
+    })
   })
 })

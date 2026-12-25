@@ -846,3 +846,9 @@ Append-only log of significant technical and product decisions.
 - Context: Assembly is adding a second maintainer with repository-management responsibilities. The public site should recognize this role immediately after the existing Creator & Lead Maintainer credit for Anubhab Das.
 - Decision: Display Piyush Barua as **Maintainer** in the global footer, linking the name to the supplied portfolio at https://portfolio-blue-five-15.vercel.app/. Reuse the existing maintainer-credit styling so the new entry remains visually consistent with the Assembly theme.
 - Consequences: The public site recognizes both project maintainers without changing contributor eligibility or PR-based contribution statistics. The footer credit is a public role attribution; repository access must be granted separately through GitHub permissions.
+
+## 2026-12-25 — Issue #182: report backend consensus metrics and real critique activity
+
+- Context: The process sidebar estimated Confidence, Contradictions and New info from the confidence label, disagreement records and source counts. Its "Cross-examinations" section listed disagreements, so critiques that opened no disagreement were invisible. [Issue #182](https://github.com/anubhab7105/Assembly/issues/182).
+- Decision: Send the consensus engine's factors, weights and score basis in `consensus.updated`. Add a `critique.activity` event for attempted, completed and failed critiques per round, and repeat the final counts in `execution.completed`. Count the adversarial strike as a critique under its own `kind`; do not count solo re-runs. All new fields are optional, and missing values are shown as "Not recorded". Definitions are in `docs/WORKFLOW.md` section 6.
+- Consequences: The UI and the engine now report the same numbers, and saved runs keep them. Runs saved before this change show "Not recorded" for these metrics, where they previously showed estimates. The scoring algorithm, weights and stopping rules are unchanged.

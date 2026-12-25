@@ -1,5 +1,11 @@
 import type { SourceData, ActivityFeedEntry } from "./events"
 import {
+  normalizeConsensusMetrics,
+  normalizeCritiqueActivityList,
+  type ConsensusMetrics,
+  type CritiqueActivity,
+} from "./run-metrics"
+import {
   MAX_ATTACHMENT_FILE_BYTES,
   MAX_ATTACHMENT_TOTAL_BYTES,
 } from "./attachments"
@@ -69,6 +75,10 @@ export interface HistoryRecord {
     disagreements_resolved?: number
     sources_verified?: number
   }
+  /** Backend consensus values from the final evaluation; omitted when not recorded. */
+  consensusMetrics?: ConsensusMetrics
+  /** Critique calls per round. `[]` means none ran; omitted when not recorded. */
+  critiqueActivity?: CritiqueActivity[]
   /** Disagreements captured during the live run; omitted for legacy histories. */
   disagreements?: Array<{ id: string; agent_id: string; issue: string; resolved?: boolean }>
   /** Final cited sources, retained for reopening a completed investigation. */
@@ -447,6 +457,10 @@ function normalizeHistory(
         : {}),
     }
   }
+  const consensusMetrics = normalizeConsensusMetrics(value.consensusMetrics)
+  if (consensusMetrics) record.consensusMetrics = consensusMetrics
+  const critiqueActivity = normalizeCritiqueActivityList(value.critiqueActivity)
+  if (critiqueActivity) record.critiqueActivity = critiqueActivity
   if (
     Array.isArray(value.disagreements) &&
     value.disagreements.every((item) =>

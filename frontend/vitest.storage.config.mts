@@ -13,6 +13,8 @@ export default defineConfig({
       "src/lib/attachments.test.ts",
       "src/lib/key-vault.test.ts",
       "src/lib/github-contributors.test.ts",
+      "src/lib/run-metrics.test.ts",
+      "src/components/process-sidebar.test.tsx",
       "src/app/executions/external-links.test.tsx",
       "src/app/reduced-motion.test.ts",
     ],

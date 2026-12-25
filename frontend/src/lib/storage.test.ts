@@ -521,6 +521,41 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(legacy?.retrievedSources).toBeUndefined()
   })
 
+  it("round-trips run metrics with zeros and keeps older records without them", async () => {
+    const metrics = {
+      consensusMetrics: {
+        factors: {
+          agreement: 1,
+          calibrated_confidence: 0.7,
+          evidence_quality: 0,
+          contradiction_ratio: 0,
+          stability: 0,
+        },
+        weights: null,
+        new_info_rate: 0,
+        score_basis: "no_sources" as const,
+      },
+      critiqueActivity: [
+        { round: 2, kind: "debate" as const, attempted: 2, completed: 0, failed: 2, independent_reruns: 0 },
+      ],
+    }
+    const source = new BrowserStorage()
+    await source.saveHistory({ ...baseRecord, id: "with-metrics", ...metrics })
+    await source.saveHistory({ ...baseRecord, id: "no-critiques", critiqueActivity: [] })
+    await source.saveHistory({ ...baseRecord, id: "legacy" })
+    const exported = await source.exportJSON()
+
+    local.clear()
+    const restored = new BrowserStorage()
+    await restored.importJSON(exported)
+
+    expect(await restored.getHistory("with-metrics")).toMatchObject(metrics)
+    expect((await restored.getHistory("no-critiques"))?.critiqueActivity).toEqual([])
+    const legacy = await restored.getHistory("legacy")
+    expect(legacy).not.toHaveProperty("consensusMetrics")
+    expect(legacy).not.toHaveProperty("critiqueActivity")
+  })
+
   it("serializes concurrent saveHistory mutations without dropping updates", async () => {
     const store = new BrowserStorage()
     const createdAt = new Date().toISOString()

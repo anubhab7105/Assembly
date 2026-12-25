@@ -9,6 +9,7 @@ when teams are large or debates run for many rounds.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from src.agents.base_agent import AgentOutput, BaseAgent, is_successful_output
@@ -57,6 +58,7 @@ class DebateManager:
         timeout_s: float | None = None,
         tracker: TaskTracker | None = None,
         attachment_context: str = "",
+        on_critique_activity: Callable[[dict[str, int]], Awaitable[None]] | None = None,
     ) -> list[AgentOutput]:
         """
         Run one debate round: all agents review each other's work in parallel.
@@ -69,6 +71,8 @@ class DebateManager:
             timeout_s: per-critique wall-clock bound (stragglers become
                 stale carry-forwards instead of hanging the run).
             tracker: task registry for bulk cancel + leak detection.
+            on_critique_activity: receives this round's critique counts
+                when the calls start and again when they end.
 
         Returns:
             Updated list of AgentOutput after debate.
@@ -87,12 +91,16 @@ class DebateManager:
         # Each agent critiques all others IN PARALLEL, compressed to fit
         # THAT agent's own model context (per-recipient budgets).
         tasks = []
+        # Aligned with ``agents``: False marks a solo re-run, which is not
+        # an agent-to-agent critique.
+        reviews_peers: list[bool] = []
         for agent in agents:
             others_raw = [
                 o
                 for o in current_outputs
                 if o.agent_id != agent.agent_id and is_successful_output(o)
             ]
+            reviews_peers.append(bool(others_raw))
             if others_raw:
                 per_other = self._per_other_chars(agent, len(others_raw))
                 others = self._compress_outputs(others_raw, per_other)
@@ -124,12 +132,34 @@ class DebateManager:
             )
 
         # Run all critiques concurrently
+        attempted = sum(reviews_peers)
+        activity = {
+            "attempted": attempted,
+            "completed": 0,
+            "failed": 0,
+            "independent_reruns": len(reviews_peers) - attempted,
+        }
         try:
+            if on_critique_activity is not None:
+                await on_critique_activity(dict(activity))
             results = await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             # No orphaned tasks: stragglers are awaited here even when this
             # task itself is cancelled (user cancel / deadline).
             await own_tracker.drain()
+
+        if on_critique_activity is not None:
+            # A call can also fail without raising: agents may return the
+            # error placeholder, which is not a completed critique.
+            activity["completed"] = sum(
+                1
+                for is_review, result in zip(reviews_peers, results, strict=True)
+                if is_review
+                and not isinstance(result, BaseException)
+                and is_successful_output(result)
+            )
+            activity["failed"] = attempted - activity["completed"]
+            await on_critique_activity(dict(activity))
 
         # Collect valid results
         updated_outputs = []

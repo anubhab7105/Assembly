@@ -40,6 +40,8 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await page.route("**/api/run", async route => {
       const body = [
         `data: ${JSON.stringify({ event_type: "team.ready", execution_id: "run-1", seq: 1, data: { roles: [] }, timestamp: new Date().toISOString() })}`,
+        `data: ${JSON.stringify({ event_type: "critique.activity", execution_id: "run-1", seq: 2, data: { round: 2, kind: "debate", attempted: 2, completed: 1, failed: 1, independent_reruns: 0 }, timestamp: new Date().toISOString() })}`,
+        `data: ${JSON.stringify({ event_type: "consensus.updated", execution_id: "run-1", seq: 2, data: { score: 0.62, new_info_rate: 0, decision: "FINALIZE", reason: "Done", round: 2, score_basis: "weighted", factors: { agreement: 1, calibrated_confidence: 0.71, evidence_quality: 0.42, contradiction_ratio: 0.17, stability: 1 }, weights: { agreement: 0.3, confidence: 0.2, evidence: 0.25, contradiction: 0.15, stability: 0.1 } }, timestamp: new Date().toISOString() })}`,
         `data: ${JSON.stringify({ event_type: "execution.completed", execution_id: "run-1", seq: 2, data: { status: "completed", answer: "Mock answer [1].", sources: [{ title: "Cited fixture", url: "https://example.test/cited" }], confidence_label: "Moderate", consensus_score: 0.9, agent_count: 2, providers_used: ["groq"], tokens_used: 10, debate_rounds: 1, elapsed_seconds: 1 } })}`,
         `data: ${JSON.stringify({ event_type: "run.finished", run_id: "run-1", status: "completed", usage: [{ provider: "run", model: "", count: 1, tokens: 10 }] })}`,
       ].join("\n\n")
@@ -192,6 +194,21 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expect(page.getByText("Confidence: Moderate")).toBeVisible()
     // N-07: frozen post-run summary instead of forming-state.
     await expect(sidebar).toContainText("2 agents served this run.")
+
+    // Backend metrics and critique counts, both live and after reopening the saved run.
+    const expectRecordedMetrics = async () => {
+      const meters = sidebar.locator(".ag-meter-row")
+      await expect(meters.filter({ hasText: "Confidence" }).locator("b")).toHaveText("71%")
+      await expect(meters.filter({ hasText: "Evidence quality" }).locator("b")).toHaveText("42%")
+      await expect(meters.filter({ hasText: "Contradictions" }).locator("b")).toHaveText("17%")
+      await expect(meters.filter({ hasText: "New info" }).locator("b")).toHaveText("0%")
+      await expect(sidebar.getByRole("region", { name: "Critiques" })).toContainText(
+        "2 attempted · 1 completed · 1 failed",
+      )
+    }
+    await expectRecordedMetrics()
+    await page.reload()
+    await expectRecordedMetrics()
   })
 
   test("rechecks availability after a cached quota cooldown block", async ({ page }) => {

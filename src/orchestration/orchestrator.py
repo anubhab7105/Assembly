@@ -11,6 +11,7 @@ This is the core of Assembly (PRD Section 9.2).
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
+from functools import partial
 from urllib.parse import urlsplit
 
 from src.agents.base_agent import (
@@ -669,6 +670,32 @@ class Orchestrator:
             state_machine.transition(state)
             return await emit_event(event_type, payload)
 
+        # Latest counts per (round, kind); the finished event replaces the
+        # started one, so the completion summary holds one entry per round.
+        critique_activity: dict[tuple[int, str], dict] = {}
+
+        async def emit_critique_activity(
+            round_number: int, kind: str, counts: dict[str, int]
+        ) -> None:
+            """critique.activity: real agent-to-agent critique calls."""
+            entry = {"round": round_number, "kind": kind, **counts}
+            critique_activity[(round_number, kind)] = entry
+            await emit_event(ProgressEventType.CRITIQUE_ACTIVITY, entry)
+
+        def consensus_breakdown(report) -> dict:
+            """Engine factors plus the weights that were applied to them."""
+            weights = consensus_engine.config
+            return {
+                "factors": report.factors or None,
+                "weights": {
+                    "agreement": weights.w_agreement,
+                    "confidence": weights.w_confidence,
+                    "evidence": weights.w_evidence,
+                    "contradiction": weights.w_contradiction,
+                    "stability": weights.w_stability,
+                },
+            }
+
         async def emit_consensus(report, round_number: int) -> None:
             """consensus.updated + timer.tick + disagreement deltas, in order."""
             nonlocal open_disagreement_keys, quota_warned, disagreements_resolved
@@ -676,6 +703,7 @@ class Orchestrator:
                 ProgressEventType.CONSENSUS_UPDATED,
                 {
                     "score": report.score,
+                    **consensus_breakdown(report),
                     "new_info_rate": report.new_info_rate,
                     "decision": report.decision,
                     "reason": report.reason,
@@ -1289,6 +1317,11 @@ class Orchestrator:
                             agent_manager,
                             timeout_s=deadline.timeout_for_call(),
                             attachment_context=attachment_context,
+                            on_critique_activity=partial(
+                                emit_critique_activity,
+                                round_number,
+                                "adversarial",
+                            ),
                         )
                     except TimeoutError:
                         logger.warning(
@@ -1378,6 +1411,9 @@ class Orchestrator:
                     round_number=round_number,
                     timeout_s=deadline.timeout_for_call(),
                     attachment_context=attachment_context,
+                    on_critique_activity=partial(
+                        emit_critique_activity, round_number, "debate"
+                    ),
                 )
                 budget.record_debate_round()
 
@@ -1544,6 +1580,8 @@ class Orchestrator:
                     ProgressEventType.CONSENSUS_UPDATED,
                     {
                         "score": final_consensus_score,
+                        **consensus_breakdown(consensus_result),
+                        "score_basis": "no_sources",
                         "new_info_rate": consensus_result.new_info_rate,
                         "decision": consensus_result.decision,
                         "reason": consensus_result.reason,
@@ -1751,6 +1789,7 @@ class Orchestrator:
                         "disagreements_resolved"
                     ),
                     "verification": result.verification,
+                    "critique_activity": list(critique_activity.values()),
                     "degraded": result.degraded,
                     "warnings": result.warnings,
                     "missing_roles": result.missing_roles,
@@ -1930,6 +1969,7 @@ class Orchestrator:
         agent_manager=None,
         timeout_s: float | None = None,
         attachment_context: str = "",
+        on_critique_activity: Callable[[dict[str, int]], Awaitable[None]] | None = None,
     ):
         """One WORKFLOW 5b strike: a different-family critic attacks the consensus.
 
@@ -1964,6 +2004,24 @@ class Orchestrator:
                 "assuming the consensus is wrong",
             },
         )
+
+        # The strike reviews peers' answers; with none there is no critique.
+        has_peers = any(
+            o.agent_id != critic.agent_id and _output_succeeded(o) for o in outputs
+        )
+
+        async def report_critique(completed: int = 0, failed: int = 0) -> None:
+            if on_critique_activity is not None and has_peers:
+                await on_critique_activity(
+                    {
+                        "attempted": 1,
+                        "completed": completed,
+                        "failed": failed,
+                        "independent_reruns": 0,
+                    }
+                )
+
+        await report_critique()
         try:
             if timeout_s is None:
                 new_outputs, report = await consensus_engine.adversarial_round(
@@ -1989,11 +2047,13 @@ class Orchestrator:
         except TimeoutError:
             # Let the caller route directly to synthesis; falling back to a
             # normal debate round here could consume the reserved final window.
+            await report_critique(failed=1)
             raise
         except Exception as e:  # noqa: BLE001 — a failed strike must not kill the run
             logger.error(
                 "Orchestrator │ Adversarial round failed (type=%s)", type(e).__name__
             )
+            await report_critique(failed=1)
             if agent_manager is not None:
                 from src.orchestration.agent_manager import RETRYABLE_ERRORS
                 from src.orchestration.circuit_breaker import cross_run_health
@@ -2007,6 +2067,10 @@ class Orchestrator:
         challenge = next(
             (o for o in new_outputs if o.agent_id == critic.agent_id), None
         )
+        if _output_succeeded(challenge):
+            await report_critique(completed=1)
+        else:
+            await report_critique(failed=1)
         return new_outputs, report, challenge
 
     async def _send_event(

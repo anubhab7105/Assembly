@@ -11,12 +11,14 @@ import {
   Globe,
   Link as LinkIcon,
   MessageSquareWarning,
+  MessagesSquare,
   Users,
   XCircle,
 } from "lucide-react"
 import type { ExecutionState } from "@/hooks/use-execution"
 import { ExternalLink } from "@/components/external-link"
 import { sourceAnchorId } from "@/components/final-answer"
+import type { ConsensusMetrics, CritiqueActivity } from "@/lib/run-metrics"
 
 export interface ProcessRunEntry {
   runId: string
@@ -67,6 +69,33 @@ function hostFor(url: string): string {
   }
 }
 
+function asPercent(value: number): string {
+  return `${Math.round(value * 100)}%`
+}
+
+function describeScore(metrics: ConsensusMetrics | null): string {
+  if (metrics?.score_basis === "no_sources") {
+    return "Blend of confidence, agreement and absence of contradictions. Evidence is left out because this run neither needed nor used outside sources."
+  }
+  const weights = metrics?.weights
+  if (!weights) {
+    return "Weighted mix of agreement, confidence, evidence quality, absence of contradictions and stability."
+  }
+  return `Weighted mix: agreement ${asPercent(weights.agreement)}, confidence ${asPercent(weights.confidence)}, evidence quality ${asPercent(weights.evidence)}, absence of contradictions ${asPercent(weights.contradiction)}, stability ${asPercent(weights.stability)}.`
+}
+
+function describeCritiques(item: CritiqueActivity, active: boolean): string {
+  const parts = [
+    `${item.attempted} attempted`,
+    `${item.completed} completed`,
+    `${item.failed} failed`,
+  ]
+  const open = item.attempted - item.completed - item.failed
+  if (open > 0) parts.push(active ? `${open} in progress` : `${open} without a recorded outcome`)
+  if (item.independent_reruns > 0) parts.push(`${item.independent_reruns} re-ran alone (not a critique)`)
+  return parts.join(" · ")
+}
+
 function ProcessRunBlock({
   entry,
   index,
@@ -100,18 +129,39 @@ function ProcessRunBlock({
   const retrievedOnly = allRetrievedSources.filter((source) => !citedUrls.has(source.url))
   const resolvedDisagreements = state.disagreements.filter((item) => item.resolved).length
 
-  const confidenceValue =
-    state.confidence === "High"
-      ? 1
-      : state.confidence === "Moderate"
-        ? 0.62
-        : state.confidence === "Low"
-          ? 0.3
-          : state.consensusScore ?? 0
-  const contradictionValue = state.disagreements.length
-    ? state.disagreements.filter((item) => !item.resolved).length / state.disagreements.length
-    : 0
-  const newInfoValue = Math.min(1, (state.sources.length || retrievedOnly.length) / 6)
+  // Backend values only. Anything missing stays null rather than being estimated.
+  const metrics = state.consensusMetrics ?? null
+  const factors = metrics?.factors ?? null
+  const missingLabel = active ? "Pending" : "Not recorded"
+  const meters = [
+    {
+      label: "Confidence",
+      value: factors?.calibrated_confidence ?? null,
+      definition:
+        "Average calibrated confidence of the agents with a valid answer. The High, Moderate or Low label is separate: it is based mainly on the overall score.",
+    },
+    {
+      label: "Evidence quality",
+      value: factors?.evidence_quality ?? null,
+      definition:
+        "Average evidence score of the agents' answers, based on how many claims and sources each one gave. It does not show that the sources were checked or support the claims.",
+    },
+    {
+      label: "Contradictions",
+      value: factors?.contradiction_ratio ?? null,
+      definition:
+        "Share of model-family pairs, counted in both directions, where one family disagrees with the other. This is not the share of unresolved disagreements.",
+    },
+    {
+      label: "New info",
+      value: metrics?.new_info_rate ?? null,
+      definition:
+        "Share of agents whose position is new or changed since the previous evaluation. The first evaluation is always 100%. This is not a count of sources.",
+    },
+  ]
+  const critiqueActivity = state.critiqueActivity ?? null
+  const critiquesAttempted = critiqueActivity?.reduce((sum, item) => sum + item.attempted, 0) ?? 0
+  const critiquesCompleted = critiqueActivity?.reduce((sum, item) => sum + item.completed, 0) ?? 0
 
   const consensusPct = state.consensusScore !== null ? Math.round(state.consensusScore * 100) : null
   const elapsedLabel =
@@ -153,7 +203,7 @@ function ProcessRunBlock({
             )}
             <span>{headline}</span>
             {consensusPct !== null && (
-              <span className="ag-inline-tag is-brand">{consensusPct}% agree</span>
+              <span className="ag-inline-tag is-brand">{consensusPct}% consensus</span>
             )}
           </span>
           <span className="ag-run-chevron" aria-hidden>
@@ -176,7 +226,7 @@ function ProcessRunBlock({
               </span>
             )}
             <span className="ag-meta-pill">
-              Evidence{" "}
+              Source verification{" "}
               <b>Not assessed</b>
             </span>
             {state.summary?.tokens !== null && state.summary?.tokens !== undefined && (
@@ -191,21 +241,30 @@ function ProcessRunBlock({
             )}
           </div>
 
-          {/* Slim consensus and evidence meters */}
+          {/* Backend consensus factors */}
           <div className="ag-meters">
-            {[
-              { label: "Confidence", value: confidenceValue },
-              { label: "Contradictions", value: contradictionValue },
-              { label: "New info", value: newInfoValue },
-            ].map((meter) => (
+            {meters.map((meter) => (
               <div className="ag-meter-row" key={meter.label}>
                 <span>{meter.label}</span>
                 <span className="ag-meter-track">
-                  <i style={{ width: `${Math.round(meter.value * 100)}%` }} />
+                  {meter.value !== null && <i style={{ width: asPercent(meter.value) }} />}
                 </span>
-                <b>{Math.round(meter.value * 100)}%</b>
+                <b>{meter.value === null ? missingLabel : asPercent(meter.value)}</b>
               </div>
             ))}
+            <details className="ag-metric-help">
+              <summary>What these numbers mean</summary>
+              <dl>
+                <dt>Consensus score</dt>
+                <dd>{describeScore(metrics)}</dd>
+                {meters.map((meter) => (
+                  <React.Fragment key={meter.label}>
+                    <dt>{meter.label}</dt>
+                    <dd>{meter.definition}</dd>
+                  </React.Fragment>
+                ))}
+              </dl>
+            </details>
           </div>
 
           {/* Team roles & model families */}
@@ -329,21 +388,53 @@ function ProcessRunBlock({
             )}
           </section>
 
-          {/* Cross-examinations (only detailed when present or compact empty) */}
+          {/* Agent-to-agent critique calls, from backend telemetry only */}
+          {(critiqueActivity !== null || !active) && (
+            <section className="ag-section" aria-label="Critiques">
+              <div className="ag-section-head">
+                <span>
+                  <MessagesSquare className="size-3.5" aria-hidden />
+                  Critiques
+                </span>
+                {critiquesAttempted > 0 && (
+                  <small>
+                    {critiquesCompleted}/{critiquesAttempted} completed
+                  </small>
+                )}
+              </div>
+              {critiqueActivity === null ? (
+                <p className="ag-empty-note">Not recorded for this run.</p>
+              ) : critiqueActivity.length === 0 ? (
+                <p className="ag-empty-note">No critique round ran.</p>
+              ) : (
+                critiqueActivity.map((item) => (
+                  <p className="ag-empty-note" key={`${item.round}-${item.kind}`}>
+                    <b>
+                      Round {item.round}
+                      {item.kind === "adversarial" ? " (adversarial)" : ""}:
+                    </b>{" "}
+                    {describeCritiques(item, active)}
+                  </p>
+                ))
+              )}
+            </section>
+          )}
+
+          {/* Disagreement records; these do not count critiques */}
           {state.disagreements.length > 0 && (
-            <section className="ag-section" aria-label="Cross-examinations">
+            <section className="ag-section" aria-label="Disagreements">
               <div className="ag-section-head">
                 <span>
                   <MessageSquareWarning className="size-3.5" aria-hidden />
-                  Cross-examinations
+                  Disagreements
                 </span>
                 <small>
                   {resolvedDisagreements}/{state.disagreements.length} resolved
                 </small>
               </div>
               <div className="ag-source-list">
-                {state.disagreements.map((item) => (
-                  <div key={item.id} className="ag-source-row">
+                {state.disagreements.map((item, index) => (
+                  <div key={`${item.id}-${index}`} className="ag-source-row">
                     {item.resolved ? (
                       <CheckCircle2 className="size-3.5 shrink-0 text-success" aria-hidden />
                     ) : (

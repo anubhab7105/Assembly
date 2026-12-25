@@ -12,6 +12,7 @@ import {
   normalizeConfidenceLabel,
   normalizeDisagreement,
   normalizeTeamMembers,
+  openDisagreement,
   resolveDisagreements,
   type ProgressEvent,
   type DisagreementData,
@@ -26,6 +27,14 @@ import {
   type ActivityFeedEntry,
 } from "@/lib/events"
 import { citationMetadata } from "@/lib/events"
+import {
+  consensusMetricsFromEvent,
+  normalizeConsensusMetrics,
+  normalizeCritiqueActivityList,
+  upsertCritiqueActivity,
+  type ConsensusMetrics,
+  type CritiqueActivity,
+} from "@/lib/run-metrics"
 
 export interface AgentInfo {
   id: string
@@ -41,6 +50,10 @@ export interface ExecutionState {
   team: AgentInfo[]
   consensusScore: number | null
   consensusHistory: number[]
+  /** Backend consensus values from the latest evaluation; null when not recorded. */
+  consensusMetrics?: ConsensusMetrics | null
+  /** Critique calls per round; `[]` means none ran, null means not recorded. */
+  critiqueActivity?: CritiqueActivity[] | null
   disagreements: DisagreementData[]
   sources: SourceData[]
   retrievedSources?: SourceData[]
@@ -99,6 +112,8 @@ export const initialState: ExecutionState = {
   team: [],
   consensusScore: null,
   consensusHistory: [],
+  consensusMetrics: null,
+  critiqueActivity: null,
   disagreements: [],
   sources: [],
   retrievedSources: [],
@@ -139,6 +154,8 @@ export function executionStateFromHistory(
     question: h.question,
     attachments: Array.isArray(h.attachments) ? h.attachments : [],
     consensusScore: h.consensus ?? null,
+    consensusMetrics: normalizeConsensusMetrics(h.consensusMetrics),
+    critiqueActivity: normalizeCritiqueActivityList(h.critiqueActivity),
     confidence: normalizeConfidenceLabel(h.confidence),
     disagreements: Array.isArray(h.disagreements) ? h.disagreements : [],
     sources: Array.isArray(h.sources) ? h.sources.map(citationMetadata) : [],
@@ -240,12 +257,16 @@ export function applyProgressEvent(
         next.consensusHistory = [...prev.consensusHistory, score]
         pushFeed(`Consensus score updated to ${score.toFixed(2)}.`, "info")
       }
+      next.consensusMetrics = consensusMetricsFromEvent(event.data)
       break
     }
+    case "critique.activity":
+      next.critiqueActivity = upsertCritiqueActivity(prev.critiqueActivity ?? null, event.data)
+      break
     case "disagreement.opened": {
       const item = normalizeDisagreement(event.data)
       if (item) {
-        next.disagreements = [...prev.disagreements, item]
+        next.disagreements = openDisagreement(prev.disagreements, item)
         pushFeed(`Disagreement logged: ${item.issue}`, "warning")
       }
       break
@@ -292,6 +313,8 @@ export function applyProgressEvent(
       const compData = event.data as ExecutionCompletedData
       next.finalAnswer = compData.answer ?? compData.final_answer ?? null
       next.consensusScore = compData.consensus_score ?? prev.consensusScore
+      next.critiqueActivity =
+        normalizeCritiqueActivityList(compData.critique_activity) ?? prev.critiqueActivity ?? null
       if (Array.isArray(compData.sources)) {
         const previousSourcesByUrl = new Map(
           prev.sources.map((source) => [source.url, source]),

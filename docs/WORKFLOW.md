@@ -171,6 +171,31 @@ Final answer wording:
 > whose own confidence is below 0.50 stays in Low. See
 > `docs/decisions.md` (2026-12-10).
 
+### Reported metrics
+
+`consensus.updated` carries the engine's own values. The UI shows them as they are and never estimates one from other data. All values are ratios from 0 to 1, shown as percentages.
+
+| Metric (field) | Definition | Denominator |
+|---|---|---|
+| Agreement (`factors.agreement`) | Supporting stances between model families. If no family takes a stance, the largest group sharing one position. | Ordered family pairs that took a stance; otherwise all families |
+| Confidence (`factors.calibrated_confidence`) | Mean calibrated confidence. The High/Medium/Low label is separate and is based mainly on the overall score. | Agents with a valid answer |
+| Evidence quality (`factors.evidence_quality`) | Mean per-agent evidence score, from the number of claims and attached sources. It does not show that a source was checked or supports a claim. | Agents with a valid answer |
+| Contradictions (`factors.contradiction_ratio`) | Family pairs in disagreement. Not the share of unresolved disagreement records. | All ordered family pairs |
+| Stability (`factors.stability`) | 1 − new-information rate | Same as new info |
+| New info (`new_info_rate`) | Agents whose position is new or changed since the last evaluation; always 1 at the first evaluation. Not a source count. | Agents whose call succeeded this round |
+
+- `weights` holds the configured weights. `score_basis` is `weighted` for the formula above, or `no_sources` when the final score is the `effective_consensus_score` blend, which leaves evidence out.
+- `factors` is `null` when there was no valid answer to score.
+
+Critique activity is counted separately from disagreements and rounds. `critique.activity` reports one round and `kind` (`debate` or `adversarial`):
+
+- `attempted`: agents asked to review at least one other agent's answer. Retries inside one agent call are not counted again.
+- `completed`: reviews that returned a valid answer.
+- `failed`: reviews that raised an error, timed out, or returned the error placeholder.
+- `independent_reruns`: agents with no peer answer to review, which re-ran alone. These are not critiques.
+
+The event is sent when the calls start and again when they end; the later one replaces the earlier one. If a run stops in between, the remaining calls have no recorded outcome. `execution.completed.critique_activity` lists the final counts for every round: `[]` means no critique round ran, and a missing value means it was not recorded. Saved runs without these fields show "Not recorded".
+
 ### Anti-echo checks
 
 1. First pass is independent (agents never see each other's answer).
@@ -211,11 +236,12 @@ Assembly supports exactly **one backend worker process** in every mode (local de
 | `round.started` / `round.finished` | round number, goal |
 | `disagreement.opened` / `disagreement.resolved` | short description |
 | `source.found` | discovered source (title, domain, URL) |
-| `consensus.updated` | score, new_info_rate |
+| `consensus.updated` | score, factors, weights, score_basis, new_info_rate, decision, reason, round |
+| `critique.activity` | round, kind, attempted, completed, failed, independent_reruns |
 | `quota.warning` | provider, remaining |
 | `timer.tick` | seconds remaining |
 | `synthesis.started` | none |
-| `execution.completed` | answer, final cited-source list, confidence label, summary stats, `degraded`, `missing_roles`, `warnings` |
+| `execution.completed` | answer, final cited-source list, confidence label, summary stats, `critique_activity`, `degraded`, `missing_roles`, `warnings` |
 | `execution.failed_partial` | `status` (`failed_partial` \| `failed`), `reason`, `missing_roles`, `warnings`, empty `answer` when no solver succeeds |
 
 New Phase 1 runs emit `source.found` on discovery. A discovered source may be absent from the final cited-source list in `execution.completed`. Citation inclusion alone does not establish semantic support for a claim.

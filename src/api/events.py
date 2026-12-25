@@ -3,7 +3,7 @@ Assembly — Progress event contracts (docs/WORKFLOW.md section 8).
 
 Single home for the backend→UI event system:
 
-- ``ProgressEventType``: the 17 canonical dotted names (§8 table plus
+- ``ProgressEventType``: the 20 canonical dotted names (§8 table plus
   ``execution.cancelled`` for the §2 CANCELLED state, which §8 omits).
 - One strict Pydantic payload model per type (``extra="forbid"``).
   Payloads carry short human-readable summaries only — never keys,
@@ -25,9 +25,9 @@ orchestrator code, so there are no cycles.
 
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -36,7 +36,7 @@ from src.database.models import ExecutionEvent
 
 
 class ProgressEventType(str, Enum):
-    """Canonical event names (WORKFLOW §8 + execution.cancelled + plan.adjusted + round.stagnated)."""
+    """Canonical event names (WORKFLOW §8 + execution.cancelled + plan.adjusted + round.stagnated + critique.activity)."""
 
     EXECUTION_STARTED = "execution.started"
     PLAN_READY = "plan.ready"
@@ -52,6 +52,7 @@ class ProgressEventType(str, Enum):
     # Historical payloads only. New runs do not emit a semantic verification event.
     SOURCE_VERIFIED = "source.verified"
     CONSENSUS_UPDATED = "consensus.updated"
+    CRITIQUE_ACTIVITY = "critique.activity"
     QUOTA_WARNING = "quota.warning"
     TIMER_TICK = "timer.tick"
     SYNTHESIS_STARTED = "synthesis.started"
@@ -144,12 +145,61 @@ class SourcePayload(_Strict):
     snippet: str = ""
 
 
+class ConsensusFactors(_Strict):
+    """The consensus engine's own factor values (WORKFLOW §6), never proxies."""
+
+    agreement: float = Field(ge=0.0, le=1.0)
+    calibrated_confidence: float = Field(ge=0.0, le=1.0)
+    evidence_quality: float = Field(ge=0.0, le=1.0)
+    contradiction_ratio: float = Field(ge=0.0, le=1.0)
+    stability: float = Field(ge=0.0, le=1.0)
+
+
+class ConsensusWeights(_Strict):
+    """Configured weights; contradiction applies to 1 - contradiction_ratio."""
+
+    agreement: float = Field(ge=0.0)
+    confidence: float = Field(ge=0.0)
+    evidence: float = Field(ge=0.0)
+    contradiction: float = Field(ge=0.0)
+    stability: float = Field(ge=0.0)
+
+
 class ConsensusUpdatedPayload(_Strict):
     score: float = Field(ge=0.0, le=1.0)
+    # None: no valid outputs were scored, or the event predates this field.
+    factors: ConsensusFactors | None = None
+    weights: ConsensusWeights | None = None
+    # "no_sources": final score from effective_consensus_score, which leaves
+    # evidence out, so it is not the weighted sum of the factors.
+    score_basis: Literal["weighted", "no_sources"] = "weighted"
     new_info_rate: float = Field(ge=0.0, le=1.0)
     decision: str = Field(min_length=1)
     reason: str = Field(min_length=1, max_length=1000)
     round: int = Field(ge=1)
+
+
+class CritiqueActivityPayload(_Strict):
+    """Agent-to-agent critique calls in one round.
+
+    Sent when the calls start (completed and failed still 0) and again when
+    they end; the later event replaces the earlier one for the same round and
+    kind. ``attempted - completed - failed`` calls have no known outcome.
+    """
+
+    round: int = Field(ge=1)
+    kind: Literal["debate", "adversarial"] = "debate"
+    attempted: int = Field(ge=0)
+    completed: int = Field(default=0, ge=0)
+    failed: int = Field(default=0, ge=0)
+    # Agents that had no peer output to review and re-ran alone.
+    independent_reruns: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _outcomes_within_attempts(self) -> "CritiqueActivityPayload":
+        if self.completed + self.failed > self.attempted:
+            raise ValueError("critique outcomes exceed attempts")
+        return self
 
 
 class QuotaWarningPayload(_Strict):
@@ -179,6 +229,8 @@ class ExecutionCompletedPayload(_Strict):
     elapsed_seconds: float = Field(default=0.0, ge=0.0)
     resolved_disagreement_count: int | None = Field(default=None, ge=0)
     verification: dict = Field(default_factory=dict)
+    # [] means no critique round ran; None means not recorded.
+    critique_activity: list[CritiqueActivityPayload] | None = None
     degraded: bool = False
     warnings: list[str] = Field(default_factory=list)
     missing_roles: list[str] = Field(default_factory=list)
@@ -211,6 +263,7 @@ PAYLOAD_MODELS: dict[ProgressEventType, type[BaseModel]] = {
     ProgressEventType.SOURCE_FOUND: SourcePayload,
     ProgressEventType.SOURCE_VERIFIED: SourcePayload,
     ProgressEventType.CONSENSUS_UPDATED: ConsensusUpdatedPayload,
+    ProgressEventType.CRITIQUE_ACTIVITY: CritiqueActivityPayload,
     ProgressEventType.QUOTA_WARNING: QuotaWarningPayload,
     ProgressEventType.TIMER_TICK: TimerTickPayload,
     ProgressEventType.SYNTHESIS_STARTED: SynthesisStartedPayload,

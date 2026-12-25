@@ -14,6 +14,7 @@
     "source.found",
     "source.verified",
     "consensus.updated",
+    "critique.activity",
     "quota.warning",
     "timer.tick",
     "synthesis.started",
@@ -24,7 +25,7 @@
   "envelope": {
     "$defs": {
       "ProgressEventType": {
-        "description": "Canonical event names (WORKFLOW \u00a78 + execution.cancelled + plan.adjusted + round.stagnated).",
+        "description": "Canonical event names (WORKFLOW \u00a78 + execution.cancelled + plan.adjusted + round.stagnated + critique.activity).",
         "enum": [
           "execution.started",
           "plan.ready",
@@ -39,6 +40,7 @@
           "source.found",
           "source.verified",
           "consensus.updated",
+          "critique.activity",
           "quota.warning",
           "timer.tick",
           "synthesis.started",
@@ -456,6 +458,93 @@
       "type": "object"
     },
     "consensus.updated": {
+      "$defs": {
+        "ConsensusFactors": {
+          "additionalProperties": false,
+          "description": "The consensus engine's own factor values (WORKFLOW \u00a76), never proxies.",
+          "properties": {
+            "agreement": {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Agreement",
+              "type": "number"
+            },
+            "calibrated_confidence": {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Calibrated Confidence",
+              "type": "number"
+            },
+            "evidence_quality": {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Evidence Quality",
+              "type": "number"
+            },
+            "contradiction_ratio": {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Contradiction Ratio",
+              "type": "number"
+            },
+            "stability": {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Stability",
+              "type": "number"
+            }
+          },
+          "required": [
+            "agreement",
+            "calibrated_confidence",
+            "evidence_quality",
+            "contradiction_ratio",
+            "stability"
+          ],
+          "title": "ConsensusFactors",
+          "type": "object"
+        },
+        "ConsensusWeights": {
+          "additionalProperties": false,
+          "description": "Configured weights; contradiction applies to 1 - contradiction_ratio.",
+          "properties": {
+            "agreement": {
+              "minimum": 0.0,
+              "title": "Agreement",
+              "type": "number"
+            },
+            "confidence": {
+              "minimum": 0.0,
+              "title": "Confidence",
+              "type": "number"
+            },
+            "evidence": {
+              "minimum": 0.0,
+              "title": "Evidence",
+              "type": "number"
+            },
+            "contradiction": {
+              "minimum": 0.0,
+              "title": "Contradiction",
+              "type": "number"
+            },
+            "stability": {
+              "minimum": 0.0,
+              "title": "Stability",
+              "type": "number"
+            }
+          },
+          "required": [
+            "agreement",
+            "confidence",
+            "evidence",
+            "contradiction",
+            "stability"
+          ],
+          "title": "ConsensusWeights",
+          "type": "object"
+        }
+      },
       "additionalProperties": false,
       "properties": {
         "score": {
@@ -463,6 +552,37 @@
           "minimum": 0.0,
           "title": "Score",
           "type": "number"
+        },
+        "factors": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConsensusFactors"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "weights": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConsensusWeights"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "score_basis": {
+          "default": "weighted",
+          "enum": [
+            "weighted",
+            "no_sources"
+          ],
+          "title": "Score Basis",
+          "type": "string"
         },
         "new_info_rate": {
           "maximum": 1.0,
@@ -495,6 +615,55 @@
         "round"
       ],
       "title": "ConsensusUpdatedPayload",
+      "type": "object"
+    },
+    "critique.activity": {
+      "additionalProperties": false,
+      "description": "Agent-to-agent critique calls in one round.\n\nSent when the calls start (completed and failed still 0) and again when\nthey end; the later event replaces the earlier one for the same round and\nkind. ``attempted - completed - failed`` calls have no known outcome.",
+      "properties": {
+        "round": {
+          "minimum": 1,
+          "title": "Round",
+          "type": "integer"
+        },
+        "kind": {
+          "default": "debate",
+          "enum": [
+            "debate",
+            "adversarial"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "attempted": {
+          "minimum": 0,
+          "title": "Attempted",
+          "type": "integer"
+        },
+        "completed": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Completed",
+          "type": "integer"
+        },
+        "failed": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Failed",
+          "type": "integer"
+        },
+        "independent_reruns": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Independent Reruns",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "round",
+        "attempted"
+      ],
+      "title": "CritiqueActivityPayload",
       "type": "object"
     },
     "quota.warning": {
@@ -548,6 +717,55 @@
     },
     "execution.completed": {
       "$defs": {
+        "CritiqueActivityPayload": {
+          "additionalProperties": false,
+          "description": "Agent-to-agent critique calls in one round.\n\nSent when the calls start (completed and failed still 0) and again when\nthey end; the later event replaces the earlier one for the same round and\nkind. ``attempted - completed - failed`` calls have no known outcome.",
+          "properties": {
+            "round": {
+              "minimum": 1,
+              "title": "Round",
+              "type": "integer"
+            },
+            "kind": {
+              "default": "debate",
+              "enum": [
+                "debate",
+                "adversarial"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "attempted": {
+              "minimum": 0,
+              "title": "Attempted",
+              "type": "integer"
+            },
+            "completed": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Completed",
+              "type": "integer"
+            },
+            "failed": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Failed",
+              "type": "integer"
+            },
+            "independent_reruns": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Independent Reruns",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "round",
+            "attempted"
+          ],
+          "title": "CritiqueActivityPayload",
+          "type": "object"
+        },
         "SourcePayload": {
           "additionalProperties": false,
           "properties": {
@@ -657,6 +875,21 @@
           "additionalProperties": true,
           "title": "Verification",
           "type": "object"
+        },
+        "critique_activity": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/CritiqueActivityPayload"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Critique Activity"
         },
         "degraded": {
           "default": false,

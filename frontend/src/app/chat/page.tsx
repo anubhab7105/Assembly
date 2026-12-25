@@ -11,12 +11,20 @@ import {
   normalizeConfidenceLabel,
   normalizeDisagreement,
   normalizeTeamMembers,
+  openDisagreement,
   resolveDisagreements,
   type ActivityFeedEntry,
   type AgentStatusData,
   type SourceData,
 } from "@/lib/events"
 import { citationMetadata } from "@/lib/events"
+import {
+  consensusMetricsFromEvent,
+  normalizeCritiqueActivityList,
+  upsertCritiqueActivity,
+  type ConsensusMetrics,
+  type CritiqueActivity,
+} from "@/lib/run-metrics"
 import { requiresCapacityConfirmation } from "@/lib/capacity-confirmation"
 import { storage, type HistoryRecord, type HistoryTeamMember } from "@/lib/storage"
 import { liveRun } from "@/lib/live-run"
@@ -618,6 +626,8 @@ function ChatWorkspaceContent() {
 
     let finalAnswer = ""
     let consensus: number | null = null
+    let consensusMetrics: ConsensusMetrics | null = null
+    let critiqueActivity: CritiqueActivity[] | null = null
     let confidence: "High" | "Moderate" | "Low" | null = null
     let agentCount: number | null = null
     let providers: string[] = []
@@ -861,10 +871,16 @@ function ChatWorkspaceContent() {
             }
             pushStreamFeed(`Searching: ${eventRecord.url}`, "info", event.timestamp)
           }
+          if (event.event_type === "consensus.updated") {
+            consensusMetrics = consensusMetricsFromEvent(eventRecord)
+          }
+          if (event.event_type === "critique.activity") {
+            critiqueActivity = upsertCritiqueActivity(critiqueActivity, eventRecord)
+          }
           if (event.event_type === "disagreement.opened" && eventRecord) {
             const item = normalizeDisagreement(eventRecord)
             if (item) {
-              disagreements = [...disagreements, item]
+              disagreements = openDisagreement(disagreements, item)
               pushStreamFeed(`Disagreement logged: ${item.issue}`, "warning", event.timestamp)
             }
           }
@@ -875,6 +891,8 @@ function ChatWorkspaceContent() {
           if (event.event_type === "execution.completed") {
             finalAnswer = eventData?.answer ?? ""
             consensus = eventData?.consensus_score ?? null
+            critiqueActivity =
+              normalizeCritiqueActivityList(eventRecord?.critique_activity) ?? critiqueActivity
             confidence = normalizeConfidenceLabel(eventData?.confidence_label)
             agentCount = eventData?.agent_count ?? null
             providers = eventData?.providers_used ?? []
@@ -981,6 +999,8 @@ function ChatWorkspaceContent() {
           created_at: new Date().toISOString(),
           minutes: effectiveTier,
           consensus,
+          consensusMetrics: consensusMetrics ?? undefined,
+          critiqueActivity: critiqueActivity ?? undefined,
           confidence,
           agentCount,
           providers,
@@ -1014,6 +1034,8 @@ function ChatWorkspaceContent() {
         created_at: new Date().toISOString(),
         minutes: effectiveTier,
         consensus,
+        consensusMetrics: consensusMetrics ?? undefined,
+        critiqueActivity: critiqueActivity ?? undefined,
         confidence,
         agentCount,
         providers,
@@ -1055,6 +1077,8 @@ function ChatWorkspaceContent() {
             created_at: new Date().toISOString(),
             minutes: actualTier,
             consensus,
+            consensusMetrics: consensusMetrics ?? undefined,
+            critiqueActivity: critiqueActivity ?? undefined,
             confidence,
             agentCount,
             providers,

@@ -4373,7 +4373,7 @@ html.comfort-reduce-3d .cin-watch-float {
 
 .ag-meter-row {
   display: grid;
-  grid-template-columns: 92px minmax(0, 1fr) 36px;
+  grid-template-columns: 100px minmax(0, 1fr) minmax(36px, auto);
   align-items: center;
   gap: 8px;
   color: var(--muted-foreground);
@@ -4399,6 +4399,28 @@ html.comfort-reduce-3d .cin-watch-float {
   font-family: var(--font-mono);
   font-size: 0.7rem;
   text-align: right;
+}
+
+.ag-metric-help {
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+}
+
+.ag-metric-help > summary {
+  cursor: pointer;
+}
+
+.ag-metric-help dl {
+  margin: 6px 0 0;
+}
+
+.ag-metric-help dt {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.ag-metric-help dd {
+  margin: 0 0 6px;
 }
 
 .ag-section {

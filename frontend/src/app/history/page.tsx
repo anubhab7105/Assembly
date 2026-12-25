@@ -315,7 +315,7 @@ export default function HistoryPage() {
                         </div>
                       </div>
                       <div className="cin-run-card-actions">
-                        {consensus !== null && <span className="cin-agree-pill">{consensus}% agree</span>}
+                        {consensus !== null && <span className="cin-agree-pill">{consensus}% consensus</span>}
                         <span className="cin-open-link" aria-hidden>
                           Open
                           <ArrowRight className="size-4" />
