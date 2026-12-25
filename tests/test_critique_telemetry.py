@@ -106,6 +106,42 @@ async def test_independent_rerun_is_not_a_critique() -> None:
     }
 
 
+async def test_cancel_during_the_started_report_leaves_no_critique_running() -> None:
+    """A cancel while the started event is being sent must end the round at once."""
+    sending = asyncio.Event()
+
+    async def blocked_send(counts: dict) -> None:
+        sending.set()
+        await asyncio.sleep(30)
+
+    calls: list[str] = []
+
+    class _Recording(_Agent):
+        async def critique(
+            self, question: str, others: list, round_number: int
+        ) -> AgentOutput:
+            calls.append(self.agent_id)
+            await asyncio.sleep(5)
+            return _output(self.agent_id)
+
+    debate = asyncio.create_task(
+        DebateManager("exec-cancel").run_debate_round(
+            [_Recording("a"), _Recording("b")],
+            [_output("a"), _output("b")],
+            "Q?",
+            2,
+            on_critique_activity=blocked_send,
+        )
+    )
+    await sending.wait()
+    await asyncio.sleep(0)
+    debate.cancel()
+    done, _ = await asyncio.wait({debate}, timeout=1)
+    assert done, "cancellation waited for critiques to finish"
+    assert debate.cancelled()
+    assert calls == []
+
+
 # ── Adversarial strike ─────────────────────────────────────────────
 
 
@@ -255,6 +291,22 @@ async def test_run_reports_engine_factors_and_critiques(
         finished,
     ]
     assert _data(events, "execution.completed")[0]["critique_activity"] == [finished]
+
+
+async def test_final_basis_is_reported_even_when_the_score_is_unchanged(
+    orchestrator: Orchestrator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both formulas can give the same number; the explanation must still match."""
+    monkeypatch.setattr(
+        "src.orchestration.orchestrator.effective_consensus_score",
+        lambda report, **_: report.score,
+    )
+    events = await _run(
+        orchestrator, "1+2+567=?", "1 + 2 + 567 = 570", "The sum is 570."
+    )
+    first, final = _data(events, "consensus.updated")
+    assert final["score"] == first["score"]
+    assert (first["score_basis"], final["score_basis"]) == ("weighted", "no_sources")
 
 
 async def test_run_without_debate_records_that_no_critique_ran(

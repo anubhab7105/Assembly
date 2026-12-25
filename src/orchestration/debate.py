@@ -90,17 +90,30 @@ class DebateManager:
 
         # Each agent critiques all others IN PARALLEL, compressed to fit
         # THAT agent's own model context (per-recipient budgets).
-        tasks = []
-        # Aligned with ``agents``: False marks a solo re-run, which is not
+        # Aligned with ``agents``. No peers means a solo re-run, which is not
         # an agent-to-agent critique.
-        reviews_peers: list[bool] = []
-        for agent in agents:
-            others_raw = [
+        peer_outputs = [
+            [
                 o
                 for o in current_outputs
                 if o.agent_id != agent.agent_id and is_successful_output(o)
             ]
-            reviews_peers.append(bool(others_raw))
+            for agent in agents
+        ]
+        attempted = sum(1 for peers in peer_outputs if peers)
+        activity = {
+            "attempted": attempted,
+            "completed": 0,
+            "failed": 0,
+            "independent_reruns": len(agents) - attempted,
+        }
+        if on_critique_activity is not None:
+            # Report before creating the tasks: a cancellation during this
+            # wait must not leave critiques running.
+            await on_critique_activity(dict(activity))
+
+        tasks = []
+        for agent, others_raw in zip(agents, peer_outputs, strict=True):
             if others_raw:
                 per_other = self._per_other_chars(agent, len(others_raw))
                 others = self._compress_outputs(others_raw, per_other)
@@ -132,16 +145,7 @@ class DebateManager:
             )
 
         # Run all critiques concurrently
-        attempted = sum(reviews_peers)
-        activity = {
-            "attempted": attempted,
-            "completed": 0,
-            "failed": 0,
-            "independent_reruns": len(reviews_peers) - attempted,
-        }
         try:
-            if on_critique_activity is not None:
-                await on_critique_activity(dict(activity))
             results = await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             # No orphaned tasks: stragglers are awaited here even when this
@@ -153,8 +157,8 @@ class DebateManager:
             # error placeholder, which is not a completed critique.
             activity["completed"] = sum(
                 1
-                for is_review, result in zip(reviews_peers, results, strict=True)
-                if is_review
+                for peers, result in zip(peer_outputs, results, strict=True)
+                if peers
                 and not isinstance(result, BaseException)
                 and is_successful_output(result)
             )

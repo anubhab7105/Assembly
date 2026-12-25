@@ -82,6 +82,14 @@ def cap_label_for_degraded(label: str, degraded: bool) -> str:
     return label
 
 
+def uses_no_sources_blend(
+    report: ConsensusReport, *, needs_research: bool, has_sources: bool
+) -> bool:
+    """True when the final score leaves evidence out of the weighted formula."""
+    evidence_quality = float((report.factors or {}).get("evidence_quality", 0.0) or 0.0)
+    return not (needs_research or has_sources or evidence_quality > 0.0)
+
+
 def effective_consensus_score(
     report: ConsensusReport,
     *,
@@ -96,11 +104,12 @@ def effective_consensus_score(
     (Moderate). Blend confidence, agreement, and contradiction-freedom instead,
     while capping low-confidence runs so uncertain teams stay in Low.
     """
-    factors = report.factors or {}
-    evidence_quality = float(factors.get("evidence_quality", 0.0) or 0.0)
-    if needs_research or has_sources or evidence_quality > 0.0:
+    if not uses_no_sources_blend(
+        report, needs_research=needs_research, has_sources=has_sources
+    ):
         return report.score
 
+    factors = report.factors or {}
     conf = float(factors.get("calibrated_confidence", report.average_confidence) or 0.0)
     agree = float(factors.get("agreement", 0.0) or 0.0)
     contra_free = 1.0 - float(factors.get("contradiction_ratio", 0.0) or 0.0)
@@ -682,7 +691,7 @@ class Orchestrator:
             critique_activity[(round_number, kind)] = entry
             await emit_event(ProgressEventType.CRITIQUE_ACTIVITY, entry)
 
-        def consensus_breakdown(report) -> dict:
+        def consensus_breakdown(report: ConsensusReport) -> dict:
             """Engine factors plus the weights that were applied to them."""
             weights = consensus_engine.config
             return {
@@ -1575,7 +1584,13 @@ class Orchestrator:
                 needs_research=bool(plan.needs_research),
                 has_sources=has_team_sources,
             )
-            if abs(final_consensus_score - consensus_result.score) >= 1e-4:
+            # Decided by the formula used, not by whether the number changed:
+            # both formulas can give the same score.
+            if uses_no_sources_blend(
+                consensus_result,
+                needs_research=bool(plan.needs_research),
+                has_sources=has_team_sources,
+            ):
                 await emit_event(
                     ProgressEventType.CONSENSUS_UPDATED,
                     {
