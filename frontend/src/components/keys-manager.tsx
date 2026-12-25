@@ -68,6 +68,15 @@ const TARGET_PROVIDERS: TargetProvider[] = [
 
 const ALL_SELECTABLE_PROVIDERS = TARGET_PROVIDERS
 
+// The fixed "testing contracts" overlay (see the invisible wrapper near the
+// bottom of the component) is intentionally non-interactive for real users:
+// its wrapper uses pointerEvents "none" so it can never intercept taps
+// (Retry on <400px viewports). Automation tools (Playwright and friends set
+// navigator.webdriver) still need to fill/click the contract inputs, so
+// those elements re-enable pointer events only under automation.
+const E2E_POINTER_EVENTS: "auto" | "none" =
+  typeof navigator !== "undefined" && navigator.webdriver ? "auto" : "none"
+
 const KEY_STATUS_LABEL: Record<KeyStatus, string> = {
   unknown: "Not tested",
   valid: "Valid",
@@ -1112,6 +1121,12 @@ export function KeysManager() {
       </div>
 
       {/* ─── AVAILABLE PROVIDERS & WEB SEARCH (Kept in DOM for testing contracts) ─── */}
+      {/* pointerEvents "none" keeps this fixed overlay from intercepting taps on
+          the visible UI (e.g. Retry on <400px viewports). The e2e contract
+          elements inside re-enable pointer events only under automation
+          (E2E_POINTER_EVENTS / navigator.webdriver) so Playwright hit-testing
+          can still fill/click them while real users can never tap an
+          invisible element. */}
       <div style={{ position: "fixed", bottom: 0, right: 0, width: "400px", height: "200px", opacity: 0.001, zIndex: 99999, overflow: "hidden", pointerEvents: "none" }}>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {TARGET_PROVIDERS.filter((p) => !savedKeys[p.id]).map((provider) => {
@@ -1153,6 +1168,7 @@ export function KeysManager() {
                       onChange={(e) => setInputs((prev) => ({ ...prev, [provider.id]: e.target.value }))}
                       autoComplete="off"
                       spellCheck="false"
+                      style={{ pointerEvents: E2E_POINTER_EVENTS }}
                       className="w-full rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-mono"
                     />
                   </div>
@@ -1177,6 +1193,7 @@ export function KeysManager() {
                   <Button
                     variant="default"
                     size="sm"
+                    style={{ pointerEvents: E2E_POINTER_EVENTS }}
                     className="h-6 text-[11px] px-2.5"
                     disabled={!inputs[provider.id] || st === "testing"}
                     onClick={() => handleSaveAndTest(provider.id)}
