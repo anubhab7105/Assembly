@@ -63,6 +63,27 @@ def wrap_keys(raw: Mapping[str, KeyValue]) -> KeyMap:
     return wrapped
 
 
+class KeyringAccessError(RuntimeError):
+    """The OS keyring itself could not be read (locked, denied, unavailable).
+
+    Deliberately distinct from a genuinely absent key: API surfaces must
+    answer a retryable "keyring access failed" instead of a misleading
+    "no stored key" (issue #39 review: missing key ≠ keyring failure).
+    """
+
+
+class CatalogUnavailableError(RuntimeError):
+    """The provider catalog (models.yaml) could not be loaded.
+
+    Deliberately distinct from KeyringAccessError so API surfaces can
+    diagnose *why* a strict operation failed: an unreadable catalog is a
+    server configuration problem ("repair the catalog"), while a
+    KeyringAccessError is an OS-keyring problem ("retry the keyring").
+    Wrapping catalog failures as keyring failures sends users down the
+    wrong repair path (PR #207 codex review).
+    """
+
+
 class KeyStore(ABC):
     """Key storage backend interface."""
 
@@ -81,6 +102,17 @@ class KeyStore(ABC):
     def providers(self) -> list[str]:
         """Ids with a usable key, sorted. Names only — never values."""
         return sorted(self.get_keys())
+
+    def get_key_strict(self, provider: str) -> str | None:
+        """Current value for one provider, with explicit OS-failure semantics.
+
+        Returns None when no usable key is stored. Backends backed by an
+        OS service (keyring) override this to raise KeyringAccessError
+        when the service itself fails, so callers can distinguish a
+        genuinely absent key from an unreadable key store.
+        """
+        value = clean_key(self.get_keys().get(provider))
+        return value or None
 
     @abstractmethod
     def clear(self) -> None:
@@ -157,15 +189,107 @@ class KeyringKeyStore(KeyStore):
         except Exception:  # noqa: BLE001, S110 — deleting a missing entry is fine
             pass
 
+    def delete_strict(self, provider: str) -> None:
+        """Remove one entry, failing loudly when the OS keyring itself fails.
+
+        Deleting an entry that is already gone is success (idempotent); a
+        keyring backend error raises KeyringAccessError so callers can
+        never report success while the credential still exists. The
+        deletion is verified afterwards — a backend that silently keeps
+        the entry also raises.
+        """
+        try:
+            backend = self._backend()
+        except RuntimeError as exc:
+            raise KeyringAccessError(str(exc)) from exc
+        try:
+            exists = bool(backend.get_password(self._service, provider))
+        except Exception as exc:  # noqa: BLE001 — the OS service failed, not us
+            raise KeyringAccessError(f"OS keyring read failed: {exc}") from exc
+        if not exists:
+            return
+        try:
+            backend.delete_password(self._service, provider)
+        except Exception as exc:  # noqa: BLE001 — the OS service failed, not us
+            raise KeyringAccessError(f"OS keyring delete failed: {exc}") from exc
+        try:
+            still_present = bool(backend.get_password(self._service, provider))
+        except Exception as exc:  # noqa: BLE001 — the OS service failed, not us
+            raise KeyringAccessError(f"OS keyring read failed: {exc}") from exc
+        if still_present:
+            raise KeyringAccessError(
+                f"The OS keyring still reports a stored entry for "
+                f"{provider!r} after deletion"
+            )
+
     def has(self, provider: str) -> bool:
         try:
             return bool(self._backend().get_password(self._service, provider))
         except Exception:  # noqa: BLE001 — an unreadable keyring reads as "no key"
             return False
 
+    def get_key_strict(self, provider: str) -> str | None:
+        """One credential, failing loudly when the OS keyring itself fails.
+
+        None means the entry genuinely does not exist; KeyringAccessError
+        means the keyring could not be read (locked, access denied, or the
+        backend library is missing) — callers must never confuse the two.
+        """
+        try:
+            backend = self._backend()
+        except RuntimeError as exc:
+            raise KeyringAccessError(str(exc)) from exc
+        try:
+            value = backend.get_password(self._service, provider)
+        except Exception as exc:  # noqa: BLE001 — the OS service failed, not us
+            raise KeyringAccessError(f"OS keyring read failed: {exc}") from exc
+        return clean_key(value) if value else None
+
     def clear(self) -> None:
         for provider in self._catalog_ids():
-            self.delete(provider)
+            self.delete_strict(provider)
+
+    def clear_strict(self) -> None:
+        """Drop every catalog provider entry, failing loud and complete.
+
+        Three honesty rules (PR #207 review: bulk deletion must not report
+        success over an unknown or partly-failed keyring):
+
+        1. The provider catalog is loaded strictly — an unreadable
+           catalog makes enumeration impossible, and answering "all keys
+           deleted" over an unknown keyring is a lie by omission.
+        2. One failing entry never stops the sweep: every entry gets its
+           delete attempt so a retry after a transient lock maximizes
+           what actually got removed.
+        3. Any failure (backend error or an entry that survived its
+           delete) raises a single aggregated KeyringAccessError naming the
+           providers that may still be stored.
+        """
+        from src.providers.config import load_models_config
+
+        try:
+            providers = list(load_models_config().providers)
+        except Exception as exc:  # noqa: BLE001 — the catalog failed, not us
+            # Catalog trouble is not keyring trouble: keep the failure
+            # reason distinguishable so callers diagnose the right repair
+            # path (PR #207 codex review: preserve catalog failure class).
+            raise CatalogUnavailableError(
+                f"Provider catalog unavailable; stored keys could not be "
+                f"enumerated for deletion: {exc}"
+            ) from exc
+        failed: list[str] = []
+        last_error: Exception | None = None
+        for provider in providers:
+            try:
+                self.delete_strict(provider)
+            except KeyringAccessError as exc:
+                failed.append(provider)
+                last_error = exc
+        if failed:
+            raise KeyringAccessError(
+                f"Failed to delete stored keys for: {', '.join(sorted(failed))} "
+                f"(last error: {last_error})"
+            )
 
 
 class EnvKeyStore(KeyStore):

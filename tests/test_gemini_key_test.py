@@ -68,6 +68,21 @@ def _stub_list(
 
 
 def test_list_200_is_valid(monkeypatch, fake_key: str) -> None:
+    # Freeze the catalog clock: quota readiness compares each provider's
+    # quota_last_verified against the wall clock (14-day freshness window
+    # in src/providers/config.py), so without a pinned date this assertion
+    # is a time bomb that expires the moment models.yaml ages out. Pin a
+    # date inside gemini's verification window in models.yaml.
+    from datetime import date
+
+    import src.providers.config as config_mod
+
+    class _CatalogDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return date(2026, 12, 10)
+
+    monkeypatch.setattr(config_mod, "date", _CatalogDate)
     _stub_list(
         monkeypatch,
         200,
@@ -495,7 +510,7 @@ def test_openrouter_verification_keeps_free_daily_cap_distinct_from_rpd() -> Non
     assert len(result.observed_quotas) == 1
     assert result.observed_quotas[0].field == "free_model_requests_per_day"
     assert result.observed_quotas[0].value == 50
-    assert result.observed_quotas[0].scope == "account (free-model policy)"
+    assert result.observed_quotas[0].scope == "key (free-model daily allowance)"
     assert "rpd" in result.unverified_fields
 
 

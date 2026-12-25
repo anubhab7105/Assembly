@@ -27,7 +27,15 @@ Assembly is for developers, researchers, and curious users who want to experimen
 
 ## Architecture at a glance
 
+For a clickable, component-level view of the repository, explore the [interactive Assembly architecture diagram on GitDiagram](https://gitdiagram.com/anubhab7105/assembly). The preview below opens that diagram.
+
+[![Interactive architecture diagram of Assembly](https://gitdiagram.com/anubhab7105/assembly/diagram.png)](https://gitdiagram.com/anubhab7105/assembly?utm_source=readme&utm_medium=picture)
+
 The hosted website is an introduction to Assembly. The supported local workspace combines the Next.js frontend with a FastAPI backend started by the repository launcher; the optional stateless APP_MODE=web backend can still be self-hosted separately.
+
+### Runtime execution flow
+
+The diagram below follows a typical investigation from the user's question through independent agent work, evidence-based comparison, optional debate or research, and final synthesis. It complements the GitDiagram above: GitDiagram maps repository components, while this flowchart explains how a run moves through the system.
 
 ```mermaid
 flowchart LR
@@ -45,7 +53,25 @@ flowchart LR
     Debate --> Consensus
     Consensus --> Synthesis[Synthesized answer + uncertainty]
     Synthesis --> UI
+
+    classDef actor fill:#F1F5F9,stroke:#64748B,color:#1E293B,stroke-width:1.5px;
+    classDef frontend fill:#F1EAFF,stroke:#8B5CF6,color:#3B1D6E,stroke-width:1.5px;
+    classDef backend fill:#E8F2FF,stroke:#3B82F6,color:#153E75,stroke-width:1.5px;
+    classDef orchestration fill:#F0EAFE,stroke:#7C3AED,color:#3B0764,stroke-width:1.5px;
+    classDef agents fill:#E6F7F5,stroke:#0F9D8A,color:#064E45,stroke-width:1.5px;
+    classDef synthesis fill:#ECF8E8,stroke:#65A30D,color:#365314,stroke-width:1.5px;
+    classDef external fill:#F1F3F5,stroke:#64748B,color:#1F2937,stroke-width:1.5px;
+
+    class User actor
+    class UI frontend
+    class API,Preflight backend
+    class Orchestrator,Planner,Router,Catalog orchestration
+    class Solve agents
+    class Consensus,Debate,Synthesis synthesis
+    class Providers external
 ```
+
+### Main components
 
 - **Frontend:** Next.js, React, TypeScript, and Tailwind CSS under `frontend/`.
 - **Backend:** FastAPI and Python under `src/`; the API exposes catalog, preflight, key-testing, and streamed run endpoints.
