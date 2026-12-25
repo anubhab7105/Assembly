@@ -1420,7 +1420,7 @@ class Orchestrator:
                     round_number=round_number,
                     timeout_s=deadline.timeout_for_call(),
                     attachment_context=attachment_context,
-                    on_critique_activity=partial(
+                    on_critiques_started=partial(
                         emit_critique_activity, round_number, "debate"
                     ),
                 )
@@ -1441,6 +1441,11 @@ class Orchestrator:
                             cross_run_health().record_failure(
                                 failed_agent.model, failed_agent.agent_type
                             )
+                # Only after the failures are recorded: a cancellation while
+                # this event is being sent must not lose them.
+                await emit_critique_activity(
+                    round_number, "debate", debate_manager.last_critique_activity
+                )
                 await emit_breaker_trips()
 
                 # Aggregate token usage from debate round (fresh calls only;
@@ -2068,7 +2073,6 @@ class Orchestrator:
             logger.error(
                 "Orchestrator │ Adversarial round failed (type=%s)", type(e).__name__
             )
-            await report_critique(failed=1)
             if agent_manager is not None:
                 from src.orchestration.agent_manager import RETRYABLE_ERRORS
                 from src.orchestration.circuit_breaker import cross_run_health
@@ -2078,6 +2082,8 @@ class Orchestrator:
                         critic.model, critic.agent_type
                     )
                     cross_run_health().record_failure(critic.model, critic.agent_type)
+            # After the failure is recorded, so a cancelled send cannot lose it.
+            await report_critique(failed=1)
             return None
         challenge = next(
             (o for o in new_outputs if o.agent_id == critic.agent_id), None

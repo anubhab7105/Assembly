@@ -48,6 +48,8 @@ class DebateManager:
         # ModelsConfig for per-recipient context budgets; None keeps the
         # legacy fixed caps (used by older call sites and unit tests).
         self._config = config
+        # Critique counts of the latest finished round, for the caller to report.
+        self.last_critique_activity: dict[str, int] = {}
 
     async def run_debate_round(
         self,
@@ -58,7 +60,7 @@ class DebateManager:
         timeout_s: float | None = None,
         tracker: TaskTracker | None = None,
         attachment_context: str = "",
-        on_critique_activity: Callable[[dict[str, int]], Awaitable[None]] | None = None,
+        on_critiques_started: Callable[[dict[str, int]], Awaitable[None]] | None = None,
     ) -> list[AgentOutput]:
         """
         Run one debate round: all agents review each other's work in parallel.
@@ -71,8 +73,10 @@ class DebateManager:
             timeout_s: per-critique wall-clock bound (stragglers become
                 stale carry-forwards instead of hanging the run).
             tracker: task registry for bulk cancel + leak detection.
-            on_critique_activity: receives this round's critique counts
-                when the calls start and again when they end.
+            on_critiques_started: receives this round's critique counts
+                before the calls start. The final counts are left in
+                ``last_critique_activity``, so the caller can record
+                failures before waiting on event delivery.
 
         Returns:
             Updated list of AgentOutput after debate.
@@ -107,10 +111,10 @@ class DebateManager:
             "failed": 0,
             "independent_reruns": len(agents) - attempted,
         }
-        if on_critique_activity is not None:
+        if on_critiques_started is not None:
             # Report before creating the tasks: a cancellation during this
             # wait must not leave critiques running.
-            await on_critique_activity(dict(activity))
+            await on_critiques_started(dict(activity))
 
         tasks = []
         for agent, others_raw in zip(agents, peer_outputs, strict=True):
@@ -152,18 +156,17 @@ class DebateManager:
             # task itself is cancelled (user cancel / deadline).
             await own_tracker.drain()
 
-        if on_critique_activity is not None:
-            # A call can also fail without raising: agents may return the
-            # error placeholder, which is not a completed critique.
-            activity["completed"] = sum(
-                1
-                for peers, result in zip(peer_outputs, results, strict=True)
-                if peers
-                and not isinstance(result, BaseException)
-                and is_successful_output(result)
-            )
-            activity["failed"] = attempted - activity["completed"]
-            await on_critique_activity(dict(activity))
+        # A call can also fail without raising: agents may return the error
+        # placeholder, which is not a completed critique.
+        activity["completed"] = sum(
+            1
+            for peers, result in zip(peer_outputs, results, strict=True)
+            if peers
+            and not isinstance(result, BaseException)
+            and is_successful_output(result)
+        )
+        activity["failed"] = attempted - activity["completed"]
+        self.last_critique_activity = activity
 
         # Collect valid results
         updated_outputs = []

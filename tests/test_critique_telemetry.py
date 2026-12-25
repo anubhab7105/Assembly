@@ -14,6 +14,7 @@ from src.api.events import (
     ExecutionCompletedPayload,
 )
 from src.orchestration.budget_controller import BudgetController
+from src.orchestration.circuit_breaker import cross_run_health
 from src.orchestration.consensus import ConsensusEngine
 from src.orchestration.debate import DebateManager
 from src.orchestration.orchestrator import Orchestrator
@@ -64,10 +65,11 @@ async def _debate(agents: list[_Agent], outputs: list[AgentOutput]) -> list[dict
     async def record(counts: dict) -> None:
         reports.append(counts)
 
-    await DebateManager("exec-critique").run_debate_round(
-        agents, outputs, "Q?", 2, timeout_s=0.2, on_critique_activity=record
+    manager = DebateManager("exec-critique")
+    await manager.run_debate_round(
+        agents, outputs, "Q?", 2, timeout_s=0.2, on_critiques_started=record
     )
-    return reports
+    return [*reports, manager.last_critique_activity]
 
 
 # ── Debate rounds ──────────────────────────────────────────────────
@@ -130,7 +132,7 @@ async def test_cancel_during_the_started_report_leaves_no_critique_running() -> 
             [_output("a"), _output("b")],
             "Q?",
             2,
-            on_critique_activity=blocked_send,
+            on_critiques_started=blocked_send,
         )
     )
     await sending.wait()
@@ -182,6 +184,58 @@ async def test_adversarial_strike_reports_its_outcome(
     assert (started["attempted"], started["completed"], started["failed"]) == (1, 0, 0)
     assert finished["attempted"] == 1
     assert (finished["completed"], finished["failed"]) == (completed, failed)
+
+
+async def _cancel_when_set(run: asyncio.Task, sending: asyncio.Event) -> None:
+    await asyncio.wait_for(sending.wait(), timeout=10)
+    run.cancel()
+    await asyncio.wait({run}, timeout=10)
+    assert run.done()
+
+
+async def test_strike_failure_is_recorded_before_its_event_is_sent() -> None:
+    """Cancelling while the event is being sent must not lose the failure."""
+    recorded: list[tuple[str, str]] = []
+    sending = asyncio.Event()
+
+    async def blocked_send(counts: dict) -> None:
+        if counts["failed"]:
+            sending.set()
+            await asyncio.sleep(30)
+
+    class _DownCritic(_Agent):
+        async def critique(
+            self, question: str, others: list, round_number: int
+        ) -> AgentOutput:
+            raise ConnectionError("provider down")
+
+    async def emit_event(event_type: Any, payload: dict) -> None:
+        return None
+
+    breaker = SimpleNamespace(record_failure=lambda *pair: recorded.append(pair))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            "src.orchestration.agent_manager.RETRYABLE_ERRORS", (ConnectionError,)
+        )
+        patch.setattr(
+            "src.orchestration.circuit_breaker.cross_run_health", lambda: breaker
+        )
+        run = asyncio.create_task(
+            Orchestrator()._run_adversarial_round(
+                ConsensusEngine(),
+                [_DownCritic("critic")],
+                "Q?",
+                [_output("a")],
+                1,
+                BudgetController(3),
+                emit_event,
+                agent_manager=SimpleNamespace(breaker=breaker),
+                on_critique_activity=blocked_send,
+            )
+        )
+        await _cancel_when_set(run, sending)
+    # Once for this run and once for the memory shared across runs.
+    assert recorded == [("m", "critic"), ("m", "critic")]
 
 
 async def test_adversarial_strike_without_peers_reports_nothing() -> None:
@@ -307,6 +361,49 @@ async def test_final_basis_is_reported_even_when_the_score_is_unchanged(
     first, final = _data(events, "consensus.updated")
     assert final["score"] == first["score"]
     assert (first["score_basis"], final["score_basis"]) == ("weighted", "no_sources")
+
+
+async def test_debate_failures_are_recorded_before_their_event_is_sent(
+    orchestrator: Orchestrator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling while the event is being sent must not lose the failures."""
+    recorded: list[tuple[str, str]] = []
+    sending = asyncio.Event()
+    health = cross_run_health()
+
+    async def failing_critique(self: DebateManager, *args: Any) -> AgentOutput:
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(DebateManager, "_agent_critique", failing_critique)
+    monkeypatch.setattr(health, "record_failure", lambda *pair: recorded.append(pair))
+    # Thin evidence makes round 2 a debate.
+    for provider in orchestrator.router._providers.values():
+        for role in ("solver", "critic"):
+            provider._scripts[role] = {
+                **provider._scripts[role],
+                "position": f"{role} view",
+                "confidence": 0.5,
+                "evidence": [],
+                "sources": [],
+                "supports": [],
+                "disagrees_with": [],
+            }
+
+    async def on_progress(event: dict) -> None:
+        if event["event_type"] == "critique.activity" and event["data"]["failed"]:
+            sending.set()
+            await asyncio.sleep(30)
+
+    run = asyncio.create_task(
+        orchestrator.execute(
+            execution_id="test-debate-failure-record",
+            question="1635+76=?",
+            time_budget_minutes=5,
+            on_progress=on_progress,
+        )
+    )
+    await _cancel_when_set(run, sending)
+    assert len(recorded) == 2
 
 
 async def test_run_without_debate_records_that_no_critique_ran(
