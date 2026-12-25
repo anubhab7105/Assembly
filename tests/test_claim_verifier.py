@@ -2373,3 +2373,82 @@ async def test_replay_preserves_lossless_url_identity_for_delimiter_bearing_url(
     assert replay_mismatch.remaining == 0
     assert replayed_mismatch.assessments[0].status == "not_assessed"
     assert "source URL did not match" in replayed_mismatch.assessments[0].reason
+
+
+async def test_parse_pool_index_rejects_non_ascii_digits_and_non_positive() -> None:
+    from src.research.claim_verifier import _parse_pool_index
+
+    assert _parse_pool_index("pool-1") == 1
+    assert _parse_pool_index("pool-12") == 12
+    assert _parse_pool_index("pool-0") is None
+    assert _parse_pool_index("pool-") is None
+    assert _parse_pool_index("pool-\u00b2") is None  # superscript '²'
+    assert _parse_pool_index("pool-\u0661") is None  # Arabic-Indic '١'
+    assert _parse_pool_index("other-1") is None
+
+    # End-to-end: a candidate with a superscript pool ID stays not_assessed with 0 calls.
+    pool = [SourceRef(title="Doc", url="https://doc.test/page")]
+    retrieved = [
+        {"title": "Doc", "url": "https://doc.test/page", "snippet": "Factual excerpt."}
+    ]
+    bad_candidate = ClaimSourceAssessment(
+        claim_id="claim-1",
+        claim="Factual claim.",
+        source_id="pool-\u00b2",
+        status="not_assessed",
+    )
+    provider = MockProvider()
+    run = await evaluate_claim_support(
+        [bad_candidate], pool, retrieved, _StubRouter(provider)
+    )
+    assert run.called_model is False
+    assert provider.calls == []
+    assert run.assessments[0].status == "not_assessed"
+
+
+async def test_deadline_starts_at_entry_and_deducts_preprocessing_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    monkeypatch.setattr(
+        "src.research.claim_verifier.DEFAULT_VERIFIER_TIMEOUT_SECONDS", 0.12
+    )
+    pool = [SourceRef(title="Doc", url="https://doc.test/page")]
+    retrieved = [
+        {"title": "Doc", "url": "https://doc.test/page", "snippet": "Factual excerpt."}
+    ]
+    evidence = [EvidenceItem(claim="Factual claim.", source_id="[1]")]
+    candidates, _, _, _ = extract_claim_source_candidates("See [1].", evidence, pool)
+    provider = MockProvider(
+        scripts={
+            "verify_claims": {
+                "assessments": [
+                    {
+                        "claim_id": "claim-1",
+                        "source_id": "pool-1",
+                        "status": "supported",
+                        "reason": "Should be skipped.",
+                    }
+                ]
+            }
+        }
+    )
+
+    from src.research import claim_verifier as cv_mod
+
+    orig_lookup = cv_mod._build_excerpt_lookup
+
+    def slow_lookup(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.15)
+        return orig_lookup(*args, **kwargs)
+
+    monkeypatch.setattr(cv_mod, "_build_excerpt_lookup", slow_lookup)
+
+    run = await evaluate_claim_support(
+        candidates, pool, retrieved, _StubRouter(provider)
+    )
+    assert run.called_model is False
+    assert provider.calls == []
+    assert run.assessments[0].status == "not_assessed"
+    assert "insufficient time" in run.assessments[0].reason

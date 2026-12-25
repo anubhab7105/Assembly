@@ -68,7 +68,7 @@ _RECORDED_PAIR_RE = re.compile(
     re.MULTILINE,
 )
 _RECORDED_SOURCE_BLOCK_RE = re.compile(
-    rf"^{re.escape(UNTRUSTED_OPEN)} \[(pool-\d+)\] title=[^\r\n]*>\r?\n"
+    rf"^{re.escape(UNTRUSTED_OPEN)} \[(pool-[0-9]+)\] title=[^\r\n]*>\r?\n"
     rf"URL: ([^\r\n]+)(?:\r?\nURL-SHA256: ([0-9a-f]{{64}}))?$",
     re.MULTILINE,
 )
@@ -260,9 +260,10 @@ def _parse_pool_index(source_id: str) -> int | None:
     if not source_id.startswith("pool-"):
         return None
     raw = source_id.removeprefix("pool-")
-    if not raw.isdigit():
+    if not (raw.isascii() and raw.isdigit()):
         return None
-    return int(raw)
+    idx = int(raw)
+    return idx if idx > 0 else None
 
 
 def _resource_key_digest(resource_key: str) -> str:
@@ -864,6 +865,13 @@ async def evaluate_claim_support(
     on_usage: Callable[[VerifierAttemptUsage], None] | None = None,
 ) -> ClaimVerificationRun:
     """Evaluate claim-source candidates against sanitized retrieved excerpts."""
+    loop = asyncio.get_running_loop()
+    timeout_s = (
+        min(DEFAULT_VERIFIER_TIMEOUT_SECONDS, max(1.0, remaining_seconds - 0.5))
+        if remaining_seconds is not None
+        else DEFAULT_VERIFIER_TIMEOUT_SECONDS
+    )
+    deadline_at = loop.time() + timeout_s
     is_replay = isinstance(router, ReplayRouter)
     replay_record: Mapping[str, Any] | None = (
         router.peek_record() if is_replay else None
@@ -977,13 +985,11 @@ async def evaluate_claim_support(
         "reasoning_tokens": 0,
         "total_tokens": 0,
     }
-    timeout_s = (
-        min(DEFAULT_VERIFIER_TIMEOUT_SECONDS, max(1.0, remaining_seconds - 0.5))
-        if remaining_seconds is not None
-        else DEFAULT_VERIFIER_TIMEOUT_SECONDS
-    )
-    loop = asyncio.get_running_loop()
-    deadline_at = loop.time() + timeout_s
+    if not is_replay and (deadline_at - loop.time()) <= 0.05:
+        return _finish_unassessed(
+            "Skipped: insufficient time remaining in execution budget.",
+            called_model=False,
+        )
 
     async def _invoke(target: Any, msgs: list[ChatMessage]) -> _ModelVerificationReply:
         nonlocal decision

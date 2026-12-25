@@ -50,7 +50,8 @@ These assessments check consistency with the bounded retrieved excerpt only; the
 - Overlong claims (`> 500` normalized chars) and claims containing reserved block delimiters stay `not_assessed` rather than being prefix-truncated before evaluation.
 - If the first source block's metadata alone leaves no usable excerpt budget within `6,000` chars, that pair remains `not_assessed`.
 - Conflicting duplicate judgments for the same `(claim_id, source_id)` pair fail closed to `not_assessed`; identical duplicates retain one judgment.
-- Primary, validation-retry, and fallback attempts share a single monotonic deadline (`asyncio.timeout_at`), skipping fallback when no time remains.
+- Primary, validation-retry, and fallback attempts share a single monotonic deadline (`asyncio.timeout_at`) initialized at the entry of `evaluate_claim_support()` so preprocessing and routing time is deducted from the budget, skipping the model call or fallback when no time remains.
+- Pool source ID parsing (`_parse_pool_index()`) requires positive ASCII digits only (`isascii() and isdigit()`), safely rejecting Unicode superscripts/non-ASCII numerals (such as `pool-²`) as `not_assessed`.
 - `ClaimVerificationRun.failed` propagates `ok=False` to the `"verification"` call-log record when an attempted evaluation fails.
 - `CitationManager.verification_for()` applies the same safe HTTP(S) URL check as `corroborated_claim_ids()` when counting `supported_domains`, while keeping `contradicted` assessments as an unconditional veto.
 - Non-string provider response contents are rejected before parsing (`ValueError`) and routed through the standard validation retry and fail-closed `not_assessed` path. The orchestrator also wraps `evaluate_claim_support()` in an `except Exception` boundary after `asyncio.CancelledError` so unexpected adapter exceptions preserve the synthesized answer as unassessed and record `ok=False`.
