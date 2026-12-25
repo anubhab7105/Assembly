@@ -1566,3 +1566,9 @@ Final composition records unassessed claim/source pairs and preserves citation n
 
 - Updated the global footer to credit Anubhab Das as **Creator & Lead Maintainer** and Piyush Barua as **Maintainer**, in that order. Piyush's name links to the portfolio supplied for this change; both credits reuse the existing footer maintainer styling. The corresponding decision is recorded in `docs/decisions.md`.
 - Verification at the time of the initial PR implementation: the PR branch was inspected to confirm both labels, their order, and the portfolio link; the Vercel preview deployment completed successfully and GitGuardian reported no secrets. The `backend-test` and `build-and-test` jobs were still in progress, and CodeRabbit was rate-limited (no review result was produced). No local automated tests were run; the in-progress CI jobs and rate-limited review are not recorded as passing.
+
+## 2026-12-25 — Issue #171: offline tests for the GitHub contributors fetch
+
+- Added 10 offline tests for `getAssemblyContributors()` covering pagination, failed and rejected pull-request requests, profile-name trimming and fallback, one profile request per distinct contributor, and consistent request headers with and without `GITHUB_TOKEN`. `fetch` is mocked, and mocked globals and environment variables are restored after each test.
+- Added `src/lib/github-contributors.test.ts` to `frontend/vitest.storage.config.mts`, so `npm test` and the existing CI step run it. No application code or dependencies changed.
+- Verification: `npm test` → 87 passed; `npx tsc --noEmit` and ESLint on both changed frontend files → clean. The production build, Playwright and backend suites were not run locally because only tests and test configuration changed.
