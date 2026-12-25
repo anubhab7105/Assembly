@@ -826,14 +826,19 @@ class ModelRouter:
         return max(token_util, call_util)
 
     def fallback_for(
-        self, decision: RoutingDecision, error: Exception
+        self,
+        decision: RoutingDecision,
+        error: Exception,
+        allowed_families: list[str] | None = None,
     ) -> RoutingDecision | None:
         """Next model after a call failure: different family first, then the
         same family via a different provider. Never the same model again."""
+        allowed = normalize_allowed_families(allowed_families)
         pool = [
             (pid, mid, fam)
             for pid, mid, fam in self._role_models(decision.role or "solver")
             if (pid, mid) != (decision.provider_name, decision.model)
+            and (allowed is None or fam in allowed)
             and self._usable_model(pid, mid)
         ]
         # Prefer least-loaded buckets (stable sort preserves catalog priority on ties)

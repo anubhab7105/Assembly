@@ -43,6 +43,7 @@ from src.orchestration.composer import (
     MODERATE_BAND,
     attribution_footer,
     compose_final_answer,
+    extract_claim_source_candidates,
 )
 from src.orchestration.consensus import ConsensusEngine, ConsensusReport
 from src.orchestration.debate import DebateManager
@@ -60,6 +61,11 @@ from src.providers.router import (
     ModelRouter,
     PinViolationError,
     normalize_allowed_families,
+)
+from src.research.claim_verifier import (
+    VerifierAttemptUsage,
+    evaluate_claim_support,
+    has_recorded_verifier_call,
 )
 from src.research.crawler import crawl_search_results, normalize_search_results
 from src.research.router import SearchRouter, default_providers
@@ -1667,6 +1673,114 @@ class Orchestrator:
                 or role_degraded
             )
 
+            claim_candidates, _, _, _ = extract_claim_source_candidates(
+                final_output.position,
+                list(final_output.evidence),
+                numbered_sources,
+            )
+            evaluated_assessments = None
+            if (
+                claim_candidates or has_recorded_verifier_call(router)
+            ) and not deadline.cancel_requested:
+                verify_attempts: list[VerifierAttemptUsage] = []
+                verify_usage_recorded = False
+
+                def _track_verify_usage(attempt: VerifierAttemptUsage) -> None:
+                    verify_attempts.append(attempt)
+
+                def _flush_verify_usage(
+                    *, fallback_run: object = None, force_failed: bool = False
+                ) -> None:
+                    nonlocal total_tokens, verify_usage_recorded
+                    if verify_usage_recorded:
+                        return
+                    verify_usage_recorded = True
+                    if verify_attempts:
+                        for attempt in verify_attempts:
+                            total_tokens += attempt.total_tokens
+                            budget.record_tokens(attempt.total_tokens)
+                            _record_call(
+                                "verification",
+                                "claim_verifier",
+                                "claim_verifier",
+                                attempt.provider,
+                                attempt.model,
+                                attempt.family,
+                                attempt.input_tokens,
+                                attempt.output_tokens,
+                                attempt.reasoning_tokens,
+                                attempt.total_tokens,
+                                round_number,
+                                ok=False if force_failed else attempt.ok,
+                            )
+                    elif fallback_run is not None and (
+                        getattr(fallback_run, "called_model", False)
+                        or getattr(fallback_run, "total_tokens", 0)
+                    ):
+                        run_tokens = int(getattr(fallback_run, "total_tokens", 0) or 0)
+                        total_tokens += run_tokens
+                        budget.record_tokens(run_tokens)
+                        _record_call(
+                            "verification",
+                            "claim_verifier",
+                            "claim_verifier",
+                            str(getattr(fallback_run, "provider", "") or ""),
+                            str(getattr(fallback_run, "model", "") or ""),
+                            str(getattr(fallback_run, "family", "") or ""),
+                            int(getattr(fallback_run, "input_tokens", 0) or 0),
+                            int(getattr(fallback_run, "output_tokens", 0) or 0),
+                            int(getattr(fallback_run, "reasoning_tokens", 0) or 0),
+                            run_tokens,
+                            round_number,
+                            ok=False
+                            if force_failed
+                            else (not bool(getattr(fallback_run, "failed", False))),
+                        )
+                    elif force_failed:
+                        _record_call(
+                            "verification",
+                            "claim_verifier",
+                            "claim_verifier",
+                            "",
+                            "",
+                            "",
+                            0,
+                            0,
+                            0,
+                            0,
+                            round_number,
+                            ok=False,
+                        )
+
+                try:
+                    verify_run = await evaluate_claim_support(
+                        candidates=claim_candidates,
+                        sources_pool=numbered_sources,
+                        retrieved_sources=search_results,
+                        router=router,
+                        time_budget_minutes=time_budget_minutes,
+                        allowed_families=allowed_families,
+                        remaining_seconds=deadline.remaining(),
+                        on_usage=_track_verify_usage,
+                    )
+                except asyncio.CancelledError:
+                    if verify_attempts:
+                        _flush_verify_usage(force_failed=True)
+                    raise
+                except Exception as verify_exc:  # noqa: BLE001 — preserve synthesized answer on unexpected verifier error
+                    logger.warning(
+                        "Verify  │ Claim verification raised unexpected %s; keeping answer unassessed",
+                        type(verify_exc).__name__,
+                    )
+                    _flush_verify_usage(force_failed=True)
+                    warnings.append(
+                        "Claim-support evaluation failed; cited sources remain unassessed."
+                    )
+                else:
+                    _flush_verify_usage(fallback_run=verify_run)
+                    warnings.extend(verify_run.warnings)
+                    evaluated_assessments = verify_run.assessments
+
             composed = compose_final_answer(
                 agent_outputs=valid_outputs,
                 consensus_score=final_consensus_score,
@@ -1688,6 +1802,7 @@ class Orchestrator:
                 family_degraded=family_degraded,
                 missing_roles=missing_roles,
                 role_degraded=role_degraded,
+                claim_assessments=evaluated_assessments,
             )
             warnings.extend(composed.warnings)
             sources = [s.model_dump() for s in composed.sources]
