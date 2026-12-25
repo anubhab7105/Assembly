@@ -194,7 +194,7 @@ Critique activity is counted separately from disagreements and rounds. `critique
 - `failed`: reviews that raised an error, timed out, or returned the error placeholder.
 - `independent_reruns`: agents with no peer answer to review, which re-ran alone. These are not critiques.
 
-The event is sent when the calls start and again when they end; the later one replaces the earlier one. If a run stops in between, the remaining calls have no recorded outcome. `execution.completed.critique_activity` lists the final counts for every round: `[]` means no critique round ran, and a missing value means it was not recorded. Saved runs without these fields show "Not recorded".
+The event is sent when the calls start and again when they end; the later one replaces the earlier one. If a run is cancelled in between, calls that had already ended keep their outcome and the rest have none. `execution.completed.critique_activity` lists the final counts for every round: `[]` means no critique round ran, and a missing value means it was not recorded. Saved runs without these fields show "Not recorded".
 
 ### Anti-echo checks
 

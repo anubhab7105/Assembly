@@ -48,7 +48,8 @@ class DebateManager:
         # ModelsConfig for per-recipient context budgets; None keeps the
         # legacy fixed caps (used by older call sites and unit tests).
         self._config = config
-        # Critique counts of the latest finished round, for the caller to report.
+        # Critique counts of the latest round, for the caller to report. After a
+        # cancelled round they cover the calls that had already ended.
         self.last_critique_activity: dict[str, int] = {}
 
     async def run_debate_round(
@@ -114,6 +115,7 @@ class DebateManager:
             "failed": 0,
             "independent_reruns": len(agents) - attempted,
         }
+        self.last_critique_activity = activity
         tasks = []
         for agent, others_raw in zip(agents, peer_outputs, strict=True):
             if others_raw:
@@ -157,10 +159,15 @@ class DebateManager:
             for task in tasks:
                 task.cancel()
             await own_tracker.drain()
-            if on_agent_failed is not None:
-                for agent, task in zip(agents, tasks, strict=True):
-                    if task.done() and not task.cancelled() and task.exception():
-                        on_agent_failed(agent)
+            for agent, peers, task in zip(agents, peer_outputs, tasks, strict=True):
+                if not task.done() or task.cancelled():
+                    continue  # stopped by this cancellation: no known outcome
+                error = task.exception()
+                if error is not None and on_agent_failed is not None:
+                    on_agent_failed(agent)
+                if peers:
+                    ok = error is None and is_successful_output(task.result())
+                    activity["completed" if ok else "failed"] += 1
             raise
         finally:
             # No orphaned tasks: stragglers are awaited here even when this
@@ -177,7 +184,6 @@ class DebateManager:
             and is_successful_output(result)
         )
         activity["failed"] = attempted - activity["completed"]
-        self.last_critique_activity = activity
 
         # Before anything below can be cancelled, so no failure is lost.
         if on_agent_failed is not None:

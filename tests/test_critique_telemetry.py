@@ -178,12 +178,13 @@ async def test_cancel_during_the_started_report_stops_the_critiques() -> None:
 
 
 async def test_cancel_mid_round_keeps_failures_that_already_happened() -> None:
-    """The failed call is recorded once; the call stopped by the cancel is not."""
+    """Ended calls keep their outcome; the one stopped by the cancel has none."""
     failed: list[str] = []
+    manager = DebateManager("exec-mid")
     round_task = asyncio.create_task(
-        DebateManager("exec-mid").run_debate_round(
-            [_Agent("down", "raise"), _Agent("slow", "hang")],
-            [_output("down"), _output("slow")],
+        manager.run_debate_round(
+            [_Agent("down", "raise"), _Agent("slow", "hang"), _Agent("ok")],
+            [_output("down"), _output("slow"), _output("ok")],
             "Q?",
             2,
             on_agent_failed=lambda agent: failed.append(agent.agent_id),
@@ -194,6 +195,12 @@ async def test_cancel_mid_round_keeps_failures_that_already_happened() -> None:
     await asyncio.wait({round_task}, timeout=1)
     assert round_task.cancelled()
     assert failed == ["down"]
+    assert manager.last_critique_activity == {
+        "attempted": 3,
+        "completed": 1,
+        "failed": 1,
+        "independent_reruns": 0,
+    }
 
 
 # ── Adversarial strike ─────────────────────────────────────────────
@@ -527,6 +534,52 @@ async def test_debate_failures_are_recorded_before_their_event_is_sent(
     )
     await _cancel_when_set(run, sending)
     assert len(recorded) == 2
+
+
+async def test_cancelled_run_reports_critiques_that_had_finished(
+    orchestrator: Orchestrator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hanging = asyncio.Event()
+
+    async def one_hangs(
+        self: DebateManager, agent: Any, question: str, *args: Any
+    ) -> AgentOutput:
+        if agent.agent_id == "agent_02":
+            hanging.set()
+            await asyncio.sleep(30)
+        return _output(agent.agent_id)
+
+    monkeypatch.setattr(DebateManager, "_agent_critique", one_hangs)
+    for provider in orchestrator.router._providers.values():
+        for role in ("solver", "critic"):
+            provider._scripts[role] = {
+                **provider._scripts[role],
+                "position": f"{role} view",
+                "confidence": 0.5,
+                "evidence": [],
+                "sources": [],
+                "supports": [],
+                "disagrees_with": [],
+            }
+    events: list[dict] = []
+
+    async def on_progress(event: dict) -> None:
+        events.append(event)
+
+    run = asyncio.create_task(
+        orchestrator.execute(
+            execution_id="test-cancelled-critiques",
+            question="1635+76=?",
+            time_budget_minutes=5,
+            on_progress=on_progress,
+        )
+    )
+    await _cancel_when_set(run, hanging)
+    final = _data(events, "critique.activity")[-1]
+    assert (final["attempted"], final["completed"], final["failed"]) == (2, 1, 0)
+    # Reported before the run ends, so clients still apply it.
+    names = [e["event_type"] for e in events]
+    assert names.index("execution.cancelled") > names.index("critique.activity") + 1
 
 
 async def test_blocked_subscriber_cannot_stop_synthesis_after_a_strike_timeout(

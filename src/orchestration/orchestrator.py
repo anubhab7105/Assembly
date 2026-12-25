@@ -1434,22 +1434,26 @@ class Orchestrator:
                     agent_manager.breaker.record_failure(agent.model, agent.agent_type)
                     cross_run_health().record_failure(agent.model, agent.agent_type)
 
-                outputs = await debate_manager.run_debate_round(
-                    agents=agents,
-                    current_outputs=outputs,
-                    question=question,
-                    round_number=round_number,
-                    timeout_s=deadline.timeout_for_call(),
-                    attachment_context=attachment_context,
-                    on_critiques_started=partial(
-                        emit_critique_activity, round_number, "debate"
-                    ),
-                    on_agent_failed=record_agent_failure,
-                )
-                budget.record_debate_round()
-                await emit_critique_activity(
-                    round_number, "debate", debate_manager.last_critique_activity
-                )
+                try:
+                    outputs = await debate_manager.run_debate_round(
+                        agents=agents,
+                        current_outputs=outputs,
+                        question=question,
+                        round_number=round_number,
+                        timeout_s=deadline.timeout_for_call(),
+                        attachment_context=attachment_context,
+                        on_critiques_started=partial(
+                            emit_critique_activity, round_number, "debate"
+                        ),
+                        on_agent_failed=record_agent_failure,
+                    )
+                    budget.record_debate_round()
+                finally:
+                    # Also when cancelled, so calls that had already ended keep
+                    # their outcome instead of the started event's zeros.
+                    await emit_critique_activity(
+                        round_number, "debate", debate_manager.last_critique_activity
+                    )
                 await emit_breaker_trips()
 
                 # Aggregate token usage from debate round (fresh calls only;
