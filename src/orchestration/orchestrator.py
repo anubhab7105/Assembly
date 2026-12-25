@@ -884,8 +884,8 @@ class Orchestrator:
             # Send agent info to frontend
             agent_info = agent_manager.get_agent_info()
 
-            # Track which providers are being used (active assignments plus
-            # any provider that produced a completed output).
+            # Track which providers produced a completed output (fall back to
+            # active assignments only until the first completed output lands).
             completed_output_providers: set[str] = set()
 
             def _refresh_providers_used(
@@ -896,12 +896,14 @@ class Orchestrator:
                         prov = str(getattr(out, "provider", "") or "").strip()
                         if prov and prov != "unknown":
                             completed_output_providers.add(prov)
+                if completed_output_providers:
+                    return sorted(completed_output_providers)
                 active_providers = {
                     a.provider.provider_name
                     for a in agent_manager.agents.values()
                     if getattr(getattr(a, "provider", None), "provider_name", "")
                 }
-                return sorted(completed_output_providers | active_providers)
+                return sorted(active_providers)
 
             providers_used = list(
                 {a.get("provider_name", "unknown") for a in agent_info}
@@ -1364,7 +1366,6 @@ class Orchestrator:
                         label = agent_manager.reroute_open_circuit(agent)
                         if label is not None:
                             agents[idx] = agent_manager.agents[agent.agent_id]
-                            providers_used = _refresh_providers_used()
                             await emit_event(
                                 ProgressEventType.AGENT_STATUS,
                                 {
@@ -1387,7 +1388,6 @@ class Orchestrator:
                     agents
                 )
                 if collision_reroutes:
-                    providers_used = _refresh_providers_used()
                     for agent_id, label in collision_reroutes:
                         await emit_event(
                             ProgressEventType.AGENT_STATUS,
@@ -1611,6 +1611,7 @@ class Orchestrator:
             # there is nothing else left to produce an answer.
             synth_budget = deadline.synthesis_timeout()
             attempt_timeout = max(12.0, min(35.0, synth_budget * 0.6))
+            synthesis_succeeded = False
             try:
                 async with asyncio.timeout(deadline.synthesis_timeout()):
                     final_output = await synthesizer.synthesize(
@@ -1621,6 +1622,7 @@ class Orchestrator:
                         providers_used=providers_used,
                         attempt_timeout_s=attempt_timeout,
                     )
+                synthesis_succeeded = True
                 numbered_sources = final_output._numbered_sources
             except (
                 TimeoutError,
@@ -1671,9 +1673,8 @@ class Orchestrator:
                 )
 
             # Aggregate token usage from synthesis
-            providers_used = _refresh_providers_used(
-                [final_output] if _output_succeeded(final_output) else None
-            )
+            if synthesis_succeeded and _output_succeeded(final_output):
+                providers_used = _refresh_providers_used([final_output])
             total_tokens += final_output.tokens_used
             budget.record_tokens(final_output.tokens_used)
             _record_call(
@@ -1688,6 +1689,7 @@ class Orchestrator:
                 final_output.reasoning_tokens,
                 final_output.tokens_used,
                 round_number,
+                ok=synthesis_succeeded,
             )
 
             # ════════════════════════════════════════════════════════════

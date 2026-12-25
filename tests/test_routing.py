@@ -1664,3 +1664,136 @@ async def test_unusable_fallback_output_does_not_block_critic_reroute(
     label = manager.reroute_open_circuit(critic)
     assert label is not None
     assert manager.agents[critic.agent_id].family == "gemini"
+
+
+async def test_collision_repair_preserves_completed_critic_provenance_until_new_success(
+    tmp_path: Path,
+) -> None:
+    """Collision repair keeps the replacement critic active while preserving
+    the original critic's completed provenance through failures and
+    carry-forwards, replacing it only when a subsequent output succeeds."""
+    from src.agents.base_agent import AgentOutput
+
+    providers = {
+        "pa": [{"id": "pa-oss", "family": "gpt-oss", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver", "critic"]}],
+        "pc": [{"id": "pc-gem", "family": "gemini", "roles": ["solver", "critic"]}],
+        "pd": [{"id": "pd-llama", "family": "llama", "roles": ["solver", "critic"]}],
+    }
+    router, _ = _router(
+        tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    router._providers["pa"] = MockProvider(provider_name="pa", model="pa-oss")
+    router._providers["pb"] = MockProvider(provider_name="pb", model="pb-qwen")
+    router._providers["pc"] = MockProvider(provider_name="pc", model="pc-gem")
+    router._providers["pd"] = MockProvider(provider_name="pd", model="pd-llama")
+
+    manager = AgentManager(router, "exec-collision-prov")
+    solver, critic = manager.create_team(_team("solver", "critic"))
+    assert solver.family == "gpt-oss"
+    assert critic.family == "qwen"
+    orig_provider = critic.provider.provider_name
+    orig_model = critic.model
+    orig_family = critic.family
+
+    # Critic completes its initial run on pb/pb-qwen.
+    critic_out = await manager._run_with_retry(critic, "Critique this?")
+    assert critic_out.outcome == "primary_success"
+    assert critic_out.provider == orig_provider
+    assert critic_out.model == orig_model
+    orig_reason = manager._decisions[critic.agent_id].reason
+
+    # Solver completes via fallback on qwen, colliding with the critic's active family.
+    solver_out = AgentOutput(
+        agent_id=solver.agent_id,
+        agent_type="solver",
+        position="solver answer",
+        confidence=0.8,
+        provider="pb",
+        model="pb-qwen",
+        family="qwen",
+        outcome="fallback_success",
+    )
+    manager.sync_round_outputs([solver_out, critic_out])
+
+    agents = [solver, critic]
+    reroutes = manager.reroute_critic_family_collisions(agents)
+    assert len(reroutes) == 1
+    replacement = manager.agents[critic.agent_id]
+    assert replacement is not critic
+    assert agents[1] is replacement
+    assert replacement.family != orig_family
+
+    # 1. Completed provenance preserves the original critic's provider/model/family.
+    info = {e["agent_id"]: e for e in manager.get_agent_info()}
+    assert info[critic.agent_id]["provider_name"] == orig_provider
+    assert info[critic.agent_id]["model"] == orig_model
+    assert info[critic.agent_id]["family"] == orig_family
+    assert info[critic.agent_id]["reason"] == orig_reason
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine)()
+    _persist_agent_runs(db, "exec-collision-prov-1", manager.get_agent_info())
+    db.commit()
+    rows = (
+        db.query(AgentRun)
+        .filter(AgentRun.execution_id == "exec-collision-prov-1")
+        .filter(AgentRun.agent_type == "critic")
+        .all()
+    )
+    assert len(rows) == 1
+    assert (rows[0].provider, rows[0].model) == (orig_provider, orig_model)
+
+    # 2. Failed debate output and carry-forward on replacement do not overwrite provenance.
+    failed_out = AgentOutput(
+        agent_id=critic.agent_id,
+        agent_type="critic",
+        position="Unable to complete analysis due to an error.",
+        confidence=0.1,
+        provider=replacement.provider.provider_name,
+        model=replacement.model,
+        family=replacement.family,
+        outcome="failed",
+    )
+    carry_forward = AgentOutput(
+        agent_id=critic.agent_id,
+        agent_type="critic",
+        position=critic_out.position,
+        confidence=critic_out.confidence,
+        provider=orig_provider,
+        model=orig_model,
+        family=orig_family,
+        failed_round=1,
+        outcome="primary_success",
+    )
+    manager.sync_round_outputs([failed_out, carry_forward])
+    info = {e["agent_id"]: e for e in manager.get_agent_info()}
+    assert info[critic.agent_id]["provider_name"] == orig_provider
+    assert info[critic.agent_id]["model"] == orig_model
+    assert info[critic.agent_id]["family"] == orig_family
+    assert info[critic.agent_id]["reason"] == orig_reason
+
+    # 3. Subsequent successful debate output on replacement updates provenance.
+    replacement_out = await manager._run_with_retry(replacement, "Re-critique?")
+    assert replacement_out.outcome == "primary_success"
+    manager.sync_round_outputs([replacement_out])
+    info = {e["agent_id"]: e for e in manager.get_agent_info()}
+    assert info[critic.agent_id]["provider_name"] == replacement.provider.provider_name
+    assert info[critic.agent_id]["model"] == replacement.model
+    assert info[critic.agent_id]["family"] == replacement.family
+
+    _persist_agent_runs(db, "exec-collision-prov-2", manager.get_agent_info())
+    db.commit()
+    rows = (
+        db.query(AgentRun)
+        .filter(AgentRun.execution_id == "exec-collision-prov-2")
+        .filter(AgentRun.agent_type == "critic")
+        .all()
+    )
+    assert len(rows) == 1
+    assert (rows[0].provider, rows[0].model) == (
+        replacement.provider.provider_name,
+        replacement.model,
+    )
+    db.close()

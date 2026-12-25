@@ -320,7 +320,7 @@ def _evaluate_family_headroom(
             missing_roles=missing_roles,
             minimum_families=warn_at,
             recommended_families=ok_at,
-            headroom_above_minimum=0,
+            headroom_above_minimum=max(0, count - warn_at),
             low_headroom=True,
             blocked=True,
             warning=warning,

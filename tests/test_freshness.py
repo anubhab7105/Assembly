@@ -858,9 +858,45 @@ def test_family_headroom_missing_critic_role_is_blocked(tmp_path: Path) -> None:
     assert hr.level == "BLOCKED"
     assert hr.blocked is True
     assert hr.missing_roles == ["critic"]
+    assert hr.headroom_above_minimum == 0
     assert hr.warning is not None and "critic" in hr.warning
     assert "verified quota metadata covers them" in hr.warning
     assert "stale: critic_stale" in hr.warning
+
+
+def test_family_headroom_missing_critic_with_three_families_reports_headroom(
+    tmp_path: Path,
+) -> None:
+    config = _catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "llama",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pb": {
+                "family": "qwen",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+            "pc": {
+                "family": "gemini",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+        },
+    )
+    sweep = sweep_freshness(config, today=_TODAY)
+    hr = sweep.family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.blocked is True
+    assert hr.missing_roles == ["critic"]
+    assert hr.families_count == 3
+    assert hr.headroom_above_minimum == 1
 
 
 def test_family_headroom_missing_role_without_metadata_exclusion(

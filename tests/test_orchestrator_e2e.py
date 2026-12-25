@@ -451,3 +451,216 @@ async def test_single_family_outputs_cap_high_confidence_in_answer_and_event(
     assert len(completed) == 1
     assert completed[0]["data"]["confidence_label"] == "medium"
     assert any("confidence reduced from High to Moderate" in w for w in result.warnings)
+
+
+async def test_failed_synthesis_provider_excluded_from_attribution(
+    orchestrator: Orchestrator,
+) -> None:
+    """When synthesis fails on a distinct provider, it must not be credited anywhere."""
+    from types import SimpleNamespace
+
+    from src.providers.mock_provider import MockProvider
+
+    mock_a = MockProvider(provider_name="mock-a")
+    mock_b = MockProvider(provider_name="mock-b")
+    mock_c = MockProvider(provider_name="mock-c")
+    orchestrator.router._providers = {
+        "mock-a": mock_a,
+        "mock-b": mock_b,
+        "mock-c": mock_c,
+    }
+    for prov in (mock_a, mock_b, mock_c):
+        prov._scripts["solver"] = {
+            **prov._scripts["solver"],
+            "position": "2 + 2 = 4",
+            "confidence": 0.9,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+        prov._scripts["critic"] = {
+            **prov._scripts["critic"],
+            "position": "2 + 2 = 4",
+            "confidence": 0.9,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+
+    def _route_team(
+        team_spec: list[dict[str, str]],
+        problem_type: str = "general",
+        complexity: str = "medium",
+        time_budget_minutes: int | None = None,
+        allowed_families: list[str] | None = None,
+    ) -> SimpleNamespace:
+        decisions = [
+            SimpleNamespace(
+                provider=mock_a if idx % 2 == 0 else mock_b,
+                provider_name="mock-a" if idx % 2 == 0 else "mock-b",
+                model="model-a" if idx % 2 == 0 else "model-b",
+                family="gemini" if idx % 2 == 0 else "llama",
+                role=spec.get("agent_type", "solver"),
+                reason="test team assignment",
+            )
+            for idx, spec in enumerate(team_spec)
+        ]
+        return SimpleNamespace(
+            decisions=decisions,
+            degraded=False,
+            warnings=[],
+            families=["gemini", "llama"],
+        )
+
+    async def _fail_synth(*args, **kwargs):
+        raise TimeoutError("mock-c timed out")
+
+    orig_route = orchestrator.router.route
+
+    def _route_with_synth_c(*args, **kwargs):
+        if kwargs.get("agent_type") == "synthesizer":
+            return SimpleNamespace(
+                provider=mock_c,
+                provider_name="mock-c",
+                model="model-c",
+                family="qwen",
+                role="synthesizer",
+                reason="test synth on mock-c",
+            )
+        return orig_route(*args, **kwargs)
+
+    orchestrator.router.route_team = _route_team  # type: ignore[method-assign]
+    orchestrator.router.route = _route_with_synth_c  # type: ignore[method-assign]
+    mock_c.generate = _fail_synth  # type: ignore[method-assign]
+
+    events: list[dict] = []
+
+    async def _collect(event: dict) -> None:
+        events.append(event)
+
+    result = await orchestrator.execute(
+        execution_id="test-exec-synth-fail-attribution",
+        question="2+2=?",
+        time_budget_minutes=5,
+        on_progress=_collect,
+    )
+    assert result.status == "completed"
+    assert "mock-c" not in result.providers_used
+    assert set(result.providers_used).issubset({"mock-a", "mock-b"})
+    assert "mock-a" in result.providers_used
+
+    completed = [e for e in events if e["event_type"] == "execution.completed"]
+    assert len(completed) == 1
+    assert completed[0]["data"]["providers_used"] == result.providers_used
+
+    footer = result.answer.rsplit("🤖", 1)[-1]
+    assert "Mock-C" not in footer
+    assert "mock-c" not in footer.lower()
+    for prov in result.providers_used:
+        assert prov.title() in footer
+
+    assert any("synthesis" in w.lower() for w in result.warnings)
+
+
+async def test_successful_synthesis_provider_included_in_attribution(
+    orchestrator: Orchestrator,
+) -> None:
+    """When synthesis succeeds on a distinct provider, it IS credited everywhere."""
+    from types import SimpleNamespace
+
+    from src.providers.mock_provider import MockProvider
+
+    mock_a = MockProvider(provider_name="mock-a")
+    mock_b = MockProvider(provider_name="mock-b")
+    mock_c = MockProvider(provider_name="mock-c")
+    orchestrator.router._providers = {
+        "mock-a": mock_a,
+        "mock-b": mock_b,
+        "mock-c": mock_c,
+    }
+    for prov in (mock_a, mock_b, mock_c):
+        prov._scripts["solver"] = {
+            **prov._scripts["solver"],
+            "position": "2 + 2 = 4",
+            "confidence": 0.9,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+        prov._scripts["critic"] = {
+            **prov._scripts["critic"],
+            "position": "2 + 2 = 4",
+            "confidence": 0.9,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+
+    def _route_team(
+        team_spec: list[dict[str, str]],
+        problem_type: str = "general",
+        complexity: str = "medium",
+        time_budget_minutes: int | None = None,
+        allowed_families: list[str] | None = None,
+    ) -> SimpleNamespace:
+        decisions = [
+            SimpleNamespace(
+                provider=mock_a if idx % 2 == 0 else mock_b,
+                provider_name="mock-a" if idx % 2 == 0 else "mock-b",
+                model="model-a" if idx % 2 == 0 else "model-b",
+                family="gemini" if idx % 2 == 0 else "llama",
+                role=spec.get("agent_type", "solver"),
+                reason="test team assignment",
+            )
+            for idx, spec in enumerate(team_spec)
+        ]
+        return SimpleNamespace(
+            decisions=decisions,
+            degraded=False,
+            warnings=[],
+            families=["gemini", "llama"],
+        )
+
+    orig_route = orchestrator.router.route
+
+    def _route_with_synth_c(*args, **kwargs):
+        if kwargs.get("agent_type") == "synthesizer":
+            return SimpleNamespace(
+                provider=mock_c,
+                provider_name="mock-c",
+                model="model-c",
+                family="qwen",
+                role="synthesizer",
+                reason="test synth on mock-c",
+            )
+        return orig_route(*args, **kwargs)
+
+    orchestrator.router.route_team = _route_team  # type: ignore[method-assign]
+    orchestrator.router.route = _route_with_synth_c  # type: ignore[method-assign]
+
+    events: list[dict] = []
+
+    async def _collect(event: dict) -> None:
+        events.append(event)
+
+    result = await orchestrator.execute(
+        execution_id="test-exec-synth-ok-attribution",
+        question="2+2=?",
+        time_budget_minutes=5,
+        on_progress=_collect,
+    )
+    assert result.status == "completed"
+    assert "mock-c" in result.providers_used
+
+    completed = [e for e in events if e["event_type"] == "execution.completed"]
+    assert len(completed) == 1
+    assert completed[0]["data"]["providers_used"] == result.providers_used
+
+    footer = result.answer.rsplit("🤖", 1)[-1]
+    assert "Mock-C" in footer
+    for prov in result.providers_used:
+        assert prov.title() in footer
