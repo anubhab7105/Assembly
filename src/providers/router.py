@@ -840,6 +840,7 @@ class ModelRouter:
         allowed_families: list[str] | None = None,
         *,
         role_pins: Mapping[str, RoutingDecision] | None = None,
+        today: date | None = None,
     ) -> TeamRouting:
         """Route a whole team with family-diversity guarantees.
 
@@ -859,7 +860,7 @@ class ModelRouter:
           unpinned roles so solver/critic independence is evaluated against
           the effective pinned team.
         """
-        today = date.today()
+        today = today or date.today()
         self._enforce_minimum(today=today)
         allowed = normalize_allowed_families(allowed_families)
         pins = dict(role_pins) if role_pins else {}

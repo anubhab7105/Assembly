@@ -706,3 +706,131 @@ async def test_run_verification_reports_missing_keys() -> None:
     assert valid_keys == {}
     assert models == []
     assert issues == ["No API keys were supplied for this run."]
+
+
+def test_researcher_pin_reducing_diversity_with_researcher_only_family_is_rejected() -> (
+    None
+):
+    from src.providers.router import PinViolationError
+
+    catalog = {
+        "groq": [
+            {
+                "id": "llama-solver-researcher",
+                "family": "llama",
+                "roles": ["solver", "researcher"],
+            }
+        ],
+        "cerebras": [
+            {
+                "id": "qwen-critic",
+                "family": "qwen",
+                "roles": ["critic"],
+            }
+        ],
+        "openrouter": [
+            {
+                "id": "mistral-researcher",
+                "family": "mistral",
+                "roles": ["researcher"],
+            }
+        ],
+    }
+    keys = {
+        "groq": CANARY_PROV,
+        "cerebras": "csk-TEST-KEY-123",
+        "openrouter": "sk-TEST-KEY-456",
+    }
+    team = [
+        {"agent_type": "solver", "role_description": "Solve"},
+        {"agent_type": "critic", "role_description": "Critique"},
+        {"agent_type": "researcher", "role_description": "Research"},
+    ]
+
+    unpinned_ctx = _ctx_with_catalog(catalog, provider_keys=keys)
+    baseline = unpinned_ctx.router.route_team(team)
+    assert set(baseline.families) == {"llama", "qwen", "mistral"}
+
+    pinned_ctx = _ctx_with_catalog(
+        catalog,
+        provider_keys=keys,
+        pins={"researcher": "llama-solver-researcher"},
+    )
+    with pytest.raises(
+        PinViolationError, match="reduce the team's final model-family diversity"
+    ):
+        pinned_ctx.router.route_team(team)
+
+
+def test_pin_route_team_uses_single_today_snapshot_across_midnight(
+    tmp_path, monkeypatch
+) -> None:
+    from datetime import date, timedelta
+    from unittest.mock import patch
+
+    import src.api.request_context as req_ctx_mod
+    import src.providers.router as router_mod
+    from src.providers.config import load_models_config, safe_quota_expiry
+    from src.providers.quota import QuotaLimiter
+    from tests.conftest import make_models_yaml
+
+    path = make_models_yaml(
+        tmp_path,
+        {
+            "groq": [
+                {
+                    "id": "llama-solver",
+                    "family": "llama",
+                    "roles": ["solver", "critic"],
+                }
+            ],
+            "cerebras": [
+                {
+                    "id": "qwen-critic",
+                    "family": "qwen",
+                    "roles": ["solver", "critic"],
+                }
+            ],
+        },
+    )
+    isolated_limiter = QuotaLimiter(config=load_models_config(path))
+    keys = {"groq": CANARY_PROV, "cerebras": "csk-TEST-KEY-123"}
+
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=path),
+        patch("src.providers.router.get_limiter", return_value=isolated_limiter),
+        patch("src.api.request_context.get_limiter", return_value=isolated_limiter),
+    ):
+        ctx = req_ctx_mod.build_request_context(
+            keys,
+            None,
+            [],
+            {"critic": "qwen-critic"},
+            [],
+        )
+
+    verified = ctx.router.config.providers["cerebras"].quota_last_verified
+    assert verified is not None
+    boundary = safe_quota_expiry(verified)
+    assert boundary is not None
+    stale_day = boundary + timedelta(days=1)
+
+    calls = {"n": 0}
+
+    class _RolloverDate(date):
+        @classmethod
+        def today(cls) -> date:
+            calls["n"] += 1
+            return boundary if calls["n"] == 1 else stale_day
+
+    monkeypatch.setattr(req_ctx_mod, "date", _RolloverDate)
+    monkeypatch.setattr(router_mod, "date", _RolloverDate)
+
+    routing = ctx.router.route_team(
+        [
+            {"agent_type": "solver", "role_description": "Solve"},
+            {"agent_type": "critic", "role_description": "Critique"},
+        ]
+    )
+    assert calls["n"] == 1
+    assert set(routing.families) == {"llama", "qwen"}

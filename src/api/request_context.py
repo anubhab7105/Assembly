@@ -8,6 +8,7 @@ Keys stay in memory only and are never logged (names alone are ever logged).
 import asyncio
 from collections.abc import Collection
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 from src.core.keystore import wrap_keys
@@ -382,7 +383,7 @@ def _filtered_router(
         def __getattr__(self, name: str) -> Any:  # delegate everything else
             return getattr(self._w, name)
 
-        def _pin_decision(self, role: str) -> Any:
+        def _pin_decision(self, role: str, *, today: date | None = None) -> Any:
             pin = self._pins.get(role)
             if pin is None:
                 return None
@@ -394,7 +395,9 @@ def _filtered_router(
                     "Check its API key and retry."
                 )
             spec = self._w.config.providers.get(provider_id)
-            if spec is None or not self._w._provider_is_routable(provider_id, spec):
+            if spec is None or not self._w._provider_is_routable(
+                provider_id, spec, today=today
+            ):
                 raise PinViolationError(
                     f"Pinned provider for {role!r} is currently unroutable "
                     "(disabled, missing models, or stale/expired quota metadata). "
@@ -450,17 +453,20 @@ def _filtered_router(
             )
 
         def route_team(self, team: list[dict[str, Any]], *a: Any, **k: Any) -> Any:
+            today = k.pop("today", None) or date.today()
             team_roles = {
                 spec.get("agent_type", "solver")
                 for spec in team
                 if isinstance(spec, dict)
             }
             resolved_pins = {
-                role: self._pin_decision(role)
+                role: self._pin_decision(role, today=today)
                 for role in self._pins
                 if role in team_roles
             }
-            routing = self._w.route_team(team, *a, **k, role_pins=resolved_pins)
+            routing = self._w.route_team(
+                team, *a, **k, role_pins=resolved_pins, today=today
+            )
             decisions = routing.decisions
 
             # Defense-in-depth validation against the final assignments.
@@ -485,7 +491,7 @@ def _filtered_router(
             available_solver_families = {
                 family
                 for _, _, family in self._w._candidates(
-                    "solver", forbid_families=critic_families
+                    "solver", forbid_families=critic_families, today=today
                 )
             }
             required_distinct = min(
@@ -509,9 +515,9 @@ def _filtered_router(
             families = [
                 fam for fam in dict.fromkeys(d.family for d in decisions) if fam
             ]
-            if len(families) < min(len(team), len(self._w.available_families())):
+            if len(families) < len(team):
                 try:
-                    baseline = self._w.route_team(team, *a, **k)
+                    baseline = self._w.route_team(team, *a, **k, today=today)
                 except (RuntimeError, PinViolationError):
                     baseline = None
                 if baseline is not None and len(families) < len(baseline.families):

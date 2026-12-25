@@ -1,7 +1,7 @@
 """End-to-end orchestrator execution using only MockProvider (zero network)."""
 
 import asyncio
-from typing import Any
+from typing import Any, NoReturn
 
 from src.orchestration.orchestrator import Orchestrator
 from src.orchestration.workspace import EventType, WorkspaceEvent, workspace
@@ -514,12 +514,12 @@ async def test_failed_synthesis_provider_excluded_from_attribution(
             families=["gemini", "llama"],
         )
 
-    async def _fail_synth(*args, **kwargs):
+    async def _fail_synth(*args: Any, **kwargs: Any) -> NoReturn:
         raise TimeoutError("mock-c timed out")
 
     orig_route = orchestrator.router.route
 
-    def _route_with_synth_c(*args, **kwargs):
+    def _route_with_synth_c(*args: Any, **kwargs: Any) -> Any:
         if kwargs.get("agent_type") == "synthesizer":
             return SimpleNamespace(
                 provider=mock_c,
@@ -627,7 +627,7 @@ async def test_successful_synthesis_provider_included_in_attribution(
 
     orig_route = orchestrator.router.route
 
-    def _route_with_synth_c(*args, **kwargs):
+    def _route_with_synth_c(*args: Any, **kwargs: Any) -> Any:
         if kwargs.get("agent_type") == "synthesizer":
             return SimpleNamespace(
                 provider=mock_c,
