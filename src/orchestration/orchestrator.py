@@ -83,6 +83,12 @@ def cap_label_for_degraded(label: str, degraded: bool) -> str:
     return label
 
 
+# Longest wait for one progress event to reach a subscriber. A stalled
+# connection must not use up the time reserved for synthesis; desktop clients
+# can replay missed events from the stored log.
+PROGRESS_SEND_SECONDS = 2.0
+
+
 def uses_no_sources_blend(
     report: ConsensusReport, *, needs_research: bool, has_sources: bool
 ) -> bool:
@@ -2038,8 +2044,17 @@ class Orchestrator:
         started = asyncio.create_task(report_critique())
 
         async def report_outcome(completed: int = 0, failed: int = 0) -> None:
-            await started  # the started event always comes first
-            await report_critique(completed=completed, failed=failed)
+            # The started event comes first, but delivery is best effort: a
+            # blocked subscriber must not hold up recovery or synthesis.
+            await asyncio.wait({started}, timeout=PROGRESS_SEND_SECONDS)
+            started.cancel()
+            try:
+                async with asyncio.timeout(PROGRESS_SEND_SECONDS):
+                    await report_critique(completed=completed, failed=failed)
+            except TimeoutError:
+                logger.warning(
+                    "Orchestrator │ Critique outcome not delivered in time; continuing"
+                )
 
         try:
             async with asyncio.timeout(timeout_s):
@@ -2092,10 +2107,15 @@ class Orchestrator:
         callback: Callable[[dict], Awaitable[None]] | None,
         event: dict,
     ):
-        """Forward a recorder-built wire event to the frontend callback."""
+        """Forward a recorder-built wire event to the frontend callback.
+
+        Bounded by ``PROGRESS_SEND_SECONDS`` so a stalled subscriber delays
+        the run briefly instead of blocking it.
+        """
         if callback:
             try:
-                await callback(event)
+                async with asyncio.timeout(PROGRESS_SEND_SECONDS):
+                    await callback(event)
             except Exception as e:  # noqa: BLE001 — a broken callback must not kill the run
                 logger.error(
                     "Orchestrator │ Progress callback failed (type=%s)",

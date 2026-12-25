@@ -556,6 +556,29 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(legacy).not.toHaveProperty("critiqueActivity")
   })
 
+  it("restores run metrics from a backup after an older version removed them", async () => {
+    const consensusMetrics = {
+      factors: null,
+      weights: null,
+      new_info_rate: 0.5,
+      score_basis: "weighted" as const,
+    }
+    const store = new BrowserStorage()
+    await store.saveHistory({ ...baseRecord, consensusMetrics, critiqueActivity: [] })
+    const backup = await store.exportJSON()
+
+    // An older version rewrites the record with only the fields it knows.
+    await store.saveHistory(baseRecord)
+    expect(await store.getHistory("run-1")).toEqual(baseRecord)
+
+    await store.importJSON(backup)
+    expect(await store.getHistory("run-1")).toEqual({
+      ...baseRecord,
+      consensusMetrics,
+      critiqueActivity: [],
+    })
+  })
+
   it("serializes concurrent saveHistory mutations without dropping updates", async () => {
     const store = new BrowserStorage()
     const createdAt = new Date().toISOString()

@@ -255,6 +255,37 @@ async def test_cancel_during_the_strike_report_stops_the_strike() -> None:
     assert stopped.is_set()
 
 
+async def test_strike_timeout_does_not_wait_for_a_blocked_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("src.orchestration.orchestrator.PROGRESS_SEND_SECONDS", 0.05)
+    reports: list[dict] = []
+
+    async def blocked_send(counts: dict) -> None:
+        reports.append(counts)
+        await asyncio.sleep(30)
+
+    async def emit_event(event_type: Any, payload: dict) -> None:
+        return None
+
+    strike = Orchestrator()._run_adversarial_round(
+        ConsensusEngine(),
+        [_Agent("critic", "hang")],
+        "Q?",
+        [_output("a")],
+        1,
+        BudgetController(3),
+        emit_event,
+        timeout_s=0.05,
+        on_critique_activity=blocked_send,
+    )
+    async with asyncio.timeout(2) as guard:
+        with pytest.raises(TimeoutError):
+            await strike
+    assert not guard.expired()
+    assert [r["failed"] for r in reports] == [0, 1]
+
+
 @pytest.mark.parametrize("blocked_on", ["attempted", "failed"])
 async def test_strike_failure_survives_a_cancel_while_sending(blocked_on: str) -> None:
     """The failure is kept whether the first or the final event is blocked."""
@@ -468,6 +499,64 @@ async def test_debate_failures_are_recorded_before_their_event_is_sent(
     )
     await _cancel_when_set(run, sending)
     assert len(recorded) == 2
+
+
+async def test_blocked_subscriber_cannot_stop_synthesis_after_a_strike_timeout(
+    orchestrator: Orchestrator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The critic times out while every send is stuck: the run still completes."""
+    monkeypatch.setattr("src.orchestration.orchestrator.PROGRESS_SEND_SECONDS", 0.05)
+    monkeypatch.setattr(
+        "src.orchestration.time_controller.Deadline.timeout_for_call",
+        lambda self, *args, **kwargs: 0.3,
+    )
+    monkeypatch.setattr(
+        ConsensusEngine,
+        "select_adversarial_critic",
+        staticmethod(lambda critics, outputs: critics[0]),
+    )
+    strike_running = False
+
+    async def hanging_strike(self: ConsensusEngine, *args: Any, **kwargs: Any) -> None:
+        nonlocal strike_running
+        strike_running = True
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(ConsensusEngine, "adversarial_round", hanging_strike)
+    # Same position and no evidence: too agreeable, so the strike runs.
+    for provider in orchestrator.router._providers.values():
+        for role in ("solver", "critic"):
+            provider._scripts[role] = {
+                **provider._scripts[role],
+                "position": "1711",
+                "evidence": [],
+                "sources": [],
+                "supports": [],
+                "disagrees_with": [],
+            }
+    events: list[dict] = []
+
+    async def on_progress(event: dict) -> None:
+        events.append(event)
+        if strike_running:
+            await asyncio.sleep(30)
+
+    result = await asyncio.wait_for(
+        orchestrator.execute(
+            execution_id="test-blocked-subscriber",
+            question="1635+76=?",
+            time_budget_minutes=5,
+            on_progress=on_progress,
+        ),
+        timeout=5,
+    )
+    assert strike_running
+    assert result.status == "completed"
+    assert "synthesis.started" in [e["event_type"] for e in events]
+    # The failure is still counted, although no event about it was delivered.
+    (strike,) = _data(events, "execution.completed")[0]["critique_activity"]
+    assert strike["kind"] == "adversarial"
+    assert (strike["attempted"], strike["completed"], strike["failed"]) == (1, 0, 1)
 
 
 async def test_run_without_debate_records_that_no_critique_ran(

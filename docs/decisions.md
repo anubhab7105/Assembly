@@ -852,3 +852,15 @@ Append-only log of significant technical and product decisions.
 - Context: The process sidebar estimated Confidence, Contradictions and New info from the confidence label, disagreement records and source counts. Its "Cross-examinations" section listed disagreements, so critiques that opened no disagreement were invisible. [Issue #182](https://github.com/anubhab7105/Assembly/issues/182).
 - Decision: Send the consensus engine's factors, weights and score basis in `consensus.updated`. Add a `critique.activity` event for attempted, completed and failed critiques per round, and repeat the final counts in `execution.completed`. Count the adversarial strike as a critique under its own `kind`; do not count solo re-runs. All new fields are optional, and missing values are shown as "Not recorded". Definitions are in `docs/WORKFLOW.md` section 6.
 - Consequences: The UI and the engine now report the same numbers, and saved runs keep them. Runs saved before this change show "Not recorded" for these metrics, where they previously showed estimates. The scoring algorithm, weights and stopping rules are unchanged.
+
+## 2026-12-25 — Issue #182: run metrics are not preserved by older frontends after a rollback
+
+- Context: Older frontends normalize history to the fields they know and rewrite the full list on each save, delete or import. After a rollback they can remove `consensusMetrics` and `critiqueActivity` from saved runs. Every optional history field added so far behaves this way, and the behavior is already in released versions.
+- Decision: Do not support preserving these fields across a rollback. Document the effect and the export/import workaround in `docs/deploy.md` section 6. The rollback-safe alternative considered was a separate IndexedDB entry for metrics, joined by run ID. Older versions would leave it alone, but they would also not clean it up: deleting a run or clearing history there would leave its metrics behind. It would also need its own fallback, size limit, and export, import and deletion handling, for data that is supplementary to the answer.
+- Consequences: Answers and all older fields survive a rollback. Metrics can be lost if a rolled-back frontend writes history, and then show as "Not recorded". A backup exported from the newer version restores them. Revisit this if history gains a field that users cannot afford to lose.
+
+## 2026-12-25 — Issue #182: progress delivery is bounded
+
+- Context: The orchestrator waited without a limit for each progress event to reach its subscriber. A stalled desktop WebSocket could hold a run after the adversarial critic had already timed out, and use up the time reserved for synthesis.
+- Decision: Limit each delivery to 2 seconds (`PROGRESS_SEND_SECONDS`), then continue. Critique outcomes are counted before delivery is attempted.
+- Consequences: A stalled subscriber delays a run briefly instead of blocking it. Desktop events are stored before they are sent, so a reconnecting client can replay them. The hosted stream uses an in-memory queue and is unaffected.

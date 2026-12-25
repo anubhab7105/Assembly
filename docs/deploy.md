@@ -93,4 +93,12 @@ For local R1 development, install root Python dependencies and `frontend/` npm d
 
 Use the Vercel or Render dashboard to promote/redeploy a previous working deployment. The stateless web release has no database migration or database rollback step.
 
+**Browser history after a rollback.** History stays in each user's browser, and an older frontend keeps only the fields it knows. If a rolled-back frontend saves, deletes or imports a run, it rewrites the whole history list and drops newer fields from every saved run. For releases before #182, these are `consensusMetrics` and `critiqueActivity`.
+
+- **Kept:** questions, answers, sources, disagreements, the overall consensus score and all other older fields.
+- **Lost:** the metric breakdown and critique counts of runs saved by the newer version. They cannot be recalculated. After upgrading again, those runs show "Not recorded", never an estimate.
+- **To keep them:** export the history before the rollback and import that file after upgrading again. Imported runs replace the stored copies, including these fields. Export from the newer version, because an older one leaves them out.
+
+Preserving these fields across a rollback is not supported. See the 2026-12-25 entry on rollback in [decisions.md](decisions.md).
+
 Rollback must preserve the one-worker launch. Keep `gunicorn -c gunicorn.conf.py src.main:app` (or otherwise configure exactly one worker), and do not restore a pre-#191 `render.yaml` or `Procfile` that starts two workers without the new guard. Verify the rollback configuration requests one worker and the restored backend runs one worker process; a healthy `/health` response does not verify that topology. Rolling back to a release without the guard also removes startup rejection and the graceful-shutdown timeout.
