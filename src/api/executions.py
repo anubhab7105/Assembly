@@ -47,6 +47,11 @@ _ws_connections: dict[str, list[WebSocket]] = {}
 _ws_seq: dict[int, int] = {}
 _run_tasks: dict[str, asyncio.Task] = {}
 MAX_WS_CONNECTIONS_PER_EXEC: int = 20
+# Longest wait for one event to reach one socket. Kept below the
+# orchestrator's PROGRESS_SEND_SECONDS, which bounds the whole delivery.
+WS_SEND_SECONDS: float = 2.0
+# Strong references: asyncio keeps only weak ones to running tasks.
+_ws_close_tasks: set[asyncio.Task] = set()
 _TERMINAL_EXECUTION_STATUSES = ("completed", "failed", "failed_partial", "cancelled")
 
 _orchestrator = Orchestrator()
@@ -505,6 +510,41 @@ def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
     _ws_seq.pop(id(websocket), None)
 
 
+async def _close_stalled_ws(websocket: WebSocket) -> None:
+    """Close a stalled socket so its client reconnects and replays from the log."""
+    try:
+        async with asyncio.timeout(WS_SEND_SECONDS):
+            await websocket.close(
+                code=status.WS_1013_TRY_AGAIN_LATER, reason="Connection stalled"
+            )
+    except Exception as e:  # noqa: BLE001 — the socket is already unregistered
+        logger.info(f"WS      | Stalled socket did not close (type={type(e).__name__})")
+
+
+async def _send_to_ws(
+    execution_id: str, websocket: WebSocket, message: str, seq: object
+) -> None:
+    """Send one event to one socket; drop the socket if it fails or stalls."""
+    watermark = _ws_seq.get(id(websocket), 0)
+    if isinstance(seq, int) and seq <= watermark:
+        return
+    try:
+        async with asyncio.timeout(WS_SEND_SECONDS):
+            await websocket.send_text(message)
+    except TimeoutError:
+        logger.warning(f"WS      | Dropping stalled client of {execution_id[:8]}...")
+        _cleanup_ws(execution_id, websocket)
+        # Closing can stall too, so it must not hold up the run.
+        task = asyncio.create_task(_close_stalled_ws(websocket))
+        _ws_close_tasks.add(task)
+        task.add_done_callback(_ws_close_tasks.discard)
+    except Exception:  # noqa: BLE001 — a dead socket must not affect the others
+        _cleanup_ws(execution_id, websocket)
+    else:
+        if isinstance(seq, int):
+            _ws_seq[id(websocket)] = max(watermark, seq)
+
+
 # ═════════════════════════════════════════════════════════════════════
 # Background Execution Runner (desktop/dev, persisted locally)
 # ═════════════════════════════════════════════════════════════════════
@@ -545,20 +585,13 @@ async def _run_execution(
         _persist_progress_event(execution_id, event)
         connections = list(_ws_connections.get(execution_id, []))
         message = json.dumps(event)
-        dead = []
-        for ws in connections:
-            try:
-                watermark = _ws_seq.get(id(ws), 0)
-                seq = event.get("seq")
-                if isinstance(seq, int) and seq <= watermark:
-                    continue
-                await ws.send_text(message)
-                if isinstance(seq, int):
-                    _ws_seq[id(ws)] = max(watermark, seq)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            _cleanup_ws(execution_id, ws)
+        # In parallel, so one slow socket cannot delay or starve the others.
+        await asyncio.gather(
+            *(
+                _send_to_ws(execution_id, ws, message, event.get("seq"))
+                for ws in connections
+            )
+        )
 
     try:
         router_override = None

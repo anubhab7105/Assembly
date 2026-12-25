@@ -862,5 +862,5 @@ Append-only log of significant technical and product decisions.
 ## 2026-12-25 — Issue #182: progress delivery is bounded
 
 - Context: The orchestrator waited without a limit for each progress event to reach its subscriber. A stalled desktop WebSocket could hold a run after the adversarial critic had already timed out, and use up the time reserved for synthesis.
-- Decision: Limit each delivery to 2 seconds (`PROGRESS_SEND_SECONDS`), then continue. Critique outcomes are counted before delivery is attempted.
-- Consequences: A stalled subscriber delays a run briefly instead of blocking it. Desktop events are stored before they are sent, so a reconnecting client can replay them. The hosted stream uses an in-memory queue and is unaffected.
+- Decision: Send each event to all desktop sockets in parallel, with 2 seconds per socket (`WS_SEND_SECONDS`). A socket that stalls is dropped and closed. The orchestrator also limits each whole delivery to 3 seconds (`PROGRESS_SEND_SECONDS`) as a backstop. Critique outcomes are counted before delivery is attempted.
+- Consequences: A stalled socket delays a run once, briefly, and does not affect other clients. Desktop events are stored before they are sent, so a closed client can reconnect and replay them. The hosted stream uses an in-memory queue and is unaffected.

@@ -83,10 +83,10 @@ def cap_label_for_degraded(label: str, degraded: bool) -> str:
     return label
 
 
-# Longest wait for one progress event to reach a subscriber. A stalled
-# connection must not use up the time reserved for synthesis; desktop clients
-# can replay missed events from the stored log.
-PROGRESS_SEND_SECONDS = 2.0
+# Longest wait for the progress callback to deliver one event, so that it
+# cannot use up the time reserved for synthesis. The desktop callback has its
+# own shorter limit per socket; this is the backstop.
+PROGRESS_SEND_SECONDS = 3.0
 
 
 def uses_no_sources_blend(

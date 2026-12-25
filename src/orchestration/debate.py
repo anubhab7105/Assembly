@@ -179,6 +179,12 @@ class DebateManager:
         activity["failed"] = attempted - activity["completed"]
         self.last_critique_activity = activity
 
+        # Before anything below can be cancelled, so no failure is lost.
+        if on_agent_failed is not None:
+            for agent, result in zip(agents, results, strict=True):
+                if isinstance(result, Exception):
+                    on_agent_failed(agent)
+
         # Collect valid results
         updated_outputs = []
         for i, result in enumerate(results):
@@ -188,8 +194,6 @@ class DebateManager:
                     agents[i].agent_id,
                     type(result).__name__,
                 )
-                if on_agent_failed is not None:
-                    on_agent_failed(agents[i])
                 # Keep the agent's previous output, marked as failed
                 prev = output_map.get(agents[i].agent_id)
                 if prev:

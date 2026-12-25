@@ -96,6 +96,34 @@ async def test_failed_critique_is_not_reported_as_completed(behavior: str) -> No
     assert (finished["completed"], finished["failed"]) == (1, 1)
 
 
+async def test_cancel_while_publishing_keeps_later_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The successful result is published first; the failure must not be lost."""
+    failed: list[str] = []
+    publishing = asyncio.Event()
+
+    async def blocked_publish(event: Any) -> None:
+        publishing.set()
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr("src.orchestration.debate.workspace.publish", blocked_publish)
+    round_task = asyncio.create_task(
+        DebateManager("exec-publish").run_debate_round(
+            [_Agent("ok"), _Agent("down", "raise")],
+            [_output("ok"), _output("down")],
+            "Q?",
+            2,
+            on_agent_failed=lambda agent: failed.append(agent.agent_id),
+        )
+    )
+    await asyncio.wait_for(publishing.wait(), timeout=2)
+    round_task.cancel()
+    await asyncio.wait({round_task}, timeout=1)
+    assert round_task.cancelled()
+    assert failed == ["down"]
+
+
 async def test_independent_rerun_is_not_a_critique() -> None:
     """Only b has a valid answer, so b has no peer to review and re-runs alone."""
     outputs = [_output("a", FAILED_POSITION), _output("b")]

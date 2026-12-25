@@ -1,6 +1,7 @@
 """Regression tests for execution WebSocket tracking and shutdown cleanup."""
 
 import asyncio
+import json
 from collections.abc import Generator
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ import src.core.rate_limit as rl
 from src.core.config import settings
 from src.database.base import Base
 from src.database.models import Execution
+from src.orchestration.orchestrator import PROGRESS_SEND_SECONDS
 
 
 class _FakeWebSocket:
@@ -213,3 +215,70 @@ async def test_cleanup_ws_pops_empty_execution_entry_on_disconnect(
 
     assert execution_id not in exec_mod._ws_connections
     assert id(ws) not in exec_mod._ws_seq
+
+
+class _StalledWebSocket(_FakeWebSocket):
+    """A client that stopped reading: every send blocks."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.send_attempts = 0
+
+    async def send_text(self, data: str) -> None:
+        self.send_attempts += 1
+        await asyncio.sleep(30)
+
+
+async def test_stalled_socket_does_not_affect_healthy_ones(
+    ws_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The healthy client gets every event; the stalled one is tried once, then closed."""
+    execution_id = "exec-ws-stalled-1"
+    _create_execution_row(ws_env, execution_id)
+    monkeypatch.setattr(exec_mod, "WS_SEND_SECONDS", 0.05)
+    stalled, healthy = _StalledWebSocket(), _FakeWebSocket()
+    exec_mod._ws_connections[execution_id] = [stalled, healthy]  # type: ignore[list-item]
+    names = ["round.started", "synthesis.started", "execution.completed"]
+
+    async def fake_execute(*, on_progress: Any, **kwargs: Any) -> SimpleNamespace:
+        for seq, name in enumerate(names, start=1):
+            await on_progress({"event_type": name, "seq": seq, "data": {}})
+        return _make_result()
+
+    monkeypatch.setattr(exec_mod._orchestrator, "execute", fake_execute)
+    await rl.execution_tracker.acquire("127.0.0.1")
+    await asyncio.wait_for(
+        exec_mod._run_execution(
+            execution_id=execution_id,
+            question="Q?",
+            time_budget_minutes=3,
+            ip="127.0.0.1",
+        ),
+        timeout=5,
+    )
+    assert [json.loads(m)["event_type"] for m in healthy.sent_texts] == names
+    assert not healthy.closed
+    assert stalled.send_attempts == 1
+    await asyncio.gather(*exec_mod._ws_close_tasks)
+    assert stalled.close_code == status.WS_1013_TRY_AGAIN_LATER
+
+
+async def test_cancel_during_a_send_still_propagates(
+    ws_env: sessionmaker[Session],
+) -> None:
+    """A user cancel is not mistaken for a stalled or dead socket."""
+    ws = _StalledWebSocket()
+    exec_mod._ws_connections["exec-ws-cancel"] = [ws]  # type: ignore[list-item]
+    send = asyncio.create_task(
+        exec_mod._send_to_ws("exec-ws-cancel", ws, "{}", 1)  # type: ignore[arg-type]
+    )
+    await asyncio.sleep(0)
+    send.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await send
+    assert exec_mod._ws_connections["exec-ws-cancel"] == [ws]
+
+
+def test_socket_limit_expires_before_the_whole_delivery_limit() -> None:
+    """Otherwise the outer limit would cut off healthy sockets as well."""
+    assert exec_mod.WS_SEND_SECONDS < PROGRESS_SEND_SECONDS
