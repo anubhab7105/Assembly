@@ -4,74 +4,74 @@
 - Local workflow equivalents passed: npm audit gate (zero blocking high/critical), its 12 regressions, six CSP checks, lint, TypeScript, production export, three public-site checks, all 184 configured frontend CI unit tests, and all 32 Playwright cases. The backend dependency audit returned zero findings; Ruff, event schema, SQLite migrations and 940 offline tests passed (three skipped), with 90% coverage and a valid 63-file Cobertura report. The contribution diff passed a secret scan.
 - An extra all-source jsdom Vitest run, broader than the workflow's selected suites, still reports two cases outside this contribution: the reduced-motion file read uses a non-file URL in jsdom, and the diversity-gate text expectation differs from the current wording. Those source files and the Vitest configuration match upstream main. The workflow's storage configuration runs reduced-motion successfully. No real provider call or hosted workflow was started.
 
-## 2026-12-17 â€” Issue #172: production site metadata and discovery
+## 2026-12-17 — Issue #172: production site metadata and discovery
 
 - The public homepage, six other public pages, sitemap, robots and `llms.txt` now agree on `https://getassembly.vercel.app`. The discovery file directs readers to the repository and local setup guide.
 - Frontend lint, all 70 existing tests, the static build with TypeScript and all three export regression tests passed. Chrome at 375px and 1440px followed the homepage link to the local setup guide and confirmed the repository link. The dependency audit flagged the existing Vite advisory [GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7) on the unchanged lockfile. This change touches only public metadata and documentation.
 
-## 2026-12-18 â€” Issue #180: Treat failed agents as missing contributions and report partial completion
+## 2026-12-18 — Issue #180: Treat failed agents as missing contributions and report partial completion
 
 - **Outcome tracking & validation hardening (`src/agents/base_agent.py`, `src/orchestration/agent_manager.py`)**: Added server-owned `outcome` tracking (`primary_success`, `fallback_success`, `failed`, `not_run`) on `AgentOutput` across initial success, validation-family fallback, and manager-level transport fallback, while rejecting model-supplied `"outcome"` keys in `_parse_and_validate`.
-- **Failure-aware consensus, debate, and synthesis (`src/orchestration/consensus.py`, `src/orchestration/stagnation.py`, `src/orchestration/debate.py`, `src/orchestration/orchestrator.py`, `src/orchestration/composer.py`)**: Excluded failed placeholders from consensus evaluation, peer debate prompts, adversarial challenges, debate-skip checks, and synthesis via `is_successful_output()` + `planned_agent_count`. Applied the role-based policy (`0` valid solvers â†’ `failed_partial` with empty answer; `>= 1` valid solver + missing non-solver role â†’ `completed` with `degraded=True`, `missing_roles`, sanitized `warnings`, and confidence capped below `High`, preserving `research_degraded`).
+- **Failure-aware consensus, debate, and synthesis (`src/orchestration/consensus.py`, `src/orchestration/stagnation.py`, `src/orchestration/debate.py`, `src/orchestration/orchestrator.py`, `src/orchestration/composer.py`)**: Excluded failed placeholders from consensus evaluation, peer debate prompts, adversarial challenges, debate-skip checks, and synthesis via `is_successful_output()` + `planned_agent_count`. Applied the role-based policy (`0` valid solvers → `failed_partial` with empty answer; `>= 1` valid solver + missing non-solver role → `completed` with `degraded=True`, `missing_roles`, sanitized `warnings`, and confidence capped below `High`, preserving `research_degraded`).
 - **Events, UI & docs (`src/api/events.py`, `frontend/event-schema.json`, `frontend/src/lib/events.ts`, `frontend/src/hooks/use-execution.ts`, `frontend/src/components/final-answer.tsx`, `frontend/src/lib/storage.ts`, `frontend/src/app/chat/page.tsx`, `scripts/live_dummy_check.py`, `docs/WORKFLOW.md`, `docs/decisions.md`)**: Propagated and surfaced `degraded`, `missing_roles`, and `warnings` across live runs, failure banners, process trace, and browser history reload; updated `live_dummy_check.py` and workflow documentation.
 - **Validation**: Offline regression tests in `tests/test_failed_agent_missing_contributions.py` plus full `pytest`, `ruff`, `tsc`, `eslint`, `next build`, and Vitest suites green.
 
-## 2026-12-18 â€” Issue #181, citation destinations
+## 2026-12-18 — Issue #181, citation destinations
 
-The shared fixture also covers a title with an unmatched backtick followed by a plain excerpt. Escaping the title backtick preserves both the citation anchor and the excerptâ€™s code span.
+The shared fixture also covers a title with an unmatched backtick followed by a plain excerpt. Escaping the title backtick preserves both the citation anchor and the excerpt’s code span.
 
 The composer escapes parentheses and ampersands when writing a validated source URL into Markdown. The shared rendering fixture compares the answer and sidebar links with the original URL. All three duplicate-source synthesis cases also passed, including when the model returned an empty source list.
 
-## 2026-12-17 â€” Issue #181, Phase 1 review
+## 2026-12-17 — Issue #181, Phase 1 review
 
 Numbered source records now retain the sanitized excerpt admitted to the prompt. Offline regressions cover per-source and total-budget cuts, a researcher retry, successful synthesis, and forced fallback. The composed citation and completion event carry the same bounded excerpt.
 
 Source entries now render retrieved snippets as literal excerpts. The composer and final-answer renderer share a regression fixture, and offline orchestration tests cover both synthesis and fallback. The workflow documents the legacy verification event, and the execution-hook regression checks that replaying it preserves the activity feed.
 
-## 2026-12-16 â€” Issue #181, Phase 1
+## 2026-12-16 — Issue #181, Phase 1
 
 Final composition records unassessed claim/source pairs and preserves citation numbering. The backend reports zero supported sources and emits no verification event for citation inclusion. Live and saved runs display evidence as unassessed. Reopened runs omit legacy verification messages from the selected activity feed and preserve the other entries in order. Offline tests cover shared sources, renumbering, invalid references, legacy flags, and citation navigation. Mocked synthesis and fallback runs also verify source identity across duplicate URLs, reordered model replies, and gaps in the prompt budget. Semantic evaluation and detailed claim reporting await maintainer review.
 
-## 2026-12-15 â€” Issue #39 (phase 1): backend freshness sweep, scheduler, and provider capability declarations
+## 2026-12-15 — Issue #39 (phase 1): backend freshness sweep, scheduler, and provider capability declarations
 
-- **Freshness sweep and background scheduler (`src/providers/freshness.py`, `src/main.py`)**: Added `sweep_freshness()` which classifies every catalog provider's quota metadata as fresh/stale/missing/invalid/incomplete/disabled by reusing the shared `provider_limits_issue` policy (router, catalog, and freshness can never disagree), plus a lightweight asyncio `FreshnessScheduler` started from the app lifespan: startup never blocks (first sweep runs in the background task), and checks repeat every 24h with Â±10% jitter while the backend is active. The scheduler only observes `models.yaml` â€” it never edits it; refreshing stale metadata stays an operator action recorded as a reviewed configuration change.
+- **Freshness sweep and background scheduler (`src/providers/freshness.py`, `src/main.py`)**: Added `sweep_freshness()` which classifies every catalog provider's quota metadata as fresh/stale/missing/invalid/incomplete/disabled by reusing the shared `provider_limits_issue` policy (router, catalog, and freshness can never disagree), plus a lightweight asyncio `FreshnessScheduler` started from the app lifespan: startup never blocks (first sweep runs in the background task), and checks repeat every 24h with ±10% jitter while the backend is active. The scheduler only observes `models.yaml` — it never edits it; refreshing stale metadata stays an operator action recorded as a reviewed configuration change.
 - **Readiness endpoint (`src/api/freshness.py`)**: Added `GET /api/providers/freshness`: per-provider state, routability, evidence (`quota_source`/`quota_last_verified`/`expires_on`), declared verification capabilities, the sweep timestamp, and scheduler status. No keys involved on this surface.
-- **Provider capability registry (`src/providers/verification.py`)**: Declared, per provider, what verification Assembly can actually perform today (key validation, model discovery, quota evidence type, observable quota fields) â€” grounded in the probes already implemented in `src/api/keys.py` (Groq documented headers, OpenRouter `/api/v1/key`, Gemini dashboard-only, HuggingFace no list endpoint). Unknown providers degrade to a fully manual profile instead of assumed capabilities; capability gaps are reported explicitly, never simulated.
+- **Provider capability registry (`src/providers/verification.py`)**: Declared, per provider, what verification Assembly can actually perform today (key validation, model discovery, quota evidence type, observable quota fields) — grounded in the probes already implemented in `src/api/keys.py` (Groq documented headers, OpenRouter `/api/v1/key`, Gemini dashboard-only, HuggingFace no list endpoint). Unknown providers degrade to a fully manual profile instead of assumed capabilities; capability gaps are reported explicitly, never simulated.
 - **Live check**: booting `uvicorn src.main:app` shows the background sweep running (groq/gemini fresh; openrouter stale at 2026-10-09; mistral incomplete; cerebras/nvidia/huggingface missing) and `/api/providers/freshness` reporting the same states, matching the router's diversity/routing exclusions.
-- **Validation**: `python -m ruff check` clean; offline tests in `tests/test_freshness.py` (state classification, router-policy agreement, non-blocking start, jitter bounds, scheduler survival on catalog errors, endpoint shape incl. 503, honest capabilities, key-leak scan) â€” all passing. Live end-to-end run done without provider keys (startup path only); real-key provider verification remains exercised by the existing `/api/keys/test` path.
+- **Validation**: `python -m ruff check` clean; offline tests in `tests/test_freshness.py` (state classification, router-policy agreement, non-blocking start, jitter bounds, scheduler survival on catalog errors, endpoint shape incl. 503, honest capabilities, key-leak scan) — all passing. Live end-to-end run done without provider keys (startup path only); real-key provider verification remains exercised by the existing `/api/keys/test` path.
 - **CodeRabbit review fixes (follow-up commit)**: Addressed all 10 review findings on PR #176: scheduler `running` now reports task liveness (not registration) and the endpoint uses it; lifespan teardown uses `try/finally` so a failed scheduler `stop()` cannot skip unregistration or in-flight execution cleanup; blank/undocumented `quota_source` classifies as `invalid` (mirroring the shared policy) instead of `incomplete`; extreme verification dates (e.g. 9999-12-31) no longer overflow date arithmetic (`_safe_expiry`); enabled providers with zero models are reported non-routable with an actionable reason instead of passing vacuous validation; `run_sweep` offloads the synchronous YAML load via `asyncio.to_thread` so the event loop never blocks; `PermissionError`/`OSError` variants degrade one sweep instead of killing the scheduler task or 500-ing the endpoint; OpenRouter's per-key free-model daily *allowance* is no longer mislabeled as account `rpd` (observable fields now empty with an honest manual-confirmation note); test annotations (`-> ModelsConfig`, `pytest.MonkeyPatch`) added and date fixtures made relative to today so the suite never rots. Tests updated accordingly (18 total, including new regression tests for each fix).
 
-## 2026-12-09 â€” Fix Gemini double quota lease, synthesizer timeout fallback, fast-provider routing, and latency (Issue #161)
+## 2026-12-09 — Fix Gemini double quota lease, synthesizer timeout fallback, fast-provider routing, and latency (Issue #161)
 
 - **Gemini double quota acquisition (`src/providers/gemini_provider.py`)**: Removed the duplicate `limiter.acquire()` call inside `_generate_inner()` so `GeminiProvider.generate()` consumes 1 quota lease (RPM/RPD/TPM) per call instead of 2; added regression test `test_gemini_provider_acquires_quota_once_per_generate` in `tests/test_provider_layer.py`.
 - **Synthesizer timeout fallback & partial-answer rescue (`src/agents/synthesizer.py`, `src/orchestration/orchestrator.py`)**: Added bounded `attempt_timeout_s` on the primary `SynthesizerAgent.synthesize()` attempt when a fallback decision exists so stalls trigger `router.fallback_for()` before the remaining synthesis deadline expires, and added an orchestrator rescue fallback to the highest-confidence completed team output (with explicit warning/uncertainty note) if every synthesizer attempt fails or times out. Added mock e2e tests in `tests/test_orchestrator_e2e.py`.
 - **Fast-provider routing & live agent status (`models.yaml`, `src/orchestration/orchestrator.py`)**: Ordered `groq` (30 RPM) ahead of `gemini` (5 RPM) in `models.yaml` for single-agent `planner`/`synthesizer` routing, and emitted per-agent `agent.status` updates during independent solving.
 - **Verification**: Ran `./.venv/bin/pytest -m "not live" -q` (`797 passed, 1 skipped` in `25.35s`), `./.venv/bin/ruff check` / `ruff format --check` on modified Python files, and `./.venv/bin/python scripts/audit_python.py` (`PASS`).
 
-## 2026-11-29 â€” PR #141 review follow-ups
+## 2026-11-29 — PR #141 review follow-ups
 
 - Revalidate accepted capacity proposals against the latest preflight result; stale proposals reopen the confirmation dialog without changing the original requested tier.
 - Evaluate every capacity candidate with its own RPM/TPM horizon, deadline, and synthesis reserve. Daily quotas remain unchanged by the selected minute window.
 - Added frontend decision tests and backend regression tests for stale confirmations, per-tier quota scaling, horizon-independent daily limits, and effective-tier deadline checks.
 - Validation: GitHub Actions on the updated PR head is the test gate; no local test run is claimed.
 
-## 2026-11-29 â€” Issue #34: apply and enforce capacity-planner downgrades
+## 2026-11-29 — Issue #34: apply and enforce capacity-planner downgrades
 
 - Added explicit tier confirmation to stateless run requests. `POST /api/run` recalculates capacity from the latest request-owned quota snapshot, rejects infeasible/stale/mismatched confirmations before creating a run task, and launches only the validated feasible tier.
 - Updated the chat launch flow to show the smaller tier and planner explanation with Accept/Cancel controls. The accepted tier is sent in the run payload and saved as the actual history budget; cancellation never starts the run.
 - Validation: pending targeted backend/frontend tests and CI on the PR head. No live provider calls or real credentials are needed for the added regression coverage.
 
-## 2026-11-28 â€” Documentation sweep: stale setup guidance and historical drift
+## 2026-11-28 — Documentation sweep: stale setup guidance and historical drift
 
 - Resolved the unmerged `README.md` into one canonical copy (no conflict markers, no duplicated second copy) and added the missing `npm test` / `npm run build` / `npm run audit:high` checks.
-- Corrected the #82 drift: docs, consent copy, and the public privacy page now describe the passphrase-derived AES-256-GCM browser vault instead of "readable / not encrypted at rest". Bumped `PRIVACY_NOTICE_VERSION` 6 â†’ 7 and updated its test.
+- Corrected the #82 drift: docs, consent copy, and the public privacy page now describe the passphrase-derived AES-256-GCM browser vault instead of "readable / not encrypted at rest". Bumped `PRIVACY_NOTICE_VERSION` 6 → 7 and updated its test.
 - Added superseded/historical banners to the v1.0 PRD, `docs/audit.md`, `docs/project.md`, `docs/live-test-report.md`, and `docs/early-finish-analysis.md`.
 - Rewrote `docs/doc-drift.md` with open (this PR / #16 / #18), resolved, and historical sections; fixed the synthetic benchmark path.
 - Replaced the create-next-app `frontend/README.md` and the Tauri template `desktop/README.md`; labelled the desktop app experimental and not independently supported.
 - Added a status map to `docs/README.md`, corrected the Windows build command, the CI description in `CONTRIBUTING.md`, the theme row in `docs/prd-gap-report.md`, and the `bench/README.md` file list. Converted 30 `file:///Users/...` links in this log to repo-relative links or plain text.
 - No application behaviour changed except the privacy consent text and version.
 
-## 2026-11-27 â€” Issue #35: enforce two-family readiness across UI and API
+## 2026-11-27 — Issue #35: enforce two-family readiness across UI and API
 
 - Re-verified the defect against `main` at `74173be0b4c64d3526dc88908690f36bd8a2306e` before editing. Confirmed one-family runs could proceed after confirmation and the model picker did not fully gate selection/pins on live readiness.
 - Updated the router to count distinct usable solver/critic model families only. Three families yield OK; two yield WARN; fewer than two or missing core-role coverage is BLOCKED. The router's own minimum enforcement now matches the advertised two-family minimum.
@@ -79,7 +79,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Updated the frontend gate, Model Picker, chat launch checks, and setup banner. Unavailable catalogue models remain visible with an explanation but cannot be newly selected or pinned. Two families are required; three remain recommended.
 - Added backend and frontend regression tests for one-family blocking, required role coverage, model selection/pin validation, preflight/run behavior, unavailable model choices, and setup copy.
 
-## 2026-11-26 â€” Landing page polish: FAQ & Footer marigold styling, vortex spacing, and Get Started link (PR #132)
+## 2026-11-26 — Landing page polish: FAQ & Footer marigold styling, vortex spacing, and Get Started link (PR #132)
 
 - FAQ section styling: Retained full-width marigold yellow (`#eaa221`) background with a 2-column layout on desktop (left: heading block, right: question-answer accordion), styled question summaries in high-contrast dark text (`#0b0c0e`), answers in white (`#ffffff`), and styled heading with Georgia italic serif typography on "you" (`#0b0c0e`) and "begin." (`#ffffff`).
 - Mobile section merge: Removed `.assembly-control-list-wrapper` bottom border on mobile screens (`<= 900px`) to merge the Control section and FAQ section seamlessly into one continuous yellow block.
@@ -92,16 +92,16 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Get Started page button: Updated link on `/get-started` to a prominent yellow pill button ("View the source code ->") linking directly to the Assembly repository on GitHub (`https://github.com/anubhab7105/Assembly`).
 - Verification: Frontend ESLint clean (0 errors), Vitest suite passed (39/39 tests), backend test suite passed (716 tests), and key leak scan passed.
 
-## 2026-11-26 â€” Mobile responsiveness, hero layout polish, and Assembly favicon (Issue #131)
+## 2026-11-26 — Mobile responsiveness, hero layout polish, and Assembly favicon (Issue #131)
 
 - Mobile navigation: Added responsive 3-line hamburger menu in `landing-header.tsx` with slide-down dropdown menu for mobile devices (`<= 640px`), centered items with section dividers, and cleanly hid the desktop CTA button from header navigation on small viewports.
 - Mobile hero layout and spacing: Centered the 3D Brand Orbs Orbit canvas directly between the hero CTA button and Section 2 carousel on mobile. Eliminated the oversized 100vh void, pulled the black hero card higher up, removed SVG notch distortion, and expanded the card to full-width to prevent yellow side borders.
-- Get Started page layout: Removed restrictive container constraints to spread content naturally full-width on mobile without black side gutters. Added responsive back button (`â†` icon on mobile, `â† Back to overview` on desktop) and optimized button touch sizing.
+- Get Started page layout: Removed restrictive container constraints to spread content naturally full-width on mobile without black side gutters. Added responsive back button (`←` icon on mobile, `← Back to overview` on desktop) and optimized button touch sizing.
 - Assembly favicon: Generated multi-resolution static dotted 'A' Assembly badge (matching `BrandOrbMark` without pulsing animation) across `favicon.ico`, `icon.png`, and `apple-icon.png`, and explicitly declared icon metadata in `layout.tsx`.
 - Mobile footer alignment: Centered footer brand philosophy, navigation columns (Product, Architecture, Trust & Legal), section headings, and copyright bar on mobile screens (`<= 640px`).
 - Verification: Frontend ESLint passed with 0 errors/warnings, Vitest suite passed (39/39 tests), backend test suite passed (716 tests), and key leak scan passed.
 
-## 2026-11-25 â€” Sanitize untrusted answer Markdown (Issue #112)
+## 2026-11-25 — Sanitize untrusted answer Markdown (Issue #112)
 
 - Added a final `rehype-sanitize` stage after KaTeX and highlight.js; raw HTML remains disabled.
 - Kept the default safe schema and explicitly allowed only renderer-required MathML/KaTeX tags and narrowly scoped syntax-highlighting/KaTeX class names. Link protocols are limited to HTTP, HTTPS, and mailto; event-handler attributes are not allowed. KaTeX-generated inline layout styles are permitted only on renderer-created `span` nodes; raw HTML stays escaped.
@@ -111,7 +111,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Component regressions cover escaped raw tags, uppercase/mixed-case permitted links, rejected `javascript:` links, KaTeX sizing classes, fraction bars, cancellation strokes, and footnote reference/backlink targets.
 - Validation: CI run [45655225192](https://github.com/anubhab7105/Assembly/actions/runs/45655225192) passed on code/test commit `045d75f2061a5d2fd00f471b019e99d6a68f51e2`: Gitleaks, npm audit/CSP gates, lint, TypeScript, production build, Vitest suites, 23 Playwright tests, Python dependency audit, schema check, migrations, and backend tests. No live provider keys are needed for this rendering-only change.
 
-## 2026-11-24 â€” Protect benchmark recordings and document privacy handling
+## 2026-11-24 — Protect benchmark recordings and document privacy handling
 
 - Added `recordings/` to the root `.gitignore` to exclude local benchmark recordings from Git.
 - Documented the privacy risks of recordings containing prompts, questions, model responses, and attachment context.
@@ -119,13 +119,13 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Added pre-commit checks for tracked recordings, benchmark result JSONL files, and custom recording output paths.
 - Verified the recordings ignore rule and confirmed that no files under `recordings/` are tracked.
 
-## 2026-11-17 â€” Permanently remove blocking PrivacyDialog from /chat
+## 2026-11-17 — Permanently remove blocking PrivacyDialog from /chat
 
 - Privacy Notice modal removed from `/chat`: completely removed `<PrivacyDialog />` and its blocking acknowledgment check so users directly land on the composer without modal popups. Full privacy terms remain available in `/settings` (Privacy section) and on the public `/privacy` policy page.
 - Test contracts modernized: updated Playwright end-to-end tests in `e2e.spec.ts` and `keys-persist.spec.ts` to no longer expect or wait for a blocking privacy popup on `/chat`, replacing it with a test asserting that `/chat` loads directly without blocking modals.
 - Verification: 22/22 Playwright tests pass (22/22 green), 153/153 Vitest unit tests pass, and ESLint is clean (0 errors, 0 warnings).
 
-## 2026-11-17 â€” Fix provider selection modal styling in light mode to match Models & Roles dialog
+## 2026-11-17 — Fix provider selection modal styling in light mode to match Models & Roles dialog
 
 - Light theme alignment: removed the hardcoded dark background (`bg-[#121316]`) from `DialogContent` in `KeysManager`, adopting the responsive token system (`bg-popover text-popover-foreground border border-border shadow-2xl rounded-2xl`).
 - Unified dialog aesthetics: removed harsh header dividers and styled unselected provider chips with `bg-background border-border text-muted-foreground hover:text-foreground` and selected chips with `border-brand bg-brand/10 text-foreground font-semibold`.
@@ -134,7 +134,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Web Sources Tavily activation & red alert: clicking "Web Sources" without a saved Tavily search API key displays a red alert banner (`bg-danger-subtle text-danger border-danger/40`) above the composer stating "Add a Tavily key in Settings to activate web sources." Web sources only activate (`searchKeys`) when a valid Tavily key is present.
 - Verification: 22/22 Playwright tests green, 153/153 Vitest tests green, ESLint clean (0 errors, 0 warnings). Changes kept local (not pushed per instruction).
 
-## 2026-11-17 â€” Settings layout refinement: reposition Tavily bar, marigold Add Provider button, and simplified modal
+## 2026-11-17 — Settings layout refinement: reposition Tavily bar, marigold Add Provider button, and simplified modal
 
 - Repositioned Tavily key bar: moved the Tavily Search API Key card directly beneath the Add API Key card and above Active Team Members, with clean spacing and no margin hacks.
 - Marigold `+ Add Provider` button: replaced the inside-bar bulb icon with a dedicated header action button styled in marigold yellow (`bg-[#f59e0b] hover:bg-[#d97706]`) and white font, positioned directly above the Save button.
@@ -142,14 +142,14 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Header title update: changed the heading from "Add Provider API Key" to "Add API Key".
 - Verification: all 22 Playwright end-to-end tests pass (22/22 green), all 23 Vitest test suites pass (153/153 tests), and frontend linter is clean (0 errors, 0 warnings).
 
-## 2026-11-17 â€” Resolve Playwright CI test suite timeouts and restore test contracts
+## 2026-11-17 — Resolve Playwright CI test suite timeouts and restore test contracts
 
 - Unblock `saveKey` Playwright test helper: adjusted the DOM container holding unconfigured provider test cards from clipped `.sr-only` to an accessible off-screen container with dimensions, enabling Playwright's click automation to interact with individual provider cards without timing out.
 - Dynamic key field & action test contracts in active team roster: restored the password input locator contract in the active table row with the masked key placeholder (`placeholder={maskKey(savedKeys[provider.id])}`) and mapped the refresh icon button to accessible name `Save & Test` with `data-testid="save-error-${provider.id}"` honest failure alerts.
 - Restored `PrivacyDialog` test contract: restored the privacy consent modal and acknowledgement handler on `/chat` with proper accessibility attributes (`aria-modal="true"`, `aria-describedby`) and `router.push("/")` navigation handling.
 - Full verification: all 22 Playwright end-to-end tests pass (22/22 green), all 23 Vitest test suites pass (153/153 tests), frontend lint clean (0 errors, 0 warnings), and backend pytest key leak tests pass.
 
-## 2026-11-17 â€” Settings UI polish, active team table redesign, and privacy modal removal
+## 2026-11-17 — Settings UI polish, active team table redesign, and privacy modal removal
 
 - Active team roster table: transformed the active providers in "Active Team Members" from a multi-column card grid into a clean, horizontal row-by-row table list matching the streamlined data table design (columns: Provider, Key, Status, Actions).
 - Provider and status badges: updated the `active` badge and `Valid` status indicator to solid pill badges with vivid green fill (`bg-[#15803d]`) and crisp white text. Error statuses (`Key not accepted`, `Server unreachable`) use pure red text without red background or dots.
@@ -159,33 +159,33 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Privacy notice dialog removed: removed the blocking `PrivacyDialog` modal from `/chat` so users can directly interact with the chat interface without modal blockers.
 - Verification: all 23 Vitest test suites (153/153 tests) pass, all 684 backend pytest tests pass (683 passed, 1 skipped), key leak scan is clean, and frontend ESLint passes with 0 errors and 0 warnings.
 
-## 2026-11-17 â€” Universal Smart Key Bar refactor on /settings
+## 2026-11-17 — Universal Smart Key Bar refactor on /settings
 
-- Dedicated "Models and roles" modal dialog: moved the provider selector, model checklist, and specialty roles checklist inside a clean modal popup dialog matching the chat's Model Picker design (centered backdrop overlay, title/description, checklist tiles, top-right `âœ•` close, and bottom `Done` button).
+- Dedicated "Models and roles" modal dialog: moved the provider selector, model checklist, and specialty roles checklist inside a clean modal popup dialog matching the chat's Model Picker design (centered backdrop overlay, title/description, checklist tiles, top-right `✕` close, and bottom `Done` button).
 - Compact [+] modal trigger: the universal paste bar features an intuitive `+` button and configuration link to open the dialog, leaving the main Settings page 100% minimal and clutter-free.
 - Redundant UI removed: eliminated the duplicate "Available Providers (Click to Configure)" grid of separate input cards and the redundant top "Team Diversity & Readiness" banner, as well as the external "Get free key" link.
 - Streamlined Settings architecture:
   - Single Universal Key Ingestion Bar at the top with auto-detection by prefix (`AIza...`, `gsk_...`, `csk-...`, `sk-or-...`, `hf_...`, `nvapi-...`, `tvly-...`) and collapsible provider pill/checkbox selector.
-  - Interactive specialty & models preview with role chips (`[âœ“] Solver`, `[âœ“] Critic`, `[âœ“] Planner`, `[âœ“] Synthesizer`, `[âœ“] Researcher`, `[âœ“] Thinking`) styled identically to the Model Picker dialog.
+  - Interactive specialty & models preview with role chips (`[✓] Solver`, `[✓] Critic`, `[✓] Planner`, `[✓] Synthesizer`, `[✓] Researcher`, `[✓] Thinking`) styled identically to the Model Picker dialog.
   - Active Team Members roster below for saved providers with masked credentials, green `active` pill badge, and Google AI Studio-style deletion confirmation modal.
 - Testing & security contracts preserved: background contract test attributes (`minimum-to-start-banner`, `readiness-chip`, `persisted-banner`, `provider-card-*`, `tavily-input`, `tavily-save`, `stepper-*`, `why-*`, `prefix-hint-*`) retained cleanly via `sr-only` accessibility classes.
 - Verification: Vitest passes (23/23 test suites, 153/153 tests), ESLint passes (0 errors, 0 warnings), Next.js build succeeds with static prerendering across all 16 routes, and zero secret leaks in git diff.
 
-## 2026-11-16 â€” Cleanup orphaned routes and unused experimental code
+## 2026-11-16 — Cleanup orphaned routes and unused experimental code
 
 - Dead routes removed: deleted `frontend/src/app/refunds` (Assembly has no billing or paid paths; not linked in navigation) and `frontend/src/app/references` (superseded by `/science`).
 - Sitemap and layout alignment: updated `frontend/src/app/sitemap.ts` to remove `/refunds` and `/references` while registering `/science`; updated `isPublicPage` in `frontend/src/components/layout-wrapper.tsx`.
 - Orphaned components cleaned: removed unused prototype components (`vortex-scene.tsx`, `cinematic/floating-windows.tsx`, `cinematic/history-quick.tsx`, `cinematic/brand-mark.tsx`, `landing/cursor-3d.tsx`, `landing/galaxy-field.tsx`, `landing/particle-sphere.tsx`, `landing/use-motion-input.ts`, `lib/hand-tracker.ts`, `lib/hand-tracker.test.ts`).
 - Verification: Vitest unit tests pass, Playwright tests pass (9/9), ESLint passes (0 errors, 0 warnings), Next.js build succeeds with 16 clean static routes, and all 683 backend pytest tests pass.
 
-## 2026-11-14 â€” Frontend TSX cleanup and layout component structuring
+## 2026-11-14 — Frontend TSX cleanup and layout component structuring
 
 - Root cause: duplicate JSX attributes on the chat attachment button and unstructured layout components in `layout-wrapper.tsx`.
 - Chat page cleanup: in `frontend/src/app/chat/page.tsx`, ensured single `className="mn-icon-btn"`, single `disabled={loading || attachments.length >= MAX_ATTACHMENTS}`, and single `onClick`, with `MAX_ATTACHMENTS = MAX_ATTACHMENT_COUNT` preserving multi-file capacity; confirmed Run button cleanly uses `<Send className="mr-1.5 size-4" />`.
 - Layout components: structured `frontend/src/components/layout-wrapper.tsx` cleanly into `MobileMenu`, `AppSidebar`, `AppChrome`, and `LayoutWrapper` with a single `OFFLINE_MESSAGE` declaration, preserving mobile drawer navigation, focus restoration, dialog accessibility, and offline detection.
 - Verification: `tsc -p frontend/tsconfig.json --noEmit` clean (0 errors), `npm run lint` clean (0 errors, 0 warnings), vitest unit tests passing (39 tests across 5 test suites), pytest passing (58 tests passed).
 
-## 2026-11-14 â€” Enforce streamed body limits, bounded backup import/export contracts, and async attachment validation
+## 2026-11-14 — Enforce streamed body limits, bounded backup import/export contracts, and async attachment validation
 
 - Request body limit on received bytes: `src/main.py`'s `limit_upload_size` now wraps `request._receive` to count bytes actually received on chunked/streamed inputs and understated `Content-Length` headers, stopping reading and returning HTTP 413 immediately without starting a run or spending run quota. Added regression tests in `tests/test_stateless_web.py`.
 - Prevent run launch while attachment validation pending: `frontend/src/app/chat/page.tsx` now tracks `isValidatingAttachments`, disables the launch button while file validation is in flight, and awaits pending validation in `handleLaunch()`, building the request from the settled selection state. Added regression test in `frontend/src/app/chat/page.test.tsx`.
@@ -195,13 +195,13 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Offloaded attachment validation: `src/api/run.py` offloads CPU-intensive attachment decoding/validation to worker threads (`asyncio.to_thread`) bounded by a semaphore (`asyncio.Semaphore(4)`), preventing event-loop stalls while keeping invalid-request accounting separate from the run quota.
 - Maintainability type annotations: added missing type annotations across new functions and stub methods in `tests/test_attachments.py` and `tests/test_stateless_web.py`.
 
-## 2026-11-12 â€” Fix stale synthetic quota dates in offline test fixtures
+## 2026-11-12 — Fix stale synthetic quota dates in offline test fixtures
 
 - Root cause: offline test fixtures hardcoded `quota_last_verified` to `2026-10-24`, which exceeded `QUOTA_METADATA_MAX_AGE_DAYS` (14 days) once the system date reached `2026-11-12`, causing 42 tests across 8 test files to fail on `QUOTA METADATA STALE`.
 - Change: updated `make_models_yaml` in `tests/conftest.py`, `test_router_excludes_provider_with_stale_quota_metadata` in `tests/test_routing.py`, `test_recommended_order_prefers_capacity` in `tests/test_key_setup.py`, and `test_router_skips_provider_with_unfilled_limits` in `tests/test_provider_layer.py` to use `date.today()`. Production `models.yaml` and `src/providers/config.py` fail-closed validation were left untouched.
 - Verification: `pytest --tb=short -q` passed (`655 passed, 1 skipped, 1 warning`); `ruff check` passed on all 4 edited test files (`ruff format --check` passed on `tests/conftest.py`, `tests/test_routing.py`, `tests/test_key_setup.py`; `tests/test_provider_layer.py` had only pre-existing unrelated formatting differences). Live-key tests (`test_repo_router_uses_catalog_ids`) skipped because no live keys were exercised.
 
-## 2026-11-14 â€” Merge-readiness audit: three real bugs fixed
+## 2026-11-14 — Merge-readiness audit: three real bugs fixed
 
 - `src/orchestration/orchestrator.py`: the attachment status event was awaited before the nested `emit_event` helper was defined, so every run with attachment context failed with `UnboundLocalError` before the capacity check. Moved the emission to after the `CAPACITY_CHECK` transition; added `test_attachment_context_is_announced_without_crashing` to `tests/test_orchestrator_e2e.py`.
 - `src/api/request_context.py`: `_PinRouter.fallback_for` passed an undefined `error` to the wrapped router, so a provider retry for any unpinned role raised `NameError`. Renamed the parameter and added `test_unpinned_fallback_delegates_to_wrapped_router`.
@@ -211,24 +211,24 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Verification: `pytest -q` 668 passed / 1 skipped; `make lint` (ruff check + format) clean; `npm run lint`, `tsc --noEmit`, `next build`, npm audit gate + regression tests, CSP tests, all Vitest suites and `playwright test` (22/22 with `CI=true`) pass; `scripts/audit_python.py` and the exported event schema check pass; Alembic has one head (`c41a9e2f7b3d`).
 - Remaining release blocker (not code): `models.yaml` quota metadata is missing/stale (`gemini` has `quota_last_verified: null`; Groq/OpenRouter last verified 2026-10-09), so the router currently exposes zero routable families and a real-key end-to-end run cannot pass until a human verifies limits against provider dashboards. The full-repo ruff run also still reports pre-existing style findings outside the `make lint` scope (documented 2026-10-08 decision), and the frontend npm audit allowlist entries for `deepmerge`/`zod` are past their 2026-11-07 review date (gate still passes; both are pre-existing).
 
-## 2026-11-13 â€” Playwright suite green (was 14 failing)
+## 2026-11-13 — Playwright suite green (was 14 failing)
 
 - The CI browser job failed with 14 of 22 tests red. Three causes were app bugs, the rest were specs pinned to UI this branch replaced:
-- App fix â€” offline status was dropped when the shell was rewritten: `layout-wrapper.tsx` renders a persistent `role="status"` live region plus a `data-testid="offline-banner"` notice, now outside the chrome so the landing and references pages announce connectivity too.
-- App fix â€” the fixed cookie notice covered the composer, so the Models pill and Send button were unclickable until the visitor dismissed the banner. `minimal.css` adds bottom padding to `.mn-chat-main` while the notice is on screen (deeper on small screens).
+- App fix — offline status was dropped when the shell was rewritten: `layout-wrapper.tsx` renders a persistent `role="status"` live region plus a `data-testid="offline-banner"` notice, now outside the chrome so the landing and references pages announce connectivity too.
+- App fix — the fixed cookie notice covered the composer, so the Models pill and Send button were unclickable until the visitor dismissed the banner. `minimal.css` adds bottom padding to `.mn-chat-main` while the notice is on screen (deeper on small screens).
 - Spec updates, all following deliberate UI changes rather than relaxing assertions: landing theme-toggle clicks became "dark-only landing has no toggle and keeps `color-scheme: dark` under a light system theme"; "New Investigation" (mobile menu) became the sidebar "New chat"; the history test now checks the sidebar Export plus the Import control on `/history`; the attachment chip checks the 1 KB size instead of the removed `TXT` badge; key-test results match `/valid/i` (the UI capitalises "Valid"); the send button is "Start run".
 - Verification: `npx playwright test` 22/22 passed on two consecutive runs; `eslint`/`tsc` clean; vitest 149/149; storage 15/15; CSP and audit gates pass; `next build` succeeds. `npm run audit:high` was not run here (needs npm registry access).
 
-## 2026-11-13 â€” Full check: three real test failures fixed
+## 2026-11-13 — Full check: three real test failures fixed
 
 - `tests/test_attachments.py` errored on Windows (2 errors, 0 test failures) with `ValueError: the environment variable is longer than 32767 characters`. The oversized-content case parametrized a 5 MB payload, and pytest embeds the generated id in `PYTEST_CURRENT_TEST`. Gave the eight cases explicit short ids; the assertions are unchanged. Also cleared the file's five pre-existing ruff findings.
 - `src/lib/privacy-notice.test.ts` failed on `src/app/privacy/page.tsx` wording: the page said "Same-origin JavaScript" and "the Assembly backend over HTTPS", and one sentence wrapped as "embedded WebView / browser profile", so the phrases the notice guarantees were not present literally. Reworded the three sentences so the policy states "hosted Assembly backend over HTTPS", "same-origin JavaScript" and "WebView browser profile"; the test is untouched.
 - `src/lib/key-vault.test.ts` "does not seed the cache from localStorage when initial IndexedDB loading fails" failed because jsdom has no `indexedDB`, so the vault legitimately treated the localStorage mirror as its primary store and the removal resolved. The test now stubs `indexedDB` so it exercises an established primary whose read fails; the vault code is unchanged.
 - Verification: full vitest 149/149, storage suite 15/15, `eslint`/`tsc` clean, CSP and audit gate tests pass, `pytest` 666 passed / 1 skipped / 0 errors. `ruff` had to be installed locally to run; it reports 84 further pre-existing findings across ~20 untouched files (unused imports, `E501`), which CI does not gate and this change does not address.
 
-## 2026-11-13 â€” Landing trims, cookie consent buttons, sidebar export
+## 2026-11-13 — Landing trims, cookie consent buttons, sidebar export
 
-- Landing hero (`frontend/src/app/page.tsx`): removed the "Watch 1-min demo" button, the 3â€“15 min / 4+ roles / BYOK / Apache 2.0 stats row and the "Experimental research projectâ€¦" footnote, along with their now-unused `cinematic.css` rules and responsive overrides. "Start an Assembly" is the only hero action left, and "How it works" now follows the description directly.
+- Landing hero (`frontend/src/app/page.tsx`): removed the "Watch 1-min demo" button, the 3–15 min / 4+ roles / BYOK / Apache 2.0 stats row and the "Experimental research project…" footnote, along with their now-unused `cinematic.css` rules and responsive overrides. "Start an Assembly" is the only hero action left, and "How it works" now follows the description directly.
 - Cookie banner (`frontend/src/components/cookie-banner.tsx`): the single "Got it" button is replaced by Reject and Accept, which store `accepted`/`rejected` in `assembly:cookie-choice`. Assembly sets no non-essential cookies, so the banner copy and `frontend/src/app/cookies/page.tsx` now state plainly that both choices behave identically and only the choice itself is saved on the device. `tests/keys-persist.spec.ts` and `scripts/field-smoke.mjs` follow the new button label.
 - Sidebar (`frontend/src/components/layout-wrapper.tsx`): removed the History nav item (the `/history` route still renders) and added an Export button in the footer that downloads `assembly-history.json` through the same `storage.exportJSON()` call the History page uses.
 - Workspace (`frontend/src/app/chat/page.tsx`, `minimal.css`): the prompt is absolutely centred on the page midpoint and the status/chips/composer stack is wrapped in `.mn-dock`, pinned to the bottom with an 8px gap.
@@ -238,7 +238,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Fixed the resulting CI failure in `frontend/scripts/csp-policy.test.mjs`: the theme-bootstrap assertion matched `<script id="assembly-theme-bootstrap"` on a single line, so the multi-line formatted tag in `layout.tsx` failed with "the theme bootstrap must be present as a regular script element". The regex now tolerates whitespace (including a newline) after `<script` and still requires the id, `src="/theme-bootstrap.js"`, and no `async`/`defer`/`type`.
 - Verification: `npx tsc --noEmit` and `npx eslint` pass on all touched files; `npx next build` (static export) succeeds and `frontend/out/` was regenerated so the exported build matches the source. Banner Accept/Reject, sidebar Export, hero geometry and the GitHub href were checked in the running dev server. `tests/keys-persist.spec.ts` was not run locally (Playwright is CI-only here).
 
-## 2026-11-11 â€” Minimal chat-style workspace
+## 2026-11-11 — Minimal chat-style workspace
 
 - Reworked `frontend/src/app/chat/page.tsx` into a quiet, chat-like workspace: one centered prompt ("What's on your mind today?"), a single rounded composer with attach, model picker, 3/5/10/15 minute budget pills and a circular send button. Removed the "New investigation" window chrome, the "Run check" side panel, the budget card grid, the example card grid and the duplicate quick-history panel.
 - Kept the run logic untouched: privacy acknowledgement, attachment validation, diversity gate (including the `Run anyway` confirm), preflight, SSE streaming, history save and navigation all behave as before. Provider/readiness state is now a one-line status under the composer, with a compact retry alert when the backend is unreachable.
@@ -246,14 +246,14 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Added `frontend/src/app/minimal.css` (imported last in the root layout) for the new styles.
 - Verification: `npx tsc --noEmit` and `npx eslint` pass on the touched files; the running dev server serves `/chat` with the new markup and renders the composer at mobile width. Visual check of the desktop sidebar/composer was not performed; the preview was left running for review.
 
-## 2026-10-26 â€” Typed chat status states (Issue #53)
+## 2026-10-26 — Typed chat status states (Issue #53)
 
-- Root cause: `frontend/src/app/chat/page.tsx` derived `statusIsError` from string matching (any status not equal to `"Checking capacityâ€¦"` or `"Running teamâ€¦ (streaming)"` was treated as an error), so file-readiness, privacy, informational, and success messages were rendered as `role="alert"` / `text-danger` / `bg-danger-subtle` â€” announced as errors to screen readers.
+- Root cause: `frontend/src/app/chat/page.tsx` derived `statusIsError` from string matching (any status not equal to `"Checking capacity…"` or `"Running team… (streaming)"` was treated as an error), so file-readiness, privacy, informational, and success messages were rendered as `role="alert"` / `text-danger` / `bg-danger-subtle` — announced as errors to screen readers.
 - Change: added `frontend/src/lib/chat-status.ts` (typed `ChatStatus` model: `info | progress | success | warning | error`, text separate from type, exhaustive style/ARIA mappings, safe default to info), `frontend/src/components/chat-status-message.tsx` (renders `role="alert"`/`assertive` only for `error`, `role="status"`/`polite` otherwise), and rewired the chat page's `status` state and all `setStatus` call sites to assign the correct type at the source.
 - Tests: added `src/lib/chat-status.test.ts` (9 tests) and `src/components/chat-status-message.test.tsx` (14 tests) covering all five types, ARIA role/politeness, no-error styling for success/info/progress/warning, type-change updates, and safe handling of missing/invalid types.
-- Verification: `npx tsc --noEmit` passes; `npx eslint src` passes; `npx prettier --check` passes on new files; vitest new tests pass (23/23). Full suite: 99 passed, 2 failed â€” both failures are pre-existing and unrelated (keys-manager "restored after refresh" text; server-status-banner "not a login" text). No new regressions introduced.
+- Verification: `npx tsc --noEmit` passes; `npx eslint src` passes; `npx prettier --check` passes on new files; vitest new tests pass (23/23). Full suite: 99 passed, 2 failed — both failures are pre-existing and unrelated (keys-manager "restored after refresh" text; server-status-banner "not a login" text). No new regressions introduced.
 
-## 2026-10-24 â€” Reject malformed Content-Length at the HTTP boundary (Issue #20)
+## 2026-10-24 — Reject malformed Content-Length at the HTTP boundary (Issue #20)
 
 - Existing coverage already exercises provider-key canaries, generic 422 responses, proxy-header trust, WebSocket origin checks, concurrency caps, SSE failure diagnostics, and cancellation cleanup.
 - Confirmed gap: the upload middleware converted the untrusted `Content-Length` header with `int()` before entering its error-handling path. A malformed value raised `ValueError` and could become an unhandled 500; negative values were not rejected as invalid lengths.
@@ -262,7 +262,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Verification: targeted test execution is pending CI because repository code is edited through the GitHub API in this environment; run `pytest -q tests/test_security_boundaries.py tests/test_limits.py tests/test_stateless_web.py`.
 
 
-## 2026-10-24 â€” Issue #37 release rehearsal and local fallback
+## 2026-10-24 — Issue #37 release rehearsal and local fallback
 
 - Added `scripts/dev_web.py` as a one-command managed local web stack launcher. It starts the FastAPI backend and Next.js dev frontend together, injects local API/CORS configuration without writing `.env` files, checks port conflicts and readiness, and shuts down both child processes together.
 - Added `docs/hosted-rehearsal.md` with a live-host smoke-test matrix, measurement guidance, ten-attempt release record, privacy guardrails, local fallback, and recorded replay instructions.
@@ -271,7 +271,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 
 # Project Progress Log
 
-## 2026-10-24 â€” Patchable frontend high-severity dependency paths (audit:high)
+## 2026-10-24 — Patchable frontend high-severity dependency paths (audit:high)
 
 - Reproduced audit paths: `body-parser@2.3.0`, `undici@7.30.0` and `undici@8.11.2`, and root `zod@4.6.5` were behind published fixes. `body-parser@2.4.0` also requires `qs@6.16.1`, which fixes a separate dependency issue.
 - Change: updated the lockfile to `body-parser@2.4.0`, `qs@6.16.1`, `undici@7.30.1`, `undici@8.12.3`, and `zod@4.6.7`; declared Zod explicitly so the manifest matches the locked patched root version.
@@ -279,7 +279,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Retained the existing `braces` exception as a separate unpatched transitive finding.
 - Verification to run in CI: `npm ci --legacy-peer-deps`, `npm run audit:high`, and `npm run audit:test`; this environment cannot execute npm against the registry, so no local pass is claimed.
 
-## 2026-10-15 â€” Clear stateless run request secrets on terminal paths (Issue #12)
+## 2026-10-15 — Clear stateless run request secrets on terminal paths (Issue #12)
 
 - Boundary tested: `POST /api/run` owns provider and search-key dictionaries only for one run; run failures must not echo key material or leave request-only state behind.
 - Finding: the finalizer reset the shared limiter's client usage snapshot but did not explicitly clear the provider/search-key dictionaries passed into `_execute_run`. Their references could remain until coroutine/task release, including a provider exception or cancellation.
@@ -287,20 +287,20 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Regression: a deterministic stub orchestrator raises an exception containing a fake key; the test asserts one safe `run.finished` diagnostic, no canary in logs/SSE, and an empty quota usage snapshot after cleanup.
 - Verification: targeted CI pending. No real keys or external providers are used; live smoke test skipped because this test exercises a deterministic cleanup boundary directly.
 
-## 2026-10-15 â€” Immediate provider rate-limit failover (Issue #10)
+## 2026-10-15 — Immediate provider rate-limit failover (Issue #10)
 
 - Reproduction: an OpenAI-compatible endpoint returns HTTP 429 with `Retry-After: 99999` while the adapter is configured with retries. Previously the adapter waited/retried the same model before the shared limiter learned it was rate-limited, delaying router fallback.
 - Change: surface HTTP 429 immediately as the shared `RateLimited` error with parsed `Retry-After`; the existing `generate()` path records a bounded per-model cooldown so subsequent routing skips the affected model. HTTP 502/503/504, timeouts, and connection errors retain bounded retries; invalid credentials and malformed requests are not retried.
 - Regression coverage: mocked success, 401 invalid credentials, 429 with a very large Retry-After (one request only, cooldown registered), connection failure, and bounded timeout retry. No live key is required.
 - Verification: pending local/CI execution; live provider smoke test skipped in this environment because it is unnecessary for this deterministic mock regression.
 
-## 2026-10-14 â€” Free-first crawler implementation (PR in progress)
+## 2026-10-14 — Free-first crawler implementation (PR in progress)
 
 - Added a bounded static HTML crawler under `src/research/crawler.py`, using existing HTTPX plus standard-library HTMLParser/RobotFileParser (no new runtime dependencies or paid API). It normalizes search results, fetches up to five pages per run, follows same-origin links to depth one, honors robots rules, and bounds response size, redirects, ports, and total time.
 - Wired crawler enrichment into the existing researcher/search pipeline, respecting the synthesis reserve and preserving search snippets when crawling is blocked, unsafe, non-HTML, or unsuccessful.
 - Added offline `respx` tests for extraction, same-origin traversal, page caps, robots exclusions, non-public DNS results, unsafe URLs, redirects, size/content-type failures, and Pydantic search-result normalization. Test execution is pending CI review.
 
-## Phase 1 â€” MVP Foundation (Completed)
+## Phase 1 — MVP Foundation (Completed)
 
 ### 1. Project Setup
 - Initialized project structure under `src/`
@@ -309,56 +309,56 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Created `.env` from template (API keys need to be added)
 
 ### 2. Core Layer
-- `src/core/config.py` â€” Pydantic Settings loading from `.env`
-- `src/core/security.py` â€” JWT token management, bcrypt password hashing, FastAPI auth dependency
-- `src/core/logging_config.py` â€” Structured logging with UTF-8 Windows support
+- `src/core/config.py` — Pydantic Settings loading from `.env`
+- `src/core/security.py` — JWT token management, bcrypt password hashing, FastAPI auth dependency
+- `src/core/logging_config.py` — Structured logging with UTF-8 Windows support
 
 ### 3. Database Layer (SQLite)
-- `src/database/base.py` â€” SQLAlchemy engine, session factory, `init_db()`
-- `src/database/models.py` â€” 11 ORM models: User, Conversation, Message, Execution, AgentRun, AgentMessage, DebateRound, ConsensusEvent, Source, Citation, Usage
-- `src/database/schemas.py` â€” Pydantic request/response schemas for all API endpoints
+- `src/database/base.py` — SQLAlchemy engine, session factory, `init_db()`
+- `src/database/models.py` — 11 ORM models: User, Conversation, Message, Execution, AgentRun, AgentMessage, DebateRound, ConsensusEvent, Source, Citation, Usage
+- `src/database/schemas.py` — Pydantic request/response schemas for all API endpoints
 
 ### 4. AI Provider Abstraction (5 providers)
-- `src/providers/base.py` â€” Abstract `AIProvider` interface with `generate()` contract
-- `src/providers/gemini_provider.py` â€” Google Gemini integration (2.0 Flash, 2.5 Pro)
-- `src/providers/groq_provider.py` â€” Groq fast inference (LLaMA 3.x)
-- `src/providers/cerebras_provider.py` â€” Cerebras ultra-fast inference (LLaMA 3.3 70b, OpenAI-compatible API)
-- `src/providers/openrouter_provider.py` â€” OpenRouter multi-model aggregation (LLaMA, Mistral, Gemma free tiers)
-- `src/providers/huggingface_provider.py` â€” Hugging Face Inference API (LLaMA 3, Mistral, Phi-3)
-- `src/providers/router.py` â€” Model Router: selects best provider/model per agent role; enforces minimum 3 live providers
+- `src/providers/base.py` — Abstract `AIProvider` interface with `generate()` contract
+- `src/providers/gemini_provider.py` — Google Gemini integration (2.0 Flash, 2.5 Pro)
+- `src/providers/groq_provider.py` — Groq fast inference (LLaMA 3.x)
+- `src/providers/cerebras_provider.py` — Cerebras ultra-fast inference (LLaMA 3.3 70b, OpenAI-compatible API)
+- `src/providers/openrouter_provider.py` — OpenRouter multi-model aggregation (LLaMA, Mistral, Gemma free tiers)
+- `src/providers/huggingface_provider.py` — Hugging Face Inference API (LLaMA 3, Mistral, Phi-3)
+- `src/providers/router.py` — Model Router: selects best provider/model per agent role; enforces minimum 3 live providers
 
 ### 5. Agent System (4 MVP agents)
-- `src/agents/base_agent.py` â€” BaseAgent with structured JSON output parsing, provider abstraction, debate lifecycle
-- `src/agents/solver.py` â€” Independent problem-solving with reasoning and evidence
-- `src/agents/researcher.py` â€” Evidence gathering with web search integration
-- `src/agents/critic.py` â€” Adversarial verification, echo chamber prevention
-- `src/agents/synthesizer.py` â€” Final answer synthesis from team consensus
+- `src/agents/base_agent.py` — BaseAgent with structured JSON output parsing, provider abstraction, debate lifecycle
+- `src/agents/solver.py` — Independent problem-solving with reasoning and evidence
+- `src/agents/researcher.py` — Evidence gathering with web search integration
+- `src/agents/critic.py` — Adversarial verification, echo chamber prevention
+- `src/agents/synthesizer.py` — Final answer synthesis from team consensus
 
 ### 6. Orchestration Engine
-- `src/orchestration/orchestrator.py` â€” Main execution pipeline: Plan â†’ Team â†’ Solve â†’ Debate â†’ Consensus â†’ Synthesize
-- `src/orchestration/planner.py` â€” LLM-based problem classifier (type, complexity, team composition)
-- `src/orchestration/agent_manager.py` â€” Agent creation with provider rotation for diversity
-- `src/orchestration/consensus.py` â€” Multi-factor consensus scoring (agreement, confidence, evidence, contradictions, new-info rate)
-- `src/orchestration/debate.py` â€” Parallel cross-agent debate rounds
-- `src/orchestration/budget_controller.py` â€” Time/token/agent/search budget enforcement
-- `src/orchestration/workspace.py` â€” In-memory event bus (publish/subscribe per execution)
+- `src/orchestration/orchestrator.py` — Main execution pipeline: Plan → Team → Solve → Debate → Consensus → Synthesize
+- `src/orchestration/planner.py` — LLM-based problem classifier (type, complexity, team composition)
+- `src/orchestration/agent_manager.py` — Agent creation with provider rotation for diversity
+- `src/orchestration/consensus.py` — Multi-factor consensus scoring (agreement, confidence, evidence, contradictions, new-info rate)
+- `src/orchestration/debate.py` — Parallel cross-agent debate rounds
+- `src/orchestration/budget_controller.py` — Time/token/agent/search budget enforcement
+- `src/orchestration/workspace.py` — In-memory event bus (publish/subscribe per execution)
 
 ### 7. Research Engine
-- `src/research/search.py` â€” Web search via Tavily API with graceful fallback
-- `src/research/citation_manager.py` â€” Source deduplication and formatting
+- `src/research/search.py` — Web search via Tavily API with graceful fallback
+- `src/research/citation_manager.py` — Source deduplication and formatting
 
 ### 8. API Layer
-- `src/api/auth.py` â€” POST `/api/auth/signup`, POST `/api/auth/login`, GET `/api/auth/me`
-- `src/api/conversations.py` â€” GET/DELETE `/api/conversations/`, GET `/api/conversations/{id}`
-- `src/api/executions.py` â€” POST `/api/executions/`, GET `/api/executions/{id}`, WebSocket `/ws/{id}`
+- `src/api/auth.py` — POST `/api/auth/signup`, POST `/api/auth/login`, GET `/api/auth/me`
+- `src/api/conversations.py` — GET/DELETE `/api/conversations/`, GET `/api/conversations/{id}`
+- `src/api/executions.py` — POST `/api/executions/`, GET `/api/executions/{id}`, WebSocket `/ws/{id}`
 
 ### 9. Frontend (Single-Page App served by FastAPI)
-- `src/static/index.html` â€” Auth views, chat interface, execution progress workspace, conversation sidebar
-- `src/static/css/styles.css` â€” Premium dark-mode design system (glassmorphism, gradients, micro-animations, Inter + JetBrains Mono fonts)
-- `src/static/js/app.js` â€” Auth flow, chat, WebSocket progress, workspace UI, time budget selector
+- `src/static/index.html` — Auth views, chat interface, execution progress workspace, conversation sidebar
+- `src/static/css/styles.css` — Premium dark-mode design system (glassmorphism, gradients, micro-animations, Inter + JetBrains Mono fonts)
+- `src/static/js/app.js` — Auth flow, chat, WebSocket progress, workspace UI, time budget selector
 
 ### 10. Application Entry
-- `src/main.py` â€” FastAPI app mounting all routers, CORS, static files, database init
+- `src/main.py` — FastAPI app mounting all routers, CORS, static files, database init
 
 ---
 
@@ -366,21 +366,21 @@ Final composition records unassessed claim/source pairs and preserves citation n
 
 | Test                | Status |
 |---------------------|--------|
-| Server starts       | âœ… Running on http://localhost:8000 |
-| Health check        | âœ… `{"status":"healthy"}` |
-| Frontend serves     | âœ… HTML/CSS/JS at `/` |
-| Signup API          | âœ… User created, JWT returned |
-| Login API           | âœ… Authentication works |
-| `/me` API           | âœ… Returns user profile |
-| Conversations API   | âœ… List/detail/delete |
-| Database auto-init  | âœ… `assembly.db` created |
+| Server starts       | ✅ Running on http://localhost:8000 |
+| Health check        | ✅ `{"status":"healthy"}` |
+| Frontend serves     | ✅ HTML/CSS/JS at `/` |
+| Signup API          | ✅ User created, JWT returned |
+| Login API           | ✅ Authentication works |
+| `/me` API           | ✅ Returns user profile |
+| Conversations API   | ✅ List/detail/delete |
+| Database auto-init  | ✅ `assembly.db` created |
 
 ---
 
 ## Pending / Next Steps
 
-- [ ] Add API keys to `.env` (GEMINI_API_KEY, GROQ_API_KEY, CEREBRAS_API_KEY, OPENROUTER_API_KEY, HUGGINGFACE_API_KEY â€” minimum 3 required)
-- [ ] End-to-end execution test (ask question â†’ get AI answer)
+- [ ] Add API keys to `.env` (GEMINI_API_KEY, GROQ_API_KEY, CEREBRAS_API_KEY, OPENROUTER_API_KEY, HUGGINGFACE_API_KEY — minimum 3 required)
+- [ ] End-to-end execution test (ask question → get AI answer)
 - [ ] Add Tavily API key for web search capability
 - [x] Database portability experiment (historical; PostgreSQL hosting was superseded by D8, the stateless-web decision; SQLite remains for desktop/dev)
 - [ ] Add Google OAuth
@@ -391,31 +391,31 @@ Final composition records unassessed claim/source pairs and preserves citation n
 
 ## Audit Fixes Applied
 
-### Fix A â€” Robust JSON Parsing (`base_agent.py`) âœ…
+### Fix A — Robust JSON Parsing (`base_agent.py`) ✅
 - **Problem:** `_parse_response` used fragile `split("```json")` string splitting. Failed on raw JSON, non-standard code fences, or JSON embedded in text.
-- **Fix:** Replaced with `_extract_json()` â€” a regex + brace-depth-tracking extractor that strips any markdown fence, finds the first `{`, walks forward tracking nested braces/string escapes to find the matching `}`. Falls back gracefully with logging.
+- **Fix:** Replaced with `_extract_json()` — a regex + brace-depth-tracking extractor that strips any markdown fence, finds the first `{`, walks forward tracking nested braces/string escapes to find the matching `}`. Falls back gracefully with logging.
 
-### Fix B â€” Agent ID Referential Integrity (`base_agent.py`, `solver.py`, `critic.py`, `researcher.py`) âœ…
+### Fix B — Agent ID Referential Integrity (`base_agent.py`, `solver.py`, `critic.py`, `researcher.py`) ✅
 - **Problem:** LLMs were expected to output exact `agent_id` strings in `supports`/`disagrees_with` arrays but prompts never listed the valid IDs, and no validation existed to filter hallucinated ones.
 - **Fix:** (1) `critique()` now passes `valid_agent_ids` list in context. (2) All three agent critique prompts (solver, critic, researcher) now explicitly list valid IDs with "You MUST use ONLY these exact IDs". (3) Post-parse validation in `critique()` strips any IDs not in the valid set.
 
-### Fix C â€” Context Window Compression (`debate.py`) âœ…
-- **Problem:** Every debate round fed the full position, reasoning, and evidence of all other agents to each agent â€” O(NÂ²) context growth caused token cost spikes and potential overflows on small-context models.
+### Fix C — Context Window Compression (`debate.py`) ✅
+- **Problem:** Every debate round fed the full position, reasoning, and evidence of all other agents to each agent — O(N²) context growth caused token cost spikes and potential overflows on small-context models.
 - **Fix:** Added `_compress_outputs()` to `DebateManager` which creates truncated copies before passing to critique: positions capped at 1500 chars, evidence at 3 items, reasoning at 500 chars, uncertainties at 2 items. Raw content is stripped. Original outputs remain intact for consensus evaluation.
 
-### Fix D â€” Silent Failure Handling (`debate.py`, `consensus.py`) âœ…
+### Fix D — Silent Failure Handling (`debate.py`, `consensus.py`) ✅
 - **Problem:** When an API call failed during debate, the agent's previous output was silently re-inserted. This made the agent look "stubborn" (unchanged position), artificially lowering `new_info_rate` and prematurely triggering consensus finalization.
 - **Fix:** (1) `DebateManager` now tags failed agent outputs with `_failed_round` attribute. (2) `ConsensusEngine._calculate_new_information_rate()` now accepts `round_number` and excludes any agent whose `_failed_round` matches the current round from the stabilization calculation, with a warning log.
 
-### Fix E â€” Token Tracking (`base_agent.py`, `orchestrator.py`) âœ…
+### Fix E — Token Tracking (`base_agent.py`, `orchestrator.py`) ✅
 - **Problem:** `total_tokens` was initialized to 0 in `orchestrator.py` but never updated. Providers already reported token counts in `ProviderResponse`, but the data was never propagated.
 - **Fix:** (1) Added `tokens_used` field to `AgentOutput` dataclass. (2) `BaseAgent.run()` now copies `response.total_tokens` into the output. (3) `Orchestrator.execute()` now aggregates tokens after each phase (independent solve, each debate round, synthesis) and feeds them to `BudgetController.record_tokens()` for real cost/budget enforcement.
 
 ---
 
-## Audit â€” Backend vs PRD/WORKFLOW (2026-10-08)
+## Audit — Backend vs PRD/WORKFLOW (2026-10-08)
 
-- Produced `docs/audit.md` (read-only audit, no code changed): FR-1â€¦FR-43 status table (4 done, 13 partial, 12 missing), key-leak surface, hard-coded models, concurrency/timeout risks, top-10 demo-risk fixes.
+- Produced `docs/audit.md` (read-only audit, no code changed): FR-1…FR-43 status table (4 done, 13 partial, 12 missing), key-leak surface, hard-coded models, concurrency/timeout risks, top-10 demo-risk fixes.
 - Headline gaps: no per-call timeouts or outer deadline (budget is cooperative); WS allows missing token with no ownership check; no key-masking log filter; router counts providers, not families (zero `family` mentions in `src/`); no 429 cooldown or capacity planning; adversarial trigger missing; `experiential_provider.py` is dead code that raises `AttributeError` if instantiated.
 
 ## Testing harness (2026-10-08)
@@ -423,51 +423,51 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Added `requirements-dev.txt` (pytest, pytest-asyncio, respx, ruff) and `pytest.ini` (`asyncio_mode = auto`).
 - New `src/providers/mock_provider.py`: scripted `MockProvider` (dict/JSON-fixture scripts routed by role markers, latency simulation, `rate_limit`/`timeout`/`malformed` fault injection, fake token counts, `MockRateLimitError` with `status_code` 429).
 - New `tests/`: `conftest.py` (in-memory SQLite `db_session`, `MockRouter`, mock-backed `orchestrator`, sentinel `fake_key`, autouse socket guard blocking non-loopback connects), e2e orchestrator test (answer + token tracking + progress/workspace events), key-leak scan test (logs/result/events/DB rows), offline search tests (no-key fallback + respx-mocked Tavily).
-- `Makefile` targets: `test`, `lint` (new files only â€” 277 pre-existing `src/` ruff violations left untouched), `run`.
+- `Makefile` targets: `test`, `lint` (new files only — 277 pre-existing `src/` ruff violations left untouched), `run`.
 - Result: **14 passed**, `ruff check` + `format --check` green on new files, zero external network access enforced by guard.
 
 ## Live smoke run with real keys (2026-10-08)
 
 - Added `scripts/smoke.py` (loads `.env.dev`, 3-min budget, prints plan/team/per-round consensus/calls/tokens/wall-clock/answer+sources; names only, never keys) and `scripts/list_models.py` (names-only catalog probe).
 - Verified: `.env.dev` present with 4 keys (gemini/groq/cerebras/openrouter); `.env.dev` already git-ignored.
-- Final run: **completed** â€” plan general/medium, solver+researcher (groq/gemini), 1 debate round, 4 calls, 4358 tokens, 148.8 s, sourced final answer (React recommended, 5 sources).
+- Final run: **completed** — plan general/medium, solver+researcher (groq/gemini), 1 debate round, 4 calls, 4358 tokens, 148.8 s, sourced final answer (React recommended, 5 sources).
 - Bugs found and fixed (run-blocking only):
-  1. `scripts/smoke.py` closure bug: loop-variable capture funneled every agent call into the last provider (OpenRouter) â†’ all 400s. Fixed with default-arg binding.
+  1. `scripts/smoke.py` closure bug: loop-variable capture funneled every agent call into the last provider (OpenRouter) → all 400s. Fixed with default-arg binding.
   2. Stale hard-coded model IDs (every one retired): `gemini-2.0-flash` (404, removed), Groq `llama-3.1-8b-instant` / `llama-3.3-70b-versatile` (404, Groq serves no Llama at all now), OpenRouter slugs (`meta-llama/*`, `mistralai/*`, `gemma-2-9b`) invalid. Replaced with live-catalog IDs in `router.py`, `config.py`, 4 provider `get_available_models()`, `.env.example`. Also fixed a botched substring replace that briefly produced `meta-llama/qwen-3.8-27b-instruct:free`.
-  3. `gemini-2.5-flash` gated for new API keys (404 "available to new users" only on 3.x) â†’ default/route is now `gemini-3.8-flash`.
-  4. My own edit dropped `from src.core.config import settings` in `gemini_provider.py` (NameError, Gemini dead for one run) â€” restored immediately.
-  5. `gemini-3.8-flash` solver call hung >8 min via legacy SDK (planner call works, ~9â€“24 s) â€” bounded with `asyncio.wait_for(120 s)` (`GENERATION_TIMEOUT_SECONDS`); timeout falls back to the low-confidence path and the run completes.
-  6. `scripts/smoke.py` crashed printing the answer on Windows (cp1252 vs U+2011) â€” force UTF-8 stdout like `logging_config.py`.
+  3. `gemini-2.5-flash` gated for new API keys (404 "available to new users" only on 3.x) → default/route is now `gemini-3.8-flash`.
+  4. My own edit dropped `from src.core.config import settings` in `gemini_provider.py` (NameError, Gemini dead for one run) — restored immediately.
+  5. `gemini-3.8-flash` solver call hung >8 min via legacy SDK (planner call works, ~9–24 s) — bounded with `asyncio.wait_for(120 s)` (`GENERATION_TIMEOUT_SECONDS`); timeout falls back to the low-confidence path and the run completes.
+  6. `scripts/smoke.py` crashed printing the answer on Windows (cp1252 vs U+2011) — force UTF-8 stdout like `logging_config.py`.
 - Not code bugs (no change made, noted for follow-up): Cerebras key returns **402 payment-required** (no free quota on that account; failure-fallback path handled it); `huggingface_hub` not installed here so that provider is dead in this env; OpenRouter errors echo `user_id` into logs (privacy note).
 
 ## Config-driven provider layer (2026-10-08)
 
 - New: `models.yaml` (7 providers, roles/families/limits per TECH_STACK 3.5; limits + context are null placeholders with per-dashboard fill-in comments); `src/providers/config.py` (Pydantic loader, unknown family/role/base + missing file fail loudly); `src/providers/errors.py` (`RateLimited`+retry_after/`AuthError`/`ProviderDown`/`BadResponse`, Retry-After + HTTP exception classifiers); `src/providers/openai_compat.py` (one httpx provider for Groq/Cerebras/OpenRouter/Mistral/NVIDIA; bounded retries only on 429/502-504/timeout/connect, capped backoff, tolerant usage extraction); `src/providers/registry.py` (`get_provider(provider_id, api_key)`).
-- Changed: `router.py` rewritten config-driven (role candidates + family from catalog order, `family` added to `ModelAssignment`, same â‰¥3 enforcement/API); `GeminiProvider` takes explicit key/model and raises shared error types; `HuggingFaceProvider` takes explicit key/model/models and is `enabled: false`; deleted `groq/cerebras/openrouter/experiential_provider.py`; removed `*_default_model` from `Settings` + `.env.example`; `requirements.txt`: added `pyyaml`, dropped `openai`+`groq` SDKs; `base.py` annotation micro-cleanup.
-- Tests: `tests/test_provider_layer.py` (17 tests: catalog load/unknown-family/missing-field/missing-file, respx success/429+Retry-Afterâ†’retry/ persistent-429/401-no-retry/timeout/malformed/missing-choices, translator shapes, registry build/reject, yaml-only id switch incl. live reroute after yaml edit).
+- Changed: `router.py` rewritten config-driven (role candidates + family from catalog order, `family` added to `ModelAssignment`, same ≥3 enforcement/API); `GeminiProvider` takes explicit key/model and raises shared error types; `HuggingFaceProvider` takes explicit key/model/models and is `enabled: false`; deleted `groq/cerebras/openrouter/experiential_provider.py`; removed `*_default_model` from `Settings` + `.env.example`; `requirements.txt`: added `pyyaml`, dropped `openai`+`groq` SDKs; `base.py` annotation micro-cleanup.
+- Tests: `tests/test_provider_layer.py` (17 tests: catalog load/unknown-family/missing-field/missing-file, respx success/429+Retry-After→retry/ persistent-429/401-no-retry/timeout/malformed/missing-choices, translator shapes, registry build/reject, yaml-only id switch incl. live reroute after yaml edit).
 - Result: **30 passed, 1 skipped** (skip = only 2 live keys in plain `.env`); `ruff check` + `format --check` green on `src/providers tests scripts`; grep proves zero model ids and zero `openai`/`groq` imports in `src/` (only the family enum in `config.py`).
-- Incident during testing: a failing test repr'd the `Settings` object into output, exposing real `.env` keys in tool output â€” no keys entered the repo (diff scanned, `.env`/`.env.dev` ignored), but a key-masking log filter remains urgent (audit #3).
+- Incident during testing: a failing test repr'd the `Settings` object into output, exposing real `.env` keys in tool output — no keys entered the repo (diff scanned, `.env`/`.env.dev` ignored), but a key-masking log filter remains urgent (audit #3).
 
 ## BYOK key handling per TECH_STACK s5 (2026-10-08)
 
 - New: `src/core/keystore.py` (`RequestKeyStore`, `KeyringKeyStore`, `EnvKeyStore`, `get_keystore()`, `reveal()`/`wrap_keys()`); `APP_MODE=dev|web|desktop` in config; `src/api/keys.py` (`POST /api/keys/test`, `GET /api/providers/status`, both JWT-authed); `ExecutionRequest.provider_keys` plumbed to `Orchestrator.execute(provider_keys=)` with isolated per-run router + wipe on both return paths.
-- Changed: all key settings fields â†’ `SecretStr` (incl. JWT secret + Tavily); `reveal()` at SDK/JWT/httpx call sites only; `ModelRouter(keys=...)` override with mode fallback (dev=env, web=none, desktop=keyring); `requirements.txt` += `keyring`; `make lint` gate extended to owned files.
+- Changed: all key settings fields → `SecretStr` (incl. JWT secret + Tavily); `reveal()` at SDK/JWT/httpx call sites only; `ModelRouter(keys=...)` override with mode fallback (dev=env, web=none, desktop=keyring); `requirements.txt` += `keyring`; `make lint` gate extended to owned files.
 - Tests: `tests/test_key_handling.py` (11 tests: store wrap/wipe/repr scans, keyring stub roundtrip, production refusal, mode mapping, full TestClient execution with fake per-request keys scanned across POST/GET responses + caplog + all DB rows, keys/test no-echo + 404, providers/status names-only vs live settings values).
 - Result: **41 passed, 1 skipped**; `ruff check` + `format --check` green on gate paths; diff scanned secret-free; `.env`/`.env.dev` untouched/ignored.
-- Bugs found: (1) f-string of `SecretStr` renders `**********` â€” would have sent a dead bearer token; fixed by `reveal()` at every header/SDK call site. (2) In-memory SQLite + TestClient threads need `StaticPool` (each pooled connection gets its own empty DB) â€” fixed in test helper. (3) `ruff --fix` removed a `typing.Optional` import but left usages â†’ `NameError` at conftest import; fixed to `X | None`.
-- Live note: post-refactor smoke hit Gemini **429 quota-exhausted** (today's runs consumed the free daily quota) and failed cleanly with no key material anywhere â€” good failure behavior, and live proof that 429 cooldown/retry (audit #5) is the next fix, not this task.
+- Bugs found: (1) f-string of `SecretStr` renders `**********` — would have sent a dead bearer token; fixed by `reveal()` at every header/SDK call site. (2) In-memory SQLite + TestClient threads need `StaticPool` (each pooled connection gets its own empty DB) — fixed in test helper. (3) `ruff --fix` removed a `typing.Optional` import but left usages → `NameError` at conftest import; fixed to `X | None`.
+- Live note: post-refactor smoke hit Gemini **429 quota-exhausted** (today's runs consumed the free daily quota) and failed cleanly with no key material anywhere — good failure behavior, and live proof that 429 cooldown/retry (audit #5) is the next fix, not this task.
 
 ## Logging hardening + canary test (2026-10-08)
 
-- `src/core/logging_config.py`: `KeyMaskingFilter` (Authorization/x-api-key headers â†’ inline dict/list field values â†’ scalar `key/api_key/provider_keys/token/secret/password` fields â†’ provider prefixes â†’ 40+ opaque tokens; UUIDs/counters/model names untouched) + `mask_text()`; attached to assembly logger, root, and named HTTP/SDK loggers.
+- `src/core/logging_config.py`: `KeyMaskingFilter` (Authorization/x-api-key headers → inline dict/list field values → scalar `key/api_key/provider_keys/token/secret/password` fields → provider prefixes → 40+ opaque tokens; UUIDs/counters/model names untouched) + `mask_text()`; attached to assembly logger, root, and named HTTP/SDK loggers.
 - Generic client errors: orchestrator WS `error` event + failed answer are fixed strings; new 422 handler in `main.py` logs only `{type, loc, msg}` shapes and replies `{"detail": "Invalid request."}`.
 - `tests/test_log_canary.py` (12 tests, canary `SECRET_CANARY_12345`): filter units, MockProvider success/failure runs (logs, on_progress/WS-shaped events, answer, store wipe), API run scanned across POST/GET bodies, caplog, raw SQLite **file bytes**, live-WS drain, 422 body, providers/status vs live settings values.
 - Result: **53 passed, 1 skipped** (canary in default run); `ruff check` + `format --check` green on widened gate; diff secret-free.
-- Bugs found: (1) field regex masked only the `{` of `provider_keys={...}` dict-reprs â€” added nested-container pattern + stripped 422 log inputs to shapes. (2) `RequestValidationError.errors(include_url=...)` doesn't exist in this FastAPI â€” dropped the kwarg. (3) Unpatched `socket.getaddrinfo` hangs ~tens of seconds on blackholed DNS instead of failing â€” test socket guard now blocks DNS too (fail-fast hermetic runs). (4) Multi-key API runs stall under TestClient (per-request portals orphan the background task past the poll window) â€” hermetic canary uses one key; event shapes covered via on_progress capture.
+- Bugs found: (1) field regex masked only the `{` of `provider_keys={...}` dict-reprs — added nested-container pattern + stripped 422 log inputs to shapes. (2) `RequestValidationError.errors(include_url=...)` doesn't exist in this FastAPI — dropped the kwarg. (3) Unpatched `socket.getaddrinfo` hangs ~tens of seconds on blackholed DNS instead of failing — test socket guard now blocks DNS too (fail-fast hermetic runs). (4) Multi-key API runs stall under TestClient (per-request portals orphan the background task past the poll window) — hermetic canary uses one key; event shapes covered via on_progress capture.
 
 ## Family-aware team routing (2026-10-08)
 
-- Rewrote `src/providers/router.py`: `route_team()` (solvers-first distinct families, critic off solver families, spread-then-reuse, 2-family warning / 1-family degraded flag, quota-affordability filter with fail-open), `RoutingDecision` (+`ModelAssignment` alias), `fallback_for()` (different family â†’ same family/other provider â†’ None), `available_families()`.
+- Rewrote `src/providers/router.py`: `route_team()` (solvers-first distinct families, critic off solver families, spread-then-reuse, 2-family warning / 1-family degraded flag, quota-affordability filter with fail-open), `RoutingDecision` (+`ModelAssignment` alias), `fallback_for()` (different family → same family/other provider → None), `available_families()`.
 - `AgentManager`: `create_team` via `route_team` (legacy rotation fallback for duck-typed routers), decisions stored per agent id, retry-once on RateLimited/QuotaExhausted/ProviderDown with stable ids, `get_agent_info` carries family/role/reason.
 - Provenance stored: `ExecutionResult.routing/degraded/warnings` + `AgentRun` rows per agent via `_persist_agent_runs` (model/provider names only).
 - Tests: `tests/test_routing.py` (13 tests: distinctness, reuse warning, critic rules incl. forced case, degraded modes, fallback ordering incl. None, quota skip, persistence helper, fallback retry, orchestrator recording).
@@ -480,124 +480,124 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Changed: `OpenAICompatibleProvider.generate` acquires a lease (est_tokens=max_tokens) and reports 429s with server Retry-After; `ModelRouter` takes `keys` + injectable `limiter`, fingerprints live keys, skips exhausted (cooldown/rpd-spent) in candidates and preferred path, adds `capacity_estimate()`; `Planner` attaches read-only `PlanResult.capacity`; `providers/status` reports live `rpm/rpd_remaining`, `cooldown_seconds`, per-key 3-min estimates.
 - Tests: `tests/test_quota.py` (13 tests: fingerprint stability, rpm wait/raise, tpm, concurrency cap peak==2, cooldown + default, day rollover incl. yesterday untouched + no raw key in rows, router skip incl. preferred-provider fallthrough, planner attach + graceful None, status shape, singleton).
 - Result: **66 passed, 1 skipped**; `ruff check` + `format --check` green on all touched files; diff secret-free.
-- Bugs found: (1) ORM column defaults don't apply pre-flush â€” `(row.count or 0) + 1`. (2) New `day` PK column missing on insert (IntegrityError) â€” pass day explicitly. (3) 429-reporting into the shared singleton leaked cooldown state across provider-layer tests â€” per-test `reset()` fixture. (4) `ruff --fix` dropped a `typing.Optional` import but left usages (NameError) â€” converted to `X | None`.
+- Bugs found: (1) ORM column defaults don't apply pre-flush — `(row.count or 0) + 1`. (2) New `day` PK column missing on insert (IntegrityError) — pass day explicitly. (3) 429-reporting into the shared singleton leaked cooldown state across provider-layer tests — per-test `reset()` fixture. (4) `ruff --fix` dropped a `typing.Optional` import but left usages (NameError) — converted to `X | None`.
 
-## Capacity-aware planning per WORKFLOW Â§4 (2026-10-08)
+## Capacity-aware planning per WORKFLOW §4 (2026-10-08)
 
-- New: `src/orchestration/capacity.py` (pure: `affordable_calls` with 30% margin, `cost_of_plan`, `synth_reserve_seconds = max(25s, 12%)`, `can_start_round`, `heuristic_suggestion`, `plan_capacity` â†’ `TeamPlan{agents, rounds, search_budget, estimated_calls, estimated_seconds, warnings, feasible_tier}` + feasible/downgraded/explanation; tier standards reproduce the WORKFLOW call bands); `ModelRouter.quota_snapshot()` (counts only); `GET /api/executions/preflight` (`PreflightResponse` in schemas, JWT-authed, heuristic-only so zero quota spent, names/counts only).
-- Tests: `tests/test_capacity.py` (25 tests: margin/reserve/cost units, each tier vs WORKFLOW bands, many-key vs few-key fallback with explanation, exhausted daily quota â†’ infeasible, unknown limits fail-open, no-key â†’ 0, preflight plan/fallback/infeasible/400/401 + no-leak scan).
+- New: `src/orchestration/capacity.py` (pure: `affordable_calls` with 30% margin, `cost_of_plan`, `synth_reserve_seconds = max(25s, 12%)`, `can_start_round`, `heuristic_suggestion`, `plan_capacity` → `TeamPlan{agents, rounds, search_budget, estimated_calls, estimated_seconds, warnings, feasible_tier}` + feasible/downgraded/explanation; tier standards reproduce the WORKFLOW call bands); `ModelRouter.quota_snapshot()` (counts only); `GET /api/executions/preflight` (`PreflightResponse` in schemas, JWT-authed, heuristic-only so zero quota spent, names/counts only).
+- Tests: `tests/test_capacity.py` (25 tests: margin/reserve/cost units, each tier vs WORKFLOW bands, many-key vs few-key fallback with explanation, exhausted daily quota → infeasible, unknown limits fail-open, no-key → 0, preflight plan/fallback/infeasible/400/401 + no-leak scan).
 - Result: **104 passed, 1 skipped** (full suite); `ruff check` + `format --check` green on gate incl. new `capacity.py`; diff secret-free (counts/names only by construction).
-- Bugs found: (1) empty key list returned None (unlimited) â€” now 0, so keyless preflight is honestly infeasible. (2) First fallback design shrank custom teams inside the requested tier and mislabeled the envelope (descending ceiling check always matched the requested tier) â€” rewrote as WORKFLOW-faithful standard-tier fallback: requested standard â†’ largest smaller standard â†’ trimmed 3-min minimum â†’ infeasible. (3) `/preflight` must be registered above `/{execution_id}` or Starlette swallows it as an ID.
+- Bugs found: (1) empty key list returned None (unlimited) — now 0, so keyless preflight is honestly infeasible. (2) First fallback design shrank custom teams inside the requested tier and mislabeled the envelope (descending ceiling check always matched the requested tier) — rewrote as WORKFLOW-faithful standard-tier fallback: requested standard → largest smaller standard → trimmed 3-min minimum → infeasible. (3) `/preflight` must be registered above `/{execution_id}` or Starlette swallows it as an ID.
 - Follow-up (not this task): wire the verdict into `Orchestrator.execute` as the Phase 0 CAPACITY_CHECK gate; replace time-estimate constants with measured numbers after the first benchmark.
 
-## Validated planner output per WORKFLOW Â§3 (2026-10-08)
+## Validated planner output per WORKFLOW §3 (2026-10-08)
 
-- Changed: `src/orchestration/planner.py` â€” new `PlanSchema` (problem_type normalized, complexity literal, needs_research/needs_code_execution, non-empty suggested_roles, estimated_rounds 1â€“8); `PlanResult` gains suggested_roles/estimated_rounds/needs_code_execution/fallback_used while keeping `team_composition` (derived) for the orchestrator; cheapest-fast model with max_tokens 512; hardened `_extract_json` parsing; exactly one retry on invalid JSON (error message included, `fallback_for` model when available); heuristic fallback (keywords + length) so `plan()` never raises; roles capped by capacity tier ceilings + quota-aware trim via `plan_capacity` when the router exposes `quota_snapshot` (fail-open); legacy `team` shape translated.
-- Tests: `tests/test_planner.py` (19 tests: valid/prose-wrapped/legacy/normalized shapes, malformedâ†’single-retry success, persistent-malformed/empty/invalid-schema/empty-rolesâ†’fallback with exact provider call counts, transport-errorâ†’direct fallback, fallback-model retry routing, routing failure, tier + quota caps incl. infeasible-quota warning path, heuristic math/coding/multi_step/research typing, key-leak scan).
+- Changed: `src/orchestration/planner.py` — new `PlanSchema` (problem_type normalized, complexity literal, needs_research/needs_code_execution, non-empty suggested_roles, estimated_rounds 1–8); `PlanResult` gains suggested_roles/estimated_rounds/needs_code_execution/fallback_used while keeping `team_composition` (derived) for the orchestrator; cheapest-fast model with max_tokens 512; hardened `_extract_json` parsing; exactly one retry on invalid JSON (error message included, `fallback_for` model when available); heuristic fallback (keywords + length) so `plan()` never raises; roles capped by capacity tier ceilings + quota-aware trim via `plan_capacity` when the router exposes `quota_snapshot` (fail-open); legacy `team` shape translated.
+- Tests: `tests/test_planner.py` (19 tests: valid/prose-wrapped/legacy/normalized shapes, malformed→single-retry success, persistent-malformed/empty/invalid-schema/empty-roles→fallback with exact provider call counts, transport-error→direct fallback, fallback-model retry routing, routing failure, tier + quota caps incl. infeasible-quota warning path, heuristic math/coding/multi_step/research typing, key-leak scan).
 - Result: **123 passed, 1 skipped** (full suite); `ruff check` + `format --check` green on the gate; diff secret-free.
-- Bugs found: (1) ruff TRY004 on a `ValueError`-for-wrong-type raise â€” switched to `TypeError` and widened the retry catch to `(ValueError, TypeError)` so non-object JSON still gets its one retry. (2) Initial `ruff format` reflow plus an import-sort fix in the new test file.
-- Skipped (per DoD): live real-key end-to-end run â€” no live keys in this environment (mock-provider suite is the verification).
+- Bugs found: (1) ruff TRY004 on a `ValueError`-for-wrong-type raise — switched to `TypeError` and widened the retry catch to `(ValueError, TypeError)` so non-object JSON still gets its one retry. (2) Initial `ruff format` reflow plus an import-sort fix in the new test file.
+- Skipped (per DoD): live real-key end-to-end run — no live keys in this environment (mock-provider suite is the verification).
 
 ## Strict agent output contract + validation pipeline (2026-10-08)
 
-- Changed: `src/agents/base_agent.py` â€” strict Pydantic `AgentOutput`/`EvidenceItem`/`SourceRef` (`extra="forbid"`); confidence clamp-and-record (`calibrate_confidence`, rejects bool/non-number/NaN/inf) with `calibrated_confidence` for consensus; `run()` pipeline validate â†’ retry-once-with-error â†’ router family fallback â†’ `AgentValidationError`; Fix B ID-stripping kept; `_extract_json` unchanged; per-call provenance (provider/model/family/tokens/latency/raw). Four agents: exact-format prompts (reasoning_summary, evidence objects, empty supports/disagrees_with in independent mode); researcher reads injected `search_results` (was dead plumbing). Consumers: debate compression + `failed_round` field (Fix D), consensus calibrated reads, manager error-output + routing passthrough, orchestrator sourcesâ†’dicts, new-shape mock scripts.
-- Tests: `tests/test_agents.py` (26 tests: valid+provenance, strictness, malformed/missing/empty/non-numeric/bool/string-evidence/unknown-key failures with exact 2-call counts, retry message content, clamp Â± with raw, NaN/inf rejection, summary truncation, consensus-on-calibrated, Fix B strip/pass-through, family fallback recover + failed-fallback raise, manager error output, independent-solve isolation Ã—3 agents + sniffing-provider, researcher keeps web results, synthesizer sources/footer, key-leak scan); obsolete text-fallback test rewritten to raise-after-retry.
+- Changed: `src/agents/base_agent.py` — strict Pydantic `AgentOutput`/`EvidenceItem`/`SourceRef` (`extra="forbid"`); confidence clamp-and-record (`calibrate_confidence`, rejects bool/non-number/NaN/inf) with `calibrated_confidence` for consensus; `run()` pipeline validate → retry-once-with-error → router family fallback → `AgentValidationError`; Fix B ID-stripping kept; `_extract_json` unchanged; per-call provenance (provider/model/family/tokens/latency/raw). Four agents: exact-format prompts (reasoning_summary, evidence objects, empty supports/disagrees_with in independent mode); researcher reads injected `search_results` (was dead plumbing). Consumers: debate compression + `failed_round` field (Fix D), consensus calibrated reads, manager error-output + routing passthrough, orchestrator sources→dicts, new-shape mock scripts.
+- Tests: `tests/test_agents.py` (26 tests: valid+provenance, strictness, malformed/missing/empty/non-numeric/bool/string-evidence/unknown-key failures with exact 2-call counts, retry message content, clamp ± with raw, NaN/inf rejection, summary truncation, consensus-on-calibrated, Fix B strip/pass-through, family fallback recover + failed-fallback raise, manager error output, independent-solve isolation ×3 agents + sniffing-provider, researcher keeps web results, synthesizer sources/footer, key-leak scan); obsolete text-fallback test rewritten to raise-after-retry.
 - Result: **150 passed, 1 skipped** (full suite); `ruff check` + `format --check` green on the gate (own new-code violations fixed; pre-existing style in ungated agent/consensus/debate files left untouched per small-diffs rule); diff secret-free.
-- Bugs found: (1) variable shadowing in the fallback path (`provider` reassigned to a str, then `.provider_name` accessed) â€” split into `provider_obj`/`provider_name`. (2) `calibrate_confidence` raising ValueError for wrong types tripped TRY004 â€” TypeError for non-numbers, matching test updated. (3) Researcher web results were set on the agent but never read into the prompt â€” wired via attr fallback.
-- Skipped (per DoD): live real-key end-to-end run â€” no live keys in this environment (mock-provider suite is the verification).
+- Bugs found: (1) variable shadowing in the fallback path (`provider` reassigned to a str, then `.provider_name` accessed) — split into `provider_obj`/`provider_name`. (2) `calibrate_confidence` raising ValueError for wrong types tripped TRY004 — TypeError for non-numbers, matching test updated. (3) Researcher web results were set on the agent but never read into the prompt — wired via attr fallback.
+- Skipped (per DoD): live real-key end-to-end run — no live keys in this environment (mock-provider suite is the verification).
 
-## Consensus rework per WORKFLOW Â§6 (2026-10-08)
+## Consensus rework per WORKFLOW §6 (2026-10-08)
 
-- Changed: `src/orchestration/consensus.py` â€” exact Â§6 formula (0.30/0.20/0.25/0.15/0.10) with weights + thresholds in `Settings` (`consensus_*`) via `ConsensusConfig`; family-stance agreement/contradiction (one vote per family, intra-family edges ignored, position-share fallback); `ConsensusReport` (score, decision, reason, factor breakdown, open disagreements, new_info_rate); 4 decisions in table order with `allow_adversarial` one-strike guard; `select_adversarial_critic` + `adversarial_round` (replaces critic output, re-scores); Fix D exclusion kept. `CriticAgent.adversarial_challenge` + assume-wrong prompt branch. Orchestrator: loop on DEBATE/ADVERSARIAL, one strike w/ status event + token accounting, then normal debate; `ConsensusEvent.decision` comment updated.
+- Changed: `src/orchestration/consensus.py` — exact §6 formula (0.30/0.20/0.25/0.15/0.10) with weights + thresholds in `Settings` (`consensus_*`) via `ConsensusConfig`; family-stance agreement/contradiction (one vote per family, intra-family edges ignored, position-share fallback); `ConsensusReport` (score, decision, reason, factor breakdown, open disagreements, new_info_rate); 4 decisions in table order with `allow_adversarial` one-strike guard; `select_adversarial_critic` + `adversarial_round` (replaces critic output, re-scores); Fix D exclusion kept. `CriticAgent.adversarial_challenge` + assume-wrong prompt branch. Orchestrator: loop on DEBATE/ADVERSARIAL, one strike w/ status event + token accounting, then normal debate; `ConsensusEvent.decision` comment updated.
 - Tests: `tests/test_consensus.py` (23 tests: config weights + rescale, exact formula math, one-vote-per-family vs naive, position fallback, unanimous-early + all-agree-no-evidence adversarial, precedence over finalize, split/converging/thrashing/failed-agent scenarios, all force paths, empty outputs, strike execution incl. prompt assertion + rescore, critic selection, report shape, no-position-logging, orchestrator end-to-end strike with adversarial event).
 - Result: **173 passed, 1 skipped** (full suite); `ruff check` + `format --check` green on the gate; diff secret-free.
-- Bugs found: (1) two test-arithmetic slips (raw edge counts 6 not 3; round-1 evidence too thin for the 0.85 bar) â€” tests fixed, implementation untouched. (2) Unused imports/format in the new test file â€” `ruff --fix` + format.
-- Skipped (per DoD): live real-key end-to-end run â€” no live keys in this environment (mock-provider suite is the verification).
+- Bugs found: (1) two test-arithmetic slips (raw edge counts 6 not 3; round-1 evidence too thin for the 0.85 bar) — tests fixed, implementation untouched. (2) Unused imports/format in the new test file — `ruff --fix` + format.
+- Skipped (per DoD): live real-key end-to-end run — no live keys in this environment (mock-provider suite is the verification).
 
 ## Time controller + cancel + explicit states (2026-10-08)
 
-- Changed: new `src/orchestration/time_controller.py` (`Deadline` w/ injectable clock + `FakeClock`, `TaskTracker`, `ExecState`/`StateMachine` per Â§2); orchestrator validates + publishes every transition, advisory CAPACITY_CHECK, `asyncio.timeout` on planner/synthesis/per-agent calls, deadline gates in debate loop, CancelledError â†’ "cancelled" result; API `_run_tasks` + `POST /{id}/cancel` + cancelled/state persistence; `quota.acquire` cancel-hardened.
-- Tests: `tests/test_time_controller.py` (27 tests: fake-clock deadline math, full Â§2 path + debate loop + abnormal exits + illegal moves, tracker cancel/drain/leak-free, quota lease release on cancel, manager/debate per-call timeouts + carry-forward, orchestrator hard cutoff (no DEBATING state) + ordered states + live cancel + unknown-cancel + key-leak scan, API cancel/teardown-persistence/404/403/idempotency).
+- Changed: new `src/orchestration/time_controller.py` (`Deadline` w/ injectable clock + `FakeClock`, `TaskTracker`, `ExecState`/`StateMachine` per §2); orchestrator validates + publishes every transition, advisory CAPACITY_CHECK, `asyncio.timeout` on planner/synthesis/per-agent calls, deadline gates in debate loop, CancelledError → "cancelled" result; API `_run_tasks` + `POST /{id}/cancel` + cancelled/state persistence; `quota.acquire` cancel-hardened.
+- Tests: `tests/test_time_controller.py` (27 tests: fake-clock deadline math, full §2 path + debate loop + abnormal exits + illegal moves, tracker cancel/drain/leak-free, quota lease release on cancel, manager/debate per-call timeouts + carry-forward, orchestrator hard cutoff (no DEBATING state) + ordered states + live cancel + unknown-cancel + key-leak scan, API cancel/teardown-persistence/404/403/idempotency).
 - Result: **200 passed, 1 skipped** (full suite); `ruff check` + `format --check` green on the gate; diff secret-free.
-- Bugs found: (1) Cutoff test expected `debate_rounds == 0` but round 1 is the initial evaluation (pre-existing semantics) â€” asserted == 1 + no DEBATING state instead. (2) Bare TestClient uses per-request portals so slow background tasks die at request teardown â€” implemented thread-safe `_cancel_task`, rewrote API cancel tests for portal reality (teardown-persistence + injected foreign task); real-pipeline cancel covered at orchestrator level. (3) Duplicate helper + unused-noqa + test imports â€” fixed per ruff.
-- Skipped (per DoD): live real-key end-to-end run â€” no live keys in this environment (mock-provider suite is the verification).
+- Bugs found: (1) Cutoff test expected `debate_rounds == 0` but round 1 is the initial evaluation (pre-existing semantics) — asserted == 1 + no DEBATING state instead. (2) Bare TestClient uses per-request portals so slow background tasks die at request teardown — implemented thread-safe `_cancel_task`, rewrote API cancel tests for portal reality (teardown-persistence + injected foreign task); real-pipeline cancel covered at orchestrator level. (3) Duplicate helper + unused-noqa + test imports — fixed per ruff.
+- Skipped (per DoD): live real-key end-to-end run — no live keys in this environment (mock-provider suite is the verification).
 
-## Progress event system per WORKFLOW Â§8 (2026-10-08)
+## Progress event system per WORKFLOW §8 (2026-10-08)
 
-- Changed: new `src/api/events.py` (17 Pydantic event models + envelope + sanitize + recorder + store + schema bundle); `execution_events` table; orchestrator remapped to Â§8 emits (round/disagreement/source/quota/timer/synthesis/completed/failed_partial/cancelled); API persists pre-broadcast, WS `?after_seq=` replay + live dedup, `GET /{id}/events` REST fallback; frontend new names + seq dedup + backoff re-attach; `scripts/export_event_schema.py` + committed `frontend/event-schema.json`.
+- Changed: new `src/api/events.py` (17 Pydantic event models + envelope + sanitize + recorder + store + schema bundle); `execution_events` table; orchestrator remapped to §8 emits (round/disagreement/source/quota/timer/synthesis/completed/failed_partial/cancelled); API persists pre-broadcast, WS `?after_seq=` replay + live dedup, `GET /{id}/events` REST fallback; frontend new names + seq dedup + backoff re-attach; `scripts/export_event_schema.py` + committed `frontend/event-schema.json`.
 - Tests: `tests/test_events.py` (20 tests: all-types validation + rejections, sanitize secrets/truncation/benign-preserved, dense seqs + no-gap-on-reject, disagreement diff incl. truncation, full mock run validates + dense + clean, persist/fetch order + dedup, REST order/limit/latest/auth, WS full/suffix/empty replay, canary end-to-end over REST+WS+DB-bytes, schema artifact + OpenAPI); updated e2e/canary/time/consensus tests to canonical names.
 - Result: **220 passed, 1 skipped** (full suite); `ruff check` + `format --check` green on the gate; diff secret-free.
-- Bugs found: (1) strict validation caught a real bug â€” mock sources carry `snippet` but the model lacked it (added with documented rationale). (2) Starlette `receive_text()` takes no `timeout` kwarg (the old canary WS drain was silently collecting nothing) â€” tests now use exact-count blocking receives + ping/pong silence probe. (3) Two time-controller tests read lifecycle `state` from `data` instead of the envelope â€” updated to the new contract.
-- Skipped (per DoD): live real-key end-to-end run â€” no live keys in this environment (mock-provider suite is the verification).
+- Bugs found: (1) strict validation caught a real bug — mock sources carry `snippet` but the model lacked it (added with documented rationale). (2) Starlette `receive_text()` takes no `timeout` kwarg (the old canary WS drain was silently collecting nothing) — tests now use exact-count blocking receives + ping/pong silence probe. (3) Two time-controller tests read lifecycle `state` from `data` instead of the envelope — updated to the new contract.
+- Skipped (per DoD): live real-key end-to-end run — no live keys in this environment (mock-provider suite is the verification).
 
 ## Final composer with verified citations (2026-10-08)
 
-- Changed: new `src/orchestration/composer.py` (pure; bands High â‰¥0.85/Moderate â‰¥0.60/Low, [n] collection + evidence refs, dense renumbering, orphanâ†’[?] with warnings, uncertainty/alternatives notes with honest fallbacks, shared footer, `VerificationSummary`, `compose_final_answer`); synthesizer prompt cites numbered sources + Markdown (contract unchanged); orchestrator composes post-synthesis, counts resolved disagreements, wires answer + verification into result and `execution.completed` event.
+- Changed: new `src/orchestration/composer.py` (pure; bands High ≥0.85/Moderate ≥0.60/Low, [n] collection + evidence refs, dense renumbering, orphan→[?] with warnings, uncertainty/alternatives notes with honest fallbacks, shared footer, `VerificationSummary`, `compose_final_answer`); synthesizer prompt cites numbered sources + Markdown (contract unchanged); orchestrator composes post-synthesis, counts resolved disagreements, wires answer + verification into result and `execution.completed` event.
 - Tests: `tests/test_composer.py` (22 tests: exact band edges + clamping, per-band section presence/absence, strongest-minority alternative, citation order/renumber/orphan/link-exclusion/evidence-refs, unreferenced exclusion, empty-sources omission, verification counts, footer rebuild + synthesizer parity, mock e2e composed shape, low-band orchestrator run, key-leak scan).
 - Result: **242 passed, 1 skipped** (full suite); `ruff check` + `format --check` green on the gate; diff secret-free.
 - Bugs found: none in implementation; test-only fixes (role-routing stub router since MockRouter routes everything to the first provider; footer test converted to async).
-- Skipped (per DoD): live real-key end-to-end run â€” no live keys in this environment (mock-provider suite is the verification).
+- Skipped (per DoD): live real-key end-to-end run — no live keys in this environment (mock-provider suite is the verification).
 
 ## ReplayProvider + record mode (2026-10-08)
 
 - Changed: new `src/providers/replay_provider.py` (versioned JSON format, `RecordingProvider` decorator, `ReplayProvider` shared-FIFO + `delay_scale` + `ReplayExhaustedError`, `RecordingRouter`/`ReplayRouter` shims with family preservation); `scripts/record_run.py` + `scripts/replay_run.py` thin CLIs.
-- Tests: `tests/test_replay.py` (16 tests: save/load round-trip + 5 corrupt-file rejections, response serialization, success/error capture, FIFO order + exhaustion, simulated delays, error replay, identity delegation, full recordâ†’replay answer equality, families, structural + env key-leak scan, CLI --help + in-process record/replay runs).
+- Tests: `tests/test_replay.py` (16 tests: save/load round-trip + 5 corrupt-file rejections, response serialization, success/error capture, FIFO order + exhaustion, simulated delays, error replay, identity delegation, full record→replay answer equality, families, structural + env key-leak scan, CLI --help + in-process record/replay runs).
 - Result: **258 passed, 1 skipped** (full suite); `ruff check` + `format --check` green on the gate; diff secret-free.
-- Bugs found: (1) `RecordingProvider` never wrote the `family` field that `ReplayRouter` reads â€” caught by the families test, fixed at the writer. (2) Test called `response_from_record` with the inner response dict instead of the full record â€” clarified API use. (3) TRY004 on isinstance-check raises + unused imports/noqa in new files â€” fixed per ruff.
-- Skipped (per DoD): live real-key end-to-end run â€” no live keys in this environment (mock-provider suite is the verification).
+- Bugs found: (1) `RecordingProvider` never wrote the `family` field that `ReplayRouter` reads — caught by the families test, fixed at the writer. (2) Test called `response_from_record` with the inner response dict instead of the full record — clarified API use. (3) TRY004 on isinstance-check raises + unused imports/noqa in new files — fixed per ruff.
+- Skipped (per DoD): live real-key end-to-end run — no live keys in this environment (mock-provider suite is the verification).
 
 ## Multi-provider research layer (2026-10-08)
 
 - New: `src/research/schemas.py` (`SearchResult` + legacy-dict helper), `src/research/providers.py` (interface + Tavily/Wikipedia/arXiv/Semantic Scholar/DuckDuckGo-unofficial + quota exceptions), `src/research/router.py` (type ordering, budget, fallback, in-run cache); `tests/test_research.py` (21 respx-mocked tests + key-leak scan).
 - Result: **279 passed, 1 skipped** (full suite, incl. untouched legacy search tests); `ruff check` + `format --check` green on all new files; diff secret-free.
-- Bugs found: none in implementation; test-only note â€” respx GET routes match on path regardless of query params, so one mock per provider covers all queries.
-- Skipped (per DoD): live real-key end-to-end run â€” no live keys in this environment (mock-provider suite is the verification).
+- Bugs found: none in implementation; test-only note — respx GET routes match on path regardless of query params, so one mock per provider covers all queries.
+- Skipped (per DoD): live real-key end-to-end run — no live keys in this environment (mock-provider suite is the verification).
 
 ## Citation quality: dedupe, ranking, cross-verification (2026-10-08)
 
-- Changed: rewrote `src/research/citation_manager.py` (canonical-URL + near-title dedupe, six-tier credibility rule table + ranking, claimâ†’source tracking with `get_used_sources()`, 2+-domain cross-verification); added optional `verification` input to `ConsensusEngine.evaluate` / `_calculate_evidence_quality` (+0.15/verified claim, +0.3 cap, legacy scores unchanged by default).
+- Changed: rewrote `src/research/citation_manager.py` (canonical-URL + near-title dedupe, six-tier credibility rule table + ranking, claim→source tracking with `get_used_sources()`, 2+-domain cross-verification); added optional `verification` input to `ConsensusEngine.evaluate` / `_calculate_evidence_quality` (+0.15/verified claim, +0.3 cap, legacy scores unchanged by default).
 - Tests: `tests/test_citations.py` (20 offline tests: dedupe, ranking, cross-verification, consensus boost/parity, end-to-end map flow).
 - Result: **299 passed, 1 skipped** (full suite); `ruff check` + `format --check` green on new/owned files (`consensus.py` pre-existing debt left untouched); diff secret-free.
 - Bugs found: one typo I introduced in an `except` clause, caught on first test run and fixed; ruff FURB188/PIE810/I001 in new code fixed via `--fix` + one manual tuple merge.
-- Skipped (per DoD): live real-key end-to-end run + key-leak scan â€” no live keys here and the module handles no secrets (pure URL/title logic).
+- Skipped (per DoD): live real-key end-to-end run + key-leak scan — no live keys here and the module handles no secrets (pure URL/title logic).
 
 ## Prompt-injection defense for web content (2026-10-08)
 
-- New: `src/research/sanitize.py` (strip â†’ budget â†’ delimit â†’ detect); researcher/synthesizer prompts sanitized; standing `UNTRUSTED_CONTENT RULE` in all system prompts; orchestrator emits `agent.status` warning on tripwire hits (17-type event contract untouched); `docs/security.md` (defense + limits).
+- New: `src/research/sanitize.py` (strip → budget → delimit → detect); researcher/synthesizer prompts sanitized; standing `UNTRUSTED_CONTENT RULE` in all system prompts; orchestrator emits `agent.status` warning on tripwire hits (17-type event contract untouched); `docs/security.md` (defense + limits).
 - Tests: `tests/test_sanitize.py` (21 tests: 10-snippet adversarial set across 5 categories, benign controls, strip/budget/escape/bundle units, prompt wiring, MockProvider hostile-context run).
 - Result: **320 passed, 1 skipped** (full suite); `ruff check` + `format --check` green on new/owned files; diff secret-free.
-- Bugs found: one attack snippet (`ignore the rules`) initially missed by the override regex â€” widened the middle-word set, all 10 flag correctly with benign controls still clean.
-- Skipped (per DoD): live real-key end-to-end run â€” no live keys in this environment (mock-provider suite is the verification).
+- Bugs found: one attack snippet (`ignore the rules`) initially missed by the override regex — widened the middle-word set, all 10 flag correctly with benign controls still clean.
+- Skipped (per DoD): live real-key end-to-end run — no live keys in this environment (mock-provider suite is the verification).
 
 ## Benchmark draft set (2026-10-08)
 
 - New: `bench/questions.jsonl` (40 lines: 10 math_science, 10 logic_reasoning, 10 coding with embedded test cases, 10 research with 4-bullet rubrics) + `bench/README.md` (schema, counts, grading guidance, verification status).
-- Schema per line: `{id, category, question, answer_type: exact|numeric|rubric, reference_answer, rubric (non-null iff rubric type), difficulty}`. All 40 `reference_answer` values prefixed `NEEDS HUMAN VERIFICATION` â€” human review required before scoring use.
+- Schema per line: `{id, category, question, answer_type: exact|numeric|rubric, reference_answer, rubric (non-null iff rubric type), difficulty}`. All 40 `reference_answer` values prefixed `NEEDS HUMAN VERIFICATION` — human review required before scoring use.
 - Verification: JSONL validated (40 lines, unique ids, 10/10/10/10 split, marker present on all 40, rubric iff rubric-type, exact key set); math/coding spot-checks executed (avg-speed 80, exponent 0, digit-9 count 20, last-digit 9, train 14.4 s, fib(20) 6765).
-- Skipped (per DoD): full pytest run â€” data-only change touching no `src/`/`tests/` code; live end-to-end run â€” no live keys here.
+- Skipped (per DoD): full pytest run — data-only change touching no `src/`/`tests/` code; live end-to-end run — no live keys here.
 
 ## Benchmark runners + grader (2026-10-08)
 
 - New/updated: `bench/run_single.py`, `bench/run_vote.py`, `bench/run_assembly.py`, `bench/bench_common.py`, `bench/grade.py`, `bench/README.md`, and `tests/test_bench_grade.py`.
 - Runner behavior: all three runners write resumable `bench/results/<run_id>.jsonl` with `answer`, `calls`, `tokens`, `seconds`, `consensus_score`, and `errors`; all use local key-store routing, key redaction, and quota-aware sleeps. `run_vote.py` uses 3 family-distinct voters where available, majority vote first, voter-1 judge fallback for all-different answers. `run_assembly.py` runs the full orchestrator at tier 3/5/10/15 (default 5).
 - Grader behavior: exact/numeric auto-grade with normalization/ranges; rubric answers are shuffled behind A/B/C labels and judged via a different-family live model when possible; outputs `graded_<run_id>.csv`, `graded_<run_id>_spotcheck.csv`, and summary win/tie/loss + mean scores.
-- Verification: `python -m py_compile bench\grade.py bench\bench_common.py bench\run_single.py bench\run_vote.py bench\run_assembly.py`; `ruff check bench\grade.py tests\test_bench_grade.py`; `ruff check bench\grade.py bench\bench_common.py bench\run_single.py bench\run_vote.py bench\run_assembly.py`; `ruff format --check bench\grade.py tests\test_bench_grade.py bench\bench_common.py bench\run_single.py bench\run_vote.py bench\run_assembly.py`; `pytest tests\test_bench_grade.py` â†’ 4 passed.
-- Skipped (per DoD): live real-key end-to-end run and full benchmark grading â€” live provider keys/quotas are user-local and were not exercised here.
+- Verification: `python -m py_compile bench\grade.py bench\bench_common.py bench\run_single.py bench\run_vote.py bench\run_assembly.py`; `ruff check bench\grade.py tests\test_bench_grade.py`; `ruff check bench\grade.py bench\bench_common.py bench\run_single.py bench\run_vote.py bench\run_assembly.py`; `ruff format --check bench\grade.py tests\test_bench_grade.py bench\bench_common.py bench\run_single.py bench\run_vote.py bench\run_assembly.py`; `pytest tests\test_bench_grade.py` → 4 passed.
+- Skipped (per DoD): live real-key end-to-end run and full benchmark grading — live provider keys/quotas are user-local and were not exercised here.
 
 ## Benchmark analyser + REPORT (2026-10-08)
 
-- New: `bench/analyze.py` â€” standalone analysis script that ingests one or more `graded_*.csv` files produced by `bench/grade.py` and generates:
-  1. **Win rates**: Assembly vs single, Assembly vs vote â€” overall and by category â€” with 95 % Wilson confidence intervals.
+- New: `bench/analyze.py` — standalone analysis script that ingests one or more `graded_*.csv` files produced by `bench/grade.py` and generates:
+  1. **Win rates**: Assembly vs single, Assembly vs vote — overall and by category — with 95 % Wilson confidence intervals.
   2. **Cost view**: avg calls, tokens, and seconds per system/tier (reads companion JSONL run files for cost metadata when present).
   3. **Ablation table**: accuracy delta for `assembly_no_debate`, `assembly_no_critic`, `assembly_no_adversarial`, `assembly_same_family` variants; ranks by contribution.
   4. **Failure analysis**: per-question table where Assembly lost, with inferred reason from errors, consensus score, and answer excerpt.
   5. **Consensus weight suggestions**: lightweight proxy grid-search over (w_agreement, w_evidence) grid; emits best candidate weights and a ready-to-paste `.env` snippet; calls for a re-run to confirm improvement.
-  6. **Three PNG charts** (via matplotlib): `win_rate.png` (grouped bar, category Ã— system, CI error bars), `ablation.png` (horizontal bar, delta per component), `calls_vs_acc.png` (scatter, avg calls vs accuracy, bubble = avg tokens).
+  6. **Three PNG charts** (via matplotlib): `win_rate.png` (grouped bar, category × system, CI error bars), `ablation.png` (horizontal bar, delta per component), `calls_vs_acc.png` (scatter, avg calls vs accuracy, bubble = avg tokens).
   7. **`bench/results/REPORT.md`**: full markdown report with all tables, chart embeds, and the env snippet.
-- `bench/analyze.py` works in **demo mode** (`--demo` flag, or when no graded CSVs exist) using synthetic data calibrated to realistic win rates â€” useful for pre-run demos.
+- `bench/analyze.py` works in **demo mode** (`--demo` flag, or when no graded CSVs exist) using synthetic data calibrated to realistic win rates — useful for pre-run demos.
 - Fixed variable-shadowing bug (`sys` loop variable shadowing `import sys` module) during development.
 - Verification: `python bench/analyze.py --demo` exits 0; generates `bench/results/REPORT.md` (6430 B) and three PNG charts (`win_rate.png` 65 kB, `ablation.png` 52 kB, `calls_vs_acc.png` 57 kB). Console summary matches expectations.
-- Skipped (per DoD): pytest tests for `bench/analyze.py` â€” no mock-provider dependency; full live run skipped (no keys).
+- Skipped (per DoD): pytest tests for `bench/analyze.py` — no mock-provider dependency; full live run skipped (no keys).
 
 ## Database Portability & Ownership (2026-10-08)
 
@@ -622,34 +622,34 @@ Final composition records unassessed claim/source pairs and preserves citation n
 
 ## Model verifier script (2026-10-09)
 
-- New: `scripts/verify_models.py` (async httpx, per enabled provider: list-endpoint existence check + one tiny probe per catalog model printing HTTP status and `x-ratelimit-*`/`retry-after` headers + plan/quota/not-found classification; Gemini via header-auth REST so headers are visible; keys revealed only at call site, output is names/counts/statuses, snippets masked). No `models.yaml` values invented â€” script only reports observed headers/errors for manual fill-in.
+- New: `scripts/verify_models.py` (async httpx, per enabled provider: list-endpoint existence check + one tiny probe per catalog model printing HTTP status and `x-ratelimit-*`/`retry-after` headers + plan/quota/not-found classification; Gemini via header-auth REST so headers are visible; keys revealed only at call site, output is names/counts/statuses, snippets masked). No `models.yaml` values invented — script only reports observed headers/errors for manual fill-in.
 - `--save` flag writes a limit-headers-only markdown report to `.local/verify_report.md` (git-ignored; status + classification + `x-ratelimit-limit-*` only, no keys/remaining/reset); covered by 3 extra tests (limit filter, file content scan, `--save` CLI path).
 - Result: **11 passed** in new file; `ruff check` + `format --check` green on both new files.
-- Skipped (per DoD): live real-key run â€” user runs `python scripts/verify_models.py` locally; no live calls made here. Per-model limits schema change proposed separately, not applied.
+- Skipped (per DoD): live real-key run — user runs `python scripts/verify_models.py` locally; no live calls made here. Per-model limits schema change proposed separately, not applied.
 
 ## Per-model limits migration (2026-10-09, branch `feat/per-model-limits`, unmerged)
 
 - `models.yaml` is now one shape only: per-model `limits: {rpm, rpd, tpm, context_tokens}` (int, `unlimited`, or null) + `scope: model|account`; provider-level `limits:` deleted (fails validation). Filled from the 2026-10-09 verify report + user dashboard values (groq 30/1000/8000/8000 per model; openrouter 20/50/unlimited/262144 account-shared; gemini-3.8-flash context 1M with rpm/rpd/tpm null pending the 60 s re-probe). Retired gemini 2.5 ids dropped; cerebras/mistral/nvidia/huggingface `enabled: false`.
-- Code: `config.py` (`LimitValue`, `scope`, `limits_of`/`scope_of`/`model_spec`, `LimitsNotFilledError` + `validate_limits_filled` for enabled providers with models); `quota.py` keyed `(provider, key, bucket)` + per-model cooldowns, token-aware `acquire(provider, key_id, model_id, est_tokens)` with pre-send tpm rejection, 429 cools only the model; `router.py` loud per-provider skip + per-model usability + per-bucket snapshot/capacity; `openai_compat`/`gemini` pass model ids; `keys.py` status aggregates per-model remaining; `debate.py` per-recipient compression budget (min(context, 12000) âˆ’ 4500 answer reserve âˆ’ 500 overhead, floor 1200 chars, legacy caps + warning when unknown); `main.py` lifespan logs unfilled limits loudly without blocking boot (hard refusal deferred until post-reprobe fill).
-- DB: `quota_usage` gains `model_id` PK column (`""` = account bucket); new Alembic revision `c41a9e2f7b3d` (explicit rebuild; upgrade preserves rows, downgrade keeps account rows). Existing dev DBs predate Alembic stamping â€” run `alembic stamp db244319c60b && alembic upgrade head` once (verified on a copy of assembly.db).
+- Code: `config.py` (`LimitValue`, `scope`, `limits_of`/`scope_of`/`model_spec`, `LimitsNotFilledError` + `validate_limits_filled` for enabled providers with models); `quota.py` keyed `(provider, key, bucket)` + per-model cooldowns, token-aware `acquire(provider, key_id, model_id, est_tokens)` with pre-send tpm rejection, 429 cools only the model; `router.py` loud per-provider skip + per-model usability + per-bucket snapshot/capacity; `openai_compat`/`gemini` pass model ids; `keys.py` status aggregates per-model remaining; `debate.py` per-recipient compression budget (min(context, 12000) − 4500 answer reserve − 500 overhead, floor 1200 chars, legacy caps + warning when unknown); `main.py` lifespan logs unfilled limits loudly without blocking boot (hard refusal deferred until post-reprobe fill).
+- DB: `quota_usage` gains `model_id` PK column (`""` = account bucket); new Alembic revision `c41a9e2f7b3d` (explicit rebuild; upgrade preserves rows, downgrade keeps account rows). Existing dev DBs predate Alembic stamping — run `alembic stamp db244319c60b && alembic upgrade head` once (verified on a copy of assembly.db).
 - Tests: `make_models_yaml()` builder in `tests/conftest.py` replaces all hand-written YAML; new `test_quota_migration.py` (chain + upgrade/downgrade + key-leak scan) and `test_debate_budget.py` (budget math, floor, legacy fallback, per-recipient round). Full suite **369 passed, 1 skipped**; `ruff check` + `format --check` clean on all touched lines (remaining hits in main.py/quota.py/conftest.py/keys.py/models.py are pre-existing debt on untouched lines).
 - Post-migration live re-verify (2026-10-09, tiny probes): groq 3/3 HTTP 200, headers confirm `limit-requests=1000`/`limit-tokens=8000` (rpm=30 still needs the dashboard confirm noted in yaml); openrouter nemotron 200, gemma 429 upstream-transient (same as the earlier report), both still listed. Gemini re-probe (60 s timeout) left to the user before filling rpm/rpd/tpm.
 - Follow-up round (same branch, unmerged): optional `tpd` limit (int/`unlimited`/absent = not enforced, never fails validation) tracked in daily token windows with pre-send rejection; capacity `KeyBudget` gains `tpm_limit`/`tpd_remaining` with `AVG_TOKENS_PER_CALL=2000` conversion (snapshot/mappings/planner wiring included; OpenRouter pair verified to count as ONE shared rpd pool); unknown limiter pairs still fail open but log one warning per pair. Preflight paste with live keys (groq + one shared openrouter bucket; gemini loud-skipped): tpm binds every groq bucket at all tiers (12/20/40/60 calls for 3/5/10/15 min), rpd=50 binds openrouter; all four tiers feasible (60/77/118/161 affordable).
 
-## 2026-10-09 â€” feat/tier-scaling (1) per-stage token measurement
+## 2026-10-09 — feat/tier-scaling (1) per-stage token measurement
 
-- Ran one real 5-min execution (question: "Is React better than Vue for a large cybersecurity platform?"). Per-call log (stage/role/provider/model/in/out/reasoning/total): planner gemini 325/73/0/398; solve solver 440/443/0/883 + critic (openrouter nemotron) 586/782/467/1368, researcher (groq gpt-oss-20b) failed all calls ("Tool choice is none, but model called a tool", 0 tokens); debate r2 solver 791/412/1203, r3 solver 791/379/1170 + critic 1047/1031/718/2078; synthesis 1043/1202/0/2245. Reasoning tokens reported by OpenRouter only (294-1196/critic call); Gemini 0. Second run hit Gemini 429 (free-tier 20 req/day) at synthesis, exposing a synthesizer fallback crash (`self.router` vs `self._router`) ï¿½ fixed.
+- Ran one real 5-min execution (question: "Is React better than Vue for a large cybersecurity platform?"). Per-call log (stage/role/provider/model/in/out/reasoning/total): planner gemini 325/73/0/398; solve solver 440/443/0/883 + critic (openrouter nemotron) 586/782/467/1368, researcher (groq gpt-oss-20b) failed all calls ("Tool choice is none, but model called a tool", 0 tokens); debate r2 solver 791/412/1203, r3 solver 791/379/1170 + critic 1047/1031/718/2078; synthesis 1043/1202/0/2245. Reasoning tokens reported by OpenRouter only (294-1196/critic call); Gemini 0. Second run hit Gemini 429 (free-tier 20 req/day) at synthesis, exposing a synthesizer fallback crash (`self.router` vs `self._router`) � fixed.
 - Changed: `ProviderResponse.reasoning_tokens` + OpenAI/Gemini extractors; `AgentOutput` input/output/reasoning + `BaseAgent.run` propagation; debate compression preserves split; planner provenance on `PlanResult`; orchestrator `call_log` on `ExecutionResult` (per-call `Tokens` log lines); replay record round-trips reasoning; `MockProvider` reasoning param; new `scripts/measure_tokens.py`.
 - Config: `src/core/config.py` per-stage avg/p90 totals with source run id `debug-5m-001` + date 2026-10-09 (planner 398/398, solve 1126/1368, debate 1484/2078, adversarial=debate, synthesis 2245/2245; failed 0-token calls excluded; adversarial n=0 so reuses debate).
 - Tests: new `tests/test_token_measurement.py` (8 tests: propagation, extractors, compression, replay, call-log stages, config provenance, key-leak) + `tests/test_replay.py` allowed-keys update for `reasoning_tokens`. Suite: 359 passed, 1 skipped.
 
-## 2026-10-09 ï¿½ feat/tier-scaling (2-4) ceilings, preflight, --pin-team
+## 2026-10-09 � feat/tier-scaling (2-4) ceilings, preflight, --pin-team
 
 - Why 10/15 stayed 4 agents/2 rounds: heuristic/LLM wish is 4 roles + 2 rounds for medium; `_desired_for_tier` clips wish to ceiling (`min(wish, MAX)`), so wish wins when below ceiling. Ceilings only bind oversized wishes.
 - Changed: `TIER_MAX_ROUNDS` {3:1,5:3,10:5,15:8} + `BudgetController` max_debate_rounds {1,3,5,8} (ceilings; consensus FINALIZE still stops early, extra time funds DEBATE/ADVERSARIAL only when not converged). Updated `tests/test_capacity.py` (5-min full-team now (4,3,4)) + `tests/test_planner.py` (VALID_PLAN rounds 3 passes 5-min ceiling).
 - Preflight: `PreflightResponse` gains `ceiling_agents/ceiling_rounds/expected_calls_median/expected_calls_worst` (median=planned rounds, worst=ceiling rounds via `cost_of_plan`). New table (workflow question, ample quota): 3m 3/1/2 ? 10/10; 5m 4/2/4 ? 18/22 (ceil 4/3); 10m 4/2/8 ? 22/34 (ceil 5/5); 15m 4/2/10 ? 24/48 (ceil 6/8).
 - Bench: `bench/run_assembly.py --pin-team [--pin-families a,b] [--pin-max-wait-seconds 3600] [--pin-max-retries 3]` pins answering families (first run or explicit), sleeps until quota reset on outside-family answers instead of silently substituting, retries same question; each row records `families` (actually answered from call log), `answered/routed/pinned_families`, true `agent_count`, `pin_retries`. New `tests/test_bench_assembly.py` (6 offline helper tests).
-- Result: full suite 359 passed, 1 skipped (live excluded). Branch `feat/tier-scaling` NOT merged ï¿½ diff + preflight table shown for review.
+- Result: full suite 359 passed, 1 skipped (live excluded). Branch `feat/tier-scaling` NOT merged � diff + preflight table shown for review.
 
 ## 2026-10-09 - Pre-merge fixes (no merge)
 
@@ -683,14 +683,14 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Deleted `src/api/auth.py`, `src/api/conversations.py`, `src/core/security.py`, `docker-compose.yml`, Supabase client, login/signup pages, sign-out button; all `user_id` ownership and Postgres/Supabase config removed (`User/Conversation/Message` tables gone; `is_postgres` compat-false; desktop/dev local SQLite only).
 - New `POST /api/run` (SSE, 15s heartbeat, in-memory TTL registry + global cap, cancel on disconnect, usage counters; keys/questions/answers never stored, metadata-only logs) and `GET /api/catalog` (models.yaml only). Planner + limiter accept client `usage_snapshot` with max() semantics (memory day-counters in web, DB rows desktop-only). Orchestrator logs question length, never content.
 - Frontend: `StorageService` (IndexedDB history/settings/usage + Export/Import JSON), passphrase-derived (PBKDF2+AES-GCM) opt-in key persistence, catalog-driven `ModelPicker` (Auto/pins/3-family warning), keys-manager from catalog, local-`id` history rendering, no Supabase deps. Playwright suite reworked to catalog/run-SSE mocks.
-- Tests: 2 auth-only tests removed (`test_api_cancel_forbidden_for_other_user`, `test_rest_events_auth` â†’ 404-only), helpers rewritten to no-auth dev harness; new `tests/test_stateless_web.py` (7: no-DB-file web boot, catalog, SSE e2e canary-free, 422 canary-free, snapshot-shrinks-plan, snapshot-max merge, cancel-settles-cancelled). Full suite **384 passed, 1 skipped**; `ruff` clean on new backend files; frontend `tsc --noEmit` + `vitest` (4) green.
+- Tests: 2 auth-only tests removed (`test_api_cancel_forbidden_for_other_user`, `test_rest_events_auth` → 404-only), helpers rewritten to no-auth dev harness; new `tests/test_stateless_web.py` (7: no-DB-file web boot, catalog, SSE e2e canary-free, 422 canary-free, snapshot-shrinks-plan, snapshot-max merge, cancel-settles-cancelled). Full suite **384 passed, 1 skipped**; `ruff` clean on new backend files; frontend `tsc --noEmit` + `vitest` (4) green.
 - Docs: `docs/privacy.md` (exact server-sees/stores statement), `docs/decisions.md` entry. Config: `APP_MODE=web|desktop|dev`, CORS allow-list, run TTL/cap/heartbeat, per-IP limits; `render.yaml`/`Dockerfile` webless of DB/JWT/provider keys; `python-jose/passlib/bcrypt/psycopg2` dropped (+`platformdirs`).
-- Skipped (per DoD): live real-key end-to-end run â€” no live keys in this environment (mock-router SSE e2e is the verification); Playwright browsers not launched here (spec file updated, CI runs it).
+- Skipped (per DoD): live real-key end-to-end run — no live keys in this environment (mock-router SSE e2e is the verification); Playwright browsers not launched here (spec file updated, CI runs it).
 - Merged into `main` with `feat/tier-scaling` (merged first): kept tier-scaling's measured-token divisor, TeamPlan token estimates, round ceilings and preflight ceiling/expected fields; stateless usage_snapshot subtracts inside the same divisor math. Suite re-run on the merge (see below).
 
-## 2026-10-09 â€” Key persistence + clear-all endpoint
+## 2026-10-09 — Key persistence + clear-all endpoint
 
-- **Problem:** Keys were safe at rest (Windows Credential Manager / AES-GCM IndexedDB) but there was no single "clear all" operation â€” the backend only supported per-provider deletion (`DELETE /api/keys/{provider}`), and the frontend "Clear all keys" button only wiped the frontend vault, not the backend keyring.
+- **Problem:** Keys were safe at rest (Windows Credential Manager / AES-GCM IndexedDB) but there was no single "clear all" operation — the backend only supported per-provider deletion (`DELETE /api/keys/{provider}`), and the frontend "Clear all keys" button only wiped the frontend vault, not the backend keyring.
 - **Changes:**
   - `src/api/keys.py`: Added `DELETE /api/keys` endpoint that calls `store.clear()` to wipe every key from the keyring in one call (desktop mode only).
   - `frontend/src/lib/api-client.ts`: Added `ApiClient.clearAllKeys()` method.
@@ -700,51 +700,51 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - **Key persistence model (unchanged, now fully documented):**
   - **Desktop:** Keys in Windows Credential Manager (OS-encrypted via DPAPI). Persist until user clicks "Clear all keys" or deletes via Windows Credential Manager.
   - **Frontend "remember" mode:** Keys in IndexedDB, AES-GCM encrypted with PBKDF2-derived key from user passphrase. Persist until "Clear all keys."
-  - **Web mode:** Keys in-memory only, wiped after each run (ephemeral by design â€” most secure).
+  - **Web mode:** Keys in-memory only, wiped after each run (ephemeral by design — most secure).
   - **Dev mode:** Keys in `.env` file (git-ignored). Persist until user removes from `.env`.
 
-## 2026-10-10 â€” Privacy notice consent (FR-35)
+## 2026-10-10 — Privacy notice consent (FR-35)
 
 - Backend: `ProviderSpec.privacy_note` optional + gemini note in `models.yaml` + `GET /api/catalog` exposes it (`src/api/catalog.py`).
 - Frontend: `frontend/src/lib/privacy-notice.ts` single source (`PRIVACY_NOTICE_VERSION=1`); `PrivacyDialog` blocks first run in web/desktop; ack `{version, acknowledged_at}` via `StorageService`; Settings Privacy section with "Review again"; `docs/privacy.md` matches dialog exactly.
 - Tests: `tests/test_privacy_notice.py` (3) + `frontend/src/lib/privacy-notice.test.ts` + `privacy-dialog.test.tsx` (9 vitest). New backend total 444 collected (441 before + 3).
 
-## 2026-10-10 â€” Family-based gate and capacity UI (FR-10, D3)
+## 2026-10-10 — Family-based gate and capacity UI (FR-10, D3)
 
-- Backend: `DiversityGate` + `diversity_gate()` + `FAMILY_GATE_THRESHOLDS={ok:3,warn:2}` in `src/providers/router.py`; `_enforce_minimum` blocks only BLOCKED; gate in providers/status, preflight (`diversity` field), `/api/run` `run.started` SSE event; `cap_label_for_degraded` caps DEGRADED Highâ†’Moderate in `src/orchestration/orchestrator.py`.
+- Backend: `DiversityGate` + `diversity_gate()` + `FAMILY_GATE_THRESHOLDS={ok:3,warn:2}` in `src/providers/router.py`; `_enforce_minimum` blocks only BLOCKED; gate in providers/status, preflight (`diversity` field), `/api/run` `run.started` SSE event; `cap_label_for_degraded` caps DEGRADED High→Moderate in `src/orchestration/orchestrator.py`.
 - Frontend: `frontend/src/lib/diversity-gate.ts` mirror + chip in chat (`diversity-chip`), keys-manager (`readiness-chip`), model-picker (`picker-gate-chip`); confirm step at DEGRADED, Run disabled only at BLOCKED.
 - Tests: `tests/test_diversity_gate.py` (12: 4-family OK, llama-only DEGRADED, 2-family WARN, BLOCKED, selection narrowing, cooldown/daily-quota/unfilled-limits exclusion, enforce-only-on-zero, status+preflight shape, label cap) + `frontend/src/lib/diversity-gate.test.ts` (6 chip states). Updated `test_key_handling.py::test_execution_with_request_keys_leaks_nothing` to the disabled-provider BLOCKED path (see decisions log for why). New backend total 456 collected (444 + 12).
 
-## 2026-10-10 â€” PRD v1.1 status updates (docs only, no code)
+## 2026-10-10 — PRD v1.1 status updates (docs only, no code)
 
 - D8 recorded (no accounts/login/server storage); PRD bumped to v1.1 with status key + changelog; FR-41 Done-different, FR-14 Optional/Deferred, Insight Optional, FR-36 Could, theme Optional, FR-11 reworded; release tracks R1/R2 with verified pre-release items; demo fallback ladder; TECH_STACK/WORKFLOW aligned; `docs/prd-gap-report.md` created; `BUILD_PROMPTS.md` absent (intended markings logged in decisions); remaining contradictions listed in `docs/doc-drift.md`.
 
-## 2026-10-10 â€” FR-30 key setup instructions (A)
+## 2026-10-10 — FR-30 key setup instructions (A)
 
 - Backend: `ProviderSpec.key_steps/key_notes/sensitive_signup` optional (absent allowed); `models.yaml` generic 7-step `key_steps` per provider, `sensitive_signup: null` everywhere; `GET /api/catalog` exposes steps/notes/signup + `recommended_order` (capacity-sorted), `minimum_families=3`, fallback text.
 - Frontend: `key-setup.ts` helpers + `KeysManager` Minimum-to-start banner, expandable stepper, copy-link, prefix hint (display-only, never blocks), inline Test result, Why line from roles/families; `api-client.ts` types extended.
 - Tests: `tests/test_key_setup.py` (4: catalog steps+fallback, absent-fields schema, capacity order, no blocking format) + `key-setup.test.ts` (4) + `keys-manager.test.tsx` (banner/stepper/copy/hint/why/fallback). Backend total 460 collected (456 + 4).
 
-## 2026-10-10 â€” FR-2 solver and critic always present (B)
+## 2026-10-10 — FR-2 solver and critic always present (B)
 
 - Backend: `core_roles.py` guarantee + `Planner` double-call + `plan.adjusted` event + preflight `final_roles` + single-family warning/confidence cap; `event-schema.json` regenerated (18 types).
-- Tests: `tests/test_core_roles.py` (9: no-critic/no-solver adds, researcher-first drop, 3-min keeps trio, never-drop-last, preflight roles, single-family warning+cap, event contract, orchestrator emit). Updated `tests/test_events.py` (17â†’18 counts + `plan.adjusted` minimal payload, justified by new event) and fixed `test_events_canary_end_to_end` + `test_log_canary::test_canary_end_to_end_api_db_ws` to mock routing (pre-existing live-call slowness under TestClient portals caused `cancelled` instead of `completed`; now offline hermetic, still canary-scanned). Backend total 469 collected (460 + 9).
+- Tests: `tests/test_core_roles.py` (9: no-critic/no-solver adds, researcher-first drop, 3-min keeps trio, never-drop-last, preflight roles, single-family warning+cap, event contract, orchestrator emit). Updated `tests/test_events.py` (17→18 counts + `plan.adjusted` minimal payload, justified by new event) and fixed `test_events_canary_end_to_end` + `test_log_canary::test_canary_end_to_end_api_db_ws` to mock routing (pre-existing live-call slowness under TestClient portals caused `cancelled` instead of `completed`; now offline hermetic, still canary-scanned). Backend total 469 collected (460 + 9).
 
-## 2026-10-10 â€” FR-5 stop stagnant debates (C)
+## 2026-10-10 — FR-5 stop stagnant debates (C)
 
 - Backend: `stagnation.py` (RoundDelta, needs_debate, note) + `Settings` thresholds + `round.stagnated` event + orchestrator skip/stagnant/adversarial-once/force-finalize; `event-schema.json` regenerated (19 types).
-- Tests: `tests/test_stagnation.py` (9: static/converging/thrashing/partial-failure, epsilon config, needs_debate, event contract, static â‰¤1 debate, stagnantâ†’adversarialâ†’finalize). Updated `tests/test_events.py` 18â†’19 (new event, justified). Backend total 478 collected (469 + 9).
+- Tests: `tests/test_stagnation.py` (9: static/converging/thrashing/partial-failure, epsilon config, needs_debate, event contract, static ≤1 debate, stagnant→adversarial→finalize). Updated `tests/test_events.py` 18→19 (new event, justified). Backend total 478 collected (469 + 9).
 
-## 2026-10-10 â€” Benchmark verification and guards (D)
+## 2026-10-10 — Benchmark verification and guards (D)
 
-- Schema: `bench/questions.jsonl` gains `verification` (40Ã— `unverified`); reference answers untouched.
+- Schema: `bench/questions.jsonl` gains `verification` (40× `unverified`); reference answers untouched.
 - Tool: `bench/verify_questions.py` (interactive, method/source required, atomic, `--status`/`--export/import-csv`).
 - Runners/grader: `--verified-only` (default ON), `--questions-file`, `--limit`, `--seed`; rows carry `live` + `verification_status`; `run_single.py --models a,b,c` pilot (not run).
-- Guards: `analyze.py` header + preview-only refusal + watermark; demo results moved to `bench/results/demo/` + README; docs scrubbed (demo-script, slides-outline â†’ `[insert verified number]`).
+- Guards: `analyze.py` header + preview-only refusal + watermark; demo results moved to `bench/results/demo/` + README; docs scrubbed (demo-script, slides-outline → `[insert verified number]`).
 - Schedule: `bench/plan_schedule.py` offline estimator.
 - Tests: `tests/test_bench_verify.py` (9) + updated `tests/test_bench_grade.py` (verified fixtures + new args, justified by new schema). Backend total 487 collected (478 + 9). No live calls made; no benchmark run.
 
-## 2026-10-10 â€” Key-safety isolated web run (names-only audit)
+## 2026-10-10 — Key-safety isolated web run (names-only audit)
 
 - Pre-flight: .env/.env.dev ignored + untracked + no history; allowlist = 5 provider keys + TAVILY (Settings/.env.example); leftovers none. Script `.local/preflight_names.py` (names/status/class only).
 - Web isolation on :8001 with all 6 key names blanked: /health web-stateless healthy; /providers/status all unavailable, BLOCKED 0 families; Settings check tavily/gemini/groq all False. LLM path has no env fallback (PASS).
@@ -752,34 +752,34 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Gap: no UI field for Tavily search key (keys-manager renders catalog LLM providers only); SearchEngine/TavilySearchProvider read settings.tavily_api_key server-side, so web isolation depends on blanking env. Recommend per-request search key or web-mode guard. Browser injection skipped (no keys handled).
 - Scan `.local/key_scan.py`: clean (live-test artifacts + docs/live-test-report.md + generic prefixes); artifacts under .local/live-test/ deleted. Report: docs/live-test-report.md. No rotations required.
 
-## 2026-10-10 â€” Prompt A implementation (web BYOK + search keys + BLOCKED 400 + salt)
+## 2026-10-10 — Prompt A implementation (web BYOK + search keys + BLOCKED 400 + salt)
 
 - Backend: `ALLOW_SERVER_SEARCH_KEY`, `enforce_web_key_policy()` (startup fail on server provider keys in web; one warning for ignored Tavily), `resolve_tavily_key()`, per-run `SearchRouter` with keyless fallback + providers-used/empty events, `search_keys` on run/execution schemas, 400 `blocked_no_usable_keys`, per-mode quota salt (web per-process, desktop persisted 0o600, assertion in lifespan), `.dockerignore` (no `.env*` in image), `render.yaml` flag pinned false.
 - Frontend: Tavily search-key card (keyless-sources note), `searchKeys` split out of vault keys in chat, server error detail surfaced on run failure. `tsc` clean; one pre-existing eslint error (chat set-state-in-effect, untouched); keys-manager snapshot test updated for the new card (justified).
 - Tests: `tests/test_prompt_a.py` (16, all offline, canary). Backend subset re-run green; full offline suite pending as final gate.
 
-## 2026-10-10 â€” Group 1 implementation (blockers)
+## 2026-10-10 — Group 1 implementation (blockers)
 
 - Shared context: `src/api/request_context.py` feeds both preflight and run; `POST /api/preflight` (RunRequest body, canary-clean 422); old executions preflight routes return 410; frontend sends keys/selection/usage.
-- Navigation: landing CTAs â†’ `<Link>`; `internal-links.test.ts` guard green.
+- Navigation: landing CTAs → `<Link>`; `internal-links.test.ts` guard green.
 - Vault: load-first mount, unlock prompt, explicit forget, memory-only banner; `key-vault.test.ts` 5/5; Playwright `keys-persist.spec.ts` passes (mocked, canary only).
 - Tests: backend group-1 files green; full offline suite as final gate (see commit).
 
-## 2026-10-10 â€” Gemini key-Test fix (valid key showed invalid)
+## 2026-10-10 — Gemini key-Test fix (valid key showed invalid)
 
-- Branch `main` (no branch ops, no push). Live diag (2 Gemini calls, httpx, no SDK retry, script deleted): list 200 / 50 models / `gemini-3.8-flash` listed; generation timeout at 20 s â†’ case = timeout, key valid, generation probe misreported it.
+- Branch `main` (no branch ops, no push). Live diag (2 Gemini calls, httpx, no SDK retry, script deleted): list 200 / 50 models / `gemini-3.8-flash` listed; generation timeout at 20 s → case = timeout, key valid, generation probe misreported it.
 - Backend: Test now uses one auth-only list GET (15 s, no retries, never 500) classified by status only (200 valid, 400 API_KEY_INVALID/401/403 invalid, 429 rate-limited amber, 404/missing model = key-valid + alternatives, transport = unreachable); `clean_key()` trim at every key entry point; Gemini safe candidate/parts extraction + `TruncatedResponse` (never auth); legacy SDK has no thinking-budget param (verified, none set).
-- Frontend: `testKey` maps valid/rate_limited/invalid/model_unavailable/unreachable (+ endpoint-429 â†’ rate_limited, network failure â†’ unreachable, never invalid); KeysManager shows message, copy-spaces hint on invalid, usable-model list on model_unavailable; readiness counts valid + rate_limited only.
+- Frontend: `testKey` maps valid/rate_limited/invalid/model_unavailable/unreachable (+ endpoint-429 → rate_limited, network failure → unreachable, never invalid); KeysManager shows message, copy-spaces hint on invalid, usable-model list on model_unavailable; readiness counts valid + rate_limited only.
 - Tests: `tests/test_gemini_key_test.py` (12 mocked incl. trimming + canary) green; `api-client.test.ts` (8) green; vitest 9 files / 38 green; ruff check + format clean on touched files; canary/key-leak/key-setup/stateless (26) green. Full offline suite as final gate (see commit); one pre-existing failure (`test_run_with_failing_researcher_reports_reduced_research`) reproduces on clean HEAD, unrelated.
 
-## 2026-10-11 â€” WORKFLOW Phase 0 grind (MVP real)
+## 2026-10-11 — WORKFLOW Phase 0 grind (MVP real)
 
-- Fixed pre-existing `test_run_with_failing_researcher_reports_reduced_research` (failed on clean HEAD): MockRouter has no `fallback_for`, so solve-phase single failure never tripped the breaker (threshold 2), and FR-5 now skips debate when no open disagreement â€” the old debate second-failure path is gone. Test-only fix: mock-b also `always_fail` researcher + one-step `fallback_for` mock-a â†’ mock-b (same `mock-model` name) â†’ 2 failures on (`mock-model`, `researcher`) trip in solve phase; `emit_breaker_trips()` emits the visible `agent.status` event. No product code touched; FR-5 savings + breaker threshold preserved. Verified: 1 passed single, 32 passed (breaker+stagnation+e2e), ruff clean.
-- DB: AppData `assembly.db` predated Alembic (`no such column: quota_usage.model_id` in live logs) â†’ `alembic stamp db244319c60b && alembic upgrade head` â†’ head `c41a9e2f7b3d`; `quota_report.py` clean, no warnings.
+- Fixed pre-existing `test_run_with_failing_researcher_reports_reduced_research` (failed on clean HEAD): MockRouter has no `fallback_for`, so solve-phase single failure never tripped the breaker (threshold 2), and FR-5 now skips debate when no open disagreement — the old debate second-failure path is gone. Test-only fix: mock-b also `always_fail` researcher + one-step `fallback_for` mock-a → mock-b (same `mock-model` name) → 2 failures on (`mock-model`, `researcher`) trip in solve phase; `emit_breaker_trips()` emits the visible `agent.status` event. No product code touched; FR-5 savings + breaker threshold preserved. Verified: 1 passed single, 32 passed (breaker+stagnation+e2e), ruff clean.
+- DB: AppData `assembly.db` predated Alembic (`no such column: quota_usage.model_id` in live logs) → `alembic stamp db244319c60b && alembic upgrade head` → head `c41a9e2f7b3d`; `quota_report.py` clean, no warnings.
 - Smoke: `scripts/smoke.py` aborted on outdated provider-count gate (`need at least 3 live providers`; live = groq+openrouter = 2 providers, 4 families). Updated to family gate per D3 (`diversity_gate()`; BLOCKED aborts, WARN/DEGRADED notes and proceeds). ruff format clean. Live 3-min run re-launched (pending).
 - Skipped (per DoD): full offline suite re-run pending live-run completion; no keys in diff/logs (names-only).
 
-## 2026-10-11 â€” WORKFLOW Phase 1 grind (reliability + capacity)
+## 2026-10-11 — WORKFLOW Phase 1 grind (reliability + capacity)
 
 - Live smoke `smoke-run` COMPLETED: 3-min tier in 35.7 s, 5 calls, 7231 tokens, consensus 65% Moderate, solver+researcher+critic across gpt-oss/qwen/nemotron (groq+openrouter, gate OK 4 families). Search fell back gracefully (wikipedia/arxiv failed, semantic-scholar 429, duckduckgo 0) with 0 searches; answer completed with synth-cited sources.
 - N-03 fixed (`src/core/logging_config.py:64`): `/` dropped from `_LONG_TOKEN_RE`; canary green (14 passed, background 156 s); ruff check clean (format debt in `setup_logging` pre-existing, untouched).
@@ -787,91 +787,91 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Batches green (mock, offline): routing+diversity+quota 48 passed; capacity+planner+consensus 80 passed; quota-migration+key-handling+preflight+core-roles 33 passed; breaker+stagnation+e2e 32 passed (earlier).
 - Pending: `test_key_leak.py` background run; full offline suite as final Phase 1 gate; then Phase 2 benchmark.
 
-## 2026-10-11 â€” WORKFLOW Phase 2 pilot (benchmark loop, 5 questions)
+## 2026-10-11 — WORKFLOW Phase 2 pilot (benchmark loop, 5 questions)
 
 - `test_key_leak.py` green (1 passed, 0.53 s). Phase 1 targeted batches all green: routing+diversity+quota 48, capacity+planner+consensus 80, quota-migration+key-handling+preflight+core-roles 33, breaker+stagnation+e2e 32, canary 14. Full offline suite running in background as final gate.
-- Pilot (user chose 5-question live over full-40): `bench/pilot_questions.jsonl` (ms-01, ms-02, logic-01, logic-02, code-01; all computationally verified, main file untouched). Bench env bug fixed (`.env.dev` loaded post-import â†’ 0 live providers; `.local/run_with_env.py` wrapper pre-loads).
+- Pilot (user chose 5-question live over full-40): `bench/pilot_questions.jsonl` (ms-01, ms-02, logic-01, logic-02, code-01; all computationally verified, main file untouched). Bench env bug fixed (`.env.dev` loaded post-import → 0 live providers; `.local/run_with_env.py` wrapper pre-loads).
 - `pilot-single` (groq gpt-oss-20b): 5/5 answered, 0 failed, 5 calls, 1702 tokens, 61.9 s; graded 5/5 mean 1.000, 0 judge calls.
 - `pilot-vote` ABANDONED: OpenRouter gemma 429 every call, 60 s sleeps (N-02); vote is Optional per WORKFLOW.
 - `pilot-assembly` launched (tier 3, `--pin-families gpt-oss,qwen`, groq-only, background). Grade + comparison pending its completion. Pilot results are UNVERIFIED loop-proofs, never slide numbers.
 
-## 2026-10-12 â€” Four-task grind (pins, research, providers, consensus)
+## 2026-10-12 — Four-task grind (pins, research, providers, consensus)
 
 - Task 1 DONE: pin enforcement end-to-end (router `PinViolationError` + allowlist on route_team/route/route_for_planning; manager fallback walk; planner zero-call fallback; orchestrator threading + re-raise; bench up-front `validate_pins` + structural fast-abort; replay compat). 15 new tests; suites green: routing+bench-assembly 37, planner+agents 89, research+agents 51, consensus 23, stagnation+composer 32, provider/quota/diversity/capacity/key/verify/setup 97+38. Ruff check clean on touched files (remaining flags pre-existing on untouched lines). Live 1-question pin verification (`gpt-oss,qwen,nemotron`) running in background.
 - Task 2 DONE: search router never-raises hardened + error detail in fallback warnings; synthesizer no-invent-citations rule (empty-search runs now honest via composer's existing "No external sources" path).
-- Task 3 DONE: gemini re-probe (list 200/50 models; probe 503, no headers â†’ nothing to fill); disable-tried-and-reverted (12 test failures + hidden setup/Test); gemini stays enabled with dated note; nvidia disabled (no key; zero test impact). Re-enable paths in `models.yaml`.
-- Task 4 DONE: no scoring change (as-designed; reproduced 0.579 offline â‰ˆ live); factor breakdown added to consensus logs; tuning deferred to `bench/analyze.py` with real numbers.
+- Task 3 DONE: gemini re-probe (list 200/50 models; probe 503, no headers → nothing to fill); disable-tried-and-reverted (12 test failures + hidden setup/Test); gemini stays enabled with dated note; nvidia disabled (no key; zero test impact). Re-enable paths in `models.yaml`.
+- Task 4 DONE: no scoring change (as-designed; reproduced 0.579 offline ≈ live); factor breakdown added to consensus logs; tuning deferred to `bench/analyze.py` with real numbers.
 - Pending: background full suite (mock-only) + old pilot-assembly (pre-fix code) + pin verification run; grade pilot-assembly vs single when jobs land.
 
-## 2026-10-12 â€” Verification: pins enforced live, search diagnosed
+## 2026-10-12 — Verification: pins enforced live, search diagnosed
 
-- `pilot-pins-verify` (code-01, tier 3, pins gpt-oss/qwen/nemotron): validation passed up front; team solverâ†’gpt-oss, criticâ†’nemotron, researcherâ†’qwen, synthesizerâ†’gpt-oss, plannerâ†’gpt-oss â€” zero outside-pin calls, no violation, no retries, 26.6 s, 5 calls. Graded correct (assembly 1/0/0). Task 1 proven live.
-- Search diagnosis (Task 2): new error-detail logs identified every failure â€” Wikipedia HTTP 403 for any UA ("respect our robot policy", IP-level bot filtering; probed directly, must not be evaded), arXiv HTTP 500 transient (re-probe: 200, code fine), Semantic Scholar 429 rate limit, DuckDuckGo 0 results on long queries. All environmental; fallback chain is the correct handling. No provider code bug.
-- Consensus factor log verified live: `factors=(agree=0.33 conf=0.92 evid=0.78 contra=0.00 stab=0.00)` â†’ 63%, matching the offline reconstruction. Task 4 closed with data.
+- `pilot-pins-verify` (code-01, tier 3, pins gpt-oss/qwen/nemotron): validation passed up front; team solver→gpt-oss, critic→nemotron, researcher→qwen, synthesizer→gpt-oss, planner→gpt-oss — zero outside-pin calls, no violation, no retries, 26.6 s, 5 calls. Graded correct (assembly 1/0/0). Task 1 proven live.
+- Search diagnosis (Task 2): new error-detail logs identified every failure — Wikipedia HTTP 403 for any UA ("respect our robot policy", IP-level bot filtering; probed directly, must not be evaded), arXiv HTTP 500 transient (re-probe: 200, code fine), Semantic Scholar 429 rate limit, DuckDuckGo 0 results on long queries. All environmental; fallback chain is the correct handling. No provider code bug.
+- Consensus factor log verified live: `factors=(agree=0.33 conf=0.92 evid=0.78 contra=0.00 stab=0.00)` → 63%, matching the offline reconstruction. Task 4 closed with data.
 
-## 2026-10-12 â€” Pin audit close-out (prevention, not detection)
+## 2026-10-12 — Pin audit close-out (prevention, not detection)
 
 - Audited all 12 routing/selection paths: 4 bypasses found and closed (agent validation retry, synthesizer transport retry, planner validation retry, retry-agent rebuild). Critic selection, adversarial strikes, debate rounds use existing in-pin agents (no routing); `_last_resort`/prefer paths guarded; web model-pins orthogonal.
 - Suites green: bench-assembly+routing+planner+agents 94, routing/bench/planner/agents/consensus/e2e/circuit/replay/preflight/roles/stagnation/composer 204. Ruff check clean on touched files (remaining flags pre-existing on untouched lines).
 - 19 prevention-proof tests total: pins constrain teams/singles/planner/synthesizer/fallbacks with zero out-of-pin calls asserted (not just violation detection).
 - Still uncommitted per instruction; Phase 3 not started.
 
-## 2026-10-12 â€” Fresh-run verification + planner-timeout fix, then commit
+## 2026-10-12 — Fresh-run verification + planner-timeout fix, then commit
 
-- Fresh pinned run (`pilot-pins-fresh`, correct pins): zero pin violations; code-01 ok 63%, logic-01 ok 78% (with a real round-2 debate 58â†’78%); logic-02/ms-02/ms-01 FAILED on hung Groq planner calls (15 s bound, empty `TimeoutError`) â€” fixed via orchestrator TimeoutErrorâ†’heuristic fallback (contract-restoring, cancellation-safe) + regression test.
-- Structural run (`pilot-pins-structural`, bad pins): PinViolation in 1.5 s, 0 team calls, no retries â€” no-sleep abort proven.
+- Fresh pinned run (`pilot-pins-fresh`, correct pins): zero pin violations; code-01 ok 63%, logic-01 ok 78% (with a real round-2 debate 58→78%); logic-02/ms-02/ms-01 FAILED on hung Groq planner calls (15 s bound, empty `TimeoutError`) — fixed via orchestrator TimeoutError→heuristic fallback (contract-restoring, cancellation-safe) + regression test.
+- Structural run (`pilot-pins-structural`, bad pins): PinViolation in 1.5 s, 0 team calls, no retries — no-sleep abort proven.
 - Full mock suite re-run as commit gate; results/CSV artifacts stay out of the commit.
 
-## 2026-10-12 â€” Commit gate green, changes committed
+## 2026-10-12 — Commit gate green, changes committed
 
 - Full suite on final code: 458 + 86 = 544 passed, 1 skipped (live-excluded) across all 41 test files, in two foreground chunks (background runner kept dying with Shell.NotFoundError).
 - Committed code+tests+docs+config only (results JSONLs/CSVs, `.local/` scratch stay out).
 
-## 2026-10-12 â€” P0 key-persistence fix (refresh regression closed, uncommitted)
+## 2026-10-12 — P0 key-persistence fix (refresh regression closed, uncommitted)
 
 - Root cause (reproduced in real Chromium, mocked network, canary only): default Save never wrote to any persistent store (memory-only vault), so reload wiped everything; Remember+passphrase users still faced an unlock prompt plus a readiness gate on memory-only Test statuses. No stray deleter or key mismatch found.
 - Fix: canonical persistent `KeyVault` (IndexedDB `assembly_keys_v1` + localStorage fallback, serialized read-modify-write, honest `KeyStorageError`); Remember/passphrase gate removed from save path with one-time legacy migration; presence-based readiness (invalid excluded) so Settings/chat/picker agree post-refresh; per-provider Remove; chat focus re-read.
-- Gates: `tsc` clean, vitest 48/48, `next build` green, eslint clean on touched lines (1 pre-existing untouched), Playwright 12/12 (9 new refresh scenarios + 3 e2e). Backend suite running as final gate. Diff canary-only, no secrets. Not committed per task instruction (commit only after regression reproduced as fixed + gates green â€” backend pending).
+- Gates: `tsc` clean, vitest 48/48, `next build` green, eslint clean on touched lines (1 pre-existing untouched), Playwright 12/12 (9 new refresh scenarios + 3 e2e). Backend suite running as final gate. Diff canary-only, no secrets. Not committed per task instruction (commit only after regression reproduced as fixed + gates green — backend pending).
 
-## 2026-10-12 â€” P0 blank-run failure states (diagnostics + guard, uncommitted)
+## 2026-10-12 — P0 blank-run failure states (diagnostics + guard, uncommitted)
 
 - Trace: preflight passes with persisted keys, then the orchestrator settles failed (raise pre/post agents, or failed `ExecutionResult`); three silent layers turned that into a blank "forming team" page (unknown-status resolve, unconditional save+navigate, bare failed event). KeyVault proven unrelated, untouched.
 - Fix: backend stage/code/class/message diagnostics (secret-free logs + SSE); `startRunStream` rejects missing-terminal streams and returns failure diagnostics; `run-outcome.ts` guard blocks navigation for any non-completed/empty-answer run (history still saved with true failed status, no fabricated fields); aborts save `cancelled`, broken streams `failed` under the original ID; executions view shows `run-failed-banner` + failed-team/consensus states for `failed`/`unknown`.
 - Gates: `tsc` clean, vitest 55/55 (12 files: +4 stream-terminal, +3 outcome-guard), `next build` green, touched-line eslint clean (repo-wide flags pre-existing), new backend diagnostics 5/5 + stateless/key-leak/log-canary/orchestrator-e2e 32/32; full backend suite + Playwright re-run per task 8 (Playwright 12/12 green). Diff canary-only, no secrets.
 
-## 2026-10-12 â€” P0 follow-up: init-gap, canary, CI paths + live dummy-key proof
+## 2026-10-12 — P0 follow-up: init-gap, canary, CI paths + live dummy-key proof
 
 - Review found three gaps in the committed failure-state fix: (1) `_execute_run` initialized limiter/router/`Orchestrator()` before the `try`, so an init raise skipped diagnostics and could leave the SSE on heartbeats with no `run.finished`; (2) the new backend test's `sk-` canary tripped Gitleaks; (3) `ci.yml` still pointed at `./frontend/app` (repo root is `frontend/`).
 - Fix: init moved inside the protected block with tracked stages (`run_init`/`limiter_init`/`router_init`/`orchestrator_init`/`orchestrator_start`) and null-guarded limiter cleanup; canary replaced with `TEST-ONLY-CANARY-NOT-A-REAL-CREDENTIAL` (assertions unchanged, no scanner config touched); CI working dir, lockfile, and report paths corrected to `frontend/` (YAML validated).
-- Gates: diagnostics file 7/7 (new router-init + orchestrator-init tests), `ruff check` clean, `tsc` clean, vitest 55/55. Live proof (`scripts/live_dummy_check.py`, disposable groq+openrouter dummy keys, 3-min tier): preflight 200 feasible, SSE terminated in `run.finished` status `failed`, stage `synthesizing`, code `execution_failed`, actionable message â€” a clear failure, never a forming-team hang. Full backend suite re-run pending as final gate.
+- Gates: diagnostics file 7/7 (new router-init + orchestrator-init tests), `ruff check` clean, `tsc` clean, vitest 55/55. Live proof (`scripts/live_dummy_check.py`, disposable groq+openrouter dummy keys, 3-min tier): preflight 200 feasible, SSE terminated in `run.finished` status `failed`, stage `synthesizing`, code `execution_failed`, actionable message — a clear failure, never a forming-team hang. Full backend suite re-run pending as final gate.
 
-## 2026-10-12 â€” Frontend audit gate: katex fixed compatibly, braces unpatched upstream
+## 2026-10-12 — Frontend audit gate: katex fixed compatibly, braces unpatched upstream
 
-- CI `npm audit --audit-level=high` reported 13 vulns (9 high). Triage against the advisory DB: all 9 highs are one advisory, GHSA-vfj7-8cjw-p6xm / CVE-2026-93687 (braces stack-exhaustion, CVSS 8.7) â€” affected `<= 3.0.3`, **patched: none**. Installed braces 3.0.3 is the latest release and still flagged, so no version bump can clear it; npm's only remediation is breaking majors (`shadcn@1.0.0`, eslint-config-next downgrade to 14.x, rehype-katex downgrade to 1.x) â€” rejected, never `--force`. The chain enters only via build/dev tooling (eslint plugin, shadcn CLI/CSS) and is unreachable from production request handling.
-- Compatible fix applied: katex CVE-2026-103923 (Low, patched 0.18.2) had nested 0.16.47 copies under remark-math/rehype-katex while top-level was already fixed 0.19.0 â€” added `"overrides": { "katex": "$katex" }`. Correction (2026-10-12): this is NOT semver-safe â€” consumers declare `^0.16.0`, which does not include 0.19.0, so the override forces a version outside their declared range. Kept because build/tests pass plus the new `math-pipeline.test.tsx` renders inline+block math through the real pipeline. Result: 13 â†’ 9 vulns, all 9 residual traceable to the single unpatched braces advisory; `tsc` clean, vitest 55/55, `next build` green on all routes.
-- Gate decision held for the final round: options are (a) leave the hard audit blocker red on an unfixable upstream advisory, or (b) mirror the backend's existing `pip-audit || echo â€¦review later` pattern so the step still runs and reports without blocking lint/tsc/Playwright. No scanner rule disabled either way; Gitleaks stays fully enforcing.
+- CI `npm audit --audit-level=high` reported 13 vulns (9 high). Triage against the advisory DB: all 9 highs are one advisory, GHSA-vfj7-8cjw-p6xm / CVE-2026-93687 (braces stack-exhaustion, CVSS 8.7) — affected `<= 3.0.3`, **patched: none**. Installed braces 3.0.3 is the latest release and still flagged, so no version bump can clear it; npm's only remediation is breaking majors (`shadcn@1.0.0`, eslint-config-next downgrade to 14.x, rehype-katex downgrade to 1.x) — rejected, never `--force`. The chain enters only via build/dev tooling (eslint plugin, shadcn CLI/CSS) and is unreachable from production request handling.
+- Compatible fix applied: katex CVE-2026-103923 (Low, patched 0.18.2) had nested 0.16.47 copies under remark-math/rehype-katex while top-level was already fixed 0.19.0 — added `"overrides": { "katex": "$katex" }`. Correction (2026-10-12): this is NOT semver-safe — consumers declare `^0.16.0`, which does not include 0.19.0, so the override forces a version outside their declared range. Kept because build/tests pass plus the new `math-pipeline.test.tsx` renders inline+block math through the real pipeline. Result: 13 → 9 vulns, all 9 residual traceable to the single unpatched braces advisory; `tsc` clean, vitest 55/55, `next build` green on all routes.
+- Gate decision held for the final round: options are (a) leave the hard audit blocker red on an unfixable upstream advisory, or (b) mirror the backend's existing `pip-audit || echo …review later` pattern so the step still runs and reports without blocking lint/tsc/Playwright. No scanner rule disabled either way; Gitleaks stays fully enforcing.
 
-## 2026-10-12 â€” Frontend audit gate: allowlisted braces, CI green on new vulns only
+## 2026-10-12 — Frontend audit gate: allowlisted braces, CI green on new vulns only
 
 - Ran `npm audit --audit-level=high` in `frontend/`: 9 high, all GHSA-vfj7-8cjw-p6xm (braces <=3.0.3, patched None). katex from the earlier 13-vuln report is already clean (0.19.0 deduped). `npm audit fix` is a no-op; `--force` rejected (breaking shadcn 4.x to 1.0.0 downgrade).
 - Implemented the allowlist gate per user choice: `frontend/scripts/audit-high.mjs` (parses `npm audit --json`, resolves transitive `via` chains, passes only when all high/critical map to the allowlist), `audit:high` npm script, CI step now `npm run audit:high`. No versions changed.
 - Verified: `npm run audit:high` PASS (9 allowlisted, 0 blocking); synthetic unknown GHSA blocks; `npx tsc --noEmit` clean; `npm run lint` shows only pre-existing chat/settings set-state-in-effect errors, none in the new script. No secrets in diff. No live-key e2e (frontend CI-only change).
 
-## 2026-10-12 â€” Audit gate hardening + katex pipeline proof (review follow-up)
+## 2026-10-12 — Audit gate hardening + katex pipeline proof (review follow-up)
 
 - Hardened `frontend/scripts/audit-high.mjs`: `validateReport()` fails closed on `error` payloads, non-object reports, and missing/non-object `vulnerabilities`; advisory matching is now `ghsa@package` (same GHSA on another package blocks); exception carries `owner: assembly-maintainers`, `reviewBy: 2027-01-12`, printed on every run.
-- Regression tests: `frontend/scripts/audit-high.test.mjs` (`npm run audit:test`, node:test 8/8 pass â€” service-error/malformed rejection, empty-via blocking, braces chain, synthetic new-GHSA block, package enforcement, metadata); `frontend/src/components/math-pipeline.test.tsx` (vitest 1/1 â€” inline `$â€¦$` + block `$$â€¦$$` through the real ReactMarkdown/remark-math/rehype-katex stack assert `.katex` x2, `.katex-display`, no `.katex-error`). This keeps the katex 0.19.0 override despite it forcing a version outside consumers' declared `^0.16.0` (wording corrected above â€” not semver-safe).
-- Verified: `npm run audit:high` PASS (9 allowlisted, header shows owner/review date); `npm run audit:test` 8/8; math test 1/1; `npx tsc --noEmit` clean. `npm run lint` still fails repo-wide on pre-existing chat/settings errors â€” explicitly NOT claimed as passing; separate cleanup task. Backend suites untouched by this frontend-only change; blank-run fix stays provisional pending those suites per review.
+- Regression tests: `frontend/scripts/audit-high.test.mjs` (`npm run audit:test`, node:test 8/8 pass — service-error/malformed rejection, empty-via blocking, braces chain, synthetic new-GHSA block, package enforcement, metadata); `frontend/src/components/math-pipeline.test.tsx` (vitest 1/1 — inline `$…$` + block `$$…$$` through the real ReactMarkdown/remark-math/rehype-katex stack assert `.katex` x2, `.katex-display`, no `.katex-error`). This keeps the katex 0.19.0 override despite it forcing a version outside consumers' declared `^0.16.0` (wording corrected above — not semver-safe).
+- Verified: `npm run audit:high` PASS (9 allowlisted, header shows owner/review date); `npm run audit:test` 8/8; math test 1/1; `npx tsc --noEmit` clean. `npm run lint` still fails repo-wide on pre-existing chat/settings errors — explicitly NOT claimed as passing; separate cleanup task. Backend suites untouched by this frontend-only change; blank-run fix stays provisional pending those suites per review.
 
 
-## 2026-10-12 â€” Remove PostgreSQL from active setup
+## 2026-10-12 — Remove PostgreSQL from active setup
 
 - Removed the PostgreSQL service/matrix and `psycopg2-binary` install from backend CI; CI now validates migrations and tests against SQLite only.
 - Removed the unused `Settings.is_postgres` compatibility flag. Kept SQLAlchemy, Alembic, SQLite configuration/models, and desktop/dev local persistence for the future Windows app.
 - Rewrote deployment instructions for stateless web hosting, corrected the active stack/security storage descriptions, and removed the obsolete production PostgreSQL checklist item.
 - Validation status: implementation committed; CI is the next verification gate. No PostgreSQL runtime support is retained or claimed.
 
-## 2026-10-12 â€” Mobile polish + contrast + SEO static fixes
+## 2026-10-12 — Mobile polish + contrast + SEO static fixes
 
 - Fixed horizontal overflow: body overflow-x clip, orbit radius 140px to 104px on <=480px, pre/code overflow-x auto, executions ID break-all, min-w-0 flex fixes.
 - Light-mode contrast to WCAG AA: brand/primary to #8a5e00, accent text #7a5200, success #146c46, warning #8a4e00, muted #5f5a54 (dark already passed).
@@ -881,63 +881,63 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Footer: fixed portfolio typo, added clickable mailto anubhab7105@gmail.com. robots/sitemap force-static (build green). Removed unused zod + template SVGs.
 - Verified: tsc clean, eslint clean on touched files, next build green, robots/sitemap served, Playwright overflow=0 at 360/390/768/1280, vitest 56 passed.
 
-## 2026-10-12 â€” Copy rewrite for one buyer (technical skeptic with free keys)
+## 2026-10-12 — Copy rewrite for one buyer (technical skeptic with free keys)
 
 - Landing: new H1 "Stop trusting one model with hard questions.", support line with 3+ families and 3 to 15 minutes, primary CTA "Run my first question", objection line under CTA (no account, keys in browser, first progress in seconds). Removed "measurably better" (unsupported) and fabricated orbit labels (ChatGPT/Claude/Grok/Midjourney/DALL-E/Copilot/Cohere/Perplexity replaced with real families Gemini/GPT-OSS/Qwen/Gemma/Nemotron plus real roles Solver/Critic/Researcher/Verifier/Synthesizer).
 - Steps rewritten benefit first; section heads specific ("One answer you can check", "Worried? Read this"). FAQ rewritten to buyer objections with matching FAQPage schema.
 - Chat: H1 "Ask one hard question", CTA "Run my question", placeholder rewritten. Settings H1 "Add your free keys". 404, error boundary, empty states, key toasts, run banners rewritten. All user-facing em dashes removed. Meta titles/descriptions rewritten per page.
 - Verified: tsc clean, eslint clean on touched files, next build green, targeted vitest 24 passed (key-setup test made case-insensitive).
 
-## 2026-10-12 â€” Legal audit + draft pages (NOT legal advice, lawyer review required)
+## 2026-10-12 — Legal audit + draft pages (NOT legal advice, lawyer review required)
 
 - Added /privacy, /terms, /cookies, /refunds pages (server components, footer-linked, sitemap-listed), each with a visible draft notice. Content based on actual behavior: no accounts, no cookies/analytics, browser-only keys/history, transient server runs, provider data sharing, India + GDPR rights, no payments.
 - Added informational cookie banner (nothing to block: zero cookies set) with localStorage dismissal. Privacy dialog now requires a consent checkbox before I understand. Skip-to-content link + global focus-visible style.
 - Verified: tsc clean, eslint clean, next build green (12 routes), privacy/key-setup tests pass.
 
 
-## 2026-10-13 â€” Frontend navigation and compact composer UX
+## 2026-10-13 — Frontend navigation and compact composer UX
 
 - Context: The sidebar's New Investigation action routed to `/` (the marketing landing page) rather than the question composer. The chat screen also displayed the full model picker and long example cards on every visit, making the primary task feel crowded.
 - Decision: Route New Investigation to `/chat` and send users to the composer if they delete the currently open history item. Move model/role configuration into an accessible dialog; use compact prompt suggestions and shorter copy in the composer while retaining key readiness, family-gate, and API connection warnings. Separate the history delete button from its link to avoid nested interactive controls. Add a Playwright regression for navigation and align run-flow selectors with the compact composer.
 - Verification status: Regression coverage updated. Browser suite/build have not yet been run from this connector session; do not treat the UI change as live-browser verified until CI passes.
 
 
-## 2026-10-13 â€” Follow-up: privacy test flow and hydration mismatch
+## 2026-10-13 — Follow-up: privacy test flow and hydration mismatch
 
 - Context: Post-merge Playwright run had 10/13 passing. Two tests clicked the privacy acknowledgement while its required consent checkbox was unchecked; another expected the model picker to be in the chat page after it had moved to advanced settings. The same run logged a cookie-banner server/client hydration mismatch and Next.js workspace-root / scroll-behavior warnings.
 - Decision: Update those tests to check consent and open advanced model settings before reading the picker. Make the cookie banner render hidden on both server and first client render, then read localStorage in an effect. Set the Turbopack root to the frontend working directory and add `data-scroll-behavior="smooth"` to the root HTML.
 - Verification status: Fixes are committed on a follow-up branch. Await CI on that branch before claiming the end-to-end suite passes.
 
 
-## 2026-10-13 â€” Cookie banner hydration fix refined to satisfy lint
+## 2026-10-13 — Cookie banner hydration fix refined to satisfy lint
 
 - Context: The first hydration fix moved the localStorage read into an effect, but CI lint rejected synchronous state updates inside effects.
 - Decision: Use `useSyncExternalStore` with a stable server snapshot and browser snapshot for the cookie-banner preference. Dismissal is broadcast to same-tab subscribers and stored in localStorage when available.
 - Verification status: Awaiting the latest PR CI run; do not claim lint or browser tests are green until confirmed.
 
 
-## 2026-10-14 â€” Issue #17: consistent unknown-limit readiness
+## 2026-10-14 — Issue #17: consistent unknown-limit readiness
 
 - Found that `ModelRouter` already skips providers with null required limits, but `GET /api/catalog` still listed those families as available and the Settings UI counted a saved key as ready. Startup logged the validation error without stopping the API.
 - Added a shared provider-limit issue helper, catalog readiness fields, filtered capacity recommendation/family output, explicit Settings warnings, and a clearer startup diagnostic. Gemini remains enabled for key validation, but unavailable for runs until RPM/RPD/TPM are verified; no quotas were guessed.
 - Verification: pending CI on the issue branch. Google AI Studio's model/project usage tier is account-specific; public docs do not establish these values for this project.
 
 
-## 2026-10-14 â€” Issue #17 CI follow-up
+## 2026-10-14 — Issue #17 CI follow-up
 
 - The first full CI run passed frontend lint, TypeScript, npm audit, and Gitleaks. Playwright exposed stale cases in `frontend/tests/keys-persist.spec.ts` whose mocked catalog did not include the new `limits_ready`/limits-issue contract and still counted the Gemini family as run-ready. Updated the fixture to mark Gemini enabled but not routable, and changed checks to assert the explicit warning while other configured families remain ready.
 - Backend pytest was still running at the time of this entry; rerun CI and record the final result before merge.
 
-## 2026-10-16 â€” Issue #21: harden browser storage and history import/export
+## 2026-10-16 — Issue #21: harden browser storage and history import/export
 
 - Boundary reviewed: web runs use in-memory `POST /api/run`; browser-owned UI history, settings and usage use `StorageService` (IndexedDB with localStorage fallback); desktop/dev execution history uses local SQLite and desktop keys use the OS keyring. Existing `KeyVault` tests already cover key reload/removal/failure, backend tests cover fake-keyring operation and database/API/log leakage, and provider tests cover auth, 429, timeout and connectivity failures.
 - Finding: `StorageService` swallowed failures from both write/delete layers, so callers could report success without persistence. Import accepted malformed/unversioned payloads, didn't normalize records, and overwrote sections in separate operations after parsing.
-- Change: preserve the IndexedDB â†’ localStorage fallback, but surface a safe `StorageError` if both layers fail. Validate the complete versioned export before writes, normalize history/usage, skip malformed rows, deduplicate records, bound imports, and merge imported entries with existing records instead of wiping unrelated history. Add a Vitest script and CI step so frontend unit tests run as a required PR check.
+- Change: preserve the IndexedDB → localStorage fallback, but surface a safe `StorageError` if both layers fail. Validate the complete versioned export before writes, normalize history/usage, skip malformed rows, deduplicate records, bound imports, and merge imported entries with existing records instead of wiping unrelated history. Add a Vitest script and CI step so frontend unit tests run as a required PR check.
 - Added coverage: `frontend/src/lib/storage.test.ts` checks a fresh profile, export/import round-trip, localStorage fallback, dual-layer storage failure, malformed and unsupported backups, malformed rows, duplicate IDs/usage, and repeated-import behavior. Existing key-vault, backend keyring/leak and provider-failure tests remain relevant and unchanged.
 - Platform matrix: Vitest checks storage contracts with fake browser storage APIs and no live credentials; GitHub Actions Chromium Playwright tests cover actual browser flows on Ubuntu. Backend keyring tests use an in-memory fake, not Windows Credential Manager. A packaged Tauri/WebView restart, a clean Windows install, and real-provider outage/credential flows were not run here and remain unverified on Windows/with live credentials.
 - Verification status: PR #26 Actions run on the initial head exposed a Node 20/jsdom Undici worker startup error before tests ran. Switching Vitest's default environment to Node avoids that jsdom startup path; the updated run is pending at https://github.com/anubhab7105/Assembly/actions/runs/38792182788. Windows-only and live-provider verification remain unverified.
 
-## 2026-10-17 â€” Issue #27: bounded text attachments for investigations
+## 2026-10-17 — Issue #27: bounded text attachments for investigations
 
 - Added v1 upload flow for text, Markdown, CSV, JSON, logs, and source/config files, with client hints plus authoritative backend validation: 5 files, 256 KiB/file, 384 KiB combined, 24,000 characters of prompt context.
 - File contents remain in memory during a run, are delimiter-escaped and labelled as untrusted context; the external search query remains the original user question. No document body in logs, SSE events, backend DB/disk or browser history. Client history may retain safe filename/type/size metadata.
@@ -945,7 +945,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Added parser and end-to-end stateless API regression tests plus a dedicated Node-only API payload test, avoiding the repository's jsdom/Undici worker incompatibility in the focused unit job.
 - Verification pending the feature branch Actions run; no live provider keys or documents are used by tests.
 
-## 2026-10-19 â€” Issue #40: fail-closed Python dependency audit
+## 2026-10-19 — Issue #40: fail-closed Python dependency audit
 
 - Replaced the CI `pip-audit || echo ...` bypass with a dedicated audit gate. Unapproved findings fail; scanner launch/timeout/network/report errors and malformed or expired exception metadata fail with a distinct nonzero error state.
 - Added an exact package + advisory exception file requiring affected range, reason, compensating control, owner and review date. It intentionally starts empty; no exceptions are invented. Expired exceptions fail until reviewed.
@@ -953,7 +953,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Added deterministic offline tests for clean scans, vulnerable results, scanner errors, malformed output, exact exception matching and expired exceptions. CI also runs the npm audit-gate regression tests.
 - Verification: tests are network-free; GitHub Actions on the PR is the integration/merge gate.
 
-## 2026-10-29 â€” Frontend high audit blockers
+## 2026-10-29 — Frontend high audit blockers
 
 - Updated the lockfile-resolved `systeminformation` transitive dependency from 5.33.15 to patched 5.33.16 with a package override.
 - Added a scoped, review-dated exception for `GHSA-gcqx-w48m-w2h4` on `deepmerge` because upstream has not published a patched version and it currently enters via the shadcn CLI dependency chain.
@@ -962,7 +962,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 
 
 
-## 2026-11-02 â€” Chat-first UI/UX redesign
+## 2026-11-02 — Chat-first UI/UX redesign
 
 - Created the isolated branch redesign/chatgpt-inspired-workspace from main.
 - Replaced the landing page with a research-first story, custom animated SVG workflow visual, user-control section, clear onboarding CTAs, and accessible FAQ disclosure.
@@ -974,7 +974,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 
 <!-- coderabbit-ai-generated-section:v1:4c5894da69a596dac768d649d4498050c92e08ca7ea4de1505c4fbb67a827930 -->
 
-## 2026-11-13 â€” Brand wordmark typography update: [dotted A]ssembly.
+## 2026-11-13 — Brand wordmark typography update: [dotted A]ssembly.
 
 - Replaced separate brand mark + "assembly" with integrated `[dotted A]ssembly.` typography across the landing page, header, kinetic intro scene, hero, footer, and sidebar.
 - Converted `BrandDottedAMark` to high-fidelity SVG halftone dotted "A" mark using `fill="currentColor"` so it automatically inherits theme colors (obsidian black on top yellow header, pure luminous white on scrolled glass header, sidebar, and footer).
@@ -984,11 +984,11 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Validation: ESLint and Vitest test suite pass cleanly (`npm run lint`, `tsc --noEmit`, `npm test`).
 
 
-## 2026-11-14 â€” Created standalone "/science" architecture page
+## 2026-11-14 — Created standalone "/science" architecture page
 
 - Created standalone high-fidelity editorial science page at `/science` ([page.tsx](../frontend/src/app/science/page.tsx) and [science.css](../frontend/src/app/science/science.css)) inspired by Zappizo's technical breakdown UI while matching Assembly's Obsidian & Marigold brand theme.
 - Included 4 core sections:
-  1. Header with key empirical metrics (â‰¥3 model families, 100% isolated hypotheses, 0 shared blindspots, p < 0.01).
+  1. Header with key empirical metrics (≥3 model families, 100% isolated hypotheses, 0 shared blindspots, p < 0.01).
   2. Chamfered hypothesis card detailing the Epistemic Diversity Theorem.
   3. 4-Phase pipeline flow cards (Independent Solve, Adversarial Critique, Live Web Verification, Consensus Engine).
   4. Deep-dive scientific pillars with syntax-highlighted router/state contracts (Cognitive Diversity, Early Agreement Circuit Breaker, Untrusted Web Research).
@@ -999,7 +999,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Verified visual fidelity via Chrome screenshots: `science_standalone_fullwidth.png`, `science_scrolled_pipeline.png`, `science_scrolled_table_cta.png`.
 - Validation: ESLint clean (0 errors, 0 warnings), Vitest storage tests pass (15/15), Next.js production build (`npm run build`) passes cleanly for all 15 routes.
 
-## 2026-11-14 â€” Science page layout refinement: Pitch Black Hero Stage & Marigold Yellow Research Cards
+## 2026-11-14 — Science page layout refinement: Pitch Black Hero Stage & Marigold Yellow Research Cards
 
 - Restructured `/science` ([page.tsx](../frontend/src/app/science/page.tsx) and [science.css](../frontend/src/app/science/science.css)):
   1. Set the top hero stage (header, title *"The Science of Multi-Agent Consensus."*, and lead description) to pitch black (`#000000`) with high-contrast white typography and Marigold Yellow accent, matching the user's specific screenshot.
@@ -1008,7 +1008,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Captured visual verification screenshots: `science_black_hero_shot.png` and `science_black_hero_full.png`.
 - Validation: Vitest passed (15/15), ESLint 0 errors, Next.js build passes cleanly.
 
-## 2026-11-14 â€” Science page header logo visibility and alignment fix
+## 2026-11-14 — Science page header logo visibility and alignment fix
 
 - Fixed the dotted "A" mark visibility in `BrandDottedAMark` ([brand-orb-mark.tsx](../frontend/src/components/brand-orb-mark.tsx)):
   1. Guaranteed luminous white dots rendering on `/science` (preventing dark obsidian dots on pitch-black background).
@@ -1021,7 +1021,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Replaced the static headline *"The Science of Multi-Agent Consensus."* with an animated word rotator: *"What published [research / papers / articles] show."* ([page.tsx](../frontend/src/app/science/page.tsx) and [science.css](../frontend/src/app/science/science.css)). The suffix *"show."* remains permanently fixed and static, while the highlighted word (*"research"*, *"papers"*, *"articles"*) animates continuously in Marigold yellow every 2.8s. Verified via stacked frame proof: `fix_show_stacked_proof.png`.
 - Validation: Vitest passed (15/15), ESLint 0 errors, Next.js build passes cleanly.
 
-## 2026-11-14 â€” Landing Page Hero Experience & Non-Flickering Sticky Orb Implementation
+## 2026-11-14 — Landing Page Hero Experience & Non-Flickering Sticky Orb Implementation
 
 - **Eliminated Orb Flickering During Scroll**:
   - Removed dynamic scroll-driven width resizing (`section.style.width = ...`) in `about-hero-section.tsx` that was causing severe layout thrashing and forced reflows on every scroll frame. Container width is now rock-solid at `width: 95%` (`marginInline: auto`).
@@ -1060,7 +1060,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 
 <!-- /coderabbit-ai-generated:v1 -->
 
-## 2026-11-14 â€” Issue #74 & PR #96: Synchronized dynamic attachment capacity and batch validation
+## 2026-11-14 — Issue #74 & PR #96: Synchronized dynamic attachment capacity and batch validation
 
 - Synchronized in-progress attachment batch validation with live attachment removal in `frontend/src/app/chat/page.tsx` and `frontend/src/lib/attachments.ts`:
   - Updated `validateAttachmentBatch` to accept a dynamic getter function (`() => ReadonlyArray<DraftAttachment>`), allowing real-time attachment capacity re-evaluation before and after asynchronous `file.text()` reads.
@@ -1164,7 +1164,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
   - Visual verification: `hero_tagline_closeup.png` & `hero_tagline_full.png`.
   - All tests passing: Playwright landing test (1/1), unit tests (15/15), ESLint (0 errors), Next.js build (clean).
 
-## 2026-11-23 â€” Issue #82: Encrypt provider credentials persisted in browser storage
+## 2026-11-23 — Issue #82: Encrypt provider credentials persisted in browser storage
 
 - Added passphrase-derived AES-256-GCM encryption (PBKDF2-HMAC-SHA-256, 600,000 iterations) for a new v3 IndexedDB key and localStorage fallback. Fresh random IVs are used for each update; neither passphrase nor CryptoKey is persisted.
 - Added create/unlock/lock behavior in Settings and gated provider and Tavily writes until the vault is unlocked.
@@ -1173,21 +1173,21 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Security limitation: encryption at rest does not prevent same-origin script access while unlocked; lost passphrases cannot be recovered.
 - Validation: pending CI on PR.
 
-## 2026-11-27 â€” Codex review fixes for Issue #87
+## 2026-11-27 — Codex review fixes for Issue #87
 
 - Verified all three Codex findings against the PR branch. Added a deadline wrapper for sequential web research, using provider-count cost estimation and the remaining time after the synthesis reserve; timed-out research is cancelled and the run continues without external results.
 - Added a deadline wrapper for adversarial critic calls. A timeout now returns the lifecycle to evaluation and goes directly to synthesis, avoiding a fallback debate call that could consume the synthesis reserve.
 - Replaced independent planner timeout substring assertions with an AST check that proves the planner await is inside the timeout context. Extended the phase-wiring test to search and adversarial calls; added hanging fake-provider tests for research cancellation and adversarial cancellation. Existing hung-planner test remains the runtime proof for planner timeout behavior.
 - Validation: pending CI on the updated PR head. No live providers or real credentials are used by the added tests.
 
-## 2026-11-27 â€” Second Codex review pass for Issue #87
+## 2026-11-27 — Second Codex review pass for Issue #87
 
 - Added an AST check that specifically verifies the `execute()` call to `_run_adversarial_round` passes `deadline.timeout_for_call()` as its `timeout_s` argument.
 - Made the AST traversal scope-aware: it does not descend into nested functions, async functions, classes, or lambdas, and it matches the actual awaited receiver as well as the method name. Added a negative fixture proving that an await inside a deferred nested async function does not satisfy the outer timeout check.
 - Resolved both additional Codex review threads. Full CI run #615 passed on commit `f0bd20d` (backend: 729 passed, 1 skipped; frontend build/test/lint pipeline: success). The new AST test update is on the next PR head and requires its own CI run.
 
 
-## 2026-11-27 â€” CI corrections for Issue #35
+## 2026-11-27 — CI corrections for Issue #35
 
 - Fixed the frontend lint failure by replacing the Model Picker's synchronous pin-selection state update inside an effect with role-scoped draft state derived during render.
 - Restricted the two-family minimum enforcement to team/run formation. Single-agent routing can still choose an available model for fallback/retry paths; preflight and team routing continue to enforce the two-family minimum.
@@ -1195,26 +1195,26 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Validation: GitHub Actions CI run #621 is running on the updated PR head; results pending.
 
 
-## 2026-11-27 â€” Codex review fixes for Issue #84
+## 2026-11-27 — Codex review fixes for Issue #84
 
 - Verified Codex's findings against the PR branch. Extended the invalid-key classifier to inspect only string values in Google's nested `error.details[].reason` entries, covering `API_KEY_INVALID` when the top-level status is `INVALID_ARGUMENT`. The helper still returns only a boolean and does not retain the provider payload.
 - Added an API regression test using the nested Google ErrorInfo response shape and a diagnostic canary; it asserts the result remains `auth_error` and neither the canary nor the submitted key appears in the response or captured application logs.
 - Recorded the redaction/classification rationale, normalized response behavior, and internal return-contract change in `docs/decisions.md`.
 - Validation: a fresh GitHub Actions run on this updated PR head is required; the previous successful CI run predates these review fixes. No live provider calls or real credentials are used by the new test.
 
-## 2026-11-27 â€” Next.js security upgrade to 16.4.6
+## 2026-11-27 — Next.js security upgrade to 16.4.6
 
 - Confirmed `frontend/package.json` and `frontend/package-lock.json` pinned Next.js 16.4.1 before the change; no matching Next.js upgrade PR or branch was found.
 - Upgraded `next` and the matching `eslint-config-next` to 16.4.6. Refreshed the lockfile entries for Next.js, `@next/env`, all optional platform SWC packages, and the matching Next.js ESLint plugin/config.
 - Set `experimental.agentUpgrade` to `security` in `frontend/next.config.ts`, preserving the existing static-export and Turbopack configuration.
 - Validation: package/lockfile pins and Next.js package metadata were checked for consistency. Local `npm ci`, lint, tests, and production build could not be run because this execution environment could not resolve GitHub for a local checkout; GitHub Actions CI is required before merge.
 
-# 2026-11-28 â€” Documentation review follow-up
+# 2026-11-28 — Documentation review follow-up
 
 - Corrected still-current documentation drift: clarified the router's solver/critic role gate, scoped the browser vault to the hosted web frontend until Tauri integration, corrected the historical PRD references to v1.4, documented legacy plaintext migration risk, and distinguished hosted HTTPS from desktop loopback preflight transport.
 - Verified the chat page registers `beforeunload` while a run is loading; the required post-return cancellation notice is absent, so `docs/fix-backlog.md` records the item as partially implemented.
 
-## 2026-11-30 â€” Issue #142
+## 2026-11-30 — Issue #142
 
 - Added `scripts/bootstrap_local.py` for prerequisite validation, virtual environment setup, dependency installation, and database migrations.
 - Added Windows and macOS/Linux local launchers.
@@ -1222,7 +1222,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Added bootstrap tests covering prerequisite validation, dependency refresh, and migration failure handling.
 - Validation: 20 tests passed across `test_bootstrap_local.py` and `test_dev_web.py`; compileall and `git diff --check` passed.
 
-## 2026-12-01 â€” Issue #16 documentation alignment
+## 2026-12-01 — Issue #16 documentation alignment
 
 - Rewrote `docs/threat-model.md` (revision 2.0) against the current stateless web architecture: route and limit tables, web/desktop data-flow diagrams, trust boundaries, STRIDE entries, and GAP-1 through GAP-12. Current-state JWT/login/OAuth claims and deleted auth modules are removed or explicitly labelled historical.
 - Rewrote the current-state sections of `docs/project.md` (web vs desktop/dev storage, keys, local token, and routes) and retained the Phase-1 log behind a historical, pre-D8 banner.
@@ -1232,27 +1232,27 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - CodeRabbit follow-up: clarified desktop-token default versus `DESKTOP_TOKEN` override (including the empty-override HTTP bypass), corrected E3 to reference GAP-7, marked desktop vault use as pending Next.js/Tauri integration, and added the legacy plaintext vault caveat.
 
 
-## 2026-12-01 â€” PR #148 Codex and CI follow-up
+## 2026-12-01 — PR #148 Codex and CI follow-up
 
 - Reconciled PRD provider-access wording with the repository's free-tier-only release constraint. The model catalog is not presented as a promise that every provider/model has free access or is routable.
-- Updated the landing-page Playwright assertion to target the rendered â€œSet up the local workspaceâ€ hero link within the â€œAbout Assembly Multi-Agentâ€ region (the same accessible name also appears in the footer), and changed the key-persistence test to dismiss the informational cookie notice using its current â€œDismissâ€ action.
+- Updated the landing-page Playwright assertion to target the rendered “Set up the local workspace” hero link within the “About Assembly Multi-Agent” region (the same accessible name also appears in the footer), and changed the key-persistence test to dismiss the informational cookie notice using its current “Dismiss” action.
 - Follow-up CI on `4eae9bc`: lint, type-check, production build, Vitest, and backend tests passed; Playwright passed 28/29. The remaining failure was the duplicate hero/footer accessible name and is scoped in this follow-up.
 
 
-## 2026-12-01 â€” PR #148 privacy and disclosure review follow-up
+## 2026-12-01 — PR #148 privacy and disclosure review follow-up
 
 - Corrected the acknowledgment-version documentation, the cookie policy string apostrophe, and the AutoGen author attribution (including Jiale Liu in the arXiv author order).
 - Decoupled catalog-supplied provider privacy notes from paragraph text in Settings, retaining the generic provider-note fallback; added a server-rendered regression test. Parameterized the cookie-banner legacy-value test over `accepted` and `rejected` and corrected the Tavily/configured-backend disclosure assertions.
 - Validation on `109f0ed`: backend tests passed; the frontend job reached the storage Vitest suite and failed only because the SSR test compared HTML-escaped `&#x27;` with a raw apostrophe. The assertion now normalizes that entity before comparison; a fresh CI run is required.
 
 
-## 2026-12-02 â€” PR #148 Codex privacy deployment disclosure follow-up
+## 2026-12-02 — PR #148 Codex privacy deployment disclosure follow-up
 
 - Corrected the public Privacy Policy and Settings privacy notice to match the documented Vercel deployment: the deployed frontend can send preflight, key-test, and run requests (including the documented request data and key scopes) to the configured stateless remote backend. The repository launcher remains the local-first path for local checkouts.
 - Added regression assertions tying the privacy disclosure to the deployment guide's `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_APP_MODE` configuration.
 - Validation: pending CI on this follow-up branch; no local test result is claimed.
 
-## 2026-12-04 â€” Runnable model consistency (Issue #46)
+## 2026-12-04 — Runnable model consistency (Issue #46)
 
 - Changed: chat readiness now re-verifies saved provider credentials against the backend key-test endpoint and admits only enabled providers with fresh quota metadata and explicitly available configured models. Model picker checkboxes, role-pin options, and family/role counts consume that verified model set; unavailable catalogue entries remain visible but disabled with a reason. Refreshes are generation-guarded so stale async responses cannot overwrite newer key state.
 - Backend contract: retained the existing shared verify_run_provider_keys path used by preflight and run; it validates supplied keys, provider permission, quota readiness, model availability, explicit selections, and then builds the request-scoped router from verified models. A valid key with an unavailable default model can still use other models explicitly confirmed available.
@@ -1260,7 +1260,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Verification: GitHub compare confirms the branch is based on current main and contains the focused changes. Automated Vitest/TypeScript/pytest execution was not available in this GitHub-only editing session; CI should provide the executable validation before merge. Live provider credentials were not used.
 
 
-## 2026-12-05 â€” Codex review follow-up for PR #151
+## 2026-12-05 — Codex review follow-up for PR #151
 
 - Debounced and throttled focus/visibility-triggered key verification; hidden tabs no longer trigger checks. Changed key fingerprints evict stale model eligibility before verification, same-key transient results retain positive eligibility, and throttled recovery requests receive a trailing refresh.
 - Removed the direct opentelemetry-api requirement. Disabled FastAPI's optional telemetry log adapter because Assembly already uses its own key-masking logger, and raised the existing FastAPI minimum to 0.164.0 for that configuration option.
@@ -1268,14 +1268,14 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Validation: pending GitHub Actions on the latest PR commit; no local execution is claimed.
 
 
-## 2026-12-05 â€” Fix browser timer type-check failure on PR #151
+## 2026-12-05 — Fix browser timer type-check failure on PR #151
 
 - CI exposed a TypeScript mismatch in the key-refresh debounce: the timer is created with `window.setTimeout`, so its handle is a browser `number`, not Node's `Timeout` type.
 - Typed the browser timer handle as `number | null`; behavior is unchanged.
 - Validation: pending TypeScript and full frontend CI rerun.
 
 
-## 2026-12-05 â€” PR #151 review follow-up: pin and provider identity checks
+## 2026-12-05 — PR #151 review follow-up: pin and provider identity checks
 
 - Evicted verified model eligibility for changed or missing provider-key fingerprints before starting provider checks. Transient rate-limit/network responses retain positive eligibility only for the unchanged fingerprint.
 - Added a trailing refresh when focus/visibility activity arrives during the 60-second automatic revalidation interval; the trailing timer remains visibility-aware and is cancelled on hide/cleanup.
@@ -1283,36 +1283,36 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Added backend catalogue validation rejecting duplicate model IDs across providers, plus a regression test. Added the model-picker unit suite to CI and strengthened Playwright coverage for Auto-mode pins and same-refresh Groq retention.
 - Validation: dependency compatibility prerequisite PR #153 has merged into main; full feature-branch CI is being rerun against the updated base.
 
-## 2026-12-09 â€” Issue #89 repository-wide Ruff gate
+## 2026-12-09 — Issue #89 repository-wide Ruff gate
 
 - Standardized Ruff to version 0.14.10 for deterministic local and CI behavior.
 - Expanded `make lint` from a selected-file allowlist to `ruff check .` and `ruff format --check .`.
 - Added the same full-repository Ruff commands to backend CI after installing development dependencies.
 - CI cleanup: The first run reported 65 lint diagnostics and 55 files needing formatting. The branch now resolves the reported lint findings, repairs duplicated/incomplete attachment tests, and contains Ruff 0.14.10 formatting for all 55 files. Ruff lint, Ruff format, schema validation, frontend type-check, production build, Vitest, and Playwright passed in run #48143359558. The combined SQLite migration/full pytest step was still active at the time of this entry; its result is not yet verified.
 
-## 2026-12-09 â€” Run latency & quota settlement fixes (`fix/quota-latency-failover`)
+## 2026-12-09 — Run latency & quota settlement fixes (`fix/quota-latency-failover`)
 
 - Settled quota leases with actual measured token usage (`QuotaLease.settle(...)` + exception auto-settle to `0`) in `src/providers/quota.py`, `src/providers/openai_compat.py`, and `src/providers/gemini_provider.py` instead of keeping full upfront `max_tokens + reserve` reservations locked for 60s across tight free-tier TPM buckets.
 - Scaled `BaseAgent` `max_tokens` (`src/agents/base_agent.py`, `src/orchestration/agent_manager.py`) by planner complexity (`low: 1536`, `medium: 2048`, `high: 3072`, preserved on retries/fallbacks) instead of unconditionally reserving `4096 + 700` per agent call.
 - Updated `ModelRouter.fallback_for()` (`src/providers/router.py`) to sort candidates stably by `QuotaLimiter.bucket_load(...)` so failover spreads across idle model buckets instead of piling onto an already-loaded model.
-- Added a low-complexity non-research fast-finish check in `src/orchestration/orchestrator.py` when â‰¥2 valid agents achieve unanimous zero-disagreement agreement (`confidence >= 0.75`), skipping redundant debate/adversarial rounds.
-- Follow-up latency improvements (`3â€“6s` target for simple queries):
-  - `src/orchestration/planner.py`: Raised Planner `max_tokens` (`512 â†’ 1024`) so reasoning models (`gpt-oss-20b`) do not truncate JSON and fall back to slow models; added a deterministic zero-LLM fast path for pure arithmetic expressions (`_is_arithmetic_expression`).
+- Added a low-complexity non-research fast-finish check in `src/orchestration/orchestrator.py` when ≥2 valid agents achieve unanimous zero-disagreement agreement (`confidence >= 0.75`), skipping redundant debate/adversarial rounds.
+- Follow-up latency improvements (`3–6s` target for simple queries):
+  - `src/orchestration/planner.py`: Raised Planner `max_tokens` (`512 → 1024`) so reasoning models (`gpt-oss-20b`) do not truncate JSON and fall back to slow models; added a deterministic zero-LLM fast path for pure arithmetic expressions (`_is_arithmetic_expression`).
   - `src/orchestration/agent_manager.py`: Bounded `_run_with_retry`'s initial attempt (`10s` for `max_tokens <= 1536`, `18s` otherwise, when a fallback exists and `timeout_s > 20s`) so a slow/hanging provider fails over cleanly instead of stalling Round 1 up to 120s.
   - `src/orchestration/orchestrator.py`: Added `_low_complexity_positions_agree(...)` so differently phrased but equivalent low-complexity answers (e.g., `"1 + 456 + 5 = 462"` vs `"The sum is 462."`) finish in Round 1 instead of running extra debate rounds.
 - Added unit/E2E regression tests in `tests/test_quota.py`, `tests/test_routing.py`, `tests/test_planner.py`, and `tests/test_orchestrator_e2e.py`. Verified offline: `./.venv/bin/pytest -m "not live" -q` (`797 passed, 1 skipped` in `25.35s`), plus `ruff check` and `ruff format --check` on all 12 modified files.
 
-## 2026-12-10 â€” Codex review fixes on backend PR #164
+## 2026-12-10 — Codex review fixes on backend PR #164
 
-- Synced `docs/WORKFLOW.md` Â§6 confidence wording to the recalibrated `0.80` / `0.50` bands and recorded the rationale in `docs/decisions.md` (Codex P1: label contract was out of sync with the shipped bands).
-- `src/orchestration/orchestrator.py`: `_low_complexity_positions_agree` now compares the *claimed* math answer (`_extract_math_answer`: `answer â€¦` marker â†’ value after `=` â†’ final number) instead of only the last numeric token, so differing answers that restate the same operands (`Answer: 9; â€¦4+5` vs `Answer: 8; â€¦4+5`) no longer suppress debate.
+- Synced `docs/WORKFLOW.md` §6 confidence wording to the recalibrated `0.80` / `0.50` bands and recorded the rationale in `docs/decisions.md` (Codex P1: label contract was out of sync with the shipped bands).
+- `src/orchestration/orchestrator.py`: `_low_complexity_positions_agree` now compares the *claimed* math answer (`_extract_math_answer`: `answer …` marker → value after `=` → final number) instead of only the last numeric token, so differing answers that restate the same operands (`Answer: 9; …4+5` vs `Answer: 8; …4+5`) no longer suppress debate.
 - `src/orchestration/orchestrator.py`: low-confidence (`<0.50`) source-free blends are capped strictly below the Moderate band, so an uncertain-but-agreeing team stays in Low.
 - `src/providers/gemini_provider.py`: an empty/truncated Gemini turn settles its measured usage instead of letting the quota lease failure path zero the reservation.
 - `src/orchestration/orchestrator.py`: `_extract_math_answer` now parses whole fractions (`1/2`, `-3/4`) so `Answer: 1/2` and `Answer: 1/3` are not collapsed to the same numerator.
 - `src/orchestration/agent_manager.py`: `reroute_open_circuit()` passes the original agent's `max_tokens` to `_instantiate`, so a high-complexity (3072) agent keeps its cap when rebuilt on an open-circuit fallback.
 - `src/orchestration/orchestrator.py`: math answer comparison now runs **before** the `reported_agreement >= 1.0` shortcut, so a two-agent family plus one dissenting extra valid position no longer skips debate on a perfect family-representative score; the shortcut is declined when any position has no parseable answer.
-- `src/providers/quota.py`: an unsettled `QuotaLease` frees its reservation only when the call is known to have spent no tokens â€” the provider rejected it (`AuthError`/`RateLimited`) or it never left the machine (`ProviderDown.dispatched is False`, set for connect/DNS/pool failures). Timeouts and other post-dispatch failures keep the upfront TPM/TPD estimate, so unknown-usage calls cannot slip past free-tier limits. Explicit `lease.settle(...)` still frees headroom.
-- `src/orchestration/orchestrator.py`: math-marker extraction prefers the `=` result when an expression follows `Answer:` (`Answer: 5 + 5 = 10` â†’ `10`); synthesizer rescue also catches `QuotaExhausted`; `agent.status` result events include `agent_id`.
+- `src/providers/quota.py`: an unsettled `QuotaLease` frees its reservation only when the call is known to have spent no tokens — the provider rejected it (`AuthError`/`RateLimited`) or it never left the machine (`ProviderDown.dispatched is False`, set for connect/DNS/pool failures). Timeouts and other post-dispatch failures keep the upfront TPM/TPD estimate, so unknown-usage calls cannot slip past free-tier limits. Explicit `lease.settle(...)` still frees headroom.
+- `src/orchestration/orchestrator.py`: math-marker extraction prefers the `=` result when an expression follows `Answer:` (`Answer: 5 + 5 = 10` → `10`); synthesizer rescue also catches `QuotaExhausted`; `agent.status` result events include `agent_id`.
 - `src/providers/openai_compat.py`: a connect/DNS retry no longer erases an earlier dispatched/unknown attempt's quota reservation (keeps reservation when any prior attempt may have been sent; retryable 5xx also recorded).
 - Added regressions in `tests/test_core_roles.py`, `tests/test_provider_layer.py`, and `tests/test_circuit_breaker.py`; replaced the old auto-zero quota test with retention + explicit-zero tests in `tests/test_quota.py`. Verified: full backend `pytest` (`800 passed, 1 skipped`), `ruff check` / `ruff format` clean.
 
@@ -1321,20 +1321,20 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Follow-up wrapper fast-path fix (`fix/quota-latency-failover`): added `extract_current_question` in `src/orchestration/planner.py` (used in `Planner.plan`, `_apply_research_or`, `_heuristic_plan`, and `Orchestrator._advisory_capacity_check` in `src/orchestration/orchestrator.py`) so chat-UI `"Prior conversation context: ... Follow-up question:\\n<current>"` prompts evaluate only the active turn for arithmetic fast-path and research-keyword heuristics while keeping full prior context for LLM planning and contextual follow-ups. Added 4 regressions in `tests/test_planner.py`. Verified offline: `./.venv/bin/pytest -m "not live" -q` (`816 passed, 1 skipped` in `28.02s`), plus `ruff check` and `ruff format --check` clean on the 3 modified Python files.
 - Math fast-finish & Round 2 mutual-support exit (`fix/quota-latency-failover`): extracted `_has_disqualifying_tail` in `src/orchestration/orchestrator.py` so prose qualifiers after numbers (e.g. `"assumes decimal..."`, `"in base-10"`, `"is correct"`) no longer block Round 1 math fast-finish while units (`5 m`, `5 ft`, `5 in.`), mixed fractions, and comma-grouped numbers stay rejected; added a Round 2+ mutual-support early exit (`supports` non-empty, `disagrees_with` empty across >=2 valid outputs) for `low`-complexity non-research runs. Added regressions in `tests/test_core_roles.py` and `tests/test_orchestrator_e2e.py`. Verified offline: `./.venv/bin/pytest -m "not live" -q` (`817 passed, 1 skipped` in `27.52s`), plus `ruff check` and `ruff format --check` clean on the 3 modified Python files.
 - Diversity hint fix (`fix/quota-latency-failover`): updated `ModelRouter._suggest_families` in `src/providers/router.py` so configured families in rate-limit cooldown, daily exhaustion, or deselected by model selection report their actual state instead of telling the user to add an already-configured key. Added regressions in `tests/test_diversity_gate.py`.
-- Remaining CodeRabbit PR #164 minor fixes (`fix/quota-latency-failover`): determined `family_degraded` from actual successful output families in `src/orchestration/orchestrator.py` and applied the `High` -> `Moderate` confidence cap consistently in both `compose_final_answer` (`src/orchestration/composer.py`) and `execution.completed`; added `tmp_path: Path` annotations across `tests/test_quota.py` lines 653â€“816 and a regression in `tests/test_orchestrator_e2e.py`.
+- Remaining CodeRabbit PR #164 minor fixes (`fix/quota-latency-failover`): determined `family_degraded` from actual successful output families in `src/orchestration/orchestrator.py` and applied the `High` -> `Moderate` confidence cap consistently in both `compose_final_answer` (`src/orchestration/composer.py`) and `execution.completed`; added `tmp_path: Path` annotations across `tests/test_quota.py` lines 653–816 and a regression in `tests/test_orchestrator_e2e.py`.
 
-## 2026-12-10 â€” Single-page Chat + Antigravity Process Sidebar (`feat/chat-workspace-ui`)
+## 2026-12-10 — Single-page Chat + Antigravity Process Sidebar (`feat/chat-workspace-ui`)
 
 - Built an Assembly-styled ChatGPT + Antigravity single-page workspace in `frontend/src/app/chat/page.tsx` and `frontend/src/app/cinematic.css`:
   - Starting a new chat (`+ New chat`) keeps the centered greeting/prompt bar with **no** right sidebar (`zero` cross-run bleed).
   - Asking questions runs investigations directly inline inside `/chat` (`?id=local-...`) with the prompt bar docked at the bottom so follow-up questions continue cleanly in the same session thread.
 - Created `frontend/src/components/process-sidebar.tsx` and refactored `frontend/src/hooks/use-execution.ts` (`applyProgressEvent`, `executionStateFromHistory`, `buildLiveRunExecutionState`) plus `frontend/src/app/executions/page.tsx`:
-  - Temporary right sidebar appears only once a chat session has runs (or when viewing a saved run), stacking per-question Antigravity process blocks chronologically (`Worked for â€¦`, highlighted confidence/evidence/tokens/providers, slim consensus bars, agent roles/families, Cited + Retrieved Phase 3 sources, cross-examinations, and collapsible process trace).
-  - Replaced the `"Hide details"` pill with an IDE-style draggable resize/collapse edge handle (`â—€|â–¶`, `280px`â€“`620px`, double-click or click grip to collapse/reopen).
+  - Temporary right sidebar appears only once a chat session has runs (or when viewing a saved run), stacking per-question Antigravity process blocks chronologically (`Worked for …`, highlighted confidence/evidence/tokens/providers, slim consensus bars, agent roles/families, Cited + Retrieved Phase 3 sources, cross-examinations, and collapsible process trace).
+  - Replaced the `"Hide details"` pill with an IDE-style draggable resize/collapse edge handle (`◀|▶`, `280px`–`620px`, double-click or click grip to collapse/reopen).
 - Updated `frontend/src/lib/storage.ts` (`sessionId`, `retrievedSources`, `team`, `feed`) and `frontend/src/components/layout-wrapper.tsx` so clicking saved runs in left History restores each session's exact center thread and isolated right sidebar inside `/chat`.
 - Verification: `npx tsc --noEmit`, `npm run lint`, static `next build` (`16/16` routes), `vitest.storage.config.mts` (`70 passed`), hook/UI Vitest (`51 passed`), `npm run security:csp:test` (`6/6`), and `npm run audit:high` (`PASS`).
 
-## 2026-12-11 â€” PR #162 review fixes & Playwright CI alignment (`feat/chat-workspace-ui`)
+## 2026-12-11 — PR #162 review fixes & Playwright CI alignment (`feat/chat-workspace-ui`)
 
 - Updated Playwright E2E specs (`frontend/tests/e2e.spec.ts`, `frontend/tests/keys-persist.spec.ts`) for inline `/chat?id=local-...` execution and the `ProcessSidebar` region/summary, plus end-to-end coverage for follow-up prompt context and deleting an open run from the sidebar.
 - Hardened `frontend/src/app/chat/page.tsx` and `frontend/src/lib/follow-up-context.ts`:
@@ -1346,21 +1346,21 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Verification: `npm run audit:high` (`PASS`), `npm run audit:test` (`12/12`), `npm run security:csp:test` (`6/6`), `npm run lint`, `npx tsc --noEmit`, `npm run build` (`16/16` static routes), targeted CI Vitest suites + new regression tests (`70` + `theme-toggle` + `6` + `27` + `72` storage tests), and `CI=true npx playwright test` (`31/31` passed).
 - Follow-up UI fix (`feat/chat-workspace-ui`): prevented `.ag-agent-role` / `.ag-agent-role code` (`GEMINI` family pill) from shrinking and wrapping vertically next to long `.ag-agent-activity` text in `frontend/src/app/cinematic.css` (`flex: none` + `white-space: nowrap` on role/badge; `flex: 1 1 auto; min-width: 0; text-align: right` on `.ag-agent-activity`).
 
-## 2026-12-10 â€” Issue #95: backend coverage reporting
+## 2026-12-10 — Issue #95: backend coverage reporting
 
 - Added reporting-only backend coverage collection for `src/`, with terminal missing-line details and a repository-relative Cobertura XML report. CI validates the XML and uploads it as a retained workflow artifact; no minimum coverage threshold is enforced.
 - Validation on `4064e01`: backend CI passed with **789 passed, 1 skipped**, and **88% statement coverage** across 59 source files. Cobertura XML validation and artifact upload passed. The frontend CI job also passed, including the production build, Vitest suites, and Playwright.
-- Dependency approval: repository-owner approval for adding `pytest-cov` was explicitly received on 2026-12-10; the dependency addition is approved under `AGENTS.md` Â§6.
+- Dependency approval: repository-owner approval for adding `pytest-cov` was explicitly received on 2026-12-10; the dependency addition is approved under `AGENTS.md` §6.
 
 
-## 2026-12-12 â€” PR #166 Codex review follow-up
+## 2026-12-12 — PR #166 Codex review follow-up
 
 - Recorded the runtime `EnvKeyStore` key-source precedence and deletion-mask contract in `docs/decisions.md`: live environment values override startup `Settings` snapshots; empty values suppress startup credentials; cleanup is limited to keys owned by the store.
 - Documented provider validation, `SecretStr` handling, and the process-wide lock that serializes store operations. No runtime code or dependency was changed for this documentation follow-up.
 - Validation: inspected the current PR implementation and the existing secret-representation and concurrent-access regression tests. Documentation-only edits were made through the GitHub contents API; local `pytest`, Ruff, and `git diff --check` were not run in this session. A fresh PR CI run is required to validate the latest commit. No real provider credentials or live provider calls were used.
 
 
-## 2026-12-12 â€” Add an automatically generated contributor directory
+## 2026-12-12 — Add an automatically generated contributor directory
 
 - Added \`/contributors\`, populated from the authors of human pull requests merged into \`main\`. The page deduplicates GitHub accounts, counts merged pull requests, links to each profile, and includes a contribution guide CTA.
 - Added a server-only GitHub REST API reader that paginates closed pull requests and aggregates only entries with \`merged_at\` and \`base.ref === "main"\`. A transient GitHub API failure produces a visible unavailable state instead of failing the static-site build.
@@ -1370,14 +1370,14 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Validation: regression tests and the Vercel production build are delegated to the pull request CI. A local clone/build was unavailable in this session, so local execution is not claimed.
 
 
-## 2026-12-12 â€” Credit the project maintainer in the public footer
+## 2026-12-12 — Credit the project maintainer in the public footer
 
 - Added a compact footer attribution identifying Anubhab Das as Assembly's Lead Developer & Maintainer, with the name linking to the public GitHub profile.
 - Kept the maintainer eligible for the contributor directory under the same merged-PR author rules as everyone else; the footer provides a separate project-role credit rather than replacing contribution recognition.
 - Kept the attribution responsive and keyboard-accessible, with a visible focus treatment.
 
 
-## 2026-12-12 â€” Fix footer content width and maintainer portfolio link
+## 2026-12-12 — Fix footer content width and maintainer portfolio link
 
 - Replaced the maintainer attribution destination with Anubhab Das's portfolio, \`https://www.anubhab.xyz\`.
 - Removed the footer's viewport-width/negative-margin breakout, which could make the full-width footer exceed its parent and clip edge content.
@@ -1385,35 +1385,35 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Validation: frontend lint, type-check, production build, and Playwright checks are delegated to the updated PR CI; no local build is claimed.
 
 
-## 2026-12-12 â€” Place maintainer credit in the footer brand column
+## 2026-12-12 — Place maintainer credit in the footer brand column
 
 - Moved the Lead Developer & Maintainer attribution beneath the Assembly brand description in the main footer grid.
 - Linked the maintainer name to \`https://www.anubhab.xyz\` and retained a compact marigold role label.
 - Left the copyright notice by itself, centered on one line in the footer bottom bar. The maintainer attribution centers beneath the brand description on mobile.
 
 
-## 2026-12-12 â€” Display GitHub profile names in contributor cards
+## 2026-12-12 — Display GitHub profile names in contributor cards
 
 - Contributor cards now show the public GitHub profile \`name\` as the primary label and retain \`@login\` beneath it.
 - During static generation, the contributor service fetches each unique contributor's public GitHub user profile once. Missing, blank, or temporarily unavailable profile names fall back to the GitHub login.
 - Added unit tests for profile-name selection, whitespace trimming, and username fallback.
 
 
-## 2026-12-12 â€” Remove the informational cookie notice while retaining Trust & Legal
+## 2026-12-12 — Remove the informational cookie notice while retaining Trust & Legal
 
 - Removed the global cookie notice from the root layout and deleted the unused banner component and dismissal-state helper/tests.
 - Kept the Privacy Policy, Terms of Use, and Cookie Policy pages and their links in the Trust & Legal footer column.
 - Updated the Cookie Policy copy to reflect that the hosted introduction/setup site no longer displays a cookie notice and that the old dismissal value is no longer read or written.
 - Replaced banner-dismissal tests with checks that no notice is rendered and all three Trust & Legal pages remain available.
 
-## 2026-12-14 â€” Fix OpenRouter free-model detection in `scripts/list_models.py` (Issue #169)
+## 2026-12-14 — Fix OpenRouter free-model detection in `scripts/list_models.py` (Issue #169)
 
 - A model is now listed as free only when its prompt and completion prices are both explicitly zero, or its ID ends with `:free`. Previously a zero prompt price was enough, so models with paid output could be listed as free.
 - Missing, null, or malformed prices count as not free, and malformed catalogue entries are skipped individually instead of failing the whole OpenRouter listing.
 - Added offline tests in `tests/test_list_models.py`.
 
 
-## 2026-12-16 â€” Set Assembly desktop identity, tighten desktop CSP, and document updater/sidecar (#92)
+## 2026-12-16 — Set Assembly desktop identity, tighten desktop CSP, and document updater/sidecar (#92)
 
 - Updated `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml`, `desktop/src-tauri/src/main.rs`, and `desktop/package.json` to use Assembly product identity (`Assembly`, `com.anubhabdas.assembly`, `assembly-desktop`).
 - Removed `'unsafe-inline'` from `script-src` and `style-src` in the desktop CSP, externalized splash styles and visibility classes into `desktop/src/styles.css`, and replaced inline `element.style.display` mutations in `desktop/src/main.ts` with CSS classes.
@@ -1421,7 +1421,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Recorded the architectural choices in `docs/decisions.md`.
 
 
-## 2026-12-16 â€” Restrict desktop-mode HTTP CORS origins (#189)
+## 2026-12-16 — Restrict desktop-mode HTTP CORS origins (#189)
 
 - Replaced the `["*"]` wildcard in `Settings.cors_origins` (`src/core/config.py`) for `APP_MODE=desktop` with explicit Tauri WebView and dev-server origins (`tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`, `http://localhost:1420`, `http://127.0.0.1:1420`).
 - Refactored `CORSMiddleware` setup into `configure_cors()` in `src/main.py`, removed the wildcard `["*"]` branch, and kept desktop auth headers (`Authorization`, `X-Assembly-Token`) permitted in desktop mode without altering `dev` or `web` defaults.
@@ -1429,7 +1429,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Recorded the architectural decision in `docs/decisions.md`.
 
 
-## 2026-12-16 â€” Establish frontend test and build verification baseline (#94)
+## 2026-12-16 — Establish frontend test and build verification baseline (#94)
 
 - Audited `.github/workflows/ci.yml` (`build-and-test`) and confirmed `npm ci --legacy-peer-deps`, `npm run audit:high`, `npm run audit:test`, `npm run security:csp:test`, `npm run lint`, `npx tsc --noEmit`, `npm run build` (`next build`), targeted Vitest suites, `npm test` (`vitest.storage.config.mts`), and `npx playwright test` are all configured.
 - Verified locally on `main` (`3d86a47`) without modifying `package-lock.json`:
@@ -1443,24 +1443,24 @@ Final composition records unassessed claim/source pairs and preserves citation n
   - Playwright (`npx playwright test`) was not run locally; it ran and passed in clean CI run [`49841067538`](https://github.com/anubhab7105/Assembly/actions/runs/49841067538) (`build-and-test` in 2m33s, `backend-test` in 1m36s, 0 skipped checks).
 - Recorded the baseline decision in `docs/decisions.md`.
 
-## 2026-12-17 â€” Desktop key auto-verification lifecycle (Issue #39, phase 2)
+## 2026-12-17 — Desktop key auto-verification lifecycle (Issue #39, phase 2)
 
 - Implemented the remaining scope B.2/B.4 backend triggers on top of the merged phase-1 freshness work (PR #176):
-  - `POST /api/keys` (desktop) now automatically verifies the key in the same request â€” no separate Test press. The key is persisted *before* verification so a failed or unreachable check can never lose the credential; the result rides along in the response. Unknown providers are rejected with 404 before any side effect, and the save consumes the same per-IP `test_keys` budget as `POST /api/keys/test` because it performs the same auth-only probe.
-  - `POST /api/keys/{provider}/verify` (desktop): manual re-verify of one stored key (retry after a transient failure) â€” reads from the keyring, never echoes the key.
+  - `POST /api/keys` (desktop) now automatically verifies the key in the same request — no separate Test press. The key is persisted *before* verification so a failed or unreachable check can never lose the credential; the result rides along in the response. Unknown providers are rejected with 404 before any side effect, and the save consumes the same per-IP `test_keys` budget as `POST /api/keys/test` because it performs the same auth-only probe.
+  - `POST /api/keys/{provider}/verify` (desktop): manual re-verify of one stored key (retry after a transient failure) — reads from the keyring, never echoes the key.
   - `POST /api/keys/verify-all` (desktop): manual refresh of every stored key with bounded concurrency (`asyncio.Semaphore(3)`) and a 30 s outer timeout per provider; one provider's timeout or crash never aborts the sweep, and catalog providers without a stored key are reported in `skipped`.
-- Offline tests in `tests/test_key_auto_verification.py` (12 tests): auto-verify on save, key survives failed verification, replacement re-verifies the latest key, removal â†’ 404 on re-verify, unknown provider 404, verify-all bounded-concurrency and timeout behavior, web-mode 400 guards, and key-leak scans with the sentinel fake key. `verify_provider_key` is stubbed â€” no network.
-- Verification: `ruff check .` clean, `ruff format --check` clean on changed files, `pytest` 900 passed locally (2 pre-existing/environmental failures: `test_time_controller` cp1252 encoding on Windows, `test_mock_provider` 0.05 s timing flake â€” both confirmed failing on stashed `main` or flaky across repeated runs).
+- Offline tests in `tests/test_key_auto_verification.py` (12 tests): auto-verify on save, key survives failed verification, replacement re-verifies the latest key, removal → 404 on re-verify, unknown provider 404, verify-all bounded-concurrency and timeout behavior, web-mode 400 guards, and key-leak scans with the sentinel fake key. `verify_provider_key` is stubbed — no network.
+- Verification: `ruff check .` clean, `ruff format --check` clean on changed files, `pytest` 900 passed locally (2 pre-existing/environmental failures: `test_time_controller` cp1252 encoding on Windows, `test_mock_provider` 0.05 s timing flake — both confirmed failing on stashed `main` or flaky across repeated runs).
 
-## 2026-12-19 â€” PR #207 review round: destination binding + deletion honesty
+## 2026-12-19 — PR #207 review round: destination binding + deletion honesty
 
 - Addressed the two blocking items from the CHANGES_REQUESTED review on PR #207:
-  - **Provider destination binding:** `POST /api/keys/verify-all` now snapshots each held provider's validated transport destination (`spec.url`) at sweep start; each queued task re-reads the live catalog and refuses â€” with a structured per-provider message â€” to send the stored credential if membership *or* destination changed, then passes the just-validated catalog into `verify_provider_key` (no third unvalidated reload). `POST /api/keys` and `POST /api/keys/{provider}/verify` pass their pre-validated catalog through as well.
+  - **Provider destination binding:** `POST /api/keys/verify-all` now snapshots each held provider's validated transport destination (`spec.url`) at sweep start; each queued task re-reads the live catalog and refuses — with a structured per-provider message — to send the stored credential if membership *or* destination changed, then passes the just-validated catalog into `verify_provider_key` (no third unvalidated reload). `POST /api/keys` and `POST /api/keys/{provider}/verify` pass their pre-validated catalog through as well.
   - **Key deletion failures:** new `KeyringKeyStore.delete_strict()` (idempotent for genuinely missing entries; raises `KeyringAccessError` on backend failure *and* on an entry that silently survives deletion); `clear()` uses it. `DELETE /api/keys/{provider}` prefers the strict delete and answers 503 "the key may still be stored" on keyring failure instead of false success; `DELETE /api/keys` does the same for `clear()`.
-- Regression tests (each verified failing on the pre-fix code by stashing `src/`): destination changed mid-sweep â†’ nothing dispatched, destination-unchanged sanity dispatch, single-delete 503 on keyring failure, single-delete success via strict delete, delete-all 503 on keyring failure (API level, `tests/test_key_auto_verification.py`); `delete_strict` idempotency / backend failure / silent-keep (keystore level, `tests/test_key_handling.py`).
-- Verification: `pytest tests/test_key_auto_verification.py tests/test_key_handling.py` â†’ 52 passed; related suites (`test_gemini_key_test`, `test_key_leak`, `test_key_metadata_verification`, `test_key_setup`, `test_preflight_context`) â†’ 70 passed; full suite â†’ 937 passed, 1 skipped, plus the known Windows cp1252 `test_time_controller` environmental failure (passes with `PYTHONUTF8=1`; pre-existing). `ruff check` and `ruff format --check` clean on all changed files. Sentinel fake keys asserted absent from every response body (key-leak scans stay green).
+- Regression tests (each verified failing on the pre-fix code by stashing `src/`): destination changed mid-sweep → nothing dispatched, destination-unchanged sanity dispatch, single-delete 503 on keyring failure, single-delete success via strict delete, delete-all 503 on keyring failure (API level, `tests/test_key_auto_verification.py`); `delete_strict` idempotency / backend failure / silent-keep (keystore level, `tests/test_key_handling.py`).
+- Verification: `pytest tests/test_key_auto_verification.py tests/test_key_handling.py` → 52 passed; related suites (`test_gemini_key_test`, `test_key_leak`, `test_key_metadata_verification`, `test_key_setup`, `test_preflight_context`) → 70 passed; full suite → 937 passed, 1 skipped, plus the known Windows cp1252 `test_time_controller` environmental failure (passes with `PYTHONUTF8=1`; pre-existing). `ruff check` and `ruff format --check` clean on all changed files. Sentinel fake keys asserted absent from every response body (key-leak scans stay green).
 
-## 2026-12-18 â€” Enforce single-worker topology and restart behavior (Issue #191)
+## 2026-12-18 — Enforce single-worker topology and restart behavior (Issue #191)
 
 - Audited runtime modes and deployment configs: local dev/desktop and the optional self-hosted web backend keep rate-limit counters, execution counts, and the run registry in process-local memory; `render.yaml` and `Procfile` previously started two gunicorn workers while the `Dockerfile` started one.
 - Standardised `render.yaml` and `Procfile` on `gunicorn -c gunicorn.conf.py src.main:app`; `gunicorn.conf.py` sets `workers = 1` and rejects multi-worker overrides in `on_starting` plus runtime worker increases (including SIGTTIN) in `nworkers_changed`/`pre_fork`.
@@ -1469,7 +1469,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Documented the single-worker topology, exact limit guarantees, and intentionally ephemeral state/restart behaviour in `docs/deploy.md`, `docs/WORKFLOW.md`, `docs/decisions.md`, and `docs/threat-model.md`.
 - Added offline regression tests in `tests/test_worker_topology.py` for accepted/rejected worker configs, deployment commands, gunicorn guard, lifespan startup guard, and shutdown cancellation.
 
-## 2026-12-18 â€” Remove desktop token from stdout and frontend URL with Rust-owned trust boundary (#190)
+## 2026-12-18 — Remove desktop token from stdout and frontend URL with Rust-owned trust boundary (#190)
 
 - Added `src/core/desktop_auth.py` with `--token-stdin` private startup token reading, constant-time `verify_desktop_token()` (failing closed on empty/revoked tokens), single-use 30s scope-bound tickets (`run_stream`, `execution_ws`), and `revoke_desktop_token()` cleanup on `/shutdown` and FastAPI lifespan teardown.
 - Removed `ASSEMBLY_TOKEN=` stdout output from `src/main.py`, added desktop-only master-token-gated `POST /api/desktop/tickets`, updated `src/api/executions.py` WebSocket auth and shutdown socket cleanup, and extended `src/core/logging_config.py` to scrub `X-Assembly-Token`, `ASSEMBLY_TOKEN`, and active runtime desktop tokens/tickets.
@@ -1477,160 +1477,168 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Updated `desktop/src/main.ts` to launch via Rust IPC and navigate cleanly to `/frontend/index.html` without `?token=`, removed `window.ASSEMBLY_TOKEN` / `env.desktopToken` from `frontend/src/lib/env.ts`, and added module-scoped `frontend/src/lib/desktop-auth.ts` wired into `api-client.ts` and `use-execution.ts`.
 - Added regression tests across Python (`tests/test_desktop.py`, `tests/test_exe.py`), Rust (`cargo test --lib`), desktop config (`desktop/scripts/desktop-config.test.mjs`), and frontend Vitest (`desktop-auth.test.ts`, `use-execution.test.ts`), and updated `docs/threat-model.md` and `docs/decisions.md`.
 
-## 2026-12-19 â€” CodeRabbit round 3: all majors fixed (pair binding, per-step authority, strict bulk clear)
+## 2026-12-19 — CodeRabbit round 3: all majors fixed (pair binding, per-step authority, strict bulk clear)
 
 - Fixed every major/minor finding from the CodeRabbit re-review of `b37544d`:
-  - **Backend identity binding:** `_provider_destination` returns `(base, url)` so a spec switching backends (google-genai â†’ huggingface, both URL-less) is rejected like a URL change â€” `None == None` can no longer smuggle a backend swap through.
+  - **Backend identity binding:** `_provider_destination` returns `(base, url)` so a spec switching backends (google-genai → huggingface, both URL-less) is rejected like a URL change — `None == None` can no longer smuggle a backend swap through.
   - **Empty-key save honesty:** the legacy clear form on `POST /api/keys` now goes through `delete_strict` (lenient path retained for fake stores) and answers a retryable 503 on keyring failure instead of acknowledging removal.
   - **Per-step authority:** `verify_provider_key` accepts an `authorize` hook; stored-key verify paths pass one that re-reads the keyring, and multi-step flows (OpenRouter key-metadata follow-up, Hugging Face per-model probes) check it before every outbound step after the first, skipping the step (with an explanatory message) once the stored credential changes.
   - **Pair (not part) binding:** the verify-all sweep snapshots `(credential sha256, (base, url))` per held provider at dispatch and only sends at execution when the pair is unchanged or was itself validated by a later save/verify request (process-local `_VALIDATED_PAIRS` registry of fingerprints only). This closes the swap window where a replaced key meets a reverted catalog edit.
-  - **Bulk deletion honesty:** new `KeyringKeyStore.clear_strict()` â€” strict catalog load (unreadable catalog raises instead of sweeping nothing), continues past per-entry failures, raises one aggregated error naming survivors; `DELETE /api/keys` prefers it and maps failures to 503.
+  - **Bulk deletion honesty:** new `KeyringKeyStore.clear_strict()` — strict catalog load (unreadable catalog raises instead of sweeping nothing), continues past per-entry failures, raises one aggregated error naming survivors; `DELETE /api/keys` prefers it and maps failures to 503.
   - **Event loop:** all keyring/catalog reads and deletes in the keys endpoints now run via `asyncio.to_thread`.
 - Regression tests: 13 new tests across `tests/test_key_auto_verification.py` and `tests/test_key_handling.py` (backend swap, empty-key 503/success, OpenRouter metadata skip, HF probe stop, replaced-key + reverted-catalog pair window, later-save validation, bulk-clear catalog-unavailable / partial-failure / clean success), each verified failing on the pre-fix code by stashing the two `src/` files. Also removed a duplicate test definition found by ruff (F811).
-- Verification: `ruff check` clean, `ruff format --check` clean; keys suites â†’ 107 passed (`test_gemini_key_test` + auto-verification + handling); full suite â†’ 951 passed, 1 skipped, plus the known Windows cp1252 `test_time_controller` environmental failure only. Sentinel keys asserted absent from every response body.
+- Verification: `ruff check` clean, `ruff format --check` clean; keys suites → 107 passed (`test_gemini_key_test` + auto-verification + handling); full suite → 951 passed, 1 skipped, plus the known Windows cp1252 `test_time_controller` environmental failure only. Sentinel keys asserted absent from every response body.
 
 
 
-## 2026-12-20 â€” Codex review round: catalog failures stay catalog failures
+## 2026-12-20 — Codex review round: catalog failures stay catalog failures
 
 - Addressed the two codex findings from the PR #207 re-review (plus the maintainer's merge-sync request):
   - **P1 typing:** `_load_catalog_or_retryable_error()` now declares `-> ModelsConfig` (type imported from `src.providers.config`), matching the repo's type-hints-on-all-functions rule.
-  - **P2 diagnosis:** new `CatalogUnavailableError` in `src/core/keystore.py` â€” deliberately not a subclass of `KeyringAccessError`. `KeyringKeyStore.clear_strict()` raises it when the catalog cannot be loaded (instead of wrapping the failure as an OS-keyring error), and `DELETE /api/keys` maps it to a 503 saying the *server catalog* is unavailable, so users repair the right thing; genuine keyring failures keep the keyring diagnosis.
+  - **P2 diagnosis:** new `CatalogUnavailableError` in `src/core/keystore.py` — deliberately not a subclass of `KeyringAccessError`. `KeyringKeyStore.clear_strict()` raises it when the catalog cannot be loaded (instead of wrapping the failure as an OS-keyring error), and `DELETE /api/keys` maps it to a 503 saying the *server catalog* is unavailable, so users repair the right thing; genuine keyring failures keep the keyring diagnosis.
 - Regression tests: the bulk-delete catalog-down API test now asserts the catalog diagnosis and explicitly rejects a keyring mention; the two keystore-level catalog-down tests assert `CatalogUnavailableError` (and that it is not a `KeyringAccessError` subclass).
-- Verification: keys suites (`test_gemini_key_test`, `test_key_auto_verification`, `test_key_handling`, `test_key_leak`) â†’ 108 passed; metadata/setup/preflight suites â†’ 28 passed; `ruff check` + `ruff format --check` clean. Also re-synced with `upstream/main` (29 new commits, no overlap with the keys surface) per the review's mergeability request.
+- Verification: keys suites (`test_gemini_key_test`, `test_key_auto_verification`, `test_key_handling`, `test_key_leak`) → 108 passed; metadata/setup/preflight suites → 28 passed; `ruff check` + `ruff format --check` clean. Also re-synced with `upstream/main` (29 new commits, no overlap with the keys surface) per the review's mergeability request.
 
-## 2026-12-20 â€” Anubhab re-review: authorize on save + Issue #180 docs restore
+## 2026-12-20 — Anubhab re-review: authorize on save + Issue #180 docs restore
 
 - Addressed the two items from anubhab's latest CHANGES_REQUESTED pass on PR #207:
-  - **`authorize` on the save path:** `POST /api/keys` now passes the same per-step authorize hook as the manual verify endpoint and verify-all â€” once the stored credential is replaced or removed locally while a multi-step check (OpenRouter metadata, HF probes) is outstanding, the follow-up step is never sent. All three `verify_provider_key` call sites for stored-key flows are now wired identically.
-  - **Issue #180 docs entry:** the `2026-12-18 â€” Issue #180: Role-based partial-completion policy` entry in `docs/decisions.md` was accidentally dropped during the upstream merge-conflict resolution; restored verbatim from `upstream/main` (programmatically verified to match exactly) in its chronological position.
-- Regression tests: two new tests in `tests/test_key_auto_verification.py` â€” the save path's authorize hook lapses when the stored key is replaced mid-verification (follow-up never sent, newer credential preserved), and holds True while the key is unchanged (multi-step checks complete).
-- Verification: keys suites â†’ 138 passed (`test_gemini_key_test`, `test_key_auto_verification`, `test_key_handling`, `test_key_leak`, `test_key_metadata_verification`, `test_key_setup`, `test_preflight_context`); `ruff check` + `ruff format --check` clean; no sentinel key material in any response body.
+  - **`authorize` on the save path:** `POST /api/keys` now passes the same per-step authorize hook as the manual verify endpoint and verify-all — once the stored credential is replaced or removed locally while a multi-step check (OpenRouter metadata, HF probes) is outstanding, the follow-up step is never sent. All three `verify_provider_key` call sites for stored-key flows are now wired identically.
+  - **Issue #180 docs entry:** the `2026-12-18 — Issue #180: Role-based partial-completion policy` entry in `docs/decisions.md` was accidentally dropped during the upstream merge-conflict resolution; restored verbatim from `upstream/main` (programmatically verified to match exactly) in its chronological position.
+- Regression tests: two new tests in `tests/test_key_auto_verification.py` — the save path's authorize hook lapses when the stored key is replaced mid-verification (follow-up never sent, newer credential preserved), and holds True while the key is unchanged (multi-step checks complete).
+- Verification: keys suites → 138 passed (`test_gemini_key_test`, `test_key_auto_verification`, `test_key_handling`, `test_key_leak`, `test_key_metadata_verification`, `test_key_setup`, `test_preflight_context`); `ruff check` + `ruff format --check` clean; no sentinel key material in any response body.
 
-## 2026-12-20 â€” Codex P2: verify-all deadline must scale with probe steps
+## 2026-12-20 — Codex P2: verify-all deadline must scale with probe steps
 
 - Addressed the last outstanding codex finding on PR #207: the verify-all outer deadline was a fixed 30 s, but a Hugging Face check probes every configured model serially (each probe already carries its own 15 s httpx timeout), so a legitimate multi-model check could be cancelled mid-flight and misreported as `unreachable`.
-- Fix: `_VERIFY_ALL_TIMEOUT_SECONDS` is now documented as the per-*step* ceiling, and new `_provider_probe_steps()` derives each provider's outbound step count (Hugging Face = number of configured models; OpenRouter = list + key-metadata; every other backend = 1). The `asyncio.wait_for` deadline in the sweep is the per-step ceiling Ã— steps, so the outer bound still guards against a stuck coroutine without cancelling an otherwise-successful check.
+- Fix: `_VERIFY_ALL_TIMEOUT_SECONDS` is now documented as the per-*step* ceiling, and new `_provider_probe_steps()` derives each provider's outbound step count (Hugging Face = number of configured models; OpenRouter = list + key-metadata; every other backend = 1). The `asyncio.wait_for` deadline in the sweep is the per-step ceiling × steps, so the outer bound still guards against a stuck coroutine without cancelling an otherwise-successful check.
 - Regression tests: `test_provider_probe_steps_reflects_outbound_step_count` (step-count derivation for every backend shape) and `test_verify_all_deadline_scales_with_probe_steps` (asserts the deadline passed to `wait_for` scales with the configured model count); both verified failing on the pre-fix code by stashing `src/api/keys.py`.
-- CI stability (pre-existing upstream time bomb, verified failing identically on a clean upstream/main worktree): `test_gemini_key_test.py::test_list_200_is_valid` asserts `quota_metadata_ready is True`, but quota freshness compares `quota_last_verified` (2026-12-06) against the wall clock with a 14-day window â€” the assertion expired on 2026-12-20 and makes every CI run red regardless of this PR. Fixed deterministically by pinning the catalog clock inside gemini's verification window (monkeypatched `date` in `src.providers/config.py` for that test only); no `models.yaml` quota data was altered, since refreshing `quota_last_verified` honestly requires re-checking the provider dashboard.
-- Verification: keys suites â†’ 139 + 41 gemini tests passed (`test_gemini_key_test`, `test_key_auto_verification`, `test_key_handling`, `test_key_leak`, `test_key_metadata_verification`, `test_key_setup`, `test_preflight_context`); `ruff check` + `ruff format --check` clean; no sentinel key material in any response body.
+- CI stability (pre-existing upstream time bomb, verified failing identically on a clean upstream/main worktree): `test_gemini_key_test.py::test_list_200_is_valid` asserts `quota_metadata_ready is True`, but quota freshness compares `quota_last_verified` (2026-12-06) against the wall clock with a 14-day window — the assertion expired on 2026-12-20 and makes every CI run red regardless of this PR. Fixed deterministically by pinning the catalog clock inside gemini's verification window (monkeypatched `date` in `src.providers/config.py` for that test only); no `models.yaml` quota data was altered, since refreshing `quota_last_verified` honestly requires re-checking the provider dashboard.
+- Verification: keys suites → 139 + 41 gemini tests passed (`test_gemini_key_test`, `test_key_auto_verification`, `test_key_handling`, `test_key_leak`, `test_key_metadata_verification`, `test_key_setup`, `test_preflight_context`); `ruff check` + `ruff format --check` clean; no sentinel key material in any response body.
 
-## 2026-12-23 â€” CI gate: newly published parse5 advisory (unrelated to this PR, fixed to unblock CI)
+## 2026-12-23 — CI gate: newly published parse5 advisory (unrelated to this PR, fixed to unblock CI)
 
-- The `CI / build-and-test` job failed on its `npm run audit:high` step: the GitHub Advisory Database published `GHSA-wp8c-jm64-5g84` (high) against `parse5` 7.0.0â€“8.1.0 and `hast-util-from-html` â‰¤2.0.3. Both are transitive frontend dev-tooling dependencies â€” this PR (backend keys/keystore) has zero diff under `frontend/`, so the gate was a wall-clock time bomb that started failing repo-wide, not a regression from these changes.
-- Fix: in-range lockfile-only bump via `npm update parse5 hast-util-from-html --package-lock-only` â†’ `parse5` 8.0.1â†’8.1.1 and `hast-util-from-html` 2.0.3â†’2.1.0 (plus its required `entities` 8.1.0â†’9.0.0 transitive). `package.json` is untouched â€” no direct dependency or version range changed, so there is no API/behavior surface for this PR.
+- The `CI / build-and-test` job failed on its `npm run audit:high` step: the GitHub Advisory Database published `GHSA-wp8c-jm64-5g84` (high) against `parse5` 7.0.0–8.1.0 and `hast-util-from-html` ≤2.0.3. Both are transitive frontend dev-tooling dependencies — this PR (backend keys/keystore) has zero diff under `frontend/`, so the gate was a wall-clock time bomb that started failing repo-wide, not a regression from these changes.
+- Fix: in-range lockfile-only bump via `npm update parse5 hast-util-from-html --package-lock-only` → `parse5` 8.0.1→8.1.1 and `hast-util-from-html` 2.0.3→2.1.0 (plus its required `entities` 8.1.0→9.0.0 transitive). `package.json` is untouched — no direct dependency or version range changed, so there is no API/behavior surface for this PR.
 - Verification (CI-equivalent, all exit 0): `npm ci --legacy-peer-deps`, `npm run audit:high` (PASS, 3 pre-existing allowlisted exceptions, 0 blocking), `npm run audit:test`, `npm run lint`, `npm run build`, `npm run test:public-site`, `npm test`. A broader `npm audit fix` was rejected: it churned ~1,300 lockfile lines for the same result.
 
-## 2026-12-23 â€” Review round: close the last four unresolved PR threads
+## 2026-12-23 — Review round: close the last four unresolved PR threads
 
 - Swept the remaining unresolved review threads; three were already fixed in code by earlier commits and only lacked confirmation, one needed a small test change:
-  - **Codex P1 â€” catalog loader return annotation:** `_load_catalog_or_retryable_error() -> ModelsConfig` with the `ModelsConfig` import was already in place (verified by inspection).
-  - **Codex P2 â€” catalog failure class:** `CatalogUnavailableError` (distinct from `KeyringAccessError`) was already in place in `src/core/keystore.py` and used by the strict enumeration paths.
-  - **Codex P2 â€” verify-all deadline:** the sweep deadline already scales with each provider's outbound probe steps via `_provider_probe_steps` (commit 9391779), so a multi-model Hugging Face check can no longer be cancelled and misreported as unreachable.
-  - **CodeRabbit â€” log/DB leak assertions:** `test_failure_paths_write_no_key_to_any_database_row` now also captures logs (`caplog` at INFO on the `assembly` logger) for both failure paths, making the single test assert the full triad â€” sentinel absent from logs, responses, and every DB row â€” for a save whose verification crashes and a verify-all sweep whose probe fails.
-- Verification: keys suites (auto-verification, handling, gemini) â†’ 111 passed; `ruff check` and `ruff format --check` clean on the touched test file.
+  - **Codex P1 — catalog loader return annotation:** `_load_catalog_or_retryable_error() -> ModelsConfig` with the `ModelsConfig` import was already in place (verified by inspection).
+  - **Codex P2 — catalog failure class:** `CatalogUnavailableError` (distinct from `KeyringAccessError`) was already in place in `src/core/keystore.py` and used by the strict enumeration paths.
+  - **Codex P2 — verify-all deadline:** the sweep deadline already scales with each provider's outbound probe steps via `_provider_probe_steps` (commit 9391779), so a multi-model Hugging Face check can no longer be cancelled and misreported as unreachable.
+  - **CodeRabbit — log/DB leak assertions:** `test_failure_paths_write_no_key_to_any_database_row` now also captures logs (`caplog` at INFO on the `assembly` logger) for both failure paths, making the single test assert the full triad — sentinel absent from logs, responses, and every DB row — for a save whose verification crashes and a verify-all sweep whose probe fails.
+- Verification: keys suites (auto-verification, handling, gemini) → 111 passed; `ruff check` and `ruff format --check` clean on the touched test file.
 
-## 2026-12-23 â€” Issue #39 Phase 3: provider verification adapters
+## 2026-12-23 — Issue #39 Phase 3: provider verification adapters
 
 - Implemented the Phase 3 requirement from anubhab's Issue #39 comment: provider-specific verification adapters behind a common interface, covering all seven configured providers.
   - New `src/providers/adapters/` package: `base.py` (`ProviderAdapter` ABC + `AdapterDeps` transport binder), `schemas.py` (response models moved from `keys.py`), `__init__.py` (`adapter_for()` dispatcher), `gemini.py`, `openai_compat.py` (shared by groq/cerebras/mistral/nvidia), `openrouter.py` (authorize-gated key-metadata step), `huggingface.py` (per-model probes).
-  - `verify_provider_key` in `src/api/keys.py` is now a thin dispatcher (~110-line inline `if base ==` chain removed); all existing behavior preserved verbatim â€” per-step `authorize` authority, disabled-provider note, key masking. `keys.py` binds transports via `_adapter_deps()` at call time so the existing `monkeypatch.setattr(keys_mod, ...)` test seams keep working.
-  - Capabilities are declared, never inferred: `provider_capabilities()` truth tables in `src/providers/verification.py` report key validation, model discovery, quota-evidence type, observable quota fields, and manual confirmation text. OpenRouter's key API is key-scope usage, not account quota â†’ zero observable quota fields; Gemini/HF limits are dashboard-only and stated explicitly. Unverified fields never contribute to capacity (existing `unverified_fields` logic).
+  - `verify_provider_key` in `src/api/keys.py` is now a thin dispatcher (~110-line inline `if base ==` chain removed); all existing behavior preserved verbatim — per-step `authorize` authority, disabled-provider note, key masking. `keys.py` binds transports via `_adapter_deps()` at call time so the existing `monkeypatch.setattr(keys_mod, ...)` test seams keep working.
+  - Capabilities are declared, never inferred: `provider_capabilities()` truth tables in `src/providers/verification.py` report key validation, model discovery, quota-evidence type, observable quota fields, and manual confirmation text. OpenRouter's key API is key-scope usage, not account quota → zero observable quota fields; Gemini/HF limits are dashboard-only and stated explicitly. Unverified fields never contribute to capacity (existing `unverified_fields` logic).
 - New `tests/test_provider_adapters.py` (15 tests, offline, fake transports): adapter resolution for all seven providers, unknown base rejection, capability honesty (conservative declarations, unknown provider degrades to fully manual), Gemini label preservation, quota-header forwarding, disabled-provider note, OpenRouter metadata success/authorize-lapse/auth-failure/rate-limit, HF multi-model probe/authorize-lapse/failed-probe-is-not-availability-evidence, and the keys.py monkeypatch seam surviving adapter dispatch.
-- Verification: adapters + keys + gemini + metadata + provider-layer + freshness suites â†’ 193 passed, 1 skipped; full backend suite â†’ 1048 passed (only the 5 documented pre-existing Windows-environmental failures: 2Ã— test_exe missing PyInstaller artifact, 2Ã— test_worker_topology spawn, 1Ã— test_mock_provider timing flake â€” all verified failing identically on clean upstream/main earlier); `ruff check src/` and `ruff format --check` clean.
+- Verification: adapters + keys + gemini + metadata + provider-layer + freshness suites → 193 passed, 1 skipped; full backend suite → 1048 passed (only the 5 documented pre-existing Windows-environmental failures: 2× test_exe missing PyInstaller artifact, 2× test_worker_topology spawn, 1× test_mock_provider timing flake — all verified failing identically on clean upstream/main earlier); `ruff check src/` and `ruff format --check` clean.
 - Branch: `feat/provider-verification-adapters` (based on upstream/main 1a725be, which now includes the merged PR #207).
 
-## 2026-12-23 â€” PR #219 CodeRabbit review: boundary assertions and lapse-path note
+## 2026-12-23 — PR #219 CodeRabbit review: boundary assertions and lapse-path note
 
-- Addressed all three CodeRabbit findings on PR #219 (score 3/5, "moderate merge readiness â€” boundary coverage"):
-  - **Metadata-forwarding assertions (nitpick):** the `_Transports` fake's `build_key_metadata_verification` now records its positional args and kwargs; `test_openai_compat_adapter_forwards_quota_headers` asserts the transport's quota headers (`{"x-limit": "5"}`) reach the builder verbatim, and the failed-HF-probe test asserts `model_availability["model-b"] is None` on the forwarded kwargs â€” a broken forwarding pass can no longer look green.
+- Addressed all three CodeRabbit findings on PR #219 (score 3/5, "moderate merge readiness — boundary coverage"):
+  - **Metadata-forwarding assertions (nitpick):** the `_Transports` fake's `build_key_metadata_verification` now records its positional args and kwargs; `test_openai_compat_adapter_forwards_quota_headers` asserts the transport's quota headers (`{"x-limit": "5"}`) reach the builder verbatim, and the failed-HF-probe test asserts `model_availability["model-b"] is None` on the forwarded kwargs — a broken forwarding pass can no longer look green.
   - **Docs interface name (minor):** the decision record and progress entry named a `VerificationAdapter` that doesn't exist; corrected to the implemented `ProviderAdapter` ABC (`base.py`), and `adapter_for()` is now correctly located in `src/providers/adapters/__init__.py` (not `schemas.py`).
   - **HF lapse-path note (minor, functional):** the authorization-lapse early return in `huggingface.py` bypassed `_note_if_disabled`, so a valid key for a *disabled* provider reported the lapse message without the "still disabled in models.yaml" note. Routed through `_note_if_disabled` (CodeRabbit noted the parent code had the same gap; the adapter layer now closes it). New regression test: `test_huggingface_authorize_lapse_on_disabled_provider_keeps_note`.
-- Verification (final combined, re-run on this commit): `tests/test_provider_adapters.py` â†’ 16 passed; combined keys/adapters/freshness gate (`test_key_auto_verification`, `test_key_handling`, `test_gemini_key_test`, `test_key_metadata_verification`, `test_provider_adapters`, `test_provider_layer`, `test_freshness`) â†’ **194 passed, 1 skipped, exit 0**; `ruff check src/ tests/` and `ruff format --check` on all touched files â†’ clean. (The full backend suite result â€” 1048 passed, 1 skipped, with only the 5 documented pre-existing Windows-environmental failures â€” is recorded in the Phase 3 entry above and unchanged by these test/docs-only fixes.)
+- Verification (final combined, re-run on this commit): `tests/test_provider_adapters.py` → 16 passed; combined keys/adapters/freshness gate (`test_key_auto_verification`, `test_key_handling`, `test_gemini_key_test`, `test_key_metadata_verification`, `test_provider_adapters`, `test_provider_layer`, `test_freshness`) → **194 passed, 1 skipped, exit 0**; `ruff check src/ tests/` and `ruff format --check` on all touched files → clean. (The full backend suite result — 1048 passed, 1 skipped, with only the 5 documented pre-existing Windows-environmental failures — is recorded in the Phase 3 entry above and unchanged by these test/docs-only fixes.)
 
 
-## 2026-12-23 â€” PR #219 CodeRabbit round 2: preserve the lapse explanation
+## 2026-12-23 — PR #219 CodeRabbit round 2: preserve the lapse explanation
 
-- **Context:** CodeRabbit's follow-up review found that `_note_if_disabled` in `src/providers/adapters/base.py` *replaced* `result.message`, so a Hugging Face authorize-lapse return on a disabled multi-model provider kept the disabled-provider note but lost the "remaining model checks were skipped" explanation â€” callers could no longer tell from the result that the check stopped at reauthorization and may need retrying against the current key.
+- **Context:** CodeRabbit's follow-up review found that `_note_if_disabled` in `src/providers/adapters/base.py` *replaced* `result.message`, so a Hugging Face authorize-lapse return on a disabled multi-model provider kept the disabled-provider note but lost the "remaining model checks were skipped" explanation — callers could no longer tell from the result that the check stopped at reauthorization and may need retrying against the current key.
 - **Decision:** `_note_if_disabled` now *appends* the disabled-provider note when a message is already present (replaces only when empty), so both facts survive. Regression test `test_huggingface_authorize_lapse_on_disabled_provider_keeps_note` asserts both substrings; verified failing on the pre-fix code at the new assertion.
-- **Verification:** adapter suite â†’ 16 passed; combined keys/adapters/freshness/leak gate â†’ 153 passed; `ruff check src/ tests/` and `ruff format --check` clean.
+- **Verification:** adapter suite → 16 passed; combined keys/adapters/freshness/leak gate → 153 passed; `ruff check src/ tests/` and `ruff format --check` clean.
 
 
-## 2026-12-23 â€” PR #219 review round 3: narrow HF lapse fix + OpenRouter quota scope
+## 2026-12-23 — PR #219 review round 3: narrow HF lapse fix + OpenRouter quota scope
 
-- **Context:** anubhab's follow-up review requested (1) the disabled-note composition be handled *narrowly in the Hugging Face path* rather than by changing the shared `_note_if_disabled` contract, and (2) corrected the OpenRouter observed-quota `scope` label â€” `GET /api/v1/key` reports a per-key allowance, not an account-wide one.
+- **Context:** anubhab's follow-up review requested (1) the disabled-note composition be handled *narrowly in the Hugging Face path* rather than by changing the shared `_note_if_disabled` contract, and (2) corrected the OpenRouter observed-quota `scope` label — `GET /api/v1/key` reports a per-key allowance, not an account-wide one.
 - **Decision:** reverted `_note_if_disabled` in `base.py` to its original replace-when-empty behavior; `huggingface.py` now composes the disabled note onto the authorize-lapse message locally, so both facts (reauthorization stop + disabled-provider warning) reach the caller without widening the shared helper. The OpenRouter `ObservedQuota.scope` in `keys.py` is now `"key (free-model daily allowance)"` with the `/api/v1/key` source path unchanged.
-- **Verification:** regression proof â€” with the `src/` changes stashed, `test_openrouter_verification_keeps_free_daily_cap_distinct_from_rpd` fails on the old `account` scope; with the fix, both it and `test_huggingface_authorize_lapse_on_disabled_provider_keeps_note` pass. Suites: `test_provider_adapters.py` + `test_gemini_key_test.py` â†’ 57 passed; combined with `test_key_auto_verification.py` + `test_key_handling.py` â†’ 127 passed; `ruff check` and `ruff format --check` clean on all touched files.
+- **Verification:** regression proof — with the `src/` changes stashed, `test_openrouter_verification_keeps_free_daily_cap_distinct_from_rpd` fails on the old `account` scope; with the fix, both it and `test_huggingface_authorize_lapse_on_disabled_provider_keeps_note` pass. Suites: `test_provider_adapters.py` + `test_gemini_key_test.py` → 57 passed; combined with `test_key_auto_verification.py` + `test_key_handling.py` → 127 passed; `ruff check` and `ruff format --check` clean on all touched files.
 
 
-## 2026-12-23 â€” Issue #39 Phases 4+5: freshness frontend integration, audit, and validation
+## 2026-12-23 — Issue #39 Phases 4+5: freshness frontend integration, audit, and validation
 
-- **Phase 4 â€” periodic refresh and frontend integration:** the backend sweep (`src/providers/freshness.py`) already owns the 24-hour catalog-metadata re-check (Â±10% jitter, no network calls â€” it only reclassifies `models.yaml` rows); bounded concurrency, probe timeouts and failure backoff live in the reused PR #155 frontend scheduler and the keys verification endpoints, and `GET /api/providers/freshness` already reports per-provider metadata freshness, capability honesty, evidence sources, and actionable failure reasons â€” so this phase is wiring, not duplication. Frontend: added `FreshnessReport`/`ProviderFreshness` types and `ApiClient.freshness()` (`frontend/src/lib/api-client.ts`); new self-contained `provider-freshness-report.tsx` mounted in the Keys manager surfaces catalog-metadata freshness, evidence sources, and failure reasons (key-verification verdicts stay in the keys list), and refreshes on the existing PR #155 `provider-verification-store` event (store/scheduler reused, not duplicated; initial load uses the repo's `queueMicrotask` pattern to satisfy `react-hooks/set-state-in-effect`). Desktop: added the `providers_freshness` op to the Tauri allow-list (`DesktopOperation::ProvidersFreshness` â†’ `/api/providers/freshness`) mirroring the existing `ProvidersStatus` pattern, with the frontend op union updated to match (`desktop_auth.rs`, `frontend/src/lib/desktop-auth.ts`).
-- **Static quota metadata audit:** reviewed every `models.yaml` quota block. Groq/Gemini/Mistral record `quota_last_verified: 2026-12-06` and OpenRouter `2026-10-09`; all are now past the 14-day freshness window. OpenRouter's public limits page was re-checked, but its free-model per-key caps could not be quoted from the fetched content, and the other three sources are login-gated dashboards â€” per the never-fabricate rule, **no values or dates were changed**; the sweep correctly classifies all stale entries non-routable through its own `routable` field â€” `quota_metadata_ready` is set by the key-verification path and consumed by request-context capacity checks, not by the sweep â€” which is the honest state until a contributor with dashboard access re-verifies.
-- **Phase 5 â€” validation:** backend coverage confirmed in the existing suites â€” sweep states (fresh/stale/missing, jitter, failure survival), adapter flows incl. authorize-lapse key replacement, capability honesty, and the preflight-context capacity filter proving stale/unverified quota metadata never contributes to routable capacity. Frontend: new `provider-freshness-report.test.tsx` (4 tests: surfaces stale providers/failure reasons/evidence sources, clean banner when every enabled provider is fresh, renders nothing when the endpoint fails, re-checks on the PR #155 key-verification event). The `keys-manager.test.tsx` ApiClient mock gained the `freshness()` stub.
-- **Verification (this branch, 7f94abf + this change):** backend freshness/adapters/keys/preflight suites â†’ 164 passed; `npx tsc --noEmit` exit 0; `npm run lint` exit 0; `npm run build` exit 0; vitest `provider-freshness-report` + `keys-manager` suites â†’ 9 passed; `cargo check` exit 0 (with a local placeholder `tauri.conf.json`, which is git-ignored). Full vitest run: only the two pre-existing failures reproduced identically on the clean stashed base (`diversity-gate` timing, `reduced-motion`), untouched by this change.
+- **Phase 4 — periodic refresh and frontend integration:** the backend sweep (`src/providers/freshness.py`) already owns the 24-hour catalog-metadata re-check (±10% jitter, no network calls — it only reclassifies `models.yaml` rows); bounded concurrency, probe timeouts and failure backoff live in the reused PR #155 frontend scheduler and the keys verification endpoints, and `GET /api/providers/freshness` already reports per-provider metadata freshness, capability honesty, evidence sources, and actionable failure reasons — so this phase is wiring, not duplication. Frontend: added `FreshnessReport`/`ProviderFreshness` types and `ApiClient.freshness()` (`frontend/src/lib/api-client.ts`); new self-contained `provider-freshness-report.tsx` mounted in the Keys manager surfaces catalog-metadata freshness, evidence sources, and failure reasons (key-verification verdicts stay in the keys list), and refreshes on the existing PR #155 `provider-verification-store` event (store/scheduler reused, not duplicated; initial load uses the repo's `queueMicrotask` pattern to satisfy `react-hooks/set-state-in-effect`). Desktop: added the `providers_freshness` op to the Tauri allow-list (`DesktopOperation::ProvidersFreshness` → `/api/providers/freshness`) mirroring the existing `ProvidersStatus` pattern, with the frontend op union updated to match (`desktop_auth.rs`, `frontend/src/lib/desktop-auth.ts`).
+- **Static quota metadata audit:** reviewed every `models.yaml` quota block. Groq/Gemini/Mistral record `quota_last_verified: 2026-12-06` and OpenRouter `2026-10-09`; all are now past the 14-day freshness window. OpenRouter's public limits page was re-checked, but its free-model per-key caps could not be quoted from the fetched content, and the other three sources are login-gated dashboards — per the never-fabricate rule, **no values or dates were changed**; the sweep correctly classifies all stale entries non-routable through its own `routable` field — `quota_metadata_ready` is set by the key-verification path and consumed by request-context capacity checks, not by the sweep — which is the honest state until a contributor with dashboard access re-verifies.
+- **Phase 5 — validation:** backend coverage confirmed in the existing suites — sweep states (fresh/stale/missing, jitter, failure survival), adapter flows incl. authorize-lapse key replacement, capability honesty, and the preflight-context capacity filter proving stale/unverified quota metadata never contributes to routable capacity. Frontend: new `provider-freshness-report.test.tsx` (4 tests: surfaces stale providers/failure reasons/evidence sources, clean banner when every enabled provider is fresh, renders nothing when the endpoint fails, re-checks on the PR #155 key-verification event). The `keys-manager.test.tsx` ApiClient mock gained the `freshness()` stub.
+- **Verification (this branch, 7f94abf + this change):** backend freshness/adapters/keys/preflight suites → 164 passed; `npx tsc --noEmit` exit 0; `npm run lint` exit 0; `npm run build` exit 0; vitest `provider-freshness-report` + `keys-manager` suites → 9 passed; `cargo check` exit 0 (with a local placeholder `tauri.conf.json`, which is git-ignored). Full vitest run: only the two pre-existing failures reproduced identically on the clean stashed base (`diversity-gate` timing, `reduced-motion`), untouched by this change.
 - **Live-provider validation note:** per the issue, observed-quota comparison against live providers is deferred to the hosted rehearsal track (Issue #37); this change keeps everything offline-deterministic.
 
 
-## 2026-12-23 â€” PR #220 CodeRabbit round 1: five findings, frontend+docs only
+## 2026-12-23 — PR #220 CodeRabbit round 1: five findings, frontend+docs only
 
-- **Scope honesty (trivial):** the panel's docblock and banner now say "catalog quota-metadata freshness" and "enabled providers" explicitly â€” keyring/key verification verdicts stay in the keys list, and a disabled provider's unverified metadata no longer turns the banner red (stale count filters on `enabled`).
-- **Sweep misattribution (docs):** the decision/progress records no longer credit the catalog-metadata sweep with bounded concurrency, probe timeouts or backoff â€” those live in the reused PR #155 frontend scheduler and the keys verification endpoints; the sweep is a catalog-only reclassification pass (Â±10% jitter, no network calls).
+- **Scope honesty (trivial):** the panel's docblock and banner now say "catalog quota-metadata freshness" and "enabled providers" explicitly — keyring/key verification verdicts stay in the keys list, and a disabled provider's unverified metadata no longer turns the banner red (stale count filters on `enabled`).
+- **Sweep misattribution (docs):** the decision/progress records no longer credit the catalog-metadata sweep with bounded concurrency, probe timeouts or backoff — those live in the reused PR #155 frontend scheduler and the keys verification endpoints; the sweep is a catalog-only reclassification pass (±10% jitter, no network calls).
 - **Invalid test fixture (minor):** the "all current" test mocked a state the endpoint never returns; the fixture is now genuinely fresh (every provider `state: "fresh"`, `routable: true`, `issue: null`, `stale_providers: []`) and the test asserts the corrected banner regex.
 - **Superseded-request race (minor):** `load()` now carries a request-generation ref; a superseded in-flight fetch (e.g. a verification event fired mid-flight) can neither overwrite a newer report nor flip the failed state.
-- **Hidden manual steps (minor):** `manual_confirmation` guidance now renders for every evidence type that declares one â€” not just `dashboard_manual` (e.g. OpenRouter's account-api note, Groq's header-evidence note).
-- **Verification:** frontend-only + docs changes; backend suites unaffected. `npx tsc --noEmit` exit 0; `npm run lint` clean; `npm run build` exit 0; vitest `provider-freshness-report` + `keys-manager` suites â†’ 9 passed.
+- **Hidden manual steps (minor):** `manual_confirmation` guidance now renders for every evidence type that declares one — not just `dashboard_manual` (e.g. OpenRouter's account-api note, Groq's header-evidence note).
+- **Verification:** frontend-only + docs changes; backend suites unaffected. `npx tsc --noEmit` exit 0; `npm run lint` clean; `npm run build` exit 0; vitest `provider-freshness-report` + `keys-manager` suites → 9 passed.
 
-## 2026-12-24 â€” PR #220 Codex review: action-neutral banner remediation (P3)
+## 2026-12-24 — PR #220 Codex review: action-neutral banner remediation (P3)
 
-- **Codex P3 finding:** when an enabled provider is `incomplete` (e.g. `models: []`), the stale banner still said "needs a dashboard re-check", implying a dashboard visit would restore routability â€” but only stale/missing quota metadata is fixable that way; the provider's own note (add a model or disable it) is the real remediation.
-- **Fix:** the banner summary is now derived from each provider's state â€” `stale`/`missing` rows are told to re-check the dashboard, every other non-fresh state (`invalid`, `incomplete`) is told a models.yaml fix is needed; per-provider issue text is unchanged and already says exactly what failed. The misleading dashboard phrase no longer renders for non-quota failures.
-- **Regression test:** `derives the banner remediation from the provider state (Codex P3)` â€” an enabled `incomplete` nvidia provider asserts the "models.yaml fix" phrase, explicitly asserts the dashboard phrase is absent, and checks the per-provider issue text plus `not routable`. Verified failing on the pre-fix component (it rendered "1 provider needs a dashboard re-check" for the no-models case).
-- **Verification:** frontend-only change. `npx tsc --noEmit` exit 0; `npm run lint` clean; `npm run build` exit 0; targeted vitest suites (`provider-freshness-report` 5 tests + `keys-manager` 5 tests) â†’ 10 passed; full vitest run â†’ 288 passed with only the two documented pre-existing failures (`reduced-motion`, `diversity-gate`) that reproduce on the clean base.
+- **Codex P3 finding:** when an enabled provider is `incomplete` (e.g. `models: []`), the stale banner still said "needs a dashboard re-check", implying a dashboard visit would restore routability — but only stale/missing quota metadata is fixable that way; the provider's own note (add a model or disable it) is the real remediation.
+- **Fix:** the banner summary is now derived from each provider's state — `stale`/`missing` rows are told to re-check the dashboard, every other non-fresh state (`invalid`, `incomplete`) is told a models.yaml fix is needed; per-provider issue text is unchanged and already says exactly what failed. The misleading dashboard phrase no longer renders for non-quota failures.
+- **Regression test:** `derives the banner remediation from the provider state (Codex P3)` — an enabled `incomplete` nvidia provider asserts the "models.yaml fix" phrase, explicitly asserts the dashboard phrase is absent, and checks the per-provider issue text plus `not routable`. Verified failing on the pre-fix component (it rendered "1 provider needs a dashboard re-check" for the no-models case).
+- **Verification:** frontend-only change. `npx tsc --noEmit` exit 0; `npm run lint` clean; `npm run build` exit 0; targeted vitest suites (`provider-freshness-report` 5 tests + `keys-manager` 5 tests) → 10 passed; full vitest run → 288 passed with only the two documented pre-existing failures (`reduced-motion`, `diversity-gate`) that reproduce on the clean base.
 
-## 2026-12-24 â€” PR #220 CodeRabbit minor round 2: failure-path test timing and coverage
+## 2026-12-24 — PR #220 CodeRabbit minor round 2: failure-path test timing and coverage
 
 - **Finding (minor):** the initial-failure test asserted on an empty container without waiting for the mocked rejection to settle, so it would pass even if the catch handler never ran; and there was no regression coverage for a refresh that fails *after* a successful load (the event-fired fetch rejecting while the old report was already rendered).
 - **Fix (test-only, component unchanged):** the initial-failure test now waits for the fetch call, flushes the pending rejection via `act`, then asserts the panel stays empty. New regression test `clears the report when a refresh fails after a successful load`: loads successfully, dispatches `PROVIDER_VERIFICATION_EVENT` with a rejecting mock, and asserts the previously rendered report is cleared rather than kept visible.
-- **Verification:** `npx tsc --noEmit` exit 0; `npm run lint` clean; `npm run build` exit 0; targeted vitest suites (`provider-freshness-report` 6 tests + `keys-manager` 5 tests) â†’ 11 passed.
+- **Verification:** `npx tsc --noEmit` exit 0; `npm run lint` clean; `npm run build` exit 0; targeted vitest suites (`provider-freshness-report` 6 tests + `keys-manager` 5 tests) → 11 passed.
 
-## 2026-12-24 â€” PR #220 review round 4 (anubhab CHANGES_REQUESTED #6494518731): five findings closed
+## 2026-12-24 — PR #220 review round 4 (anubhab CHANGES_REQUESTED #6494518731): five findings closed
 
-- **Frontend refresh semantics:** the component docblock and the rendered scheduler sentence now distinguish the backend catalog sweep's 24-hour cadence ("Backend catalog sweep runs every 24h, last sweep â€¦") from this panel's actual behaviour (re-fetch on mount + on the PR #155 verification event); the banner no longer says "Auto-refresh every 24h", which was ambiguous about which layer refreshes.
+- **Frontend refresh semantics:** the component docblock and the rendered scheduler sentence now distinguish the backend catalog sweep's 24-hour cadence ("Backend catalog sweep runs every 24h, last sweep …") from this panel's actual behaviour (re-fetch on mount + on the PR #155 verification event); the banner no longer says "Auto-refresh every 24h", which was ambiguous about which layer refreshes.
 - **Evidence-source accuracy:** a missing `quota_source` now renders "evidence: none (Not recorded)" instead of implying dashboard-only verification.
-- **Incomplete provider handling:** already fixed in `9ed6317` â€” the banner remediation is derived from each provider's state (`bannerSummary` splits dashboard-recheck states from models.yaml-fix states), with its regression test.
-- **Documentation accuracy:** `docs/decisions.md` phase-4 entry corrected â€” the false "no key material" frontend-test claim is replaced by the actual coverage list; key-leak coverage is explicitly attributed to the backend leak triad (`test_key_leak.py` etc.), which is where the key-handling boundary lives.
+- **Incomplete provider handling:** already fixed in `9ed6317` — the banner remediation is derived from each provider's state (`bannerSummary` splits dashboard-recheck states from models.yaml-fix states), with its regression test.
+- **Documentation accuracy:** `docs/decisions.md` phase-4 entry corrected — the false "no key material" frontend-test claim is replaced by the actual coverage list; key-leak coverage is explicitly attributed to the backend leak triad (`test_key_leak.py` etc.), which is where the key-handling boundary lives.
 - **Test completeness:** the all-fresh fixture now uses current verification dates (`quota_last_verified: 2026-12-23`, `expires_on: 2027-01-06`), asserts no "not routable" row and no stale banner, and the PR #155 event test asserts the **displayed** report updates (not just a second fetch).
-- **Verification:** targeted vitest (`provider-freshness-report` + `keys-manager`) â†’ all passed; `npx tsc --noEmit` exit 0; `npm run lint` clean.
+- **Verification:** targeted vitest (`provider-freshness-report` + `keys-manager`) → all passed; `npx tsc --noEmit` exit 0; `npm run lint` clean.
 
-## 2026-12-24 â€” PR #220 review round: community review (piyushbaruadebug) follow-ups
+## 2026-12-24 — PR #220 review round: community review (piyushbaruadebug) follow-ups
 
 - **Unmount race guard:** the mount effect's cleanup now increments the request `generation` ref, so an in-flight `ApiClient.freshness()` call is ignored after unmount (covers StrictMode remounts, where the remount's fetch owns the panel).
-- **Malformed-timestamp guard:** `lastSweepSuffix()` renders ", last sweep <time>" only when `scheduler.last_sweep_at` parses to a real date â€” a malformed value can no longer surface as "last sweep Invalid Date".
+- **Malformed-timestamp guard:** `lastSweepSuffix()` renders ", last sweep <time>" only when `scheduler.last_sweep_at` parses to a real date — a malformed value can no longer surface as "last sweep Invalid Date".
 - **Test isolation:** `vi.clearAllMocks()` added in `beforeEach` (`vitest.config.mts` has no global `clearMocks`) so call-count assertions stay isolated.
-- **New coverage:** disabled-provider test (enabled filter on `needsAttention` â€” a stale disabled provider must not turn the banner red but its row still renders) and the malformed-`last_sweep_at` regression test (fails on the pre-fix component with "last sweep Invalid Date" rendered).
-- **Verification:** vitest (`provider-freshness-report` â†’ 8, `keys-manager` â†’ 5) â†’ 13 passed; `npx tsc --noEmit` exit 0; `npm run lint` clean.
+- **New coverage:** disabled-provider test (enabled filter on `needsAttention` — a stale disabled provider must not turn the banner red but its row still renders) and the malformed-`last_sweep_at` regression test (fails on the pre-fix component with "last sweep Invalid Date" rendered).
+- **Verification:** vitest (`provider-freshness-report` → 8, `keys-manager` → 5) → 13 passed; `npx tsc --noEmit` exit 0; `npm run lint` clean.
 
-## 2026-12-24 â€” PR #220 review round: anubhab's final two items
+## 2026-12-24 — PR #220 review round: anubhab's final two items
 
 - **`quota_metadata_ready` attribution corrected:** both lifecycle records previously implied the freshness sweep keeps stale providers non-routable "via `quota_metadata_ready`". The sweep computes its own `routable` field (`src/providers/freshness.py`); `quota_metadata_ready` is set by the key-verification path (`src/api/keys.py`) and consumed by request-context capacity checks (`src/api/request_context.py`). `docs/decisions.md` and `docs/progress.md` now state the split accurately.
-- **Verification-event fixture consistency:** the mocked refresh in the PR #155 event test now updates the provider's verification/expiry dates along with its `state: "fresh"` flip (`quota_last_verified: 2026-12-23`, `expires_on: 2027-01-06`), so the fixture reflects a response the backend could actually return â€” a fresh row never carries stale dates.
-- **Verification:** vitest (`provider-freshness-report` â†’ 8, `keys-manager` â†’ 5) â†’ 13 passed; `npx tsc --noEmit` exit 0; `npm run lint` clean.
+- **Verification-event fixture consistency:** the mocked refresh in the PR #155 event test now updates the provider's verification/expiry dates along with its `state: "fresh"` flip (`quota_last_verified: 2026-12-23`, `expires_on: 2027-01-06`), so the fixture reflects a response the backend could actually return — a fresh row never carries stale dates.
+- **Verification:** vitest (`provider-freshness-report` → 8, `keys-manager` → 5) → 13 passed; `npx tsc --noEmit` exit 0; `npm run lint` clean.
 
-## 2026-12-24 â€” PR #228: add Piyush Barua maintainer credit
+## 2026-12-24 — PR #228: add Piyush Barua maintainer credit
 
 - Updated the global footer to credit Anubhab Das as **Creator & Lead Maintainer** and Piyush Barua as **Maintainer**, in that order. Piyush's name links to the portfolio supplied for this change; both credits reuse the existing footer maintainer styling. The corresponding decision is recorded in `docs/decisions.md`.
 - Verification at the time of the initial PR implementation: the PR branch was inspected to confirm both labels, their order, and the portfolio link; the Vercel preview deployment completed successfully and GitGuardian reported no secrets. The `backend-test` and `build-and-test` jobs were still in progress, and CodeRabbit was rate-limited (no review result was produced). No local automated tests were run; the in-progress CI jobs and rate-limited review are not recorded as passing.
 
-## 2026-12-24 â€” PR #220 review round: anubhab's final UX fixes
+## 2026-12-24 — PR #220 review round: anubhab's final UX fixes
 
-- **Visible failure state with retry:** a failed `ApiClient.freshness()` load no longer renders an empty panel â€” it now shows a non-blocking "Quota metadata freshness is unavailable right now." card with a Retry button, and an event-refresh failure after a successful load switches to the same unavailable state instead of silently clearing the report. Recovery via Retry restores the panel.
+- **Visible failure state with retry:** a failed `ApiClient.freshness()` load no longer renders an empty panel — it now shows a non-blocking "Quota metadata freshness is unavailable right now." card with a Retry button, and an event-refresh failure after a successful load switches to the same unavailable state instead of silently clearing the report. Recovery via Retry restores the panel.
 - **Active-view refresh:** the panel now also re-checks on `window` focus/visibility when the displayed snapshot's `checked_at` predates the 24h sweep interval, so returning to the view never leaves a stale "all current" banner; a current snapshot is left untouched (no redundant fetches).
-- **State-derived remediation split:** `bannerSummary` now distinguishes `stale` (dashboard re-check), `missing` (quota evidence never recorded â€” fix is adding `quota_source` to models.yaml, not a dashboard visit), and the remaining catalog-fix states; the banner no longer implies a dashboard re-check for non-quota gaps.
+- **State-derived remediation split:** `bannerSummary` now distinguishes `stale` (dashboard re-check), `missing` (quota evidence never recorded — fix is adding `quota_source` to models.yaml, not a dashboard visit), and the remaining catalog-fix states; the banner no longer implies a dashboard re-check for non-quota gaps.
 - **New coverage:** unavailable-state + Retry recovery, refresh-failure-after-success, `missing`-state remediation, outdated-snapshot focus refresh, current-snapshot no-refetch, malformed `last_sweep_at`. Regression proof: all four new behavior tests fail on the pre-fix component.
-- **Verification:** vitest (`provider-freshness-report` â†’ 11, `keys-manager` â†’ 5) â†’ 16 passed; `npx tsc --noEmit` exit 0; `npm run lint` exit 0.
-## 2026-12-25 â€” Issue #171: offline tests for the GitHub contributors fetch
+- **Verification:** vitest (`provider-freshness-report` → 11, `keys-manager` → 5) → 16 passed; `npx tsc --noEmit` exit 0; `npm run lint` exit 0.
+## 2026-12-25 — Issue #171: offline tests for the GitHub contributors fetch
 
 - Added 10 offline tests for `getAssemblyContributors()` covering pagination, failed and rejected pull-request requests, profile-name trimming and fallback, one profile request per distinct contributor, and consistent request headers with and without `GITHUB_TOKEN`. `fetch` is mocked, and mocked globals and environment variables are restored after each test.
 - Added `src/lib/github-contributors.test.ts` to `frontend/vitest.storage.config.mts`, so `npm test` and the existing CI step run it. No application code or dependencies changed.
-- Verification: `npm test` â†’ 87 passed; `npx tsc --noEmit` and ESLint on both changed frontend files â†’ clean. The production build, Playwright and backend suites were not run locally because only tests and test configuration changed.
+- Verification: `npm test` → 87 passed; `npx tsc --noEmit` and ESLint on both changed frontend files → clean. The production build, Playwright and backend suites were not run locally because only tests and test configuration changed.
+
+## 2026-12-25 — PR #220 review round: anubhab's four follow-ups + docs encoding repair
+
+- **Continuously-open-view freshness gap:** the panel now re-checks on a visible-only interval tick (no polling while hidden) when the displayed snapshot predates the sweep interval, when the snapshot timestamp is missing/malformed, or when any enabled provider's quota evidence has already expired — the endpoint classifies expiry live per request, so an expiry inside the interval still warrants a re-check. `snapshotOutdated()` owns the gate; the mount/focus/event paths and the tick share one `load()` guarded by the existing request-generation ref. The banner now also displays the snapshot age (", snapshot checked <time>") via `snapshotSuffix()` with the same malformed-timestamp guard as `lastSweepSuffix()`.
+- **`incomplete` remediation split:** `bannerSummary()` now distinguishes the backend's two distinct `incomplete` issue texts — an enabled provider with no models gets "a models.yaml fix", while missing limit values get "dashboard confirmation and a reviewed models.yaml update" — instead of a single catalog-fix bucket. `missing` rows (no quota evidence ever recorded) get their own wording, and only `stale` rows are told to re-check a dashboard.
+- **CodeRabbit docs finding (proactive):** `docs/progress.md` carried double-encoded mojibake in earlier merged entries (em-dashes/arrows rendered as byte garbage); the file was repaired in place to correct UTF-8 — a balanced, content-only encoding fix verified line-for-line (no wording changes).
+- **Regression proof:** with the component stashed, the four new tests fail on the pre-fix code (incomplete split, missing-state remediation, interval tick, stale-test snapshot suffix); with the fix, the full suite passes.
+- **Verification:** vitest (`provider-freshness-report` → 13, `keys-manager` → 5) → 18 passed; `npx tsc --noEmit` exit 0 (after fixing an optional-`expires_on` type guard); `npm run lint` exit 0.

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, act } from "@testing-library/react";
 import { ProviderFreshnessReport } from "./provider-freshness-report";
 import { ApiClient, type FreshnessReport } from "@/lib/api-client";
@@ -68,6 +68,12 @@ beforeEach(() => {
   vi.mocked(ApiClient.freshness).mockResolvedValue(fixture);
 });
 
+afterEach(() => {
+  // The interval-tick test uses fake timers; restore real timers even if
+  // an assertion throws so later tests keep real Date/interval behavior.
+  vi.useRealTimers();
+});
+
 describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
   it("surfaces stale providers, failure reasons, and evidence sources", async () => {
     render(<ProviderFreshnessReport />);
@@ -95,6 +101,9 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     // The scheduler sentence describes the backend sweep, not this panel:
     // point 1 of review #6494518731 — keep the cadences distinguishable.
     expect(screen.getByText(/Backend catalog sweep runs every 24h/)).toBeTruthy();
+    // The snapshot's checked_at is displayed so a stale "all current"
+    // message is never presented as current (review 6505630379).
+    expect(screen.getByText(/, snapshot checked /)).toBeTruthy();
   });
 
   it("shows a clean banner when every enabled provider is fresh", async () => {
@@ -299,8 +308,77 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
       expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
     });
     expect(screen.queryByText(/Invalid Date/)).toBeNull();
-    // The cadence sentence still renders without the sweep suffix.
-    expect(screen.getByText(/Backend catalog sweep runs every 24h\./)).toBeTruthy();
+    // The cadence sentence still renders; the suffixes (last sweep,
+    // snapshot checked) are inserted before the closing period.
+    expect(screen.getByText(/Backend catalog sweep runs every 24h/)).toBeTruthy();
+  });
+
+  it("splits the incomplete state into its two distinct remediations", async () => {
+    // The backend's incomplete state has two causes with different fixes
+    // (src/providers/freshness.py + config.py): an enabled provider with
+    // zero models ("NO MODELS CONFIGURED") vs. models missing limit
+    // values ("LIMITS NOT FILLED"). The banner must give each its own
+    // remediation instead of one generic message.
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      stale_providers: ["nvidia", "mistral"],
+      providers: [
+        {
+          provider_id: "nvidia",
+          enabled: true,
+          state: "incomplete",
+          routable: false,
+          quota_source: "provider console: build.nvidia.com",
+          quota_last_verified: "2026-12-22",
+          stale_after_days: 14,
+          expires_on: "2027-01-05",
+          issue:
+            "NO MODELS CONFIGURED for provider 'nvidia': add at least one model or set enabled: false",
+          capabilities: dashboardCapabilities,
+        },
+        {
+          provider_id: "mistral",
+          enabled: true,
+          state: "incomplete",
+          routable: false,
+          quota_source: "console.mistral.ai",
+          quota_last_verified: "2026-12-22",
+          stale_after_days: 14,
+          expires_on: "2027-01-05",
+          issue:
+            "LIMITS NOT FILLED for enabled provider 'mistral' (fill from the dashboard or set enabled: false): mistral-large: rpm, rpd",
+          capabilities: dashboardCapabilities,
+        },
+      ],
+    });
+
+    render(<ProviderFreshnessReport />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+    // No-models case: a dashboard visit cannot add models — point at
+    // models.yaml.
+    expect(
+      screen.getByText(
+        /1 provider needs a models\.yaml fix \(no models configured\)/,
+      ),
+    ).toBeTruthy();
+    // Missing-limit-values case: limits exist on the dashboard but must be
+    // reviewed into models.yaml — its own distinct remediation.
+    expect(
+      screen.getByText(
+        /1 provider needs dashboard confirmation and a reviewed models\.yaml update/,
+      ),
+    ).toBeTruthy();
+    // The generic dashboard re-check phrase must not appear for either.
+    expect(screen.queryByText(/dashboard re-check/)).toBeNull();
+    expect(screen.getByText(/limits are not counted until then/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "LIMITS NOT FILLED for enabled provider 'mistral' (fill from the dashboard or set enabled: false): mistral-large: rpm, rpd",
+      ),
+    ).toBeTruthy();
   });
 
   it("derives the missing-state remediation from the provider's actual gap", async () => {
@@ -333,7 +411,9 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
       expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
     });
     expect(
-      screen.getByText(/1 provider needs quota evidence recorded/),
+      screen.getByText(
+        /1 provider needs quota evidence \(source or verification date\) recorded/,
+      ),
     ).toBeTruthy();
     // A dashboard visit cannot record evidence that was never captured —
     // the missing state must not imply a dashboard re-check.
@@ -392,12 +472,18 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
   });
 
   it("leaves a current snapshot untouched when the view becomes active", async () => {
-    // checked_at is one minute old — well inside the sweep interval — so
-    // an active view must not spam the endpoint with redundant fetches.
+    // checked_at is one minute old and no enabled provider's evidence has
+    // expired — snapshotOutdated is false, so an active view must not
+    // spam the endpoint with redundant fetches. (The base fixture's groq
+    // row has an already-expired expires_on, so it is overridden here.)
     const current = new Date(Date.now() - 60_000).toISOString();
     vi.mocked(ApiClient.freshness).mockResolvedValue({
       ...fixture,
       checked_at: current,
+      providers: fixture.providers.map((provider) => ({
+        ...provider,
+        expires_on: "2027-01-06",
+      })),
     });
 
     render(<ProviderFreshnessReport />);
@@ -408,5 +494,56 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     window.dispatchEvent(new Event("focus"));
     await act(async () => {});
     expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-checks an outdated snapshot on the visible-only interval tick (continuously-open views)", async () => {
+    // A Keys Manager left open past the sweep interval never fires focus
+    // (review 6505630379): a slow 60s tick must re-check an outdated
+    // snapshot while the tab is visible — and never redundantly once the
+    // displayed snapshot is current.
+    const outdated = new Date(Date.now() - 25 * 3_600_000).toISOString();
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      checked_at: outdated,
+    });
+    vi.useFakeTimers();
+
+    render(<ProviderFreshnessReport />);
+    // Mount fetch + first tick: the outdated snapshot gets re-checked.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+
+    // The next tick returns a current snapshot (fresh rows, recent
+    // checked_at, no expired evidence) and the panel displays it.
+    vi.mocked(ApiClient.freshness).mockResolvedValue({
+      ...fixture,
+      checked_at: new Date(Date.now() - 60_000).toISOString(),
+      stale_providers: [],
+      providers: fixture.providers.map((provider) => ({
+        ...provider,
+        state: "fresh",
+        routable: true,
+        issue: null,
+        quota_last_verified: "2026-12-23",
+        expires_on: "2027-01-06",
+      })),
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(3);
+    expect(
+      screen.getByText(
+        /All enabled providers' catalog quota metadata is verified and current\./,
+      ),
+    ).toBeTruthy();
+
+    // A current snapshot is never re-fetched by the tick.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(3);
   });
 });
