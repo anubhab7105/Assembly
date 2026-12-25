@@ -1601,7 +1601,7 @@ async def test_unusable_fallback_output_does_not_block_critic_reroute(
     from src.providers.base import ProviderResponse
 
     class _UnusableReplyProvider(MockProvider):
-        async def generate(self, *args, **kwargs):
+        async def generate(self, *args: Any, **kwargs: Any) -> ProviderResponse:
             return ProviderResponse(
                 content=json.dumps(
                     {
