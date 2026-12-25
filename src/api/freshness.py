@@ -7,6 +7,8 @@ verification capabilities. Never returns key material — it reads
 models.yaml and in-process scheduler state only.
 """
 
+from datetime import datetime
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -73,6 +75,11 @@ class FreshnessResponse(BaseModel):
     #: lets clients reuse the backend's own comparison date for expiry
     #: checks instead of their local clock (timezone-skew safety).
     classified_on: str
+    #: Server UTC offset in minutes at classification time — lets
+    #: clients compute the server's *current* calendar date exactly
+    #: (the date `date.today()` yields server-side) so re-checks fire
+    #: at the server's calendar boundary, not an elapsed interval.
+    tz_offset_minutes: int
     stale_providers: list[str]
     providers: list[FreshnessProvider]
     scheduler: SchedulerStatus
@@ -113,6 +120,9 @@ def provider_freshness_status() -> FreshnessResponse:
     return FreshnessResponse(
         checked_at=sweep.checked_at.isoformat(),
         classified_on=sweep.classified_on.isoformat(),
+        tz_offset_minutes=int(
+            datetime.now().astimezone().utcoffset().total_seconds() // 60
+        ),
         stale_providers=sweep.stale_providers,
         providers=providers,
         scheduler=scheduler_status,

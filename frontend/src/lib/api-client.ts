@@ -74,6 +74,11 @@ export interface FreshnessReport {
    * browser's local clock. Optional so older cached snapshots keep
    * rendering when it is absent. */
   classified_on?: string | null
+  /** Server UTC offset in minutes at classification time — lets the
+   * panel compute the server's current calendar date exactly so
+   * re-checks fire at the server's calendar boundary. Optional for
+   * older snapshots (the component falls back to an elapsed estimate). */
+  tz_offset_minutes?: number
   stale_providers: string[]
   providers: FreshnessProvider[]
   scheduler: FreshnessSchedulerStatus

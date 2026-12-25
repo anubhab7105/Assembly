@@ -63,65 +63,99 @@ function lastSweepSuffix(lastSweepAt: string | null | undefined): string {
  * here would keep the gate true forever and re-fetch on every tick and
  * focus event.
  */
-function evidenceExpired(expiresOn: string, backendDate: Date): boolean {
+function evidenceExpired(expiresOn: string, backendDay: number): boolean {
   // Date-only, UTC comparison mirroring the backend's
   // `today > expires_on` check — no local clock, no time-of-day.
+  // backendDay is the midnight-UTC timestamp of the server's calendar
+  // date, so this is a pure date comparison that cannot fire early or
+  // late regardless of the server's timezone offset.
   const expiry = Date.parse(`${expiresOn}T00:00:00Z`)
   if (Number.isNaN(expiry)) return false
-  return backendDate.getTime() > expiry
+  return backendDay > expiry
 }
 
 /**
- * The backend's calendar date as of now, estimated from the snapshot:
- * the backend's own classification date (report.classified_on — the
- * authoritative `today` it used for `today > expires_on`) advanced by
- * the absolute time elapsed since the snapshot was taken. Elapsed time
- * is a UTC-instant difference, so no browser timezone can skew the
- * estimate: a browser ahead of the server cannot force endless
- * re-fetches, and a browser behind cannot keep expired evidence
- * displayed as current. A missing or malformed value returns null and
- * the expiry sub-check is skipped (the checked_at interval gate still
- * applies).
+ * Midnight-UTC timestamp of the backend's *current calendar date* —
+ * the date `date.today()` yields server-side
+ * (src/providers/freshness.py). When the response carries the
+ * backend's UTC offset (tz_offset_minutes — exposed so clients can
+ * compute the server's calendar without trusting their own), this is
+ * exact: the current UTC instant shifted into the server's wall clock,
+ * then truncated to that calendar day. Because the shift works on a
+ * UTC instant, browser timezone skew can neither force endless
+ * re-fetches nor keep expired evidence displayed as current. Older
+ * snapshots without the offset fall back to estimating from the
+ * backend's own classification date plus whole elapsed days; a
+ * missing or malformed value returns null and callers skip the
+ * date-based sub-checks.
  */
-function backendToday(report: FreshnessReport): Date | null {
+function backendToday(report: FreshnessReport): number | null {
+  if (typeof report.tz_offset_minutes === "number") {
+    const serverNow = new Date(Date.now() + report.tz_offset_minutes * 60_000)
+    return Date.UTC(
+      serverNow.getUTCFullYear(),
+      serverNow.getUTCMonth(),
+      serverNow.getUTCDate(),
+    )
+  }
   if (!report.classified_on) return null
   const classified = Date.parse(`${report.classified_on}T00:00:00Z`)
   const checked = new Date(report.checked_at).getTime()
   if (Number.isNaN(classified) || Number.isNaN(checked)) return null
   const elapsedDays = Math.floor((Date.now() - checked) / 86_400_000)
-  return new Date(classified + elapsedDays * 86_400_000)
+  return classified + elapsedDays * 86_400_000
 }
 
 /**
  * True when the displayed snapshot could predate the backend's latest
- * classifications: either the snapshot is at least as old as the backend's
- * sweep interval, or a *fresh* enabled provider's quota evidence has
- * already crossed the backend's staleness boundary (the endpoint
- * classifies live on each request, so an expiry inside the sweep
- * interval still warrants a re-check). A missing or malformed checked_at
- * counts as outdated so an active view re-checks once. Used only while
- * the view is visible: no polling loop of our own (issue #39: reuse the
- * backend lifecycle).
+ * classifications (CodeRabbit review: re-check at the server's calendar
+ * boundary, not only after a full elapsed interval): either the
+ * snapshot has been on screen for at least one sweep interval — age
+ * measured from local receipt time, the clock the user is actually
+ * experiencing, not the server's checked_at — or the server's calendar
+ * has already crossed past the snapshot's classification date (the
+ * backend classifies with date.today(), so verdicts flip at the
+ * server's midnight even when less than a full interval elapsed
+ * locally), or a *fresh* enabled provider's quota evidence has already
+ * crossed the backend's staleness boundary (the endpoint classifies
+ * live on each request, so an expiry inside the sweep interval still
+ * warrants a re-check). A missing or malformed checked_at counts as
+ * outdated so an active view re-checks once. Used only while the view
+ * is visible: no polling loop of our own (issue #39: reuse the backend
+ * lifecycle).
  */
-function snapshotOutdated(report: FreshnessReport | null): boolean {
+function snapshotOutdated(
+  report: FreshnessReport | null,
+  receivedAt: number,
+): boolean {
   if (!report) return true
+  if (!receivedAt) return true
   const checked = new Date(report.checked_at)
   if (Number.isNaN(checked.getTime())) return true
   const intervalMs =
     Math.max(1, report.scheduler.refresh_interval_hours) * 3_600_000
-  if (Date.now() - checked.getTime() >= intervalMs) return true
+  if (Date.now() - receivedAt >= intervalMs) return true
+  const backendDay = backendToday(report)
+  if (backendDay === null) return false
+  // Calendar boundary: the server's calendar date has moved past the
+  // date this snapshot was classified with — the backend's verdicts may
+  // have changed at the server's midnight. backendDay is the
+  // midnight-UTC timestamp of the server's today, so this is a pure
+  // date comparison (equal dates keep the snapshot current).
+  if (report.classified_on) {
+    const classified = Date.parse(`${report.classified_on}T00:00:00Z`)
+    if (!Number.isNaN(classified) && backendDay > classified) {
+      return true
+    }
+  }
   // Expiry uses the backend's classification date, never the browser's
   // local calendar (review: timezone consistency with date.today()).
-  const backendDate = backendToday(report)
-  return (
-    backendDate !== null &&
-    report.providers.some(
-      (provider) =>
-        provider.enabled &&
-        provider.state === "fresh" &&
-        typeof provider.expires_on === "string" &&
-        evidenceExpired(provider.expires_on, backendDate),
-    )
+  return report.providers.some(
+    (provider) =>
+      provider.enabled &&
+      provider.state === "fresh" &&
+      typeof provider.expires_on === "string" &&
+      evidenceExpired(provider.expires_on, backendDay),
   )
 }
 
@@ -136,6 +170,13 @@ function snapshotSuffix(checkedAt: string | null | undefined): string {
   if (Number.isNaN(parsed.getTime())) return ""
   return `, snapshot checked ${parsed.toLocaleString()}`
 }
+
+/**
+ * Upper bound on a single freshness fetch. A response that takes longer
+ * is treated as stalled (CodeRabbit review) so the panel degrades to
+ * the unavailable/retry state instead of pinning `pending` forever.
+ */
+const REQUEST_DEADLINE_MS = 20_000
 
 /**
  * Actionable banner summary derived from the providers' states and
@@ -209,6 +250,11 @@ export function ProviderFreshnessReport() {
   // Latest report for the activity listeners — reading state inside a
   // window event handler would close over a stale snapshot.
   const reportRef = useRef<FreshnessReport | null>(null)
+  // Local wall-clock time the current snapshot was received at (ms).
+  // Snapshot age for the re-check gate is measured from this, not the
+  // server's checked_at clock (CodeRabbit review): it is the clock the
+  // user is actually experiencing.
+  const receivedAt = useRef(0)
   // In-flight request flag for the activity handlers (focus /
   // visibilitychange / tick): while a fetch is pending, activity events
   // must not stack a duplicate request on top of it.
@@ -217,10 +263,24 @@ export function ProviderFreshnessReport() {
   const load = useCallback(async () => {
     const request = ++generation.current
     pending.current = true
+    // Stalled-read deadline (CodeRabbit review): a request that never
+    // settles (hung connection) would pin `pending` forever and keep
+    // the last verdict visible with no path to the retry state. The
+    // deadline retires the request, clears the flag, and degrades the
+    // panel to the unavailable/retry state; a late response is ignored
+    // via the retired generation.
+    const deadline = window.setTimeout(() => {
+      if (request !== generation.current) return
+      generation.current += 1
+      pending.current = false
+      reportRef.current = null
+      setFailed(true)
+    }, REQUEST_DEADLINE_MS)
     try {
       const data = await ApiClient.freshness()
       if (request !== generation.current) return
       reportRef.current = data
+      receivedAt.current = Date.now()
       setReport(data)
       setFailed(false)
     } catch {
@@ -229,8 +289,10 @@ export function ProviderFreshnessReport() {
       // unavailable state below (with a manual retry) rather than
       // blocking the keys UI — issue #39 keeps network failures visible.
       reportRef.current = null
+      receivedAt.current = 0
       setFailed(true)
     } finally {
+      window.clearTimeout(deadline)
       // Only the newest request owns the flag; a superseded request's
       // finally must not clear it while the newer fetch is still in
       // flight.
@@ -253,7 +315,7 @@ export function ProviderFreshnessReport() {
     // and only when the displayed snapshot is actually outdated.
     const maybeLoad = () => {
       if (pending.current) return
-      if (snapshotOutdated(reportRef.current)) void load()
+      if (snapshotOutdated(reportRef.current, receivedAt.current)) void load()
     }
     // Lightweight freshness follow-up (issue #39): when the window becomes
     // active again and the displayed snapshot is outdated, re-fetch once.

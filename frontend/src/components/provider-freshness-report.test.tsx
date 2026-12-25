@@ -715,4 +715,122 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     });
     expect(ApiClient.freshness).toHaveBeenCalledTimes(3);
   });
+
+  it("degrades a stalled fetch to the unavailable state instead of pinning pending forever", async () => {
+    // CodeRabbit review (f619045): a request that never settles must not
+    // keep the last verdict visible with no recovery path — after the
+    // request deadline the panel degrades to the unavailable/retry
+    // state, a late response is ignored, and activity re-checks work
+    // again (the deadline cleared the in-flight flag).
+    let release: ((value: FreshnessReport) => void) | undefined;
+    vi.mocked(ApiClient.freshness).mockImplementation(
+      () =>
+        new Promise<FreshnessReport>((resolve) => {
+          release = resolve;
+        }),
+    );
+    vi.useFakeTimers();
+
+    render(<ProviderFreshnessReport />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    // While the read is stalled, activity must not stack duplicates.
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => {});
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    // The request deadline (20s) retires the stalled read: the panel
+    // degrades to the unavailable state with a manual retry.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(
+      screen.getByText("Quota metadata freshness is unavailable right now."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    // A late response is ignored via the retired generation — the
+    // unavailable state stands, the stale read never lands.
+    release?.(fixture);
+    await act(async () => {});
+    expect(screen.queryByText("groq")).toBeNull();
+    expect(
+      screen.getByText("Quota metadata freshness is unavailable right now."),
+    ).toBeTruthy();
+
+    // Recovery: pending was cleared by the deadline and no snapshot is
+    // displayed, so the next activity re-check fetches again.
+    vi.mocked(ApiClient.freshness).mockResolvedValue(fixture);
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("groq")).toBeTruthy();
+  });
+
+  it("re-checks when the server's calendar crosses past the snapshot's classification date", async () => {
+    // CodeRabbit review (f619045): the backend classifies with
+    // date.today(), so verdicts flip at the *server's* midnight — which
+    // can be far sooner than a full elapsed sweep interval. The visible
+    // tick must re-check at that calendar boundary, and must not
+    // re-fetch while the server is still on the same calendar day.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-23T20:00:00Z"));
+    const freshSnapshot: FreshnessReport = {
+      ...fixture,
+      checked_at: "2026-12-23T19:59:00Z",
+      classified_on: "2026-12-23",
+      // Exact backend-calendar path: the response carries the server's
+      // UTC offset, so backendToday is the server's own calendar date.
+      tz_offset_minutes: 0,
+      stale_providers: [],
+      providers: fixture.providers.map((provider) => ({
+        ...provider,
+        state: "fresh",
+        routable: true,
+        issue: null,
+        quota_last_verified: "2026-12-23",
+        expires_on: "2027-01-06",
+      })),
+    };
+    // After the midnight re-check the endpoint returns the day-24
+    // classification — no further re-fetch may fire for it.
+    vi.mocked(ApiClient.freshness)
+      .mockResolvedValueOnce(freshSnapshot)
+      .mockResolvedValue({
+        ...freshSnapshot,
+        checked_at: "2026-12-24T00:00:30Z",
+        classified_on: "2026-12-24",
+      });
+
+    render(<ProviderFreshnessReport />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    // Same server calendar day, snapshot current: the tick must not
+    // re-fetch (well under the 24h sweep interval since receipt).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    // The server's calendar crosses midnight: the next tick re-checks.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4 * 3_600_000 + 60_000);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+
+    // The day-24 snapshot is current again — no further re-fetch.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+  });
 });
