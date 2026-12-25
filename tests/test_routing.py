@@ -1445,7 +1445,9 @@ async def test_inflight_solver_validation_fallback_blocks_concurrent_critic_retr
 
     releaser = asyncio.create_task(_release_soon())
     try:
-        outputs = await manager.run_all_independent(agents, "Q?")
+        outputs = await asyncio.wait_for(
+            manager.run_all_independent(agents, "Q?"), timeout=5.0
+        )
     finally:
         release_solver.set()
         await releaser
