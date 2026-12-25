@@ -530,13 +530,25 @@ def _persist_agent_runs(
             status = attempt_outcome
         else:
             status = "completed"
+        model = entry.get("model", "")
+        provider = entry.get("provider_name", "")
+        assigned_model = entry.get("assigned_model") or model or None
+        assigned_provider = entry.get("assigned_provider_name") or provider or None
+        normalized_outcome = (
+            attempt_outcome.strip()
+            if isinstance(attempt_outcome, str) and attempt_outcome.strip()
+            else None
+        )
         db.add(
             AgentRun(
                 execution_id=execution_id,
                 agent_type=entry.get("agent_type", "unknown"),
                 role_description=entry.get("role_description", ""),
-                model=entry.get("model", ""),
-                provider=entry.get("provider_name", ""),
+                model=model,
+                provider=provider,
+                assigned_model=assigned_model,
+                assigned_provider=assigned_provider,
+                attempt_outcome=normalized_outcome,
                 status=status,
             )
         )

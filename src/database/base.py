@@ -5,7 +5,7 @@ Importing this module in web mode must not create any file.
 """
 
 from collections.abc import Generator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
@@ -15,6 +15,28 @@ Base = declarative_base()
 
 _engine = None
 SessionLocal = None
+
+_AGENT_RUN_COLUMN_DDL: dict[str, str] = {
+    "assigned_model": "ALTER TABLE agent_runs ADD COLUMN assigned_model VARCHAR",
+    "assigned_provider": "ALTER TABLE agent_runs ADD COLUMN assigned_provider VARCHAR",
+    "attempt_outcome": "ALTER TABLE agent_runs ADD COLUMN attempt_outcome VARCHAR",
+}
+
+
+def _ensure_agent_run_columns(bind_engine: Any) -> None:
+    """Add nullable assignment/outcome columns to pre-existing SQLite agent_runs tables."""
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(bind_engine)
+    if not inspector.has_table("agent_runs"):
+        return
+    existing = {col["name"] for col in inspector.get_columns("agent_runs")}
+    missing = [ddl for col, ddl in _AGENT_RUN_COLUMN_DDL.items() if col not in existing]
+    if not missing:
+        return
+    with bind_engine.begin() as conn:
+        for ddl in missing:
+            conn.execute(text(ddl))
 
 
 def _ensure_engine():  # type: ignore[no-untyped-def]
@@ -48,6 +70,7 @@ def init_db() -> None:
 
     assert _engine is not None
     Base.metadata.create_all(bind=_engine)
+    _ensure_agent_run_columns(_engine)
     logger.info("Database │ Tables created/verified")
 
 

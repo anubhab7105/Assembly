@@ -1755,10 +1755,15 @@ async def test_collision_repair_preserves_completed_critic_provenance_until_new_
     )
     assert len(rows) == 1
     assert (rows[0].provider, rows[0].model) == (orig_provider, orig_model)
+    assert (rows[0].assigned_provider, rows[0].assigned_model) == (
+        replacement.provider.provider_name,
+        replacement.model,
+    )
+    assert rows[0].attempt_outcome == "not_run"
     assert rows[0].status == "completed_historical"
 
     # 2. Failed debate output and carry-forward on replacement do not overwrite provenance,
-    #    while active assignment outcome becomes "failed".
+    #    while active assignment outcome becomes "failed" and is preserved in SQLite history.
     failed_out = AgentOutput(
         agent_id=critic.agent_id,
         agent_type="critic",
@@ -1792,6 +1797,29 @@ async def test_collision_repair_preserves_completed_critic_provenance_until_new_
     assert active[critic.agent_id]["family"] == replacement.family
     assert active[critic.agent_id]["attempt_outcome"] == "failed"
 
+    _persist_agent_runs(db, "exec-collision-prov-failed", manager.get_agent_info())
+    db.commit()
+    failed_hist_rows = (
+        db.query(AgentRun)
+        .filter(AgentRun.execution_id == "exec-collision-prov-failed")
+        .filter(AgentRun.agent_type == "critic")
+        .all()
+    )
+    assert len(failed_hist_rows) == 1
+    assert (failed_hist_rows[0].provider, failed_hist_rows[0].model) == (
+        orig_provider,
+        orig_model,
+    )
+    assert (
+        failed_hist_rows[0].assigned_provider,
+        failed_hist_rows[0].assigned_model,
+    ) == (
+        replacement.provider.provider_name,
+        replacement.model,
+    )
+    assert failed_hist_rows[0].attempt_outcome == "failed"
+    assert failed_hist_rows[0].status == "completed_historical"
+
     # 3. Subsequent successful debate output on replacement updates provenance.
     replacement_out = await manager._run_with_retry(replacement, "Re-critique?")
     assert replacement_out.outcome == "primary_success"
@@ -1818,6 +1846,11 @@ async def test_collision_repair_preserves_completed_critic_provenance_until_new_
         replacement.provider.provider_name,
         replacement.model,
     )
+    assert (rows[0].assigned_provider, rows[0].assigned_model) == (
+        replacement.provider.provider_name,
+        replacement.model,
+    )
+    assert rows[0].attempt_outcome == "primary_success"
     assert rows[0].status == "completed"
 
     _persist_agent_runs(
@@ -2097,7 +2130,37 @@ def test_persist_agent_runs_maps_assigned_only_to_not_run() -> None:
         ("critic", "failed"),
         ("solver", "not_run"),
     ]
+    assert [
+        (r.assigned_provider, r.assigned_model, r.attempt_outcome) for r in rows
+    ] == [
+        ("p-2", "m-2", "failed"),
+        ("p-1", "m-1", None),
+    ]
     db.close()
+
+
+def test_ensure_agent_run_columns_upgrades_legacy_sqlite_table() -> None:
+    """_ensure_agent_run_columns adds nullable assignment/outcome columns safely."""
+    from sqlalchemy import create_engine, inspect, text
+
+    from src.database.base import _ensure_agent_run_columns
+
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE agent_runs ("
+                "id VARCHAR PRIMARY KEY, execution_id VARCHAR NOT NULL, "
+                "agent_type VARCHAR NOT NULL, model VARCHAR NOT NULL, "
+                "provider VARCHAR NOT NULL, status VARCHAR)"
+            )
+        )
+    _ensure_agent_run_columns(engine)
+    cols = {c["name"] for c in inspect(engine).get_columns("agent_runs")}
+    assert {"assigned_model", "assigned_provider", "attempt_outcome"}.issubset(cols)
+    # Idempotent on second call.
+    _ensure_agent_run_columns(engine)
+    engine.dispose()
 
 
 def test_reroute_open_circuit_walks_past_open_second_family(tmp_path: Path) -> None:
