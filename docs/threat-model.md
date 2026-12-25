@@ -134,7 +134,7 @@ These are the surfaces verified in `src/main.py`, `src/api/run.py`, `src/api/pre
 | `POST /api/keys`, `GET /api/keys`, `DELETE /api/keys/{provider}`, `DELETE /api/keys` | Desktop only | Return 400 outside desktop mode; local keyring adapter (not the primary Settings path). |
 | `GET`/`POST /api/executions/preflight` | Any mode | Returns HTTP 410; use `POST /api/preflight`. |
 | `GET /health`, `GET /ready` | Any mode | Unauthenticated health/readiness probes. |
-| `POST /shutdown` | Desktop only | Local token required by default; 404 in other modes. A fixed override does not rotate; an empty override also disables the check. |
+| `POST /shutdown` | Desktop only | Local token required; 404 in other modes. An empty or revoked token fails closed. A fixed `DESKTOP_TOKEN` in a standalone launch does not rotate. |
 
 Origin handling is a browser-origin check, not authentication. A non-browser client can omit `Origin`. In production, the CORS allow-list is required; in desktop mode the default CORS policy is open and the token is the relevant local boundary.
 
@@ -163,7 +163,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 |---|---|---|---|
 | S1 | Forge a user identity or session to reach another user's data | Web | **Not applicable.** There are no accounts, sessions, JWTs, user IDs, or server-side per-user data. The web API is intentionally anonymous. |
 | S2 | Cross-origin browser request to the public run/SSE path | Web | CORS allow-list; middleware rejects a present `Origin` that does not match for `/api/run` and `/api/executions/ws` (`src/main.py`). Origin is not authentication and can be omitted by non-browser clients. |
-| S3 | Another local process calls the desktop sidecar | Desktop | Local token required on non-health HTTP and in the first WebSocket message; it is per-launch by default but may be a fixed or empty override. Listener is loopback-only/random port. Residual exposure: the token is printed to the shell's stdout and passed to the experimental frontend in its URL (`desktop/src/main.ts`). |
+| S3 | Another local process calls the desktop sidecar | Desktop | Local token required on non-health HTTP and in the first WebSocket message; `POST /api/run` and the WebSocket also accept a single-use ticket issued with that token. The shell generates the token per launch and passes it over private stdin; an empty or revoked token fails closed. Listener is loopback-only/random port. The earlier stdout/URL exposure is mitigated (#190, GAP-7). Residual risk: a local administrator, or a process that can debug the shell or the sidecar, can still read the token from memory. A standalone sidecar can still be given a fixed `DESKTOP_TOKEN` that does not rotate. |
 | S4 | Non-configured origin opens the dev execution WebSocket | Dev | No-token path requires `APP_MODE=dev` **and** `APP_ENV=development`, an exact non-wildcard configured Origin, and a loopback-bound listener (`src/api/executions.py`, `src/main.py`). Web mode closes the socket. |
 | S5 | Brute-force a web login | Web | **Obsolete.** No login endpoint exists. Old GAP-1 is historical (section 9). |
 
@@ -197,7 +197,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | I4 | Browser history, settings, and usage are readable by same-origin script | Web/desktop WebView | History/settings/usage are stored in IndexedDB with a localStorage fallback and are not application-level encrypted. XSS or malicious same-origin code can read them. Clearing site data can remove them. |
 | I5 | Hosting or provider operational logs retain request data | Web | Assembly application logs are metadata-focused and do not intentionally log raw bodies or keys. Hosting/proxy logs and provider logs are outside Assembly's control and may retain IP addresses, timing, URLs, or request metadata under their policies. |
 | I6 | Stack traces or configuration values leak in errors | Both | Global exception handler returns a generic 500; validation returns a generic 422; production disables `/docs`, `/redoc`, and `/openapi.json`. Logs receive exception type and sanitized code, not raw messages. |
-| I7 | Desktop local token exposed | Desktop | The experimental shell reads the token from sidecar stdout and passes it to the frontend in the page URL (`desktop/src/main.ts`). A local process with access to the shell's output or WebView history could recover it. It grants only local-backend access, not web access. |
+| I7 | Desktop local token exposed | Desktop | *(Mitigated in #190)* The sidecar no longer prints the token and the shell no longer puts it in the page URL (`desktop/src/main.ts`). Rust keeps it (`desktop/src-tauri/src/desktop_auth.rs`) and gives the WebView only single-use, 30-second tickets. Residual risk: a local administrator or a memory-debugging process can still recover the token. It grants only local-backend access, not web access. |
 | I8 | Local SQLite readable by another local user or administrator | Desktop | Local file permissions only; no encryption at rest. Single-user desktop assumption. |
 | I9 | Provider receives prompts, answers, attachments, and keys | Both | Necessary for provider calls. Provider terms, retention, and training policies apply. Assembly cannot prevent provider-side handling and does not claim to. |
 | I10 | JWT token in a WebSocket query string | Web | **Obsolete.** No JWT or web execution WebSocket exists. The local desktop WebSocket authenticates with a first-message payload; old GAP-2 is historical. |
@@ -235,7 +235,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | Web authentication | **None.** No signup, login, JWT, password hash, session, OAuth, `get_current_user`, or user table. |
 | Web authorization | **None.** The hosted API is anonymous and has no per-user resources. |
 | Abuse control | Per-IP request limits, per-IP concurrency, per-process global concurrency, body caps, attachment-validation gate, origin checks, CORS allow-list. |
-| Desktop boundary | `secrets.token_hex(32)` token by default on local HTTP and first-message WebSocket auth; per launch unless overridden (fixed or empty). Loopback listener. Not web authentication. |
+| Desktop boundary | Per-launch token generated by the Tauri shell, passed to the sidecar over private stdin, and required on non-health local HTTP and in the first WebSocket message. `POST /api/run` and the WebSocket also accept a single-use ticket issued with that token. Empty or revoked tokens fail closed. A standalone sidecar uses `secrets.token_hex(32)` or a fixed `DESKTOP_TOKEN` override. Loopback listener. Not web authentication. |
 | Dev WebSocket | No token only in local dev; exact configured Origin; loopback; web mode closes. |
 | Browser key storage | Plain local browser-profile key values in IndexedDB/localStorage; no application-level encryption; browser-profile and same-origin/XSS exposure. |
 | Browser history | IndexedDB with localStorage fallback; client-owned; not encrypted; can be cleared. |
@@ -253,7 +253,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 1. The hosted backend runs `APP_MODE=web`; `render.yaml` and the `Dockerfile` enforce this for the documented deployment. A dev-mode process must not be exposed through a public proxy.
 2. `CORS_ALLOW_LIST` is configured in production and matches the deployed frontend origins.
 3. The hosting platform terminates TLS for HTTPS requests, protects its own logs, and applies its network controls. The frontend does not enforce HTTPS for the configured remote API URL, so operators must use an HTTPS URL. Assembly does not control those logs.
-4. Desktop mode is single-user. The local token stops other local programs from casually calling the sidecar; it does not defend against a local administrator or a process that can read the launching shell's output.
+4. Desktop mode is single-user. The local token stops other local programs from casually calling the sidecar; it does not defend against a local administrator or a process that can read the memory of the shell or the sidecar.
 5. The browser/WebView is trusted to enforce same-origin policy. XSS in the frontend is a serious boundary failure: it can read saved provider keys and browser history whenever the workspace is open.
 6. Provider free tiers may retain or train on submitted data; users are told this and should not submit sensitive material without reviewing provider terms.
 7. The desktop Tauri shell is experimental. The threat model describes backend behaviour that exists in the repository; it is not a release certification of the installer or full UI.
@@ -316,7 +316,7 @@ The historical audit remains available at [docs/audit.md](audit.md) behind its p
 | AR-2 | No WORM/signed audit log | No accounts and no server-side web history; desktop history is local and mutable. |
 | AR-3 | Prompt injection through novel paraphrases | Tripwire patterns plus delimiter/instruction layers; model behavior is not fully controllable. |
 | AR-4 | Desktop SQLite readable by a local administrator | OS ACLs only; single-user desktop assumption; no at-rest encryption. |
-| AR-5 | Desktop token visible in shell output / frontend URL | Loopback-only token, per launch by default but possibly a fixed override; not web authentication; local compromise is outside the desktop boundary. |
+| AR-5 | Desktop token readable by a local administrator or a memory-debugging process | #190 removed the earlier stdout/URL exposure (GAP-7), but the token still lives in the memory of the shell and the sidecar. Loopback-only, per launch by default but possibly a fixed override; not web authentication; local compromise is outside the desktop boundary. |
 | AR-6 | Narrow CSP on FastAPI responses | FastAPI serves JSON/SSE and sets framing/object/base restrictions; the static frontend host owns HTML CSP. |
 | AR-7 | `opener:default` in the Tauri capability | Needed to open result links in the default browser; user-gated and limited to opening. |
 | AR-8 | No at-rest encryption for desktop SQLite | Conversation text is local; keys are not stored there; OS ACL is the only barrier. |
@@ -340,7 +340,7 @@ This revision was checked against:
 - `src/database/models.py` — no `User` table, no `user_id`, local execution/event/agent-run schema.
 - `src/research/crawler.py`, `src/research/sanitize.py`, `src/research/attachments.py` — SSRF controls, prompt-injection defenses, attachment bounds.
 - `frontend/src/lib/key-vault.ts`, `frontend/src/lib/storage.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/hooks/use-execution.ts` — browser vault, IndexedDB/localStorage history, SSE and desktop WebSocket transport.
-- `desktop/src/main.ts`, `desktop/src-tauri/capabilities/default.json` — experimental shell token handoff and Tauri permissions.
+- `desktop/src/main.ts`, `desktop/src-tauri/src/desktop_auth.rs`, `desktop/src-tauri/capabilities/default.json` — experimental shell startup, token handoff and Tauri permissions.
 - `render.yaml`, `Procfile`, `Dockerfile`, `gunicorn.conf.py` — optional hosted `APP_MODE=web` + `APP_ENV=production`, no database; all launch one backend worker, and startup rejects multi-worker configuration.
 
 See also [architecture](architecture.md), [security](security.md), [privacy](privacy.md), and [PRD](PRD.md) §8.4 and §10.
