@@ -40,7 +40,7 @@
 - **Title**: Free, Fast, and Secure (BYOK)
 - **Content**:
   - **Cost**: $0. Exclusively utilizes free-tier APIs (Gemini, Groq, Cerebras).
-  - **Security**: Bring Your Own Keys (BYOK). Keys are securely stored locally via the OS Keyring. They are never logged, stored in plain text, or leaked to providers.
+  - **Security**: Bring Your Own Keys (BYOK). Keys are saved in the user's browser profile and are not encrypted by Assembly. A run sends them to the configured backend, which passes each key to its own provider and does not store it. Logs mask key-like values.
   - **Resilience**: Fault-tolerant router swaps providers instantly if rate limits are hit.
 
 ## Slide 7: Roadmap
