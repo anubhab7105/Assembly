@@ -284,11 +284,19 @@ def titles_match(first: str, second: str) -> bool:
 def registrable_domain(host: str) -> str:
     """Heuristic eTLD+1 used to judge source independence.
 
-    Takes the last two DNS labels, or three when the suffix is a known
-    two-part public suffix (``co.uk`` and friends).
+    Normalizes IDN hostnames to ASCII punycode before taking the last two
+    DNS labels, or three when the suffix is a known two-part public suffix
+    (``co.uk`` and friends).
     """
-    labels = (host or "").lower().strip(".").split(".")
-    labels = [part for part in labels if part]
+    cleaned = (host or "").strip().strip(".").lower()
+    if not cleaned:
+        return ""
+    if not cleaned.isascii():
+        try:
+            cleaned = cleaned.encode("idna").decode("ascii").lower()
+        except UnicodeError:
+            pass
+    labels = [part for part in cleaned.split(".") if part]
     if len(labels) <= 2:
         return ".".join(labels)
     if ".".join(labels[-2:]) in PUBLIC_SUFFIX_2:

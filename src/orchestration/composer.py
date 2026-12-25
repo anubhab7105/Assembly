@@ -378,7 +378,7 @@ def corroborated_claim_ids(
         if not assessment.source_id.startswith("pool-"):
             continue
         raw_index = assessment.source_id.removeprefix("pool-")
-        if not raw_index.isdigit():
+        if not (raw_index.isascii() and raw_index.isdigit()):
             continue
         source = pool.get(int(raw_index))
         if source is None:

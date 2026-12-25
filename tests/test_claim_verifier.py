@@ -2452,3 +2452,221 @@ async def test_deadline_starts_at_entry_and_deducts_preprocessing_time(
     assert provider.calls == []
     assert run.assessments[0].status == "not_assessed"
     assert "insufficient time" in run.assessments[0].reason
+
+
+async def test_zero_token_primary_provider_error_logged_when_fallback_succeeds(
+    orchestrator: Orchestrator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        {
+            "title": "Zero Tok Source",
+            "url": "https://zerotok.test/doc",
+            "snippet": "Water boils at 100C.",
+        }
+    ]
+    reply = {
+        "position": "Water boils at 100C [1].",
+        "confidence": 0.9,
+        "sources": rows,
+        "evidence": [{"claim": "Water boils at 100C.", "source_id": "[1]"}],
+    }
+
+    async def fake_search(
+        self: Any, query: str, problem_type: str = "general"
+    ) -> list[dict]:
+        self._last_used = ["mock-search"]
+        return list(rows)
+
+    async def fake_crawl(results: list[dict], **kwargs: Any) -> list[dict]:
+        return list(results)
+
+    monkeypatch.setattr("src.research.router.SearchRouter.search", fake_search)
+    monkeypatch.setattr(
+        "src.orchestration.orchestrator.crawl_search_results", fake_crawl
+    )
+    providers = list(orchestrator.router._providers.values())
+    primary_prov, fallback_prov = providers[0], providers[1]
+    for provider in providers:
+        provider._scripts["plan"] = {
+            "problem_type": "general",
+            "complexity": "medium",
+            "needs_research": True,
+            "team": [
+                {"agent_type": "solver", "role_description": "Solver"},
+                {"agent_type": "researcher", "role_description": "Research"},
+            ],
+            "reasoning": "Zero-token failed primary attribution check.",
+        }
+        provider._scripts["solver"] = reply
+        provider._scripts["researcher"] = reply
+        provider._scripts["synthesize"] = reply
+
+    primary_prov.always_fail["verify_claims"] = "rate_limit"
+    fallback_prov._scripts["verify_claims"] = {
+        "assessments": [
+            {
+                "claim_id": "claim-1",
+                "source_id": "pool-1",
+                "status": "supported",
+                "reason": "Fallback verified.",
+            }
+        ]
+    }
+    orig_route = orchestrator.router.route
+    monkeypatch.setattr(
+        orchestrator.router,
+        "route",
+        lambda agent_type, *a, **k: SimpleNamespace(
+            provider=primary_prov,
+            model=primary_prov._model,
+            provider_name=primary_prov.provider_name,
+            family="fam-a",
+            role="critic",
+        )
+        if agent_type == "critic"
+        else orig_route(agent_type, *a, **k),
+    )
+    monkeypatch.setattr(
+        orchestrator.router,
+        "fallback_for",
+        lambda decision, error, allowed_families=None: SimpleNamespace(
+            provider=fallback_prov,
+            model=fallback_prov._model,
+            provider_name=fallback_prov.provider_name,
+            family="fam-b",
+            role="critic",
+        )
+        if decision.provider_name == primary_prov.provider_name
+        else None,
+        raising=False,
+    )
+
+    result = await orchestrator.execute(
+        execution_id="test-verify-zero-tok-primary-fail",
+        question="Boiling point?",
+        time_budget_minutes=3,
+    )
+    assert result.status == "completed"
+    assert result.verification["sources_verified"] == 1
+    verify_entries = [
+        entry
+        for entry in (result.call_log or [])
+        if entry.get("stage") == "verification"
+    ]
+    assert [(e["provider"], e["total_tokens"], e["ok"]) for e in verify_entries] == [
+        (primary_prov.provider_name, 0, False),
+        (fallback_prov.provider_name, verify_entries[1]["total_tokens"], True),
+    ]
+
+
+async def test_replay_uses_recorded_attempt_model_and_family_per_attempt() -> None:
+    from src.providers.replay_provider import RecordingRouter, replay_router_for
+    from src.research.claim_verifier import VerifierAttemptUsage
+
+    pool = [SourceRef(title="Doc", url="https://doc.test/page")]
+    retrieved = [
+        {
+            "title": "Doc",
+            "url": "https://doc.test/page",
+            "snippet": "Water boils at 100C.",
+        }
+    ]
+    evidence = [EvidenceItem(claim="Water boils at 100C.", source_id="[1]")]
+    candidates, _, _, _ = extract_claim_source_candidates(
+        "Water boils at 100C [1].", evidence, pool
+    )
+    primary_fail = MockProvider(
+        provider_name="shared-prov",
+        model="model-verify-b",
+        always_fail={"verify_claims": "rate_limit"},
+    )
+    fallback_ok = MockProvider(
+        provider_name="shared-prov",
+        model="model-verify-c",
+        scripts={
+            "verify_claims": {
+                "assessments": [
+                    {
+                        "claim_id": "claim-1",
+                        "source_id": "pool-1",
+                        "status": "supported",
+                        "reason": "Confirmed.",
+                    }
+                ]
+            }
+        },
+    )
+
+    class _MultiModelStubRouter:
+        def route(self, agent_type: str, *a: Any, **k: Any) -> Any:
+            return SimpleNamespace(
+                provider=primary_fail,
+                model="model-verify-b",
+                provider_name="shared-prov",
+                family="fam-b",
+                role="critic",
+            )
+
+        def fallback_for(
+            self,
+            decision: Any,
+            error: Exception,
+            allowed_families: list[str] | None = None,
+        ) -> Any | None:
+            if decision.model == "model-verify-b":
+                return SimpleNamespace(
+                    provider=fallback_ok,
+                    model="model-verify-c",
+                    provider_name="shared-prov",
+                    family="fam-c",
+                    role="critic",
+                )
+            return None
+
+    recorder = RecordingRouter(_MultiModelStubRouter())
+    live_run = await evaluate_claim_support(candidates, pool, retrieved, recorder)
+    assert live_run.assessments[0].status == "supported"
+    assert len(recorder.records) == 2
+
+    # Prepend an earlier non-verifier record on the same provider using model-a/fam-a
+    # so ReplayRouter caches model-a/fam-a as the provider's first values.
+    earlier_record = {
+        "provider": "shared-prov",
+        "model": "model-earlier-a",
+        "family": "fam-a",
+        "messages": [{"role": "user", "content": "earlier non-verifier call"}],
+        "response": {
+            "content": "{}",
+            "model": "model-earlier-a",
+            "provider": "shared-prov",
+            "input_tokens": 1,
+            "output_tokens": 1,
+            "reasoning_tokens": 0,
+            "total_tokens": 2,
+        },
+        "error": None,
+        "latency_ms": 0.0,
+    }
+    replay_router = replay_router_for(
+        [earlier_record, *recorder.records], delay_scale=0.0
+    )
+    # Consume the earlier record first.
+    first_dec = replay_router.route("solver", prefer_provider="shared-prov")
+    await first_dec.provider.generate([ChatMessage(role="user", content="earlier")])
+
+    attempts: list[VerifierAttemptUsage] = []
+    replayed = await evaluate_claim_support(
+        candidates, pool, [], replay_router, on_usage=attempts.append
+    )
+    assert replay_router.remaining == 0
+    assert replayed.assessments[0].status == "supported"
+    assert (replayed.provider, replayed.model, replayed.family) == (
+        "shared-prov",
+        "model-verify-c",
+        "fam-c",
+    )
+    assert [(a.provider, a.model, a.family, a.ok) for a in attempts] == [
+        ("shared-prov", "model-verify-b", "fam-b", False),
+        ("shared-prov", "model-verify-c", "fam-c", True),
+    ]

@@ -316,6 +316,66 @@ def test_record_assessment_separates_support_and_corroboration() -> None:
     assert manager.verification_for("corroborated")["corroborated"] is False
 
 
+def test_idn_and_punycode_hostnames_do_not_corroborate_each_other() -> None:
+    from src.agents.base_agent import SourceRef
+    from src.orchestration.composer import (
+        ClaimSourceAssessment,
+        corroborated_claim_ids,
+    )
+
+    assert registrable_domain("bücher.de") == "xn--bcher-kva.de"
+    assert registrable_domain("xn--bcher-kva.de") == "xn--bcher-kva.de"
+
+    manager = CitationManager()
+    manager.add_source("Books A", "https://bücher.de/a")
+    manager.add_source("Books B", "https://xn--bcher-kva.de/b")
+    manager.record_assessment("idn-claim", "https://bücher.de/a", "supported")
+    manager.record_assessment("idn-claim", "https://xn--bcher-kva.de/b", "supported")
+    verdict = manager.verification_for("idn-claim")
+    assert verdict["verified"] is True
+    assert verdict["corroborated"] is False
+    assert verdict["supported_domains"] == ["xn--bcher-kva.de"]
+
+    pool = {
+        1: SourceRef(title="Books A", url="https://bücher.de/a"),
+        2: SourceRef(title="Books B", url="https://xn--bcher-kva.de/b"),
+        3: SourceRef(title="Independent", url="https://example.org/c"),
+    }
+    same_idn_assessments = [
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim="Claim",
+            source_id="pool-1",
+            status="supported",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim="Claim",
+            source_id="pool-2",
+            status="supported",
+        ),
+    ]
+    assert corroborated_claim_ids(same_idn_assessments, pool) == frozenset()
+
+    independent_assessments = [
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim="Claim",
+            source_id="pool-1",
+            status="supported",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim="Claim",
+            source_id="pool-3",
+            status="supported",
+        ),
+    ]
+    assert corroborated_claim_ids(independent_assessments, pool) == frozenset(
+        {"claim-1"}
+    )
+
+
 # ── Consensus input ─────────────────────────────────────────────────
 
 

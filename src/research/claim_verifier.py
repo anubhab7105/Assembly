@@ -23,6 +23,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
@@ -500,6 +501,22 @@ def _route_verifier(
         return None
 
 
+def _replay_decision_for_record(
+    router: ReplayRouter, record: Mapping[str, Any] | None
+) -> Any:
+    """Build a replay routing decision attributed to the specific recorded attempt."""
+    rec = record if isinstance(record, Mapping) else {}
+    prefer = str(rec.get("provider") or "") or None
+    base = router.route("critic", prefer_provider=prefer)
+    return SimpleNamespace(
+        provider=base.provider,
+        provider_name=str(rec.get("provider") or getattr(base, "provider_name", "")),
+        model=str(rec.get("model") or getattr(base, "model", "")),
+        family=str(rec.get("family") or getattr(base, "family", "")),
+        role="critic",
+    )
+
+
 def _fallback_decision(
     router: Any,
     decision: Any,
@@ -510,8 +527,7 @@ def _fallback_decision(
         nxt = router.peek_record()
         if _recorded_verifier_snapshot(nxt) is None:
             return None
-        prefer = str((nxt or {}).get("provider") or "") or None
-        return router.route("critic", prefer_provider=prefer)
+        return _replay_decision_for_record(router, nxt)
     fallback_for = getattr(router, "fallback_for", None)
     if not callable(fallback_for) or decision is None:
         return None
@@ -604,7 +620,16 @@ def _with_exc_usage(
     totals["output_tokens"] += out_tok
     totals["reasoning_tokens"] += reas_tok
     totals["total_tokens"] += tot_tok
-    if on_usage is not None and (in_tok or out_tok or reas_tok or tot_tok):
+    if on_usage is not None and (
+        isinstance(
+            exc,
+            (TimeoutError, ProviderError, QuotaExhausted, ReplayExhaustedError),
+        )
+        or in_tok
+        or out_tok
+        or reas_tok
+        or tot_tok
+    ):
         on_usage(
             VerifierAttemptUsage(
                 provider=str(getattr(target, "provider_name", "") or ""),
@@ -954,8 +979,7 @@ async def evaluate_claim_support(
         )
 
     if is_replay:
-        prefer = str((replay_record or {}).get("provider") or "") or None
-        decision = router.route("critic", prefer_provider=prefer)
+        decision = _replay_decision_for_record(router, replay_record)
     else:
         decision = _route_verifier(router, time_budget_minutes, allowed_families)
     if decision is None:
@@ -1018,13 +1042,15 @@ async def evaluate_claim_support(
                     type(first_err).__name__,
                 )
                 if is_replay:
-                    retry_snapshot = _recorded_verifier_snapshot(router.peek_record())
+                    retry_record = router.peek_record()
+                    retry_snapshot = _recorded_verifier_snapshot(retry_record)
                     if retry_snapshot is None:
                         raise
                     retry_resolved, queued = _partition_replay_candidates(
                         queued, pool, retry_snapshot
                     )
                     resolved.update(retry_resolved)
+                    decision = _replay_decision_for_record(router, retry_record)
                 retry_messages = [
                     *messages,
                     ChatMessage(
