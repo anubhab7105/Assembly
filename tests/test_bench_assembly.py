@@ -11,6 +11,7 @@ from bench.run_assembly import (
     _check_pin_wait,
     _cooling_providers,
     _has_quota_signal,
+    _missing_pinned_families,
     _pin_role_coverage,
     _pin_wait_line,
     _quota_wait_seconds,
@@ -50,6 +51,30 @@ def test_answered_families_prefers_successful_calls() -> None:
 def test_answered_families_falls_back_to_routing() -> None:
     result = SimpleNamespace(call_log=[], routing=[{"family": "qwen"}])
     assert _answered_families(result) == ["qwen"]
+
+
+def test_routed_families_uses_active_assignments_after_failed_reroute() -> None:
+    result = SimpleNamespace(
+        call_log=[{"family": "gemini", "total_tokens": 120}],
+        routing=[
+            {
+                "family": "gemini",
+                "assigned_family": "qwen",
+                "attempt_outcome": "failed",
+                "provenance_source": "historical_completed",
+            }
+        ],
+        active_assignments=[{"family": "qwen", "attempt_outcome": "failed"}],
+    )
+    assert _answered_families(result) == ["gemini"]
+    assert _routed_families(result) == ["qwen"]
+
+    # Falls back to assigned_family on routing when active_assignments is absent.
+    fallback = SimpleNamespace(
+        call_log=result.call_log,
+        routing=result.routing,
+    )
+    assert _routed_families(fallback) == ["qwen"]
 
 
 def test_has_quota_signal() -> None:
@@ -421,3 +446,97 @@ async def test_manager_retry_agent_carries_pins() -> None:
     )
     assert agent._allowed_families == ["mock"]
     assert manager.agents["agent_01"]._allowed_families == ["mock"]
+
+
+def test_routed_families_normalizes_empty_and_whitespace() -> None:
+    result = SimpleNamespace(
+        active_assignments=[
+            {"assigned_family": "", "family": ""},
+            {"assigned_family": "   ", "family": ""},
+            {"assigned_family": "gemini"},
+        ]
+    )
+    assert _routed_families(result) == ["gemini", "unknown"]
+
+
+def test_answered_families_skips_failed_calls_and_assigned_only_rows() -> None:
+    res_failed_call = SimpleNamespace(
+        call_log=[
+            {"family": "qwen", "total_tokens": 120, "ok": False},
+            {"family": "gemini", "total_tokens": 80, "ok": True},
+        ],
+        routing=[{"family": "qwen"}],
+    )
+    assert _answered_families(res_failed_call) == ["gemini"]
+
+    res_fallback = SimpleNamespace(
+        call_log=[],
+        routing=[
+            {
+                "family": "qwen",
+                "attempt_outcome": "failed",
+                "provenance_source": "assigned_only",
+            },
+            {
+                "family": "llama",
+                "attempt_outcome": "not_run",
+                "provenance_source": "assigned_only",
+            },
+            {
+                "family": "gemini",
+                "attempt_outcome": "not_run",
+                "provenance_source": "historical_completed",
+            },
+        ],
+    )
+    assert _answered_families(res_fallback) == ["gemini"]
+
+
+def test_missing_pinned_skips_never_run_historical_replacement() -> None:
+    result = SimpleNamespace(
+        routing=[
+            {
+                "agent_id": "agent_02",
+                "family": "gemini",
+                "assigned_family": "qwen",
+                "attempt_outcome": "not_run",
+                "provenance_source": "historical_completed",
+            },
+            {
+                "agent_id": "agent_03",
+                "family": "llama",
+                "assigned_family": "llama",
+                "attempt_outcome": "not_run",
+                "provenance_source": "assigned_only",
+            },
+        ],
+        active_assignments=[
+            {
+                "agent_id": "agent_02",
+                "family": "qwen",
+                "attempt_outcome": "not_run",
+            },
+            {
+                "agent_id": "agent_03",
+                "family": "llama",
+                "attempt_outcome": "not_run",
+            },
+        ],
+    )
+    assert _missing_pinned_families(
+        result, ["gemini", "qwen", "llama"], ["gemini"]
+    ) == ["llama"]
+
+    failed_replacement = SimpleNamespace(
+        routing=result.routing,
+        active_assignments=[
+            {
+                "agent_id": "agent_02",
+                "family": "qwen",
+                "attempt_outcome": "failed",
+            }
+        ],
+    )
+    assert _missing_pinned_families(failed_replacement, ["qwen"], ["gemini"]) == [
+        "qwen"
+    ]

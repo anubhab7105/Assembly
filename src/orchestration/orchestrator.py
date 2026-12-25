@@ -135,6 +135,7 @@ class ExecutionResult:
         call_log: list | None = None,
         missing_roles: list[str] | None = None,
         agent_outcomes: list[dict] | None = None,
+        active_assignments: list[dict] | None = None,
     ):
         self.answer = answer
         self.sources = sources
@@ -159,6 +160,9 @@ class ExecutionResult:
         self.call_log = call_log or []
         self.missing_roles = missing_roles or []
         self.agent_outcomes = agent_outcomes or []
+        # Latest active assignment and attempt outcome per agent, kept separate
+        # from completed-output provenance in `routing`.
+        self.active_assignments = active_assignments or []
 
 
 _FAILED_POSITION = FAILED_POSITION
@@ -1178,6 +1182,7 @@ class Orchestrator:
                     providers_used=providers_used,
                     status="failed_partial",
                     routing=agent_manager.get_agent_info(),
+                    active_assignments=agent_manager.get_active_assignments(),
                     degraded=True,
                     warnings=partial_warnings,
                     call_log=list(call_log),
@@ -1323,8 +1328,8 @@ class Orchestrator:
                     await emit_breaker_trips()
                     if challenged is not None:
                         outputs, consensus_result, challenge = challenged
-                        agent_manager.sync_round_outputs(outputs)
                         if challenge is not None:
+                            agent_manager.sync_round_outputs([challenge])
                             providers_used = _refresh_providers_used([challenge])
                             total_tokens += challenge.tokens_used
                             budget.record_tokens(challenge.tokens_used)
@@ -1564,6 +1569,7 @@ class Orchestrator:
                     providers_used=providers_used,
                     status="failed_partial",
                     routing=agent_manager.get_agent_info(),
+                    active_assignments=agent_manager.get_active_assignments(),
                     degraded=True,
                     warnings=partial_warnings,
                     call_log=list(call_log),
@@ -1672,6 +1678,16 @@ class Orchestrator:
                     "Synthesis timed out; answer reflects the strongest completed team position."
                 )
 
+            synth_routing = getattr(synthesizer, "_routing", None)
+            if synth_routing is not None:
+                agent_manager._decisions[synthesizer.agent_id] = synth_routing
+            agent_manager.record_attempt_outcome(
+                synthesizer.agent_id,
+                (final_output.outcome or "primary_success")
+                if synthesis_succeeded and _output_succeeded(final_output)
+                else "failed",
+            )
+
             # Aggregate token usage from synthesis
             if synthesis_succeeded and _output_succeeded(final_output):
                 providers_used = _refresh_providers_used([final_output])
@@ -1767,6 +1783,7 @@ class Orchestrator:
                 providers_used=providers_used,
                 status="completed",
                 routing=agent_manager.get_agent_info(),
+                active_assignments=agent_manager.get_active_assignments(),
                 degraded=is_degraded,
                 warnings=list(getattr(agent_manager.last_routing, "warnings", []) or [])
                 + warnings,
@@ -1859,6 +1876,16 @@ class Orchestrator:
                 debate_rounds=0,
                 total_tokens=total_tokens,
                 status="cancelled",
+                routing=(
+                    agent_manager.get_agent_info()
+                    if "agent_manager" in locals()
+                    else []
+                ),
+                active_assignments=(
+                    agent_manager.get_active_assignments()
+                    if "agent_manager" in locals()
+                    else []
+                ),
                 call_log=list(call_log) if "call_log" in locals() else [],
             )
         except Exception as e:  # noqa: BLE001 — execution must fail closed, never crash the worker
@@ -1890,6 +1917,16 @@ class Orchestrator:
                 debate_rounds=0,
                 total_tokens=0,
                 status="failed",
+                routing=(
+                    agent_manager.get_agent_info()
+                    if "agent_manager" in locals()
+                    else []
+                ),
+                active_assignments=(
+                    agent_manager.get_active_assignments()
+                    if "agent_manager" in locals()
+                    else []
+                ),
                 call_log=list(call_log) if "call_log" in locals() else [],
             )
         finally:
@@ -2009,7 +2046,7 @@ class Orchestrator:
         )
         try:
             if timeout_s is None:
-                new_outputs, report = await consensus_engine.adversarial_round(
+                adv_result = await consensus_engine.adversarial_round(
                     critic,
                     question,
                     outputs,
@@ -2020,7 +2057,7 @@ class Orchestrator:
                 )
             else:
                 async with asyncio.timeout(timeout_s):
-                    new_outputs, report = await consensus_engine.adversarial_round(
+                    adv_result = await consensus_engine.adversarial_round(
                         critic,
                         question,
                         outputs,
@@ -2030,6 +2067,8 @@ class Orchestrator:
                         planned_agent_count=len(agents),
                     )
         except TimeoutError:
+            if agent_manager is not None:
+                agent_manager.record_attempt_outcome(critic.agent_id, "failed")
             # Let the caller route directly to synthesis; falling back to a
             # normal debate round here could consume the reserved final window.
             raise
@@ -2038,6 +2077,7 @@ class Orchestrator:
                 "Orchestrator │ Adversarial round failed (type=%s)", type(e).__name__
             )
             if agent_manager is not None:
+                agent_manager.record_attempt_outcome(critic.agent_id, "failed")
                 from src.orchestration.agent_manager import RETRYABLE_ERRORS
                 from src.orchestration.circuit_breaker import cross_run_health
 
@@ -2047,6 +2087,9 @@ class Orchestrator:
                     )
                     cross_run_health().record_failure(critic.model, critic.agent_type)
             return None
+        if adv_result is None:
+            return None
+        new_outputs, report = adv_result
         challenge = next(
             (o for o in new_outputs if o.agent_id == critic.agent_id), None
         )

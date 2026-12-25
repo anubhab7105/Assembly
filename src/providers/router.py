@@ -1121,6 +1121,7 @@ class ModelRouter:
         error: Exception,
         *,
         forbid_families: Collection[str] | None = None,
+        exclude_models: Collection[tuple[str, str]] | None = None,
     ) -> RoutingDecision | None:
         """Next model after a call failure: different family first, then the
         same family via a different provider. Never the same model again.
@@ -1128,6 +1129,7 @@ class ModelRouter:
         Any families in `decision.forbid_families` or `forbid_families` (e.g.
         solver families for a critic) are excluded and propagated to the
         returned decision so multi-step fallback walks keep independence.
+        Pairs in `exclude_models` are also skipped to prevent walk cycles.
         """
         excluded = {
             str(fam).strip()
@@ -1137,10 +1139,12 @@ class ModelRouter:
             )
             if str(fam).strip()
         }
+        excluded_models = {(str(p), str(m)) for p, m in (exclude_models or ())}
         pool = [
             (pid, mid, fam)
             for pid, mid, fam in self._role_models(decision.role or "solver")
             if (pid, mid) != (decision.provider_name, decision.model)
+            and (pid, mid) not in excluded_models
             and fam not in excluded
             and self._usable_model(pid, mid)
         ]

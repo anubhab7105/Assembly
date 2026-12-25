@@ -664,3 +664,279 @@ async def test_successful_synthesis_provider_included_in_attribution(
     assert "Mock-C" in footer
     for prov in result.providers_used:
         assert prov.title() in footer
+
+
+async def test_failed_and_fallback_synthesis_sync_routing_state(
+    orchestrator: Orchestrator,
+) -> None:
+    """Failed synthesis records failed outcome; in-place fallback syncs routing."""
+    from types import SimpleNamespace
+
+    from src.providers.errors import ProviderDown
+    from src.providers.mock_provider import MockProvider
+
+    mock_a = MockProvider(provider_name="mock-a")
+    mock_b = MockProvider(provider_name="mock-b")
+    mock_c = MockProvider(provider_name="mock-c")
+    mock_d = MockProvider(provider_name="mock-d")
+    orchestrator.router._providers = {
+        "mock-a": mock_a,
+        "mock-b": mock_b,
+        "mock-c": mock_c,
+        "mock-d": mock_d,
+    }
+
+    def _route_team(
+        team_spec: list[dict[str, str]],
+        problem_type: str = "general",
+        complexity: str = "medium",
+        time_budget_minutes: int | None = None,
+        allowed_families: list[str] | None = None,
+    ) -> SimpleNamespace:
+        decisions = [
+            SimpleNamespace(
+                provider=mock_a if idx % 2 == 0 else mock_b,
+                provider_name="mock-a" if idx % 2 == 0 else "mock-b",
+                model="model-a" if idx % 2 == 0 else "model-b",
+                family="gemini" if idx % 2 == 0 else "llama",
+                role=spec.get("agent_type", "solver"),
+                reason="team",
+            )
+            for idx, spec in enumerate(team_spec)
+        ]
+        return SimpleNamespace(
+            decisions=decisions,
+            degraded=False,
+            warnings=[],
+            families=["gemini", "llama"],
+        )
+
+    orig_route = orchestrator.router.route
+
+    def _route_synth(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("agent_type") == "synthesizer":
+            return SimpleNamespace(
+                provider=mock_c,
+                provider_name="mock-c",
+                model="model-c",
+                family="qwen",
+                role="synthesizer",
+                reason="initial synth",
+            )
+        return orig_route(*args, **kwargs)
+
+    async def _fail_down(*args: Any, **kwargs: Any) -> Any:
+        raise ProviderDown("mock-c", "synth down")
+
+    orchestrator.router.route_team = _route_team  # type: ignore[method-assign]
+    orchestrator.router.route = _route_synth  # type: ignore[method-assign]
+    mock_c.generate = _fail_down  # type: ignore[method-assign]
+
+    # Case 1: no fallback -> failed outcome recorded on synthesizer.
+    orchestrator.router.fallback_for = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    failed_res = await orchestrator.execute(
+        execution_id="test-exec-synth-outcome-fail",
+        question="2+2=?",
+        time_budget_minutes=5,
+    )
+    synth_active = next(
+        e for e in failed_res.active_assignments if e["agent_type"] == "synthesizer"
+    )
+    synth_info = next(e for e in failed_res.routing if e["agent_type"] == "synthesizer")
+    assert synth_active["attempt_outcome"] == "failed"
+    assert synth_info["attempt_outcome"] == "failed"
+    assert synth_info["provenance_source"] == "assigned_only"
+
+    # Case 2: in-place fallback -> routing & active_assignments reflect fallback.
+    def _synth_fb(decision: Any, error: Exception, **kwargs: Any) -> Any:
+        if getattr(decision, "role", "") == "synthesizer":
+            return SimpleNamespace(
+                provider=mock_d,
+                provider_name="mock-d",
+                model="model-d",
+                family="mistral",
+                role="synthesizer",
+                reason="fallback synth",
+            )
+        return None
+
+    orchestrator.router.fallback_for = _synth_fb  # type: ignore[method-assign]
+    ok_res = await orchestrator.execute(
+        execution_id="test-exec-synth-outcome-fb",
+        question="2+2=?",
+        time_budget_minutes=5,
+    )
+    synth_active_fb = next(
+        e for e in ok_res.active_assignments if e["agent_type"] == "synthesizer"
+    )
+    synth_info_fb = next(e for e in ok_res.routing if e["agent_type"] == "synthesizer")
+    assert synth_active_fb["provider_name"] == "mock-d"
+    assert synth_active_fb["model"] == "model-d"
+    assert synth_active_fb["family"] == "mistral"
+    assert synth_active_fb["reason"] == "fallback synth"
+    assert synth_active_fb["attempt_outcome"] == "primary_success"
+    assert synth_info_fb["provider_name"] == "mock-d"
+    assert synth_info_fb["family"] == "mistral"
+
+
+async def test_adversarial_round_records_failed_attempt_outcome(
+    orchestrator: Orchestrator,
+) -> None:
+    """_run_adversarial_round marks critic failed on TimeoutError and Exception."""
+    from types import SimpleNamespace
+
+    from unittest.mock import patch
+
+    import pytest
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.budget_controller import BudgetController
+    from src.providers.mock_provider import MockProvider
+
+    p_a = MockProvider(provider_name="mock-a")
+    manager = AgentManager(SimpleNamespace(), "exec-adv-fail")
+    critic = manager._instantiate(
+        {"agent_type": "critic", "role_description": "c"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="mock-a",
+            model="m-a",
+            family="llama",
+            role="critic",
+            reason="primary",
+        ),
+        agent_id="agent_critic",
+    )
+
+    class _Engine:
+        def __init__(self, exc: Exception) -> None:
+            self._exc = exc
+
+        async def adversarial_round(self, *args: Any, **kwargs: Any) -> Any:
+            raise self._exc
+
+    async def _noop_emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    with (
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+            return_value=critic,
+        ),
+        pytest.raises(TimeoutError),
+    ):
+        await orchestrator._run_adversarial_round(
+            _Engine(TimeoutError("adv timeout")),
+            [critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert manager._latest_attempt_outcome["agent_critic"] == "failed"
+
+    manager.record_attempt_outcome("agent_critic", "not_run")
+    with patch(
+        "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+        return_value=critic,
+    ):
+        res = await orchestrator._run_adversarial_round(
+            _Engine(ValueError("adv boom")),
+            [critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert res is None
+    assert manager._latest_attempt_outcome["agent_critic"] == "failed"
+
+
+async def test_adversarial_round_none_does_not_mark_critic_failed(
+    orchestrator: Orchestrator,
+) -> None:
+    """None return from adversarial_round returns None without marking critic failed."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.budget_controller import BudgetController
+    from src.providers.mock_provider import MockProvider
+
+    p_a = MockProvider(provider_name="mock-a")
+    manager = AgentManager(SimpleNamespace(), "exec-adv-none")
+    critic = manager._instantiate(
+        {"agent_type": "critic", "role_description": "c"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="mock-a",
+            model="m-a",
+            family="llama",
+            role="critic",
+            reason="primary",
+        ),
+        agent_id="agent_critic",
+    )
+    manager.record_attempt_outcome("agent_critic", "primary_success")
+
+    class _NoneEngine:
+        async def adversarial_round(self, *args: Any, **kwargs: Any) -> Any:
+            return None
+
+    async def _noop_emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    with patch(
+        "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+        return_value=critic,
+    ):
+        res = await orchestrator._run_adversarial_round(
+            _NoneEngine(),
+            [critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert res is None
+    assert manager._latest_attempt_outcome["agent_critic"] == "primary_success"
+
+
+async def test_failed_and_cancelled_execution_preserve_routing(
+    orchestrator: Orchestrator,
+) -> None:
+    """Failed and cancelled returns still expose routing/active_assignments."""
+    import asyncio
+    from unittest.mock import patch
+
+    with patch(
+        "src.orchestration.agent_manager.AgentManager.run_all_independent",
+        side_effect=RuntimeError("boom after create"),
+    ):
+        failed = await orchestrator.execute(
+            execution_id="test-exec-fail-routing",
+            question="2+2=?",
+            time_budget_minutes=5,
+        )
+    assert failed.status == "failed"
+    assert len(failed.routing) > 0
+    assert len(failed.active_assignments) > 0
+
+    with patch(
+        "src.orchestration.agent_manager.AgentManager.run_all_independent",
+        side_effect=asyncio.CancelledError(),
+    ):
+        cancelled = await orchestrator.execute(
+            execution_id="test-exec-cancel-routing",
+            question="2+2=?",
+            time_budget_minutes=5,
+        )
+    assert cancelled.status == "cancelled"
+    assert len(cancelled.routing) > 0
+    assert len(cancelled.active_assignments) > 0

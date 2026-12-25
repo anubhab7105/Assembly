@@ -1724,12 +1724,23 @@ async def test_collision_repair_preserves_completed_critic_provenance_until_new_
     assert agents[1] is replacement
     assert replacement.family != orig_family
 
-    # 1. Completed provenance preserves the original critic's provider/model/family.
+    # 1. Completed provenance preserves the original critic's provider/model/family,
+    #    while active assignment fields report the replacement agent and not_run status.
     info = {e["agent_id"]: e for e in manager.get_agent_info()}
+    active = {e["agent_id"]: e for e in manager.get_active_assignments()}
     assert info[critic.agent_id]["provider_name"] == orig_provider
     assert info[critic.agent_id]["model"] == orig_model
     assert info[critic.agent_id]["family"] == orig_family
     assert info[critic.agent_id]["reason"] == orig_reason
+    assert info[critic.agent_id]["assigned_provider_name"] == (
+        replacement.provider.provider_name
+    )
+    assert info[critic.agent_id]["assigned_model"] == replacement.model
+    assert info[critic.agent_id]["assigned_family"] == replacement.family
+    assert info[critic.agent_id]["attempt_outcome"] == "not_run"
+    assert info[critic.agent_id]["provenance_source"] == "historical_completed"
+    assert active[critic.agent_id]["family"] == replacement.family
+    assert active[critic.agent_id]["attempt_outcome"] == "not_run"
 
     engine = create_engine("sqlite://")
     Base.metadata.create_all(bind=engine)
@@ -1744,8 +1755,10 @@ async def test_collision_repair_preserves_completed_critic_provenance_until_new_
     )
     assert len(rows) == 1
     assert (rows[0].provider, rows[0].model) == (orig_provider, orig_model)
+    assert rows[0].status == "completed_historical"
 
-    # 2. Failed debate output and carry-forward on replacement do not overwrite provenance.
+    # 2. Failed debate output and carry-forward on replacement do not overwrite provenance,
+    #    while active assignment outcome becomes "failed".
     failed_out = AgentOutput(
         agent_id=critic.agent_id,
         agent_type="critic",
@@ -1769,19 +1782,28 @@ async def test_collision_repair_preserves_completed_critic_provenance_until_new_
     )
     manager.sync_round_outputs([failed_out, carry_forward])
     info = {e["agent_id"]: e for e in manager.get_agent_info()}
+    active = {e["agent_id"]: e for e in manager.get_active_assignments()}
     assert info[critic.agent_id]["provider_name"] == orig_provider
     assert info[critic.agent_id]["model"] == orig_model
     assert info[critic.agent_id]["family"] == orig_family
     assert info[critic.agent_id]["reason"] == orig_reason
+    assert info[critic.agent_id]["attempt_outcome"] == "failed"
+    assert info[critic.agent_id]["provenance_source"] == "historical_completed"
+    assert active[critic.agent_id]["family"] == replacement.family
+    assert active[critic.agent_id]["attempt_outcome"] == "failed"
 
     # 3. Subsequent successful debate output on replacement updates provenance.
     replacement_out = await manager._run_with_retry(replacement, "Re-critique?")
     assert replacement_out.outcome == "primary_success"
     manager.sync_round_outputs([replacement_out])
     info = {e["agent_id"]: e for e in manager.get_agent_info()}
+    active = {e["agent_id"]: e for e in manager.get_active_assignments()}
     assert info[critic.agent_id]["provider_name"] == replacement.provider.provider_name
     assert info[critic.agent_id]["model"] == replacement.model
     assert info[critic.agent_id]["family"] == replacement.family
+    assert info[critic.agent_id]["attempt_outcome"] == "primary_success"
+    assert info[critic.agent_id]["provenance_source"] == "latest_attempt"
+    assert active[critic.agent_id]["attempt_outcome"] == "primary_success"
 
     _persist_agent_runs(db, "exec-collision-prov-2", manager.get_agent_info())
     db.commit()
@@ -1796,4 +1818,405 @@ async def test_collision_repair_preserves_completed_critic_provenance_until_new_
         replacement.provider.provider_name,
         replacement.model,
     )
+    assert rows[0].status == "completed"
+
+    _persist_agent_runs(
+        db,
+        "exec-collision-prov-3",
+        [
+            {
+                "agent_type": "solver",
+                "role_description": "s",
+                "model": "m-fail",
+                "provider_name": "p-fail",
+                "attempt_outcome": "failed",
+                "provenance_source": "assigned_only",
+            }
+        ],
+    )
+    db.commit()
+    failed_rows = (
+        db.query(AgentRun)
+        .filter(AgentRun.execution_id == "exec-collision-prov-3")
+        .all()
+    )
+    assert len(failed_rows) == 1
+    assert failed_rows[0].status == "failed"
     db.close()
+
+
+def test_agent_manager_prefers_in_place_routing_and_record_attempt_outcome() -> None:
+    """In-place synthesizer fallback uses agent._routing and agent.family."""
+    from types import SimpleNamespace
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.providers.mock_provider import MockProvider
+
+    p_orig = MockProvider(provider_name="pa")
+    p_fb = MockProvider(provider_name="pb")
+    manager = AgentManager(SimpleNamespace(), "exec-inplace-synth")
+    orig_decision = SimpleNamespace(
+        provider=p_orig,
+        provider_name="pa",
+        model="m-orig",
+        family="gemini",
+        role="synthesizer",
+        reason="initial synth",
+    )
+    agent = manager._instantiate(
+        {"agent_type": "synthesizer", "role_description": "Final Synthesizer"},
+        orig_decision,
+        agent_id="agent_synth",
+    )
+    fb_decision = SimpleNamespace(
+        provider=p_fb,
+        provider_name="pb",
+        model="m-fb",
+        family="qwen",
+        role="synthesizer",
+        reason="fallback synth",
+    )
+    agent.provider = p_fb
+    agent.model = "m-fb"
+    agent.family = "qwen"
+    agent._routing = fb_decision
+
+    active = {e["agent_id"]: e for e in manager.get_active_assignments()}
+    info = {e["agent_id"]: e for e in manager.get_agent_info()}
+    assert active["agent_synth"]["provider_name"] == "pb"
+    assert active["agent_synth"]["model"] == "m-fb"
+    assert active["agent_synth"]["family"] == "qwen"
+    assert active["agent_synth"]["reason"] == "fallback synth"
+    assert info["agent_synth"]["assigned_family"] == "qwen"
+    assert info["agent_synth"]["assigned_reason"] == "fallback synth"
+
+    manager.record_attempt_outcome("agent_synth", "failed")
+    assert manager.get_active_assignments()[0]["attempt_outcome"] == "failed"
+    assert manager.get_agent_info()[0]["attempt_outcome"] == "failed"
+
+
+async def test_run_with_retry_marks_failed_on_non_retryable_errors() -> None:
+    """Non-retryable exceptions mark attempt_outcome='failed' in both try blocks."""
+    from types import SimpleNamespace
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.providers.errors import ProviderDown
+    from src.providers.mock_provider import MockProvider
+
+    p_a = MockProvider(provider_name="pa")
+    p_b = MockProvider(provider_name="pb")
+
+    class _BoomRouter:
+        def fallback_for(
+            self, decision: Any, error: Exception, **kwargs: Any
+        ) -> SimpleNamespace:
+            return SimpleNamespace(
+                provider=p_b,
+                provider_name="pb",
+                model="m-b",
+                family="qwen",
+                role="solver",
+                reason="fb",
+            )
+
+    manager = AgentManager(_BoomRouter(), "exec-nonretry-1")
+    agent = manager._instantiate(
+        {"agent_type": "solver", "role_description": "s"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="pa",
+            model="m-a",
+            family="gemini",
+            role="solver",
+            reason="primary",
+        ),
+        agent_id="agent_01",
+    )
+
+    async def _primary_boom(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("primary bug")
+
+    agent.run = _primary_boom  # type: ignore[method-assign]
+    with pytest.raises(ValueError, match="primary bug"):
+        await manager._run_with_retry(agent, "Q?")
+    assert manager._latest_attempt_outcome["agent_01"] == "failed"
+
+    # Retry branch non-retryable error
+    manager2 = AgentManager(_BoomRouter(), "exec-nonretry-2")
+    agent2 = manager2._instantiate(
+        {"agent_type": "solver", "role_description": "s"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="pa",
+            model="m-a",
+            family="gemini",
+            role="solver",
+            reason="primary",
+        ),
+        agent_id="agent_02",
+    )
+
+    async def _primary_down(*args: Any, **kwargs: Any) -> Any:
+        raise ProviderDown("pa", "pa down")
+
+    async def _retry_boom(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("retry bug")
+
+    agent2.run = _primary_down  # type: ignore[method-assign]
+    p_b.generate = _retry_boom  # type: ignore[method-assign]
+    with pytest.raises(ValueError, match="retry bug"):
+        await manager2._run_with_retry(agent2, "Q?")
+    assert manager2._latest_attempt_outcome["agent_02"] == "failed"
+
+
+def test_empty_last_output_provenance_does_not_match() -> None:
+    """Empty provenance dict must not vacuously match an arbitrary output."""
+    from types import SimpleNamespace
+
+    from src.agents.base_agent import AgentOutput
+    from src.orchestration.agent_manager import AgentManager
+    from src.providers.mock_provider import MockProvider
+
+    p_a = MockProvider(provider_name="pa")
+    manager = AgentManager(SimpleNamespace(), "exec-empty-prov")
+    agent = manager._instantiate(
+        {"agent_type": "solver", "role_description": "s"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="pa",
+            model="m-a",
+            family="gemini",
+            role="solver",
+            reason="primary",
+        ),
+        agent_id="agent_01",
+    )
+    agent.last_output_provenance = {
+        "provider_name": "",
+        "model": "",
+        "family": "",
+        "outcome": "primary_success",
+    }
+    other_out = AgentOutput(
+        agent_id="agent_01",
+        agent_type="solver",
+        position="valid answer",
+        confidence=0.8,
+        provider="pb",
+        model="m-b",
+        family="qwen",
+        outcome="primary_success",
+    )
+    assert manager._output_from_active_agent(agent, other_out) is False
+    manager._record_completed_provenance(agent, other_out)
+    assert manager._completed_output_provenance["agent_01"]["provider_name"] == "pb"
+    assert manager._completed_output_provenance["agent_01"]["model"] == "m-b"
+    assert manager._completed_output_provenance["agent_01"]["family"] == "qwen"
+
+
+async def test_debate_round_appends_failed_sentinel_when_prev_missing() -> None:
+    """Failure without a previous output emits a failed sentinel for sync."""
+    from types import SimpleNamespace
+
+    from src.agents.base_agent import FAILED_POSITION
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.debate import DebateManager
+    from src.providers.mock_provider import MockProvider
+
+    p_a = MockProvider(provider_name="pa")
+    manager = AgentManager(SimpleNamespace(), "exec-debate-sentinel")
+    agent = manager._instantiate(
+        {"agent_type": "solver", "role_description": "s"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="pa",
+            model="m-a",
+            family="gemini",
+            role="solver",
+            reason="primary",
+        ),
+        agent_id="agent_01",
+    )
+
+    async def _fail(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    agent.run = _fail  # type: ignore[method-assign]
+    debate = DebateManager("exec-debate-sentinel")
+    updated = await debate.run_debate_round([agent], [], "Q?", round_number=1)
+    assert len(updated) == 1
+    assert updated[0].agent_id == "agent_01"
+    assert updated[0].position == FAILED_POSITION
+    assert updated[0].failed_round == 1
+    assert updated[0].outcome == "failed"
+
+    manager.sync_round_outputs(updated)
+    assert manager._latest_attempt_outcome["agent_01"] == "failed"
+
+
+def test_persist_agent_runs_maps_assigned_only_to_not_run() -> None:
+    """assigned_only defaults to not_run unless explicitly failed/not_run."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from src.database.base import Base
+    from src.database.models import AgentRun
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine)()
+    _persist_agent_runs(
+        db,
+        "exec-assigned-only-map",
+        [
+            {
+                "agent_type": "solver",
+                "role_description": "s1",
+                "model": "m-1",
+                "provider_name": "p-1",
+                "provenance_source": "assigned_only",
+            },
+            {
+                "agent_type": "critic",
+                "role_description": "c1",
+                "model": "m-2",
+                "provider_name": "p-2",
+                "attempt_outcome": "failed",
+                "provenance_source": "assigned_only",
+            },
+        ],
+    )
+    db.commit()
+    rows = (
+        db.query(AgentRun)
+        .filter(AgentRun.execution_id == "exec-assigned-only-map")
+        .order_by(AgentRun.agent_type.asc())
+        .all()
+    )
+    assert [(r.agent_type, r.status) for r in rows] == [
+        ("critic", "failed"),
+        ("solver", "not_run"),
+    ]
+    db.close()
+
+
+def test_reroute_open_circuit_walks_past_open_second_family(tmp_path: Path) -> None:
+    """exclude_models prevents a 2-step cycle so reroute reaches the 3rd family."""
+    providers = {
+        "pa": [{"id": "pa-m", "family": "gpt-oss", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-m", "family": "qwen", "roles": ["solver", "critic"]}],
+        "pc": [{"id": "pc-m", "family": "gemini", "roles": ["solver", "critic"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    manager = AgentManager(router, "exec-reroute-cycle")
+    solver = manager.create_agent("solver", "s")
+    assert solver.family == "gpt-oss"
+
+    for _ in range(3):
+        manager.breaker.record_failure("pa-m", "solver")
+        manager.breaker.record_failure("pb-m", "solver")
+
+    label = manager.reroute_open_circuit(solver)
+    assert label is not None
+    assert manager.agents[solver.agent_id].family == "gemini"
+
+
+def test_fallback_walks_past_out_of_pin_second_family(tmp_path: Path) -> None:
+    """Both _fallback_skipping_open and BaseAgent._fallback_decision skip qwen."""
+    from src.agents.base_agent import BaseAgent
+
+    providers = {
+        "pa": [{"id": "pa-m", "family": "gpt-oss", "roles": ["solver"]}],
+        "pb": [{"id": "pb-m", "family": "qwen", "roles": ["solver"]}],
+        "pc": [{"id": "pc-m", "family": "gemini", "roles": ["solver"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    manager = AgentManager(router, "exec-pin-cycle")
+    manager._allowed_families = ["gpt-oss", "gemini"]
+    primary = router.route("solver", allowed_families=["gpt-oss", "gemini"])
+    assert primary.family == "gpt-oss"
+
+    fb = manager._fallback_skipping_open(primary, RuntimeError("boom"), "solver")
+    assert fb is not None
+    assert fb.family == "gemini"
+
+    agent = BaseAgent(
+        agent_id="agent_01",
+        provider=primary.provider,
+        model=primary.model,
+        router=router,
+        routing=primary,
+        family=primary.family,
+        allowed_families=["gpt-oss", "gemini"],
+    )
+    agent_fb = agent._fallback_decision(RuntimeError("boom"))
+    assert agent_fb is not None
+    assert agent_fb.family == "gemini"
+
+
+async def test_debate_round_treats_non_exception_failed_output_as_failure() -> None:
+    """Non-exception failed AgentOutput carries forward prev without CRITIQUE event."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from src.agents.base_agent import FAILED_POSITION, AgentOutput
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.debate import DebateManager
+    from src.providers.mock_provider import MockProvider
+
+    p_a = MockProvider(provider_name="pa")
+    manager = AgentManager(SimpleNamespace(), "exec-debate-unusable")
+    agent = manager._instantiate(
+        {"agent_type": "solver", "role_description": "s"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="pa",
+            model="m-a",
+            family="gemini",
+            role="solver",
+            reason="primary",
+        ),
+        agent_id="agent_01",
+    )
+    prev = AgentOutput(
+        agent_id="agent_01",
+        agent_type="solver",
+        position="Round 1 valid answer",
+        confidence=0.8,
+        provider="pa",
+        model="m-a",
+        family="gemini",
+        outcome="primary_success",
+    )
+    failed_return = AgentOutput(
+        agent_id="agent_01",
+        agent_type="solver",
+        position=FAILED_POSITION,
+        confidence=0.1,
+        provider="pa",
+        model="m-a",
+        family="gemini",
+        outcome="failed",
+    )
+
+    async def _return_failed(*args: Any, **kwargs: Any) -> AgentOutput:
+        return failed_return
+
+    agent.run = _return_failed  # type: ignore[method-assign]
+    debate = DebateManager("exec-debate-unusable")
+    publish = AsyncMock()
+    with patch("src.orchestration.debate.workspace.publish", publish):
+        updated = await debate.run_debate_round([agent], [prev], "Q?", round_number=2)
+    assert len(updated) == 1
+    assert updated[0] is prev
+    assert updated[0].position == "Round 1 valid answer"
+    assert updated[0].failed_round == 2
+    publish.assert_not_awaited()
+
+    with patch("src.orchestration.debate.workspace.publish", publish):
+        sentinel = await debate.run_debate_round([agent], [], "Q?", round_number=2)
+    assert len(sentinel) == 1
+    assert sentinel[0].position == FAILED_POSITION
+    assert sentinel[0].failed_round == 2
+    assert sentinel[0].outcome == "failed"
+    publish.assert_not_awaited()

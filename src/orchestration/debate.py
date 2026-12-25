@@ -11,7 +11,12 @@ when teams are large or debates run for many rounds.
 import asyncio
 from typing import Any
 
-from src.agents.base_agent import AgentOutput, BaseAgent, is_successful_output
+from src.agents.base_agent import (
+    FAILED_POSITION,
+    AgentOutput,
+    BaseAgent,
+    is_successful_output,
+)
 from src.core.logging_config import logger
 from src.orchestration.time_controller import TaskTracker
 from src.orchestration.workspace import EventType, WorkspaceEvent, workspace
@@ -155,18 +160,38 @@ class DebateManager:
         # Collect valid results
         updated_outputs = []
         for i, result in enumerate(results):
-            if isinstance(result, Exception):
-                logger.error(
-                    "Debate  │ Agent %s failed (type=%s)",
-                    agents[i].agent_id,
-                    type(result).__name__,
-                )
+            if isinstance(result, Exception) or not is_successful_output(result):
+                if isinstance(result, Exception):
+                    logger.error(
+                        "Debate  │ Agent %s failed (type=%s)",
+                        agents[i].agent_id,
+                        type(result).__name__,
+                    )
+                else:
+                    logger.error(
+                        "Debate  │ Agent %s returned unusable output (outcome=%s)",
+                        agents[i].agent_id,
+                        getattr(result, "outcome", "unknown"),
+                    )
                 # Keep the agent's previous output, marked as failed
                 prev = output_map.get(agents[i].agent_id)
                 if prev:
                     # Mark this output as a stale carry-forward (used by consensus fix D)
                     prev.failed_round = round_number
                     updated_outputs.append(prev)
+                else:
+                    updated_outputs.append(
+                        AgentOutput(
+                            agent_id=agents[i].agent_id,
+                            agent_type=agents[i].agent_type,
+                            position=FAILED_POSITION,
+                            reasoning_summary="Agent failed during debate round.",
+                            confidence=0.1,
+                            confidence_raw=0.1,
+                            failed_round=round_number,
+                            outcome="failed",
+                        )
+                    )
             else:
                 updated_outputs.append(result)
                 # Publish to workspace

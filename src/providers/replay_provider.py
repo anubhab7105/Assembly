@@ -409,27 +409,30 @@ class RecordingRouter:
         error: Exception,
         *,
         forbid_families: Collection[str] | None = None,
+        exclude_models: Collection[tuple[str, str]] | None = None,
     ) -> Any:
         """Fall back through the inner router, wrapping the replacement."""
-        if forbid_families is not None:
-            inner_fallback = self._inner.fallback_for
+        inner_fallback = self._inner.fallback_for
+        kwargs: dict[str, Any] = {}
+        if forbid_families is not None or exclude_models is not None:
             try:
-                params = inspect.signature(inner_fallback).parameters.values()
+                params = list(inspect.signature(inner_fallback).parameters.values())
             except (TypeError, ValueError):
-                fallback = inner_fallback(decision, error)
+                params = []
             else:
-                if any(
-                    p.name == "forbid_families"
-                    or p.kind == inspect.Parameter.VAR_KEYWORD
-                    for p in params
+                has_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params
+                )
+                names = {p.name for p in params}
+                if forbid_families is not None and (
+                    has_var_kw or "forbid_families" in names
                 ):
-                    fallback = inner_fallback(
-                        decision, error, forbid_families=forbid_families
-                    )
-                else:
-                    fallback = inner_fallback(decision, error)
-        else:
-            fallback = self._inner.fallback_for(decision, error)
+                    kwargs["forbid_families"] = forbid_families
+                if exclude_models is not None and (
+                    has_var_kw or "exclude_models" in names
+                ):
+                    kwargs["exclude_models"] = exclude_models
+        fallback = inner_fallback(decision, error, **kwargs)
         if fallback is None:
             return None
         return self._wrap(fallback)

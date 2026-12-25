@@ -515,6 +515,46 @@ async def test_adversarial_round_excludes_same_family_peer_outputs() -> None:
     assert await engine.adversarial_round(critic, "Q?", all_same_family, 1) is None
 
 
+async def test_adversarial_round_rejects_non_exception_failed_output() -> None:
+    from src.agents.base_agent import FAILED_POSITION, AgentValidationError
+
+    prior_critic = _out(
+        "agent_02",
+        "Prior valid critic view.",
+        "fam-c",
+        agent_type="critic",
+        n_sources=1,
+    )
+    outputs = [
+        _out("agent_01", "Consensus position X.", "fam-s", n_sources=1),
+        prior_critic,
+    ]
+
+    class _FailedCritic:
+        agent_id = "agent_02"
+        agent_type = "critic"
+        family = "fam-c"
+
+        async def adversarial_challenge(
+            self, question: str, others: list[AgentOutput], round_number: int
+        ) -> AgentOutput:
+            return AgentOutput(
+                agent_id="agent_02",
+                agent_type="critic",
+                position=FAILED_POSITION,
+                confidence=0.1,
+                family="fam-c",
+                outcome="failed",
+            )
+
+    with pytest.raises(AgentValidationError):
+        await ConsensusEngine().adversarial_round(
+            _FailedCritic(), "Is X the answer?", outputs, 1
+        )
+    assert outputs[1] is prior_critic
+    assert outputs[1].position == "Prior valid critic view."
+
+
 # ── Report shape ────────────────────────────────────────────────
 
 

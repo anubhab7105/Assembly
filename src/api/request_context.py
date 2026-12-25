@@ -437,23 +437,48 @@ def _filtered_router(
                 return pinned
             return self._w.route(agent_type, *a, **k)
 
+        def route_for_planning(self, allowed_families: list[str] | None = None) -> Any:
+            from src.providers.router import (
+                normalize_allowed_families,
+                pin_error_for_role,
+            )
+
+            if "planner" in self._pins:
+                today = date.today()
+                self._w._enforce_minimum(today=today)
+                pinned = self._pin_decision("planner", today=today)
+                allowed_fams = normalize_allowed_families(allowed_families)
+                if allowed_fams is not None and pinned.family not in allowed_fams:
+                    raise pin_error_for_role("planner", allowed_fams)
+                return pinned
+            return self._w.route_for_planning(allowed_families=allowed_families)
+
         def fallback_for(
             self,
             decision: Any,
             error: Exception,
             *,
             forbid_families: Collection[str] | None = None,
+            exclude_models: Collection[tuple[str, str]] | None = None,
         ) -> Any:
             # A role pin is strict across retries too. Never let the router's
             # normal fallback chain silently substitute another model.
             if getattr(decision, "role", "") in self._pins:
                 return None
+            if exclude_models is not None:
+                return self._w.fallback_for(
+                    decision,
+                    error,
+                    forbid_families=forbid_families,
+                    exclude_models=exclude_models,
+                )
             return self._w.fallback_for(
                 decision, error, forbid_families=forbid_families
             )
 
         def route_team(self, team: list[dict[str, Any]], *a: Any, **k: Any) -> Any:
             today = k.pop("today", None) or date.today()
+            k.pop("role_pins", None)
             team_roles = {
                 spec.get("agent_type", "solver")
                 for spec in team
@@ -485,13 +510,27 @@ def _filtered_router(
                     "to a different model family."
                 )
 
+            from src.providers.router import normalize_allowed_families
+
+            time_budget_minutes = k.get("time_budget_minutes")
+            if time_budget_minutes is None:
+                time_budget_minutes = a[2] if len(a) > 2 else 5
+            raw_allowed = k.get("allowed_families")
+            if raw_allowed is None and len(a) > 3:
+                raw_allowed = a[3]
+            allowed_families = normalize_allowed_families(raw_allowed)
+
             solver_decisions = [d for d in decisions if d.role == "solver"]
             solver_families_ordered = [d.family for d in solver_decisions]
             critic_families = {d.family for d in decisions if d.role == "critic"}
             available_solver_families = {
                 family
                 for _, _, family in self._w._candidates(
-                    "solver", forbid_families=critic_families, today=today
+                    "solver",
+                    time_budget_minutes=time_budget_minutes,
+                    allowed_families=allowed_families,
+                    forbid_families=critic_families,
+                    today=today,
                 )
             }
             required_distinct = min(

@@ -8,6 +8,7 @@ user_id ownership anywhere.
 import asyncio
 import json
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import (
     APIRouter,
@@ -510,9 +511,25 @@ def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
 # ═════════════════════════════════════════════════════════════════════
 
 
-def _persist_agent_runs(db, execution_id: str, routing: list) -> None:
+def _persist_agent_runs(
+    db: Session, execution_id: str, routing: list[dict[str, Any]]
+) -> None:
     """Store one AgentRun row per agent: model/provider names only, never keys."""
     for entry in routing or []:
+        provenance_source = entry.get("provenance_source")
+        attempt_outcome = entry.get("attempt_outcome")
+        if provenance_source == "historical_completed":
+            status = "completed_historical"
+        elif provenance_source == "assigned_only":
+            status = (
+                attempt_outcome
+                if attempt_outcome in ("failed", "not_run")
+                else "not_run"
+            )
+        elif attempt_outcome in ("failed", "not_run"):
+            status = attempt_outcome
+        else:
+            status = "completed"
         db.add(
             AgentRun(
                 execution_id=execution_id,
@@ -520,7 +537,7 @@ def _persist_agent_runs(db, execution_id: str, routing: list) -> None:
                 role_description=entry.get("role_description", ""),
                 model=entry.get("model", ""),
                 provider=entry.get("provider_name", ""),
-                status="completed",
+                status=status,
             )
         )
 

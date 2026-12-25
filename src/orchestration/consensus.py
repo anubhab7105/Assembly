@@ -19,7 +19,11 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from src.agents.base_agent import AgentOutput, is_successful_output
+from src.agents.base_agent import (
+    AgentOutput,
+    AgentValidationError,
+    is_successful_output,
+)
 from src.core.config import settings
 from src.core.logging_config import logger
 
@@ -318,6 +322,8 @@ class ConsensusEngine:
             f"({getattr(critic, 'family', '')}) assumes the consensus is wrong"
         )
         challenge = await challenge_fn(question, others, round_number)
+        if not is_successful_output(challenge):
+            raise AgentValidationError("adversarial challenge produced unusable output")
         updated = [challenge if o.agent_id == critic.agent_id else o for o in outputs]
         if all(o.agent_id != critic.agent_id for o in outputs):
             updated.append(challenge)

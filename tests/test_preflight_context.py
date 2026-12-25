@@ -6,6 +6,7 @@ no response or log.
 """
 
 import logging
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -763,7 +764,7 @@ def test_researcher_pin_reducing_diversity_with_researcher_only_family_is_reject
 
 
 def test_pin_route_team_uses_single_today_snapshot_across_midnight(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from datetime import date, timedelta
     from unittest.mock import patch
@@ -834,3 +835,163 @@ def test_pin_route_team_uses_single_today_snapshot_across_midnight(
     )
     assert calls["n"] == 1
     assert set(routing.families) == {"llama", "qwen"}
+
+
+def test_pin_route_team_forwards_budget_and_allowed_families() -> None:
+    """_PinRouter.route_team forwards time_budget_minutes & allowed_families."""
+    catalog = {
+        "groq": [
+            {
+                "id": "llama-solver",
+                "family": "llama",
+                "roles": ["solver", "critic"],
+            },
+            {
+                "id": "gemini-solver",
+                "family": "gemini",
+                "roles": ["solver"],
+            },
+        ],
+        "cerebras": [
+            {
+                "id": "qwen-critic",
+                "family": "qwen",
+                "roles": ["critic"],
+            }
+        ],
+    }
+    keys = {"groq": CANARY_PROV, "cerebras": "csk-TEST-KEY-123"}
+    ctx = _ctx_with_catalog(
+        catalog,
+        provider_keys=keys,
+        pins={"solver": "llama-solver"},
+    )
+    seen: list[tuple[int, list[str] | None]] = []
+    orig_candidates = ctx.router._w._candidates
+
+    def _spy_candidates(
+        role: str,
+        time_budget_minutes: int = 5,
+        allowed_families: list[str] | None = None,
+        **kwargs: object,
+    ) -> list[tuple[str, str, str]]:
+        if role == "solver":
+            seen.append((time_budget_minutes, allowed_families))
+        return orig_candidates(
+            role,
+            time_budget_minutes=time_budget_minutes,
+            allowed_families=allowed_families,
+            **kwargs,
+        )
+
+    ctx.router._w._candidates = _spy_candidates  # type: ignore[method-assign]
+    team = [
+        {"agent_type": "solver", "role_description": "Solve 1"},
+        {"agent_type": "solver", "role_description": "Solve 2"},
+        {"agent_type": "critic", "role_description": "Critique"},
+    ]
+
+    # Keyword call: allowed_families excludes gemini, so no false PinViolationError.
+    res_kw = ctx.router.route_team(
+        team,
+        time_budget_minutes=12,
+        allowed_families=["llama", "qwen"],
+    )
+    assert seen[-1] == (12, ["llama", "qwen"])
+    assert {d.family for d in res_kw.decisions}.issubset({"llama", "qwen"})
+
+    # Positional call: (problem_type, complexity, time_budget_minutes, allowed_families).
+    res_pos = ctx.router.route_team(team, "general", "medium", 7, ["llama", "qwen"])
+    assert seen[-1] == (7, ["llama", "qwen"])
+    assert {d.family for d in res_pos.decisions}.issubset({"llama", "qwen"})
+
+
+def test_pin_router_route_for_planning_honors_pin_and_expiry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_PinRouter.route_for_planning honors planner pin, allowed_families, and expiry."""
+    from datetime import date, timedelta
+    from unittest.mock import patch
+
+    import src.api.request_context as req_ctx_mod
+    import src.providers.router as router_mod
+    from src.providers.config import load_models_config, safe_quota_expiry
+    from src.providers.quota import QuotaLimiter
+    from src.providers.router import PinViolationError
+    from tests.conftest import make_models_yaml
+
+    path = make_models_yaml(
+        tmp_path,
+        {
+            "groq": [
+                {
+                    "id": "llama-plan",
+                    "family": "llama",
+                    "roles": ["solver", "critic", "planner"],
+                }
+            ],
+            "cerebras": [
+                {
+                    "id": "qwen-plan",
+                    "family": "qwen",
+                    "roles": ["solver", "critic", "planner"],
+                }
+            ],
+            "openrouter": [
+                {
+                    "id": "mistral-plan",
+                    "family": "mistral",
+                    "roles": ["solver", "critic", "planner"],
+                }
+            ],
+        },
+    )
+    isolated_limiter = QuotaLimiter(config=load_models_config(path))
+    keys = {
+        "groq": CANARY_PROV,
+        "cerebras": "csk-TEST-KEY-123",
+        "openrouter": "sk-TEST-KEY-456",
+    }
+
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=path),
+        patch("src.providers.router.get_limiter", return_value=isolated_limiter),
+        patch("src.api.request_context.get_limiter", return_value=isolated_limiter),
+    ):
+        unpinned_ctx = req_ctx_mod.build_request_context(keys, None, [], {}, [])
+        assert unpinned_ctx.router.route_for_planning().model == "llama-plan"
+
+        pinned_ctx = req_ctx_mod.build_request_context(
+            keys, None, [], {"planner": "mistral-plan"}, []
+        )
+        assert pinned_ctx.router.route_for_planning().model == "mistral-plan"
+        assert (
+            pinned_ctx.router.route_for_planning(allowed_families=["mistral"]).model
+            == "mistral-plan"
+        )
+        with pytest.raises(PinViolationError):
+            pinned_ctx.router.route_for_planning(allowed_families=["llama"])
+
+        # Expire only openrouter while groq & cerebras stay fresh so
+        # _enforce_minimum passes and _pin_decision raises PinViolationError.
+        fresh_verified = date.today()
+        old_verified = fresh_verified - timedelta(days=365)
+        expired_day = safe_quota_expiry(old_verified)
+        assert expired_day is not None
+        pinned_ctx.router.config.providers["groq"].quota_last_verified = fresh_verified
+        pinned_ctx.router.config.providers[
+            "cerebras"
+        ].quota_last_verified = fresh_verified
+        pinned_ctx.router.config.providers[
+            "openrouter"
+        ].quota_last_verified = old_verified
+
+        class _CheckDate(date):
+            @classmethod
+            def today(cls) -> date:
+                return fresh_verified
+
+        monkeypatch.setattr(req_ctx_mod, "date", _CheckDate)
+        monkeypatch.setattr(router_mod, "date", _CheckDate)
+        with pytest.raises(PinViolationError):
+            pinned_ctx.router.route_for_planning()

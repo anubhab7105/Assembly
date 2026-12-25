@@ -177,21 +177,27 @@ def add_attachment_context(question: str, context: dict[str, Any] | None = None)
 
 
 def _call_fallback_for(
-    fallback_for: Any, current: Any, error: Exception, forbid: set[str]
+    fallback_for: Any,
+    current: Any,
+    error: Exception,
+    forbid: set[str],
+    exclude_models: set[tuple[str, str]] | None = None,
 ) -> Any:
-    """Invoke router.fallback_for, passing forbid_families when supported."""
-    if forbid:
+    """Invoke router.fallback_for, passing optional kwargs when supported."""
+    kwargs: dict[str, Any] = {}
+    if forbid or exclude_models:
         try:
-            params = inspect.signature(fallback_for).parameters.values()
+            params = list(inspect.signature(fallback_for).parameters.values())
         except (TypeError, ValueError):
             pass
         else:
-            if any(
-                p.name == "forbid_families" or p.kind == inspect.Parameter.VAR_KEYWORD
-                for p in params
-            ):
-                return fallback_for(current, error, forbid_families=forbid)
-    return fallback_for(current, error)
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+            names = {p.name for p in params}
+            if forbid and (has_var_kw or "forbid_families" in names):
+                kwargs["forbid_families"] = forbid
+            if exclude_models and (has_var_kw or "exclude_models" in names):
+                kwargs["exclude_models"] = exclude_models
+    return fallback_for(current, error, **kwargs)
 
 
 class BaseAgent:
@@ -513,9 +519,11 @@ class BaseAgent:
                 str(getattr(routing, "model", "")),
             )
         }
-        for _ in range(3):
+        for _ in range(8):
             try:
-                candidate = _call_fallback_for(fallback_for, current, error, forbid)
+                candidate = _call_fallback_for(
+                    fallback_for, current, error, forbid, exclude_models=seen
+                )
             except Exception as e:  # noqa: BLE001 — fallback routing must not kill the run
                 logger.warning(
                     "Agent   │ %s — fallback routing failed (type=%s)",

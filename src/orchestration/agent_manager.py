@@ -66,12 +66,19 @@ def _accepts_kwarg(target: Any, name: str) -> bool:
 
 
 def _call_fallback_for(
-    fallback_for: Any, current: Any, error: Exception, forbid: set[str]
+    fallback_for: Any,
+    current: Any,
+    error: Exception,
+    forbid: set[str],
+    exclude_models: set[tuple[str, str]] | None = None,
 ) -> Any:
-    """Invoke router.fallback_for, passing forbid_families when supported."""
+    """Invoke router.fallback_for, passing optional kwargs when supported."""
+    kwargs: dict[str, Any] = {}
     if forbid and _accepts_kwarg(fallback_for, "forbid_families"):
-        return fallback_for(current, error, forbid_families=forbid)
-    return fallback_for(current, error)
+        kwargs["forbid_families"] = forbid
+    if exclude_models and _accepts_kwarg(fallback_for, "exclude_models"):
+        kwargs["exclude_models"] = exclude_models
+    return fallback_for(current, error, **kwargs)
 
 
 def _max_tokens_for_complexity(complexity: str) -> int:
@@ -115,6 +122,10 @@ class AgentManager:
         # assignment so reroutes/collision repairs preserve the original
         # contribution's provenance until a subsequent output succeeds.
         self._completed_output_provenance: dict[str, dict[str, str]] = {}
+        # Latest execution attempt outcome per agent ("not_run", "primary_success",
+        # "fallback_success", "failed"), tracked separately from historical
+        # completed-output provenance.
+        self._latest_attempt_outcome: dict[str, str] = {}
 
     def create_agent(
         self,
@@ -159,7 +170,7 @@ class AgentManager:
     def _instantiate(
         self,
         spec: dict[str, str],
-        decision,
+        decision: Any,
         agent_id: str | None = None,
         max_tokens: int = 2048,
         forbid_families: list[str] | tuple[str, ...] | set[str] | None = None,
@@ -196,6 +207,7 @@ class AgentManager:
 
         self.agents[agent_id] = agent
         self._decisions[agent_id] = decision
+        self._latest_attempt_outcome[agent_id] = "not_run"
         logger.info(
             f"AgentMgr │ Created {agent_id}: {spec['agent_type']} → "
             f"{decision.provider_name}/{decision.model}"
@@ -284,6 +296,7 @@ class AgentManager:
             )
             agents.append(agent)
 
+        self._sync_family_exclusions()
         return agents
 
     async def run_all_independent(
@@ -338,6 +351,7 @@ class AgentManager:
         outputs = []
         for i, result in enumerate(results):
             if isinstance(result, Exception):
+                self._latest_attempt_outcome[agents[i].agent_id] = "failed"
                 logger.error(
                     "AgentMgr │ %s failed (type=%s)",
                     agents[i].agent_id,
@@ -422,6 +436,9 @@ class AgentManager:
                     out.outcome = "primary_success"
                 self._record_output_family(agent, out)
                 self._record_completed_provenance(agent, out)
+                self._latest_attempt_outcome[agent.agent_id] = (
+                    out.outcome if is_successful_output(out) else "failed"
+                )
                 return out
             finally:
                 self._clear_inflight_fallback(agent.agent_type, agent.agent_id)
@@ -431,6 +448,7 @@ class AgentManager:
             decision = self._decisions.get(agent.agent_id)
             fallback = self._fallback_skipping_open(decision, e, agent.agent_type)
             if fallback is None:
+                self._latest_attempt_outcome[agent.agent_id] = "failed"
                 raise
             logger.info(
                 f"AgentMgr │ {agent.agent_id} retrying on "
@@ -460,6 +478,7 @@ class AgentManager:
                 retry_agent.search_results = agent.search_results
             self.agents[agent.agent_id] = retry_agent
             self._decisions[agent.agent_id] = fallback
+            self._latest_attempt_outcome[agent.agent_id] = "not_run"
             if agent.agent_type == "solver":
                 self._produced_solver_families.pop(agent.agent_id, None)
                 self._sync_family_exclusions()
@@ -473,13 +492,21 @@ class AgentManager:
                 )
                 self._record_output_family(retry_agent, out)
                 self._record_completed_provenance(retry_agent, out)
+                self._latest_attempt_outcome[agent.agent_id] = out.outcome
                 return out
             except RETRYABLE_ERRORS as retry_error:
+                self._latest_attempt_outcome[agent.agent_id] = "failed"
                 self.breaker.record_failure(fallback.model, agent.agent_type)
                 cross_run_health().record_failure(fallback.model, agent.agent_type)
                 raise retry_error from e
+            except Exception:
+                self._latest_attempt_outcome[agent.agent_id] = "failed"
+                raise
             finally:
                 self._clear_inflight_fallback(agent.agent_type, agent.agent_id)
+        except Exception:
+            self._latest_attempt_outcome[agent.agent_id] = "failed"
+            raise
 
     def should_avoid(self, model: str, role: str) -> bool:
         """True when (model, role) is unhealthy this run or recently.
@@ -513,6 +540,48 @@ class AgentManager:
         """Backwards-compatible alias for _record_output_family."""
         self._record_output_family(agent, out)
 
+    def _output_from_active_agent(
+        self, agent: BaseAgent | None, out: AgentOutput
+    ) -> bool:
+        """True when `out` could have been produced by the currently assigned agent."""
+        if agent is None:
+            return False
+        out_provider = str(getattr(out, "provider", "") or "").strip()
+        out_model = str(getattr(out, "model", "") or "").strip()
+        out_family = str(getattr(out, "family", "") or "").strip()
+        raw_prov = getattr(agent, "last_output_provenance", None)
+        if isinstance(raw_prov, dict) and str(
+            raw_prov.get("outcome") or ""
+        ).strip() not in ("failed", "not_run"):
+            prov_provider = str(raw_prov.get("provider_name") or "").strip()
+            prov_model = str(raw_prov.get("model") or "").strip()
+            prov_family = str(raw_prov.get("family") or "").strip()
+            if (
+                any((prov_provider, prov_model, prov_family))
+                and (not out_family or not prov_family or out_family == prov_family)
+                and (not out_model or not prov_model or out_model == prov_model)
+                and (
+                    not out_provider
+                    or not prov_provider
+                    or out_provider == prov_provider
+                )
+            ):
+                return True
+        active_provider = str(
+            getattr(getattr(agent, "provider", None), "provider_name", "") or ""
+        ).strip()
+        active_model = str(getattr(agent, "model", "") or "").strip()
+        active_family = str(getattr(agent, "family", "") or "").strip()
+        return (
+            (not out_family or not active_family or out_family == active_family)
+            and (not out_model or not active_model or out_model == active_model)
+            and (
+                not out_provider
+                or not active_provider
+                or out_provider == active_provider
+            )
+        )
+
     def _record_completed_provenance(
         self, agent: BaseAgent | None, out: AgentOutput
     ) -> None:
@@ -522,6 +591,11 @@ class AgentManager:
         if (
             getattr(out, "failed_round", None) is not None
             and out.agent_id in self._completed_output_provenance
+        ):
+            return
+        if (
+            out.agent_id in self._completed_output_provenance
+            and not self._output_from_active_agent(agent, out)
         ):
             return
         raw_prov = getattr(agent, "last_output_provenance", None) if agent else None
@@ -538,7 +612,8 @@ class AgentManager:
             prov_model = str(raw_prov.get("model") or "").strip()
             prov_provider = str(raw_prov.get("provider_name") or "").strip()
             if (
-                (not out_family or not prov_family or out_family == prov_family)
+                any((prov_provider, prov_model, prov_family))
+                and (not out_family or not prov_family or out_family == prov_family)
                 and (not out_model or not prov_model or out_model == prov_model)
                 and (
                     not out_provider
@@ -624,8 +699,24 @@ class AgentManager:
         """
         for out in outputs:
             agent = self.agents.get(out.agent_id)
-            if is_successful_output(out):
+            if not is_successful_output(out):
+                self._latest_attempt_outcome[out.agent_id] = "failed"
+            elif getattr(out, "failed_round", None) is not None:
+                self._latest_attempt_outcome[out.agent_id] = "failed"
                 self._record_completed_provenance(agent, out)
+            else:
+                self._record_completed_provenance(agent, out)
+                if self._output_from_active_agent(agent, out):
+                    raw_outcome = str(getattr(out, "outcome", "") or "").strip()
+                    if not raw_outcome and agent is not None:
+                        raw_prov = getattr(agent, "last_output_provenance", None)
+                        if isinstance(raw_prov, dict) and str(
+                            raw_prov.get("outcome") or ""
+                        ).strip() not in ("failed", "not_run"):
+                            raw_outcome = str(raw_prov.get("outcome") or "").strip()
+                    self._latest_attempt_outcome[out.agent_id] = (
+                        raw_outcome or "primary_success"
+                    )
             role = out.agent_type or (agent.agent_type if agent is not None else "")
             if role == "solver":
                 produced = self._produced_solver_families
@@ -803,9 +894,11 @@ class AgentManager:
                 str(getattr(decision, "model", "")),
             )
         }
-        for _ in range(3):
+        for _ in range(8):
             try:
-                candidate = _call_fallback_for(router_fallback, current, error, forbid)
+                candidate = _call_fallback_for(
+                    router_fallback, current, error, forbid, exclude_models=seen
+                )
             except Exception:  # noqa: BLE001 — fall through to the error path
                 return None
             if candidate is None:
@@ -949,17 +1042,65 @@ class AgentManager:
                     reroutes.append((agent.agent_id, label))
         return reroutes
 
+    def record_attempt_outcome(self, agent_id: str, outcome: str) -> None:
+        """Record the latest attempt outcome for an agent."""
+        self._latest_attempt_outcome[agent_id] = outcome
+
+    def _attempt_outcome_for(self, agent: BaseAgent) -> str:
+        """Return latest attempt outcome for an agent."""
+        outcome = self._latest_attempt_outcome.get(agent.agent_id, "not_run")
+        if outcome == "not_run":
+            provenance = getattr(agent, "last_output_provenance", None)
+            if isinstance(provenance, dict):
+                prov_outcome = str(provenance.get("outcome") or "").strip()
+                if prov_outcome:
+                    return prov_outcome
+        return outcome
+
+    def get_active_assignments(self) -> list[dict]:
+        """Get the latest active routing assignment and attempt outcome per agent."""
+        assignments = []
+        for agent in self.agents.values():
+            decision = getattr(agent, "_routing", None) or self._decisions.get(
+                agent.agent_id
+            )
+            assignments.append(
+                {
+                    "agent_id": agent.agent_id,
+                    "agent_type": agent.agent_type,
+                    "role_description": agent.role_description,
+                    "provider_name": agent.provider.provider_name,
+                    "model": agent.model,
+                    "family": getattr(agent, "family", "")
+                    or getattr(decision, "family", ""),
+                    "role": getattr(decision, "role", "") or agent.agent_type,
+                    "reason": getattr(decision, "reason", ""),
+                    "attempt_outcome": self._attempt_outcome_for(agent),
+                }
+            )
+        return assignments
+
     def get_agent_info(self) -> list[dict]:
         """Get summary info about all created agents, incl. routing provenance."""
         info = []
         for agent in self.agents.values():
-            decision = self._decisions.get(agent.agent_id)
-            model = agent.model
-            provider_name = agent.provider.provider_name
-            family = getattr(decision, "family", "") or getattr(agent, "family", "")
-            reason = getattr(decision, "reason", "")
+            decision = getattr(agent, "_routing", None) or self._decisions.get(
+                agent.agent_id
+            )
+            active_model = agent.model
+            active_provider_name = agent.provider.provider_name
+            active_family = getattr(agent, "family", "") or getattr(
+                decision, "family", ""
+            )
+            active_reason = getattr(decision, "reason", "")
+            attempt_outcome = self._attempt_outcome_for(agent)
+            model = active_model
+            provider_name = active_provider_name
+            family = active_family
+            reason = active_reason
             provenance = getattr(agent, "last_output_provenance", None)
             selected: dict[str, str] | None = None
+            from_completed_history = False
             if (
                 isinstance(provenance, dict)
                 and provenance.get("model")
@@ -970,8 +1111,8 @@ class AgentManager:
                 selected = {
                     "model": str(provenance["model"]),
                     "provider_name": str(provenance["provider_name"]),
-                    "family": str(provenance.get("family") or family),
-                    "reason": reason,
+                    "family": str(provenance.get("family") or active_family),
+                    "reason": active_reason,
                     "outcome": str(provenance.get("outcome") or ""),
                 }
             else:
@@ -981,11 +1122,12 @@ class AgentManager:
                     and completed.get("model")
                     and completed.get("provider_name")
                 ):
+                    from_completed_history = True
                     selected = {
                         "model": str(completed["model"]),
                         "provider_name": str(completed["provider_name"]),
-                        "family": str(completed.get("family") or family),
-                        "reason": str(completed.get("reason") or reason),
+                        "family": str(completed.get("family") or active_family),
+                        "reason": str(completed.get("reason") or active_reason),
                         "outcome": str(completed.get("outcome") or ""),
                     }
             if selected is not None:
@@ -1000,6 +1142,19 @@ class AgentManager:
                             if reason
                             else "validation fallback"
                         )
+            if selected is None:
+                provenance_source = "assigned_only"
+            elif from_completed_history and (
+                attempt_outcome in ("failed", "not_run")
+                or model != active_model
+                or provider_name != active_provider_name
+                or family != active_family
+            ):
+                provenance_source = "historical_completed"
+            elif attempt_outcome in ("failed", "not_run"):
+                provenance_source = "historical_completed"
+            else:
+                provenance_source = "latest_attempt"
             info.append(
                 {
                     "agent_id": agent.agent_id,
@@ -1010,6 +1165,12 @@ class AgentManager:
                     "family": family,
                     "role": getattr(decision, "role", "") or agent.agent_type,
                     "reason": reason,
+                    "assigned_model": active_model,
+                    "assigned_provider_name": active_provider_name,
+                    "assigned_family": active_family,
+                    "assigned_reason": active_reason,
+                    "attempt_outcome": attempt_outcome,
+                    "provenance_source": provenance_source,
                 }
             )
         return info
