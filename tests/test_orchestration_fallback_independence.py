@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from src.agents.base_agent import BaseAgent
 from src.api.executions import _persist_agent_runs
 from src.database.base import Base
 from src.database.models import AgentRun
@@ -197,6 +198,54 @@ async def test_manager_critic_retry_and_reroute_avoid_active_solver_only(
     for _ in range(3):
         manager.breaker.record_failure("pa-oss", "critic")
     assert manager.reroute_open_circuit(critic) is None
+
+
+@pytest.mark.parametrize("critic_path", ["manager_retry", "circuit", "validation"])
+@pytest.mark.parametrize("solver_path", ["manager_retry", "circuit", "validation"])
+async def test_critic_fallback_after_solver_fallback_never_reuses_its_family(
+    tmp_path: Path, solver_path: str, critic_path: str
+) -> None:
+    """Solver llama falls back to gemini, then critic qwen needs a fallback:
+    it must skip gemini on every solver/critic fallback path combination."""
+    faults = {"manager_retry": "rate_limit", "validation": "malformed"}
+    both = ["solver", "critic"]
+    providers = {
+        "pa": [{"id": "pa-llama", "family": "llama", "roles": ["solver"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": both}],
+        "pc": [{"id": "pc-gem", "family": "gemini", "roles": both}],
+        "pd": [{"id": "pd-mist", "family": "mistral", "roles": both}],
+    }
+    router, _ = _router(
+        tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    router._providers["pa"] = MockProvider(
+        always_fail={"solver": faults.get(solver_path, "")}, provider_name="pa"
+    )
+    router._providers["pb"] = MockProvider(
+        always_fail={"critic": faults.get(critic_path, "")}, provider_name="pb"
+    )
+    router._providers["pc"] = MockProvider(provider_name="pc")
+    router._providers["pd"] = MockProvider(provider_name="pd")
+
+    manager = AgentManager(router, "exec-sequential-fallback")
+    solver, critic = manager.create_team(_team("solver", "critic"))
+    assert (solver.family, critic.family) == ("llama", "qwen")
+    # Control: with the exclusions from team creation, gemini is the critic's
+    # first fallback, so only a refreshed exclusion keeps the critic off it.
+    stale = router.fallback_for(manager._decisions[critic.agent_id], RuntimeError())
+    assert stale is not None
+    assert stale.family == "gemini"
+
+    async def _run(agent: BaseAgent, path: str) -> str:
+        if path == "circuit":
+            for _ in range(3):
+                manager.breaker.record_failure(agent.model, agent.agent_type)
+            assert manager.reroute_open_circuit(agent) is not None
+            agent = manager.agents[agent.agent_id]
+        return (await manager._run_with_retry(agent, "Question?")).family
+
+    assert await _run(solver, solver_path) == "gemini"
+    assert await _run(critic, critic_path) == "mistral"
 
 
 async def test_solver_validation_fallback_cannot_use_assigned_critic_family(
