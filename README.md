@@ -197,7 +197,9 @@ You don't have to build a new agent to make Assembly better. High-impact contrib
 - **Security and privacy:** strengthen key handling, redaction, safe defaults, dependency review, and threat-model documentation.
 - **Docs and developer experience:** make setup clearer, reduce first-run friction, and add small reproducible examples.
 
-The following starter tasks are individually scoped and have acceptance criteria in their issue descriptions. Before implementing any of them, comment on the issue asking a maintainer to assign it to you, then wait until GitHub shows the issue assigned to your account. Do not begin implementation or open a pull request before that assignment is confirmed. A request for assignment does not reserve the issue, and **help wanted** or **good first issue** labels are not permission to start. See [CONTRIBUTING.md](CONTRIBUTING.md#issue-assignment-and-claiming) for the full process.
+The following starter tasks are individually scoped and have acceptance criteria in their issue descriptions. Before implementing any of them, follow the maintainer verification and assignment process in [CONTRIBUTING.md](CONTRIBUTING.md#issue-reporting-verification-assignment-and-claiming). Do not begin implementation or open a pull request until the issue is verified, the scope is approved, and GitHub shows it assigned to your account by a maintainer.
+
+Found a legitimate bug, regression, documentation gap, or actionable improvement that is not already tracked? **Please create an issue in the GitHub Issues section.** Reporting a problem is a valued contribution, even when you do not plan to fix it yourself. You may express interest in working on an issue you create, but issue creation does not reserve it or authorize implementation. Maintainers must review and verify the report and explicitly assign it to you before you start. Suspected security vulnerabilities must be reported privately as described in [SECURITY.md](SECURITY.md), not through a public issue.
 
 - **CI and API contracts:** [#70 — Fail CI when the generated execution event schema is stale](https://github.com/anubhab7105/Assembly/issues/70) — add an offline check that keeps the committed event schema aligned with the backend.
 - **Developer experience:** [#71 — Test dev launcher cleanup when startup fails](https://github.com/anubhab7105/Assembly/issues/71) — add deterministic tests for child-process cleanup in the local web launcher.
@@ -208,7 +210,7 @@ The following starter tasks are individually scoped and have acceptance criteria
 
 Issues labeled **good first issue** are intended as approachable newcomer tasks. **help wanted** identifies work where additional community contributions are especially welcome.
 
-Start with one small, reproducible improvement. If you have a different idea, open an issue to discuss its scope before investing in a large change.
+Whether you choose a listed starter task or report a new problem, wait for maintainer verification and assignment before doing implementation work. The project follows a one-active-issue-at-a-time contribution process; see [the contributor guide](CONTRIBUTING.md#active-issue-limits-and-fair-allocation) for details.
 
 ## Local web demo fallback
 
