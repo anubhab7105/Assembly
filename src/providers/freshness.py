@@ -289,22 +289,23 @@ def _evaluate_family_headroom(
                     "and another distinct model family is enabled "
                     f"(at least {warn_at} distinct usable model families required)."
                 )
+            elif count < warn_at:
+                # Covering the role(s) alone may still leave too few families.
+                remediation = (
+                    "Runs are blocked until verified quota metadata covers them "
+                    f"and restores at least {warn_at} distinct usable model families."
+                )
             else:
                 remediation = (
                     "Runs are blocked until verified quota metadata covers them."
                 )
         else:
-            if family_shortfall:
-                remediation = (
-                    "Runs are blocked until enabled catalog models and verified "
-                    "quota metadata cover them and provide at least "
-                    f"{warn_at} distinct usable model families."
-                )
-            else:
-                remediation = (
-                    "Runs are blocked until enabled catalog models and verified "
-                    "quota metadata cover them."
-                )
+            # Only some missing roles are covered, so no family is ready yet.
+            remediation = (
+                "Runs are blocked until enabled catalog models and verified "
+                "quota metadata cover them and provide at least "
+                f"{warn_at} distinct usable model families."
+            )
         warning = (
             "No usable model is available for the required "
             + " and ".join(missing_roles)

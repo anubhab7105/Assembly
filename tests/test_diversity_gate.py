@@ -311,6 +311,28 @@ def _write_metadata_catalog(
     return load_models_config(path)
 
 
+def test_metadata_hint_does_not_promise_three_families(
+    tmp_path: Path, fake_key: str
+) -> None:
+    """One ready family plus one stale, unkeyed provider cannot reach three."""
+    from datetime import date, timedelta
+
+    stale_date = (date.today() - timedelta(days=30)).isoformat()
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "fresh_a": {"family": "gpt-oss"},
+            "stale_p": {"family": "gemma", "quota_last_verified": stale_date},
+        },
+    )
+    gate = ModelRouter(config=config, keys={"fresh_a": fake_key}).diversity_gate()
+    assert gate.level == "BLOCKED"
+    reason = gate.reasons[0]
+    assert "stale: stale_p" in reason
+    assert "needs a saved API key" in reason
+    assert "to reach 3 families" not in reason
+
+
 def test_warn_lists_metadata_excluded_providers_without_misleading_key_hint(
     tmp_path: Path, fake_key: str
 ) -> None:
@@ -625,14 +647,14 @@ def test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up(
 
 
 @pytest.mark.parametrize("verified_count", [0, 1])
-def test_api_run_blocked_metadata_exclusion_consistent_zero_and_partial_verified(
+def test_api_run_blocked_omits_unkeyed_stale_providers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_key: str,
     verified_count: int,
 ) -> None:
-    """Zero-verified and partially-verified automatic runs must report the same
-    metadata-exclusion diagnostics for unkeyed stale catalog providers."""
+    """Zero-verified and partially verified automatic runs must both omit
+    unkeyed stale catalog providers from the blocked detail."""
     from datetime import date, timedelta
 
     from fastapi.testclient import TestClient
@@ -680,6 +702,11 @@ def test_api_run_blocked_metadata_exclusion_consistent_zero_and_partial_verified
 def test_api_run_blocked_includes_router_metadata_exclusion_detail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_key: str
 ) -> None:
+    """Covers only the pass-through of the gate's reason into the 400 detail.
+
+    The context is stubbed with the full catalog; the real builder keeps only
+    verified providers, so its gate has no stale provider to list.
+    """
     from datetime import date, timedelta
 
     from fastapi.testclient import TestClient

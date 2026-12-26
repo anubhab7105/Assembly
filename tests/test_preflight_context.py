@@ -1312,3 +1312,315 @@ def test_valid_role_pin_is_not_rejected_for_reduced_diversity(
         [{"agent_type": role, "role_description": role} for role in expected]
     )
     assert {d.role: d.family for d in routing.decisions} == expected
+
+
+_THIN_LIMITS = {"rpm": 60, "rpd": 1, "tpm": 10000}
+_CORE_ROLES = ["solver", "critic", "researcher"]
+
+
+@pytest.mark.parametrize(
+    ("catalog", "expected"),
+    [
+        (
+            # The nearly spent mistral must not hide that qwen is the critic's
+            # only affordable family.
+            {
+                "groq": [("llama", ["solver"])],
+                "cerebras": [("qwen", ["critic", "researcher"])],
+                "openrouter": [("gemini", ["researcher"])],
+                "mistral-thin": [("mistral", _CORE_ROLES)],
+            },
+            {"solver": "llama", "critic": "qwen", "researcher": "gemini"},
+        ),
+        (
+            # The unpinned team reaches a third family only through the nearly
+            # spent gemini.
+            {
+                "groq": [
+                    ("gpt-oss", ["solver", "critic"]),
+                    ("llama", ["solver", "researcher"]),
+                ],
+                "gemini-thin": [("gemini", _CORE_ROLES)],
+            },
+            {"solver": "llama", "critic": "gpt-oss", "researcher": "llama"},
+        ),
+        (
+            # The unpinned team has three affordable families, but the pin
+            # misses the third only because gemini is nearly spent.
+            {
+                "groq": [("llama", _CORE_ROLES)],
+                "cerebras": [("mistral", _CORE_ROLES)],
+                "openrouter": [("qwen", ["solver"])],
+                "gemini-thin": [("gemini", _CORE_ROLES)],
+            },
+            {"solver": "llama", "critic": "mistral", "researcher": "mistral"},
+        ),
+    ],
+)
+def test_role_pin_is_not_rejected_because_of_thin_quota(
+    catalog: dict[str, list[tuple[str, list[str]]]], expected: dict[str, str]
+) -> None:
+    """A nearly spent provider alone must not turn a valid pin into an error."""
+    for thin in (True, False):
+        ctx = _ctx_with_catalog(
+            {
+                provider.removesuffix("-thin"): [
+                    {
+                        "id": f"{family}-m",
+                        "family": family,
+                        "roles": roles,
+                        **(
+                            {"limits": _THIN_LIMITS}
+                            if thin and provider.endswith("-thin")
+                            else {}
+                        ),
+                    }
+                    for family, roles in models
+                ]
+                for provider, models in catalog.items()
+            },
+            provider_keys={
+                provider.removesuffix("-thin"): f"sk-TEST-KEY-{index}"
+                for index, provider in enumerate(catalog)
+            },
+            pins={"solver": "llama-m"},
+        )
+        routing = ctx.router.route_team([{"agent_type": role} for role in expected])
+        if thin:
+            assert {d.role: d.family for d in routing.decisions} == expected
+        else:
+            assert len(routing.families) == 3
+
+
+def test_solver_pin_leaves_the_critic_a_family_of_its_own() -> None:
+    """Later roles must not use up the critic's families when the solver is pinned."""
+    ctx = _ctx_with_catalog(
+        {
+            "groq": [
+                {"id": "gpt-oss-m", "family": "gpt-oss", "roles": ["solver"]},
+                {
+                    "id": "mistral-m",
+                    "family": "mistral",
+                    "roles": ["researcher", "synthesizer", "critic"],
+                },
+            ],
+            "cerebras": [
+                {
+                    "id": "gemini-m",
+                    "family": "gemini",
+                    "roles": ["researcher", "synthesizer", "critic"],
+                },
+                {"id": "qwen-m", "family": "qwen", "roles": ["researcher"]},
+            ],
+        },
+        provider_keys={"groq": CANARY_PROV, "cerebras": "csk-TEST-KEY-222"},
+        pins={"solver": "gpt-oss-m"},
+    )
+    routing = ctx.router.route_team(
+        [
+            {"agent_type": role}
+            for role in ("solver", "researcher", "synthesizer", "critic")
+        ]
+    )
+    assert len(routing.families) == 4
+
+
+@pytest.mark.parametrize("pinned", ["qwen-m", "gemini-m"])
+def test_researcher_pin_keeps_two_solvers_in_distinct_families(pinned: str) -> None:
+    """A family the pinned researcher uses is still free for the second solver."""
+    ctx = _ctx_with_catalog(
+        {
+            "groq": [
+                {
+                    "id": "gpt-oss-m",
+                    "family": "gpt-oss",
+                    "roles": ["solver", "critic"],
+                },
+                {"id": "qwen-m", "family": "qwen", "roles": ["solver", "researcher"]},
+            ],
+            "gemini": [{"id": "gemini-m", "family": "gemini", "roles": _CORE_ROLES}],
+        },
+        provider_keys={"groq": CANARY_PROV, "gemini": "AIza-TEST-KEY-222"},
+        pins={"researcher": pinned},
+    )
+    routing = ctx.router.route_team(
+        [{"agent_type": role} for role in ("solver", "solver", "researcher", "critic")]
+    )
+    solvers = {d.family for d in routing.decisions if d.role == "solver"}
+    critics = {d.family for d in routing.decisions if d.role == "critic"}
+    assert len(solvers) == 2
+    assert not solvers & critics
+    assert not any("Solver family reused" in w for w in routing.warnings)
+
+
+def test_solver_pin_with_two_solvers_is_not_rejected_because_of_thin_quota() -> None:
+    """The distinct-solver check must not count a family only thin quota frees."""
+    for limits in (_THIN_LIMITS, {}):
+        ctx = _ctx_with_catalog(
+            {
+                "gemini": [
+                    {
+                        "id": "gemini-m",
+                        "family": "gemini",
+                        "roles": _CORE_ROLES,
+                        "limits": limits,
+                    }
+                ],
+                "groq": [
+                    {
+                        "id": "llama-m",
+                        "family": "llama",
+                        "roles": ["solver"],
+                        "limits": limits,
+                    }
+                ],
+                "cerebras": [
+                    {"id": "qwen-m", "family": "qwen", "roles": ["solver", "critic"]}
+                ],
+            },
+            provider_keys={
+                "groq": CANARY_PROV,
+                "cerebras": "csk-TEST-KEY-222",
+                "gemini": "gm-TEST-KEY-333",
+            },
+            pins={"solver": "llama-m"},
+        )
+        routing = ctx.router.route_team(
+            [
+                {"agent_type": role}
+                for role in ("solver", "solver", "critic", "critic", "researcher")
+            ]
+        )
+        assert len(routing.families) == 3
+
+
+def test_researcher_pin_keeps_solvers_distinct_when_solver_providers_are_thin() -> None:
+    """A thin critic family is not held back when the pinned one serves the critic."""
+    ctx = _ctx_with_catalog(
+        {
+            "groq": [
+                {
+                    "id": "mistral-m",
+                    "family": "mistral",
+                    "roles": ["solver", "critic"],
+                    "limits": _THIN_LIMITS,
+                },
+                {
+                    "id": "llama-m",
+                    "family": "llama",
+                    "roles": ["solver", "critic"],
+                    "limits": _THIN_LIMITS,
+                },
+            ],
+            "cerebras": [
+                {"id": "oss-m", "family": "gpt-oss", "roles": ["critic", "researcher"]}
+            ],
+            "gemini": [
+                {
+                    "id": "oss-thin",
+                    "family": "gpt-oss",
+                    "roles": ["solver"],
+                    "limits": _THIN_LIMITS,
+                }
+            ],
+        },
+        provider_keys={
+            "groq": CANARY_PROV,
+            "cerebras": "csk-TEST-KEY-222",
+            "gemini": "gm-TEST-KEY-333",
+        },
+        pins={"researcher": "oss-m"},
+    )
+    routing = ctx.router.route_team(
+        [{"agent_type": r} for r in ("solver", "solver", "critic", "researcher")]
+    )
+    assert [d.family for d in routing.decisions] == [
+        "mistral",
+        "llama",
+        "gpt-oss",
+        "gpt-oss",
+    ]
+
+
+def test_solver_pin_check_compares_both_teams_with_ample_quota() -> None:
+    """A thin family must not hide that the pin itself makes solvers share one."""
+    from src.providers.router import PinViolationError
+
+    ctx = _ctx_with_catalog(
+        {
+            "groq": [
+                {
+                    "id": "llama-m",
+                    "family": "llama",
+                    "roles": _CORE_ROLES,
+                    "limits": _THIN_LIMITS,
+                }
+            ],
+            "cerebras": [
+                {"id": f"{family}-m", "family": family, "roles": _CORE_ROLES}
+                for family in ("mistral", "qwen")
+            ],
+        },
+        provider_keys={"groq": CANARY_PROV, "cerebras": "csk-TEST-KEY-222"},
+        pins={"solver": "qwen-m"},
+    )
+    with pytest.raises(PinViolationError, match="solver pin prevents"):
+        ctx.router.route_team(
+            [
+                {"agent_type": role}
+                for role in ("solver", "solver", "critic", "researcher")
+            ]
+        )
+
+
+def test_role_pin_that_costs_a_family_is_still_rejected_with_thin_quota() -> None:
+    """An unrelated nearly spent provider does not excuse a conflicting pin."""
+    from src.providers.router import PinViolationError
+
+    ctx = _ctx_with_catalog(
+        {
+            "groq": [
+                {"id": "llama-m", "family": "llama", "roles": ["solver", "researcher"]}
+            ],
+            "cerebras": [{"id": "qwen-m", "family": "qwen", "roles": ["critic"]}],
+            "openrouter": [{"id": "gemini-m", "family": "gemini", "roles": ["solver"]}],
+            "mistral": [
+                {
+                    "id": "mistral-m",
+                    "family": "mistral",
+                    "roles": ["solver"],
+                    "limits": _THIN_LIMITS,
+                }
+            ],
+        },
+        provider_keys={
+            "groq": CANARY_PROV,
+            "cerebras": "csk-TEST-KEY-222",
+            "openrouter": "sk-TEST-KEY-333",
+            "mistral": "mk-TEST-KEY-444",
+        },
+        pins={"solver": "llama-m"},
+    )
+    with pytest.raises(PinViolationError, match="reduce the team's final"):
+        ctx.router.route_team([{"agent_type": role} for role in _CORE_ROLES])
+
+
+def test_pinned_route_rejects_family_outside_allowed_families() -> None:
+    """route() applies allowed_families to a pinned role, by keyword or position."""
+    from src.providers.router import PinViolationError
+
+    ctx = _ctx_with_catalog(
+        {
+            "groq": [{"id": "llama-m", "family": "llama", "roles": _CORE_ROLES}],
+            "cerebras": [{"id": "qwen-m", "family": "qwen", "roles": _CORE_ROLES}],
+        },
+        provider_keys={"groq": CANARY_PROV, "cerebras": "csk-TEST-KEY-222"},
+        pins={"solver": "llama-m"},
+    )
+    positional = ("general", "medium", 5, None)
+    assert ctx.router.route("solver", allowed_families=["llama"]).family == "llama"
+    assert ctx.router.route("solver", *positional, ["llama"]).family == "llama"
+    with pytest.raises(PinViolationError):
+        ctx.router.route("solver", allowed_families=["qwen"])
+    with pytest.raises(PinViolationError):
+        ctx.router.route("solver", *positional, ["qwen"])

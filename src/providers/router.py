@@ -426,7 +426,8 @@ class ModelRouter:
         if excluded_summary:
             return (
                 "No additional fresh providers are available; update verified "
-                f"quota metadata in models.yaml to reach 3 families ({excluded_summary})."
+                f"quota metadata in models.yaml to add model families ({excluded_summary}). "
+                "Each provider also needs a saved API key."
             )
         return "Add another provider key to reach 3 families."
 
@@ -601,6 +602,7 @@ class ModelRouter:
         allowed_families: list[str] | None = None,
         *,
         forbid_families: set[str] | None = None,
+        assume_affordable: bool = False,
         today: date | None = None,
     ) -> list[tuple[str, str, str]]:
         """Usable candidates: live, role-matching, unexhausted, affordable.
@@ -611,6 +613,7 @@ class ModelRouter:
         families excluded for a critic) are applied before deciding whether
         the affordable pool is non-empty, so a forbidden affordable model
         never blocks an independent thin-quota candidate.
+        `assume_affordable` treats every usable model as affordable.
         """
         current_date = today if today is not None else date.today()
         affordable = self._affordable(time_budget_minutes, today=current_date)
@@ -618,7 +621,8 @@ class ModelRouter:
         usable = [
             (pid, mid, fam)
             for pid, mid, fam in role_models
-            if self._usable_model(pid, mid) and affordable.get(pid, False)
+            if self._usable_model(pid, mid)
+            and (assume_affordable or affordable.get(pid, False))
         ]
         if allowed_families is not None:
             usable = [c for c in usable if c[2] in allowed_families]
@@ -790,17 +794,21 @@ class ModelRouter:
         *,
         avoid_families: Collection[str] | None = None,
         solver_count: int = 1,
+        assume_affordable: bool = False,
         today: date | None = None,
     ) -> str | None:
         """Pick one critic-capable family to hold back from solver assignment.
 
         Prefers a critic-only family (costs solvers nothing), then a
         thin-quota/non-affordable critic family when an affordable solver
-        family remains, and finally the last catalog-order viable family so
-        earlier catalog families stay available for solvers. When
+        family remains, and finally the last catalog-order viable family
+        (one the critic can afford, if any) so earlier catalog families stay
+        available for solvers. When
         `avoid_families` (e.g. non-critic role pins) is given, avoids those
         families across tiers whenever an unavoided critic candidate still
-        preserves solver-family spread.
+        preserves solver-family spread. Thin-quota families are skipped when
+        enough affordable families remain for the whole team; otherwise one
+        may still be held back in case the critic has to use it.
         """
         critic_families = self._usable_role_families(
             "critic", allowed_families, today=today
@@ -817,11 +825,45 @@ class ModelRouter:
             dict.fromkeys(
                 c[2]
                 for c in self._candidates(
-                    "solver", time_budget_minutes, allowed_families, today=today
+                    "solver",
+                    time_budget_minutes,
+                    allowed_families,
+                    assume_affordable=assume_affordable,
+                    today=today,
                 )
             )
         )
+        affordable_critics = {
+            c[2]
+            for c in self._candidates(
+                "critic",
+                time_budget_minutes,
+                allowed_families,
+                assume_affordable=assume_affordable,
+                today=today,
+            )
+        }
+        solvers_wanted = max(solver_count, 1)
         avoid = {str(f).strip() for f in (avoid_families or ()) if str(f).strip()}
+        solver_pool = set(affordable_solvers) - avoid
+        if len(solver_pool) < solvers_wanted:
+            solver_pool = set(affordable_solvers)
+        # With enough affordable families for the solvers, the critic and one more
+        # role (or one that solvers will not take), the critic can be routed to an
+        # affordable one, so holding back a thin-quota family would only take it
+        # away from the solvers. Otherwise the critic may need to fail open onto a
+        # thin family.
+        critic_stays_affordable = (
+            bool(affordable_critics - solver_pool)
+            or len(affordable_critics.union(affordable_solvers)) > solvers_wanted + 1
+        )
+        if critic_stays_affordable:
+            viable = [
+                fam
+                for fam in viable
+                if fam in affordable_critics
+                and sum(1 for sf in affordable_solvers if sf != fam) >= solvers_wanted
+            ] or viable
 
         def _select(candidates: list[str]) -> str:
             critic_only = [fam for fam in candidates if fam not in solver_families]
@@ -836,7 +878,12 @@ class ModelRouter:
                 ]
                 if non_affordable_solver:
                     return non_affordable_solver[-1]
-                return leaves_affordable[-1]
+                # Each of these costs the solvers one family, so prefer one the
+                # critic can afford.
+                return (
+                    [fam for fam in leaves_affordable if fam in affordable_critics]
+                    or leaves_affordable
+                )[-1]
             return candidates[-1]
 
         if avoid:
@@ -873,6 +920,7 @@ class ModelRouter:
         allowed_families: list[str] | None = None,
         *,
         role_pins: Mapping[str, RoutingDecision] | None = None,
+        assume_affordable: bool = False,
         today: date | None = None,
     ) -> TeamRouting:
         """Route a whole team with family-diversity guarantees.
@@ -892,6 +940,7 @@ class ModelRouter:
         - `role_pins` (per-role model pins) are honored before routing
           unpinned roles so solver/critic independence is evaluated against
           the effective pinned team.
+        - `assume_affordable` ignores thin quotas (what-if comparisons only).
         """
         today = today or date.today()
         self._enforce_minimum(today=today)
@@ -924,12 +973,25 @@ class ModelRouter:
                 "independence cannot be guaranteed. Pin the critic or solver "
                 "to a different model family."
             )
-        # Usable families per unpinned role, so an earlier pick can leave a
-        # later role its only unused family instead of collapsing the spread.
+
+        def _drawn_families(role: str, forbid: set[str] | None = None) -> set[str]:
+            """Families a role would really be routed from right now."""
+            return {
+                family
+                for _, _, family in self._candidates(
+                    role,
+                    time_budget_minutes,
+                    allowed,
+                    forbid_families=forbid,
+                    assume_affordable=assume_affordable,
+                    today=today,
+                )
+            }
+
+        # Known per unpinned role up front, so an earlier pick can leave the
+        # later roles enough unused families instead of collapsing the spread.
         role_options = {
-            role: set(self._usable_role_families(role, allowed, today=today))
-            for role in team_roles
-            if role not in pins
+            role: _drawn_families(role) for role in team_roles if role not in pins
         }
         reserved_critic_families: set[str] = set()
         if has_solver and has_critic:
@@ -956,6 +1018,7 @@ class ModelRouter:
                     allowed,
                     avoid_families=pinned_other_families | sole_source_families,
                     solver_count=solver_count,
+                    assume_affordable=assume_affordable,
                     today=today,
                 )
                 if reserved:
@@ -1000,6 +1063,13 @@ class ModelRouter:
                 forbid = set(reserved_critic_families)
             else:
                 forbid = set()
+                if "critic" in role_options:
+                    # Solvers are placed, so the critic's real pool is known;
+                    # a reserved family outside it is free for this role.
+                    role_options["critic"] = _drawn_families(
+                        "critic", set(solver_families)
+                    )
+                    reserved_critic_families &= role_options["critic"]
             if agent_type in pins:
                 pinned_decision = pins[agent_type]
                 if (
@@ -1023,26 +1093,36 @@ class ModelRouter:
                     time_budget_minutes,
                     allowed,
                     forbid_families=forbid,
+                    assume_affordable=assume_affordable,
                     today=today,
                 )
-                prefer_avoid = (
-                    set()
-                    if agent_type in ("solver", "critic")
-                    else set(reserved_critic_families)
+                fresh = {c[2] for c in candidates} - set(used_families) - forbid
+                later_roles = [
+                    role
+                    for i in order[position + 1 :]
+                    if (role := specs[i]["agent_type"]) not in pins
+                ]
+                preferred = self._widest_spread(
+                    fresh,
+                    set(used_families),
+                    [
+                        role_options[role] - reserved_critic_families
+                        if role == "solver"
+                        else role_options[role]
+                        for role in later_roles
+                    ],
+                    solver_slots=later_roles.count("solver"),
                 )
-                later_roles = [specs[i]["agent_type"] for i in order[position + 1 :]]
-                for role in set(later_roles) - {agent_type}:
-                    unused = role_options.get(role, set()) - set(used_families)
-                    if role != "critic":
-                        unused -= reserved_critic_families
-                    if len(unused) <= later_roles.count(role):
-                        prefer_avoid |= unused
+                if agent_type not in ("solver", "critic"):
+                    preferred = preferred - reserved_critic_families or preferred
+                prefer_avoid = fresh - preferred
                 decision = self._pick(
                     agent_type,
                     candidates,
                     used_families,
                     forbid,
                     prefer_avoid=prefer_avoid,
+                    solver_families=solver_families,
                 )
                 if decision is None:
                     if allowed is not None:
@@ -1102,6 +1182,43 @@ class ModelRouter:
             decisions=decisions, warnings=warnings, degraded=degraded, families=families
         )
 
+    @staticmethod
+    def _widest_spread(
+        fresh: set[str],
+        used: set[str],
+        later_options: list[set[str]],
+        *,
+        solver_slots: int = 0,
+    ) -> set[str]:
+        """Families from `fresh` that leave the most later agents one of their own.
+
+        `later_options` holds the families open to each agent still to be
+        routed, solvers first. The agents are matched to families jointly,
+        because two roles can compete for the same scarce ones.
+        """
+
+        def _distinct(slots: list[set[str]]) -> int:
+            holder: dict[str, int] = {}
+
+            def _place(slot: int, seen: set[str]) -> bool:
+                for family in slots[slot]:
+                    if family in seen:
+                        continue
+                    seen.add(family)
+                    if family not in holder or _place(holder[family], seen):
+                        holder[family] = slot
+                        return True
+                return False
+
+            return sum(_place(slot, set()) for slot in range(len(slots)))
+
+        spread: dict[str, tuple[int, int]] = {}
+        for family in fresh:
+            slots = [options - used - {family} for options in later_options]
+            spread[family] = (_distinct(slots), _distinct(slots[:solver_slots]))
+        best = max(spread.values(), default=(0, 0))
+        return {family for family, score in spread.items() if score == best}
+
     def _pick(
         self,
         agent_type: str,
@@ -1110,8 +1227,12 @@ class ModelRouter:
         forbid_families: set[str],
         *,
         prefer_avoid: set[str] | None = None,
+        solver_families: Collection[str] = (),
     ) -> RoutingDecision | None:
-        """Best candidate: fresh family, then any non-forbidden family."""
+        """Best candidate: fresh family, then any non-forbidden family.
+
+        A solver that must reuse a family prefers one no other solver holds.
+        """
         if not candidates:
             return None
         fresh = [
@@ -1124,6 +1245,8 @@ class ModelRouter:
             if unavoided:
                 fresh = unavoided
         allowed = [c for c in candidates if c[2] not in forbid_families]
+        if agent_type == "solver":
+            allowed = [c for c in allowed if c[2] not in solver_families] or allowed
         if fresh:
             provider_id, model_id, family = fresh[0]
             reason = f"first {agent_type} model on unused family {family}"

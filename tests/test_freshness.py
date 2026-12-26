@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 import src.api.freshness as freshness_api
 from src.api.freshness import router as freshness_router
 from src.providers.config import (
+    QUOTA_METADATA_MAX_AGE_DAYS,
     ModelsConfig,
     load_models_config,
     provider_limits_issue,
@@ -860,7 +861,7 @@ def test_family_headroom_missing_critic_role_is_blocked(tmp_path: Path) -> None:
     assert hr.missing_roles == ["critic"]
     assert hr.headroom_above_minimum == 0
     assert hr.warning is not None and "critic" in hr.warning
-    assert "verified quota metadata covers them" in hr.warning
+    assert "Runs are blocked until verified quota metadata covers them." in hr.warning
     assert "stale: critic_stale" in hr.warning
 
 
@@ -956,7 +957,10 @@ def test_family_headroom_missing_roles_with_partial_metadata_exclusion(
     assert hr.blocked is True
     assert hr.missing_roles == ["critic", "solver"]
     assert hr.warning is not None
-    assert "enabled catalog models and verified quota metadata cover them" in hr.warning
+    assert (
+        "enabled catalog models and verified quota metadata cover them "
+        "and provide at least 2 distinct usable model families." in hr.warning
+    )
     assert "stale: solver_stale" in hr.warning
 
 
@@ -1068,7 +1072,10 @@ def test_family_headroom_missing_critic_distinct_stale_family_no_extra_family(
     assert hr.missing_roles == ["critic"]
     assert hr.warning is not None
     assert "stale: critic_stale" in hr.warning
-    assert "Runs are blocked until verified quota metadata covers them." in hr.warning
+    assert (
+        "Runs are blocked until verified quota metadata covers them "
+        "and restores at least 2 distinct usable model families." in hr.warning
+    )
     assert "another distinct model family" not in hr.warning
 
 
@@ -1107,8 +1114,43 @@ def test_family_headroom_missing_critic_lists_stale_critic_and_distinct_solver(
     assert (
         "Excluded by quota metadata — stale: critic_stale, solver_stale." in hr.warning
     )
-    assert "Runs are blocked until verified quota metadata covers them." in hr.warning
+    # Refreshing only the critic provider would still leave one family.
+    assert (
+        "Runs are blocked until verified quota metadata covers them "
+        "and restores at least 2 distinct usable model families." in hr.warning
+    )
     assert "another distinct model family" not in hr.warning
+
+
+@pytest.mark.parametrize("fresh", [None, "stale_a"])
+def test_family_headroom_advice_names_the_family_minimum_when_all_stale(
+    tmp_path: Path, fresh: str | None
+) -> None:
+    """Refreshing one provider can cover both roles and still leave one family."""
+    config = _catalog(
+        tmp_path,
+        {
+            provider: {
+                "family": family,
+                "roles": ["solver", "critic"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": (
+                    _TODAY if provider == fresh else _TODAY - timedelta(days=30)
+                ).isoformat(),
+            }
+            for provider, family in (("stale_a", "llama"), ("stale_b", "qwen"))
+        },
+    )
+    hr = sweep_freshness(config, today=_TODAY).family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.warning is not None
+    if fresh is None:
+        assert (
+            "Runs are blocked until verified quota metadata covers them "
+            "and restores at least 2 distinct usable model families." in hr.warning
+        )
+    else:
+        assert hr.missing_roles == []
 
 
 def test_family_headroom_missing_critic_with_stale_distinct_solver_only(
@@ -1186,42 +1228,54 @@ def test_family_headroom_matches_router_diversity_gate(tmp_path: Path) -> None:
     assert sweep.family_headroom.roles_ready == gate.roles_ready
 
 
-def test_repo_catalog_headroom_snapshots_keep_unknown_values_null() -> None:
-    config = load_models_config()
+def test_headroom_snapshots_follow_metadata_expiry(tmp_path: Path) -> None:
+    """The same catalog moves from OK to BLOCKED as its metadata ages out."""
+    verified = {
+        "quota_source": "https://example.test/limits",
+        "quota_last_verified": _TODAY.isoformat(),
+        "roles": ["solver", "critic"],
+    }
+    config = _catalog(
+        tmp_path,
+        {
+            "pa": {**verified, "family": "gpt-oss"},
+            "pb": {**verified, "family": "qwen"},
+            "pc": {**verified, "family": "gemini"},
+            "old": {
+                **verified,
+                "family": "gemma",
+                "quota_last_verified": (_TODAY - timedelta(days=30)).isoformat(),
+            },
+            "partial": {**verified, "family": "mistral", "limits": {"rpd": None}},
+            "bare": {"family": "llama", "roles": ["solver", "critic"]},
+        },
+    )
 
-    # On 2026-12-06: groq (gpt-oss, qwen) and gemini (gemini) are fresh (3 families).
-    fresh_day = sweep_freshness(config, today=date(2026, 12, 6))
-    assert fresh_day.providers_by_state.fresh == ["groq", "gemini"]
-    assert fresh_day.providers_by_state.stale == ["openrouter"]
-    assert fresh_day.providers_by_state.incomplete == ["mistral"]
-    assert fresh_day.providers_by_state.missing == [
-        "cerebras",
-        "nvidia",
-        "huggingface",
-    ]
+    fresh_day = sweep_freshness(config, today=_TODAY)
+    assert fresh_day.providers_by_state.fresh == ["pa", "pb", "pc"]
+    assert fresh_day.providers_by_state.stale == ["old"]
+    assert fresh_day.providers_by_state.incomplete == ["partial"]
+    assert fresh_day.providers_by_state.missing == ["bare"]
     assert fresh_day.family_headroom.level == "OK"
     assert fresh_day.family_headroom.families_count == 3
     assert fresh_day.family_headroom.headroom_above_minimum == 1
     assert len(fresh_day.family_headroom.reasons) == 2
 
-    # On 2026-12-21: groq, gemini, and mistral expire past the 14-day window -> BLOCKED.
-    expired_day = sweep_freshness(config, today=date(2026, 12, 21))
+    # Past the freshness window every dated provider expires -> BLOCKED.
+    expired_day = sweep_freshness(
+        config, today=_TODAY + timedelta(days=QUOTA_METADATA_MAX_AGE_DAYS + 1)
+    )
     assert expired_day.providers_by_state.fresh == []
-    assert expired_day.providers_by_state.stale == [
-        "groq",
-        "gemini",
-        "openrouter",
-        "mistral",
-    ]
+    assert expired_day.providers_by_state.stale == ["pa", "pb", "pc", "old", "partial"]
     assert expired_day.family_headroom.level == "BLOCKED"
     assert expired_day.family_headroom.families_count == 0
     assert expired_day.family_headroom.warning is not None
-    assert (
-        "stale: groq, gemini, openrouter, mistral"
-        in expired_day.family_headroom.warning
-    )
+    assert "stale: pa, pb, pc, old, partial" in expired_day.family_headroom.warning
 
-    # Unknown limits remain None (never invented).
+
+def test_repo_catalog_keeps_unknown_limits_null() -> None:
+    """Unknown limits in the real catalog remain None (never invented)."""
+    config = load_models_config()
     assert config.limits_of("mistral", "mistral-small-latest").rpd is None
     assert config.limits_of("openrouter", "google/gemma-4-26b-a4b-it:free").rpd is None
 

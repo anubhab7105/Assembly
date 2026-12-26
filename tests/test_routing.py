@@ -931,6 +931,15 @@ def test_fallback_for_combines_allowed_forbid_and_exclude_across_wrappers(
     assert pin_picked is not None
     assert (pin_picked.provider_name, pin_picked.family) == ("pd", "mistral")
 
+    # allowed_families alone must also reach the inner router: without it the
+    # earlier qwen model would win.
+    for wrapper in (router, rec_router, pin_router):
+        only_allowed = wrapper.fallback_for(
+            first, RuntimeError("boom"), allowed_families=["mistral"]
+        )
+        assert only_allowed is not None
+        assert (only_allowed.provider_name, only_allowed.family) == ("pd", "mistral")
+
     assert _router_method_accepts_kwarg(router, "fallback_for", "allowed_families")
     assert _router_method_accepts_kwarg(rec_router, "fallback_for", "allowed_families")
     assert _router_method_accepts_kwarg(pin_router, "fallback_for", "allowed_families")
@@ -1017,3 +1026,182 @@ def test_critic_reservation_leaves_researcher_its_only_family(tmp_path: Path) ->
         "critic": "mistral",
         "researcher": "llama",
     }
+
+
+def test_solver_leaves_scarce_families_shared_by_later_roles(tmp_path: Path) -> None:
+    """Two later roles compete for the same two families, so both are needed."""
+    providers = {
+        "pa": [{"id": "pa-m", "family": "llama", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-m", "family": "gemini", "roles": ["solver"]}],
+        "pc": [
+            {"id": f"pc-{family}", "family": family, "roles": roles}
+            for family, roles in (
+                ("qwen", ["researcher", "synthesizer"]),
+                ("llama", ["researcher", "synthesizer"]),
+            )
+        ],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    routing = router.route_team(_team("solver", "researcher", "synthesizer"))
+    assert routing.decisions[0].family == "gemini"
+    assert len(routing.families) == 3
+
+
+def test_widest_spread_matches_later_agents_jointly() -> None:
+    """Both orientations, so set order cannot hide a first-come assignment."""
+    spread = ModelRouter._widest_spread
+    assert spread({"x", "a"}, set(), [{"a", "b"}, {"b"}]) == {"x"}
+    assert spread({"x", "b"}, set(), [{"a", "b"}, {"a"}]) == {"x"}
+
+
+# ── Thin quota and family spread ─────────────────────────────────────
+
+THIN_LIMITS = {"rpm": 60, "rpd": 1, "tpm": 10000}
+
+
+def test_critic_is_not_sent_to_a_thin_provider_without_need(tmp_path: Path) -> None:
+    """Holding back llama gains no family, and its only critic model is thin."""
+    providers = {
+        "pa": [{"id": "pa-m", "family": "llama", "roles": ["solver", "researcher"]}],
+        "pb": [{"id": "pb-m", "family": "qwen", "roles": ["solver", "critic"]}],
+        "pc": [
+            {
+                "id": "pc-m",
+                "family": "llama",
+                "roles": ["solver", "critic"],
+                "limits": THIN_LIMITS,
+            }
+        ],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    routing = router.route_team(_team("solver", "critic"))
+    assert [(d.provider_name, d.family) for d in routing.decisions] == [
+        ("pa", "llama"),
+        ("pb", "qwen"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "providers",
+    [
+        # qwen is affordable for solvers only; its critic model is thin, so
+        # reserving qwen for the critic would waste the family.
+        {
+            "pa": [("qwen", ["solver"])],
+            "pb": [("gemini", list(ALL_CORE))],
+            "pc": [("llama", ["solver", "critic"])],
+            "pd-thin": [("qwen", ["critic", "researcher"])],
+        },
+        # A thin critic family must not be held back from the solver either.
+        {
+            "pa": [("llama", list(ALL_CORE))],
+            "pb": [("qwen", ["solver"])],
+            "pc-thin": [("gemini", ["solver", "critic"])],
+            "pd": [("mistral", list(ALL_CORE))],
+        },
+        # The researcher's only affordable family is qwen, although a thin
+        # gpt-oss researcher exists, so the solver must leave qwen free.
+        {
+            "pa-thin": [("gpt-oss", ["researcher"])],
+            "pb": [("qwen", list(ALL_CORE))],
+            "pc": [("gpt-oss", ["solver", "critic"]), ("gemini", ["solver", "critic"])],
+        },
+        # Solvers can take the only affordable critic family, so the critic
+        # still reaches the thin one.
+        {
+            "pa": [
+                ("gpt-oss", ["solver", "critic"]),
+                ("qwen", ["solver", "researcher"]),
+            ],
+            "pb-thin": [("gemini", list(ALL_CORE))],
+        },
+        # The reserved thin critic family (qwen) is never drawn, so the
+        # researcher must be free to use it.
+        {
+            "pa": [("gemini", ["solver"]), ("llama", ["solver"])],
+            "pb": [("gpt-oss", list(ALL_CORE)), ("qwen", ["solver", "researcher"])],
+            "pc-thin": [("qwen", ["critic"])],
+        },
+    ],
+)
+def test_thin_quota_provider_does_not_reduce_family_spread(
+    tmp_path: Path, providers: dict[str, list[tuple[str, list[str]]]]
+) -> None:
+    """A nearly spent provider must not cost an unpinned team a family."""
+    catalog = {
+        pid: [
+            {
+                "id": f"{pid}-{family}",
+                "family": family,
+                "roles": roles,
+                **({"limits": THIN_LIMITS} if pid.endswith("-thin") else {}),
+            }
+            for family, roles in models
+        ]
+        for pid, models in providers.items()
+    }
+    router, _ = _router(tmp_path, catalog, {pid: f"k-{pid}" for pid in catalog})
+    for order in (
+        ("solver", "researcher", "critic"),
+        ("solver", "critic", "researcher"),
+    ):
+        routing = router.route_team(_team(*order))
+        assert len(routing.families) == 3, routing.families
+
+
+def test_unused_thin_critic_reservation_does_not_reduce_larger_team(
+    tmp_path: Path,
+) -> None:
+    """Holding back a thin critic family must not cost a 5-agent team a family."""
+    providers = {
+        "pa": [
+            {"id": "pa-qwen", "family": "qwen", "roles": ["solver"]},
+            {"id": "pa-oss", "family": "gpt-oss", "roles": ["solver", "critic"]},
+            {"id": "pa-mis", "family": "mistral", "roles": list(ALL_CORE)},
+        ],
+        "pb": [
+            {"id": "pb-llama", "family": "llama", "roles": ["solver", "researcher"]}
+        ],
+        "pc": [
+            {
+                "id": "pc-qwen",
+                "family": "qwen",
+                "roles": ["solver", "critic"],
+                "limits": THIN_LIMITS,
+            }
+        ],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    routing = router.route_team(
+        _team("solver", "solver", "critic", "critic", "researcher")
+    )
+    assert len(routing.families) == 4, routing.families
+
+
+def test_researcher_may_use_reserved_family_the_critic_cannot_reach(
+    tmp_path: Path,
+) -> None:
+    """A reserved family served to the critic only by a thin provider is free."""
+    providers = {
+        "pa": [
+            {
+                "id": "pa-mis",
+                "family": "mistral",
+                "roles": ["critic"],
+                "limits": THIN_LIMITS,
+            }
+        ],
+        "pb": [
+            {"id": "pb-qwen", "family": "qwen", "roles": ["critic", "researcher"]},
+            {"id": "pb-mis", "family": "mistral", "roles": ["researcher"]},
+        ],
+        "pc": [{"id": "pc-oss", "family": "gpt-oss", "roles": ["solver"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    routing = router.route_team(_team("solver", "solver", "critic", "researcher"))
+    assert [d.family for d in routing.decisions] == [
+        "gpt-oss",
+        "gpt-oss",
+        "qwen",
+        "mistral",
+    ]
