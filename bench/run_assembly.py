@@ -331,7 +331,10 @@ async def run_all(args: argparse.Namespace, run_id: str) -> list[BenchResult]:
             raise SystemExit("ABORT: --pin-families parsed to no families.")
         print(f"Pinned families (from --pin-families): {', '.join(pinned)}")
     elif pin_team:
-        print("Pinned families: auto (first answered question's families)")
+        print(
+            "Pinned families: auto (answering families of the first question "
+            "that any family answered)"
+        )
     max_wait = _check_pin_wait(getattr(args, "pin_max_wait_seconds", 3600.0))
     max_retries = int(getattr(args, "pin_max_retries", 3) or 0)
     if pin_team and pinned:
