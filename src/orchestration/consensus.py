@@ -19,11 +19,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from src.agents.base_agent import (
-    AgentOutput,
-    AgentValidationError,
-    is_successful_output,
-)
+from src.agents.base_agent import AgentOutput, is_successful_output
 from src.core.config import settings
 from src.core.logging_config import logger
 
@@ -254,24 +250,11 @@ class ConsensusEngine:
             for o in valid_outputs
             if o.position == block_position
         }
-        fallback_critic: Any | None = None
         for critic in critics:
             family = (getattr(critic, "family", "") or "").strip()
-            if not family or family in consensus_families:
-                continue
-            peer_outputs = [o for o in valid_outputs if o.agent_id != critic.agent_id]
-            peer_families = {
-                (o.family or "").strip()
-                for o in peer_outputs
-                if (o.family or "").strip()
-            }
-            if peer_outputs and family not in peer_families:
+            if family and family not in consensus_families:
                 return critic
-            if fallback_critic is None and any(
-                (o.family or "").strip() != family for o in peer_outputs
-            ):
-                fallback_critic = critic
-        return fallback_critic
+        return None
 
     async def adversarial_round(
         self,
@@ -294,24 +277,11 @@ class ConsensusEngine:
         """
         if critic is None:
             return None
-        critic_family = (getattr(critic, "family", "") or "").strip()
-        eligible = [
+        others = [
             o
             for o in outputs
             if o.agent_id != critic.agent_id and is_successful_output(o)
         ]
-        if critic_family:
-            others = [o for o in eligible if (o.family or "").strip() != critic_family]
-            if len(others) < len(eligible):
-                logger.warning(
-                    "Consensus │ Excluding %d same-family output(s) (%s) "
-                    "from adversarial critic %s to preserve independence",
-                    len(eligible) - len(others),
-                    critic_family,
-                    critic.agent_id,
-                )
-        else:
-            others = eligible
         if not others:
             return None
         challenge_fn = getattr(critic, "adversarial_challenge", None)
@@ -322,8 +292,6 @@ class ConsensusEngine:
             f"({getattr(critic, 'family', '')}) assumes the consensus is wrong"
         )
         challenge = await challenge_fn(question, others, round_number)
-        if not is_successful_output(challenge):
-            raise AgentValidationError("adversarial challenge produced unusable output")
         updated = [challenge if o.agent_id == critic.agent_id else o for o in outputs]
         if all(o.agent_id != critic.agent_id for o in outputs):
             updated.append(challenge)

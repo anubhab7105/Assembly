@@ -466,7 +466,7 @@ def _filtered_router(
             # normal fallback chain silently substitute another model.
             if getattr(decision, "role", "") in self._pins:
                 return None
-            from src.agents.base_agent import _call_fallback_for
+            import inspect
 
             forbid = {str(f).strip() for f in (forbid_families or ()) if str(f).strip()}
             exclude = (
@@ -474,14 +474,34 @@ def _filtered_router(
                 if exclude_models is not None
                 else None
             )
-            return _call_fallback_for(
-                self._w.fallback_for,
-                decision,
-                error,
-                forbid,
-                exclude_models=exclude,
-                allowed_families=allowed_families,
-            )
+            inner_fallback = self._w.fallback_for
+            kwargs: dict[str, Any] = {}
+            try:
+                params = list(inspect.signature(inner_fallback).parameters.values())
+            except (TypeError, ValueError):
+                params = []
+            else:
+                has_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params
+                )
+                kw_names = {
+                    p.name
+                    for p in params
+                    if p.kind
+                    in (
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        inspect.Parameter.KEYWORD_ONLY,
+                    )
+                }
+                if allowed_families is not None and (
+                    has_var_kw or "allowed_families" in kw_names
+                ):
+                    kwargs["allowed_families"] = allowed_families
+                if forbid and (has_var_kw or "forbid_families" in kw_names):
+                    kwargs["forbid_families"] = forbid
+                if exclude is not None and (has_var_kw or "exclude_models" in kw_names):
+                    kwargs["exclude_models"] = exclude
+            return inner_fallback(decision, error, **kwargs)
 
         def route_team(self, team: list[dict[str, Any]], *a: Any, **k: Any) -> Any:
             today = k.pop("today", None) or date.today()

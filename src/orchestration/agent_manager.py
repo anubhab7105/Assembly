@@ -6,16 +6,8 @@ Runs agents concurrently using asyncio.
 """
 
 import asyncio
-import dataclasses
-import inspect
-from typing import Any
 
-from src.agents.base_agent import (
-    AgentOutput,
-    BaseAgent,
-    _router_supports_exclude_models,
-    is_successful_output,
-)
+from src.agents.base_agent import AgentOutput, BaseAgent
 from src.agents.critic import CriticAgent
 from src.agents.researcher import ResearcherAgent
 from src.agents.solver import SolverAgent
@@ -59,47 +51,6 @@ _COMPLEXITY_MAX_TOKENS: dict[str, int] = {
 }
 
 
-def _accepts_kwarg(target: Any, name: str) -> bool:
-    """True when `target` explicitly accepts keyword argument `name` or **kwargs."""
-    try:
-        params = inspect.signature(target).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    return any(
-        (
-            p.name == name
-            and p.kind
-            in (
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                inspect.Parameter.KEYWORD_ONLY,
-            )
-        )
-        or p.kind == inspect.Parameter.VAR_KEYWORD
-        for p in params
-    )
-
-
-def _call_fallback_for(
-    fallback_for: Any,
-    current: Any,
-    error: Exception,
-    forbid: set[str],
-    exclude_models: set[tuple[str, str]] | None = None,
-    allowed_families: list[str] | None = None,
-) -> Any:
-    """Invoke router.fallback_for, passing optional kwargs when supported."""
-    kwargs: dict[str, Any] = {}
-    if allowed_families is not None and _accepts_kwarg(
-        fallback_for, "allowed_families"
-    ):
-        kwargs["allowed_families"] = allowed_families
-    if forbid and _accepts_kwarg(fallback_for, "forbid_families"):
-        kwargs["forbid_families"] = forbid
-    if exclude_models and _accepts_kwarg(fallback_for, "exclude_models"):
-        kwargs["exclude_models"] = exclude_models
-    return fallback_for(current, error, **kwargs)
-
-
 def _max_tokens_for_complexity(complexity: str) -> int:
     return _COMPLEXITY_MAX_TOKENS.get((complexity or "").strip().lower(), 2048)
 
@@ -128,25 +79,6 @@ class AgentManager:
         # Per-run health: trips never leak across executions because the
         # orchestrator builds a fresh AgentManager per execute().
         self.breaker = CircuitBreaker()
-        # Actual producing family when a solver's or critic's output came from
-        # a different family than its active agent assignment (e.g. BaseAgent
-        # validation fallback, or a pre-reroute output still active in debate).
-        self._produced_solver_families: dict[str, str] = {}
-        self._produced_critic_families: dict[str, str] = {}
-        # In-flight BaseAgent validation-fallback families selected while an
-        # agent is still awaiting the fallback provider call.
-        self._inflight_solver_families: dict[str, str] = {}
-        self._inflight_critic_families: dict[str, str] = {}
-        # Completed output provenance kept separate from the active agent
-        # assignment so reroutes/collision repairs preserve the original
-        # contribution's provenance until a subsequent output succeeds.
-        self._completed_output_provenance: dict[str, dict[str, str]] = {}
-        # Latest execution attempt outcome per agent ("not_run", "primary_success",
-        # "fallback_success", "failed"), tracked separately from historical
-        # completed-output provenance. "not_run" covers both never-completed and
-        # user-cancelled (asyncio.CancelledError) attempts.
-        self._latest_attempt_outcome: dict[str, str] = {}
-        self._explicit_not_run: set[str] = set()
 
     def create_agent(
         self,
@@ -191,45 +123,30 @@ class AgentManager:
     def _instantiate(
         self,
         spec: dict[str, str],
-        decision: Any,
+        decision,
         agent_id: str | None = None,
         max_tokens: int = 2048,
-        forbid_families: list[str] | tuple[str, ...] | set[str] | None = None,
     ) -> BaseAgent:
         """Build one agent from a routing decision, keeping the agent id stable."""
         if agent_id is None:
             self._agent_counter += 1
             agent_id = f"agent_{self._agent_counter:02d}"
 
-        effective_forbid = (
-            forbid_families
-            if forbid_families is not None
-            else (getattr(decision, "forbid_families", ()) or None)
-        )
         agent_cls = AGENT_CLASSES.get(spec["agent_type"], SolverAgent)
-        init_kwargs: dict[str, Any] = {
-            "agent_id": agent_id,
-            "provider": decision.provider,
-            "model": decision.model,
-            "role_description": spec.get("role_description", ""),
-            "router": self.router,
-            "routing": decision,
-            "family": getattr(decision, "family", ""),
-            "allowed_families": self._allowed_families,
-            "forbid_families": effective_forbid,
-            "max_tokens": max_tokens,
-        }
-        if _accepts_kwarg(agent_cls.__init__, "on_fallback_selected"):
-            role = spec["agent_type"]
-            init_kwargs["on_fallback_selected"] = (
-                lambda aid, fam, r=role: self._record_inflight_fallback(r, aid, fam)
-            )
-        agent = agent_cls(**init_kwargs)
+        agent = agent_cls(
+            agent_id=agent_id,
+            provider=decision.provider,
+            model=decision.model,
+            role_description=spec.get("role_description", ""),
+            router=self.router,
+            routing=decision,
+            family=getattr(decision, "family", ""),
+            allowed_families=self._allowed_families,
+            max_tokens=max_tokens,
+        )
 
         self.agents[agent_id] = agent
         self._decisions[agent_id] = decision
-        self._latest_attempt_outcome[agent_id] = "not_run"
-        self._explicit_not_run.discard(agent_id)
         logger.info(
             f"AgentMgr │ Created {agent_id}: {spec['agent_type']} → "
             f"{decision.provider_name}/{decision.model}"
@@ -282,12 +199,10 @@ class AgentManager:
         )
         self.last_routing = routing
         agent_max_tokens = _max_tokens_for_complexity(complexity)
-        agents = [
+        return [
             self._instantiate(spec, decision, max_tokens=agent_max_tokens)
             for spec, decision in zip(specs, routing.decisions)
         ]
-        self._sync_family_exclusions()
-        return agents
 
     def _create_team_legacy(
         self,
@@ -318,7 +233,6 @@ class AgentManager:
             )
             agents.append(agent)
 
-        self._sync_family_exclusions()
         return agents
 
     async def run_all_independent(
@@ -362,18 +276,9 @@ class AgentManager:
             # leak past this phase, even when this task itself is cancelled.
             await own_tracker.drain()
 
-        # Reconcile caller's agent list with any manager-level retry
-        # replacements so downstream debate/adversarial rounds execute the
-        # active agent instances rather than stale pre-retry ones.
-        for idx, agent in enumerate(agents):
-            current = self.agents.get(agent.agent_id)
-            if current is not None and current is not agent:
-                agents[idx] = current
-
         outputs = []
         for i, result in enumerate(results):
             if isinstance(result, Exception):
-                self._latest_attempt_outcome[agents[i].agent_id] = "failed"
                 logger.error(
                     "AgentMgr │ %s failed (type=%s)",
                     agents[i].agent_id,
@@ -417,25 +322,8 @@ class AgentManager:
         """
         if timeout_s is None:
             return await self._run_with_retry(agent, question)
-        inner_timeout = False
-        try:
-            async with asyncio.timeout(timeout_s):
-                try:
-                    return await self._run_with_retry(
-                        agent, question, timeout_s=timeout_s
-                    )
-                except TimeoutError:
-                    inner_timeout = True
-                    raise
-        except TimeoutError:
-            if not inner_timeout:
-                active = self.agents.get(agent.agent_id, agent)
-                timed_out_model = (
-                    getattr(active, "_last_attempted_model", None) or active.model
-                )
-                self._latest_attempt_outcome[agent.agent_id] = "failed"
-                self.breaker.record_failure(timed_out_model, active.agent_type)
-            raise
+        async with asyncio.timeout(timeout_s):
+            return await self._run_with_retry(agent, question, timeout_s=timeout_s)
 
     async def _run_with_retry(
         self, agent: BaseAgent, question: str, timeout_s: float | None = None
@@ -465,114 +353,48 @@ class AgentManager:
             else None
         )
         try:
-            try:
-                if attempt_cap is None:
+            if attempt_cap is None:
+                out = await agent.run(question)
+            else:
+                async with asyncio.timeout(attempt_cap):
                     out = await agent.run(question)
-                else:
-                    async with asyncio.timeout(attempt_cap):
-                        out = await agent.run(question)
-                if not getattr(out, "outcome", ""):
-                    out.outcome = "primary_success"
-                self._record_output_family(agent, out)
-                self._record_completed_provenance(agent, out)
-                self._latest_attempt_outcome[agent.agent_id] = (
-                    out.outcome if is_successful_output(out) else "failed"
-                )
-                return out
-            finally:
-                self._clear_inflight_fallback(agent.agent_type, agent.agent_id)
+            if not getattr(out, "outcome", ""):
+                out.outcome = "primary_success"
+            return out
         except RETRYABLE_ERRORS as e:
-            failed_model = getattr(agent, "_last_attempted_model", None) or agent.model
-            self.breaker.record_failure(failed_model, agent.agent_type)
-            cross_run_health().record_failure(failed_model, agent.agent_type)
+            self.breaker.record_failure(agent.model, agent.agent_type)
+            cross_run_health().record_failure(agent.model, agent.agent_type)
             decision = self._decisions.get(agent.agent_id)
-            failed_provider = str(getattr(agent, "_last_attempted_provider", "") or "")
-            primary_provider = str(
-                getattr(getattr(agent, "provider", None), "provider_name", "")
-                or getattr(decision, "provider_name", "")
-                or ""
-            )
-            extra_exclude_pairs = (
-                {(failed_provider, failed_model)}
-                if failed_provider
-                and (failed_provider, failed_model) != (primary_provider, agent.model)
-                else None
-            )
-            extra_exclude_names = (
-                {failed_model} if failed_model != agent.model else None
-            )
-            fallback = self._fallback_skipping_open(
-                decision,
-                e,
-                agent.agent_type,
-                exclude_models=extra_exclude_pairs,
-                exclude_model_names=extra_exclude_names,
-            )
+            fallback = self._fallback_skipping_open(decision, e, agent.agent_type)
             if fallback is None:
-                self._latest_attempt_outcome[agent.agent_id] = "failed"
                 raise
             logger.info(
                 f"AgentMgr │ {agent.agent_id} retrying on "
                 f"{fallback.provider_name}/{fallback.model} after {type(e).__name__}"
             )
-            retry_kwargs: dict[str, Any] = {
-                "agent_id": agent.agent_id,
-                "provider": fallback.provider,
-                "model": fallback.model,
-                "role_description": agent.role_description,
-                "router": self.router,
-                "routing": fallback,
-                "family": getattr(fallback, "family", ""),
-                "allowed_families": self._allowed_families,
-                "max_tokens": getattr(agent, "max_tokens", 2048),
-            }
-            retry_forbid = self._forbid_families_for(fallback, agent.agent_type)
-            if _accepts_kwarg(type(agent).__init__, "forbid_families"):
-                retry_kwargs["forbid_families"] = retry_forbid or None
-            if _accepts_kwarg(type(agent).__init__, "on_fallback_selected"):
-                role = agent.agent_type
-                retry_kwargs["on_fallback_selected"] = (
-                    lambda aid, fam, r=role: self._record_inflight_fallback(r, aid, fam)
-                )
-            retry_agent = type(agent)(**retry_kwargs)
+            retry_agent = type(agent)(
+                agent_id=agent.agent_id,
+                provider=fallback.provider,
+                model=fallback.model,
+                role_description=agent.role_description,
+                router=self.router,
+                routing=fallback,
+                family=getattr(fallback, "family", ""),
+                allowed_families=self._allowed_families,
+                max_tokens=getattr(agent, "max_tokens", 2048),
+            )
             if hasattr(agent, "search_results"):
                 retry_agent.search_results = agent.search_results
             self.agents[agent.agent_id] = retry_agent
             self._decisions[agent.agent_id] = fallback
-            self._latest_attempt_outcome[agent.agent_id] = "not_run"
-            if agent.agent_type == "solver":
-                self._produced_solver_families.pop(agent.agent_id, None)
-                self._sync_family_exclusions()
-            elif agent.agent_type == "critic":
-                self._produced_critic_families.pop(agent.agent_id, None)
-                self._sync_family_exclusions()
             try:
                 out = await retry_agent.run(question)
-                out.outcome = (
-                    "fallback_success" if is_successful_output(out) else "failed"
-                )
-                self._record_output_family(retry_agent, out)
-                self._record_completed_provenance(retry_agent, out)
-                self._latest_attempt_outcome[agent.agent_id] = out.outcome
+                out.outcome = "fallback_success"
                 return out
             except RETRYABLE_ERRORS as retry_error:
-                self._latest_attempt_outcome[agent.agent_id] = "failed"
-                failed_model = (
-                    getattr(retry_agent, "_last_attempted_model", None)
-                    or fallback.model
-                )
-                self.breaker.record_failure(failed_model, agent.agent_type)
-                cross_run_health().record_failure(failed_model, agent.agent_type)
+                self.breaker.record_failure(fallback.model, agent.agent_type)
+                cross_run_health().record_failure(fallback.model, agent.agent_type)
                 raise retry_error from e
-            except Exception:
-                self._latest_attempt_outcome[agent.agent_id] = "failed"
-                raise
-            finally:
-                self._clear_inflight_fallback(agent.agent_type, agent.agent_id)
-        except Exception:
-            # asyncio.CancelledError is a BaseException and propagates uncaught, leaving "not_run".
-            self._latest_attempt_outcome[agent.agent_id] = "failed"
-            raise
 
     def should_avoid(self, model: str, role: str) -> bool:
         """True when (model, role) is unhealthy this run or recently.
@@ -584,363 +406,8 @@ class AgentManager:
             model, role
         )
 
-    def _record_output_family(self, agent: BaseAgent, out: AgentOutput) -> None:
-        """Track the producing family when BaseAgent fell back internally."""
-        if agent.agent_type == "solver":
-            produced = self._produced_solver_families
-        elif agent.agent_type == "critic":
-            produced = self._produced_critic_families
-        else:
-            return
-        out_family = str(getattr(out, "family", "") or "").strip()
-        agent_family = str(getattr(agent, "family", "") or "").strip()
-        prev = produced.get(agent.agent_id)
-        if is_successful_output(out) and out_family and out_family != agent_family:
-            produced[agent.agent_id] = out_family
-        else:
-            produced.pop(agent.agent_id, None)
-        if produced.get(agent.agent_id) != prev:
-            self._sync_family_exclusions()
-
-    def _record_solver_output_family(self, agent: BaseAgent, out: AgentOutput) -> None:
-        """Backwards-compatible alias for _record_output_family."""
-        self._record_output_family(agent, out)
-
-    def _output_from_active_agent(
-        self, agent: BaseAgent | None, out: AgentOutput
-    ) -> bool:
-        """True when `out` could have been produced by the currently assigned agent."""
-        if agent is None:
-            return False
-        out_provider = str(getattr(out, "provider", "") or "").strip()
-        out_model = str(getattr(out, "model", "") or "").strip()
-        out_family = str(getattr(out, "family", "") or "").strip()
-        raw_prov = getattr(agent, "last_output_provenance", None)
-        if isinstance(raw_prov, dict) and str(
-            raw_prov.get("outcome") or ""
-        ).strip() not in ("failed", "not_run"):
-            prov_provider = str(raw_prov.get("provider_name") or "").strip()
-            prov_model = str(raw_prov.get("model") or "").strip()
-            prov_family = str(raw_prov.get("family") or "").strip()
-            if (
-                any((prov_provider, prov_model, prov_family))
-                and (not out_family or not prov_family or out_family == prov_family)
-                and (not out_model or not prov_model or out_model == prov_model)
-                and (
-                    not out_provider
-                    or not prov_provider
-                    or out_provider == prov_provider
-                )
-            ):
-                return True
-        active_provider = str(
-            getattr(getattr(agent, "provider", None), "provider_name", "") or ""
-        ).strip()
-        active_model = str(getattr(agent, "model", "") or "").strip()
-        active_family = str(getattr(agent, "family", "") or "").strip()
-        return (
-            (not out_family or not active_family or out_family == active_family)
-            and (not out_model or not active_model or out_model == active_model)
-            and (
-                not out_provider
-                or not active_provider
-                or out_provider == active_provider
-            )
-        )
-
-    def _record_completed_provenance(
-        self, agent: BaseAgent | None, out: AgentOutput
-    ) -> None:
-        """Record provenance for a successful output without losing prior history."""
-        if not is_successful_output(out):
-            return
-        if (
-            getattr(out, "failed_round", None) is not None
-            and out.agent_id in self._completed_output_provenance
-        ):
-            return
-        if (
-            out.agent_id in self._completed_output_provenance
-            and not self._output_from_active_agent(agent, out)
-        ):
-            return
-        raw_prov = getattr(agent, "last_output_provenance", None) if agent else None
-        out_provider = str(getattr(out, "provider", "") or "").strip()
-        out_model = str(getattr(out, "model", "") or "").strip()
-        out_family = str(getattr(out, "family", "") or "").strip()
-        out_outcome = str(getattr(out, "outcome", "") or "").strip()
-
-        agent_prov: dict[str, Any] | None = None
-        if isinstance(raw_prov, dict) and str(
-            raw_prov.get("outcome") or ""
-        ).strip() not in ("failed", "not_run"):
-            prov_family = str(raw_prov.get("family") or "").strip()
-            prov_model = str(raw_prov.get("model") or "").strip()
-            prov_provider = str(raw_prov.get("provider_name") or "").strip()
-            if (
-                any((prov_provider, prov_model, prov_family))
-                and (not out_family or not prov_family or out_family == prov_family)
-                and (not out_model or not prov_model or out_model == prov_model)
-                and (
-                    not out_provider
-                    or not prov_provider
-                    or out_provider == prov_provider
-                )
-            ):
-                agent_prov = raw_prov
-
-        active_provider = (
-            str(
-                getattr(getattr(agent, "provider", None), "provider_name", "") or ""
-            ).strip()
-            if agent is not None
-            else ""
-        )
-        active_model = str(getattr(agent, "model", "") or "").strip() if agent else ""
-        active_family = str(getattr(agent, "family", "") or "").strip() if agent else ""
-
-        provider_name = out_provider or (
-            str(agent_prov.get("provider_name") or "").strip() if agent_prov else ""
-        )
-        model = out_model or (
-            str(agent_prov.get("model") or "").strip() if agent_prov else ""
-        )
-        family = out_family or (
-            str(agent_prov.get("family") or "").strip() if agent_prov else ""
-        )
-
-        # Synthetic AgentOutput (e.g. unit tests) may omit provider/model.
-        if (
-            (not provider_name or not model)
-            and agent is not None
-            and (not family or family == active_family)
-        ):
-            provider_name = provider_name or active_provider
-            model = model or active_model
-            family = family or active_family
-
-        # Preserve BaseAgent validation-fallback vs AgentManager transport retry:
-        # _run_with_retry sets out.outcome="fallback_success" even when
-        # retry_agent's primary model succeeded.
-        agent_outcome = (
-            str(agent_prov.get("outcome") or "").strip() if agent_prov else ""
-        )
-        if agent_outcome == "fallback_success":
-            outcome = "fallback_success"
-        elif (
-            out_outcome == "fallback_success"
-            and agent is not None
-            and (
-                (model and active_model and model != active_model)
-                or (
-                    provider_name
-                    and active_provider
-                    and provider_name != active_provider
-                )
-            )
-        ):
-            outcome = "fallback_success"
-        elif out_outcome == "fallback_success" and agent_outcome:
-            outcome = agent_outcome
-        elif out_outcome == "fallback_success":
-            outcome = "primary_success"
-        else:
-            outcome = out_outcome or agent_outcome or "primary_success"
-
-        if provider_name and model:
-            decision = self._decisions.get(out.agent_id)
-            self._completed_output_provenance[out.agent_id] = {
-                "provider_name": provider_name,
-                "model": model,
-                "family": family,
-                "outcome": outcome,
-                "reason": str(getattr(decision, "reason", "") or ""),
-            }
-
-    def sync_round_outputs(self, outputs: list[AgentOutput]) -> None:
-        """Sync produced solver/critic families from the latest round outputs.
-
-        Retains fallback producing families while those outputs remain active
-        and releases superseded ones once a subsequent round replaces them.
-        """
-        for out in outputs:
-            agent = self.agents.get(out.agent_id)
-            if not is_successful_output(out):
-                self._latest_attempt_outcome[out.agent_id] = "failed"
-                self._explicit_not_run.discard(out.agent_id)
-            elif getattr(out, "failed_round", None) is not None:
-                self._latest_attempt_outcome[out.agent_id] = "failed"
-                self._explicit_not_run.discard(out.agent_id)
-                self._record_completed_provenance(agent, out)
-            else:
-                self._record_completed_provenance(agent, out)
-                if self._output_from_active_agent(agent, out):
-                    raw_outcome = str(getattr(out, "outcome", "") or "").strip()
-                    if not raw_outcome and agent is not None:
-                        raw_prov = getattr(agent, "last_output_provenance", None)
-                        if isinstance(raw_prov, dict) and str(
-                            raw_prov.get("outcome") or ""
-                        ).strip() not in ("failed", "not_run"):
-                            raw_outcome = str(raw_prov.get("outcome") or "").strip()
-                    self._latest_attempt_outcome[out.agent_id] = (
-                        raw_outcome or "primary_success"
-                    )
-                    self._explicit_not_run.discard(out.agent_id)
-            role = out.agent_type or (agent.agent_type if agent is not None else "")
-            if role == "solver":
-                produced = self._produced_solver_families
-            elif role == "critic":
-                produced = self._produced_critic_families
-            else:
-                continue
-            if is_successful_output(out):
-                out_family = str(getattr(out, "family", "") or "").strip()
-                active_family = (
-                    str(getattr(agent, "family", "") or "").strip()
-                    if agent is not None
-                    else ""
-                )
-                if out_family and out_family != active_family:
-                    produced[out.agent_id] = out_family
-                else:
-                    produced.pop(out.agent_id, None)
-            else:
-                produced.pop(out.agent_id, None)
-                if agent is not None:
-                    agent.last_output_provenance = None
-            inflight = self._inflight_for_role(role)
-            if inflight is not None:
-                inflight.pop(out.agent_id, None)
-        self._sync_family_exclusions()
-
-    def _inflight_for_role(self, role: str) -> dict[str, str] | None:
-        if role == "solver":
-            return self._inflight_solver_families
-        if role == "critic":
-            return self._inflight_critic_families
-        return None
-
-    def _record_inflight_fallback(self, role: str, agent_id: str, family: str) -> None:
-        """Reserve a validation-fallback family before its provider call starts."""
-        inflight = self._inflight_for_role(role)
-        if inflight is None:
-            return
-        cleaned = str(family or "").strip()
-        if not cleaned:
-            self._clear_inflight_fallback(role, agent_id)
-            return
-        inflight[agent_id] = cleaned
-        self._sync_family_exclusions()
-
-    def _clear_inflight_fallback(self, role: str, agent_id: str) -> None:
-        """Release an in-flight validation-fallback family reservation."""
-        inflight = self._inflight_for_role(role)
-        if inflight is not None and inflight.pop(agent_id, None) is not None:
-            self._sync_family_exclusions()
-
-    def _role_families(
-        self,
-        role: str,
-        produced: dict[str, str],
-        inflight: dict[str, str] | None = None,
-    ) -> set[str]:
-        """Collect active assignment, live produced, and in-flight fallback families."""
-        families: set[str] = set()
-        for agent_id, agent in self.agents.items():
-            if agent.agent_type != role:
-                continue
-            active_fam = str(getattr(agent, "family", "") or "").strip()
-            if not active_fam:
-                decision = self._decisions.get(agent_id)
-                if getattr(decision, "role", "") == role:
-                    active_fam = str(getattr(decision, "family", "") or "").strip()
-            if active_fam:
-                families.add(active_fam)
-        for fam in produced.values():
-            cleaned = str(fam or "").strip()
-            if cleaned:
-                families.add(cleaned)
-        if inflight:
-            for fam in inflight.values():
-                cleaned = str(fam or "").strip()
-                if cleaned:
-                    families.add(cleaned)
-        return families
-
-    def _solver_families(self) -> set[str]:
-        """Collect model families of active solvers, live outputs, and in-flight fallbacks."""
-        return self._role_families(
-            "solver",
-            self._produced_solver_families,
-            self._inflight_solver_families,
-        )
-
-    def _critic_families(self) -> set[str]:
-        """Collect model families of active critics, live outputs, and in-flight fallbacks."""
-        return self._role_families(
-            "critic",
-            self._produced_critic_families,
-            self._inflight_critic_families,
-        )
-
-    def _forbid_families_for(self, decision: object | None, role: str) -> set[str]:
-        """Forbidden families for a role's retries (critics <-> solvers)."""
-        if role == "critic":
-            solver_fams = self._solver_families()
-            if solver_fams:
-                return solver_fams
-        elif role == "solver":
-            critic_fams = self._critic_families()
-            if critic_fams:
-                return critic_fams
-        return {
-            str(fam).strip()
-            for fam in (getattr(decision, "forbid_families", ()) or ())
-            if str(fam).strip()
-        }
-
-    def _sync_family_exclusions(self) -> None:
-        """Keep critic and solver agents/decisions synced to opposing families."""
-        solver_families = self._solver_families()
-        critic_families = self._critic_families()
-        role_targets = {
-            "critic": (solver_families, tuple(sorted(solver_families))),
-            "solver": (critic_families, tuple(sorted(critic_families))),
-        }
-        for agent_id, agent in self.agents.items():
-            target = role_targets.get(agent.agent_type)
-            if target is None:
-                continue
-            forbid_set, synced = target
-            existing = getattr(agent, "_forbid_families", None)
-            if isinstance(existing, set):
-                existing.clear()
-                existing.update(forbid_set)
-            decision = self._decisions.get(agent_id)
-            if (
-                decision is not None
-                and dataclasses.is_dataclass(decision)
-                and not isinstance(decision, type)
-                and hasattr(decision, "forbid_families")
-            ):
-                self._decisions[agent_id] = dataclasses.replace(
-                    decision, forbid_families=synced
-                )
-                if getattr(agent, "_routing", None) is decision:
-                    agent._routing = self._decisions[agent_id]
-
-    def _sync_critic_forbid_families(self) -> None:
-        """Backwards-compatible alias for _sync_family_exclusions."""
-        self._sync_family_exclusions()
-
     def _fallback_skipping_open(
-        self,
-        decision: object | None,
-        error: Exception,
-        role: str,
-        *,
-        exclude_models: set[tuple[str, str]] | None = None,
-        exclude_model_names: set[str] | None = None,
+        self, decision: object | None, error: Exception, role: str
     ) -> object | None:
         """First fallback whose (model, role) is healthy here and recently.
 
@@ -949,9 +416,8 @@ class AgentManager:
         window). Under bench family pins (`self._allowed_families`),
         candidates outside the pins are skipped the same way, so a
         quota-starved run degrades on pinned models instead of
-        substituting an outside family silently. Critics also skip every
-        solver family so retries never break critic independence. Walks the
-        router's fallback chain (each step excludes the previous pair, so it
+        substituting an outside family silently. Walks the router's
+        fallback chain (each step excludes the previous pair, so it
         terminates) and returns the first healthy candidate. None when
         routing is unavailable, no candidate exists, every candidate is
         unhealthy, or the chain cycles.
@@ -961,33 +427,11 @@ class AgentManager:
             return None
         memory = cross_run_health()
         allowed = self._allowed_families
-        forbid = self._forbid_families_for(decision, role)
         current = decision
-        excluded_pairs: set[tuple[str, str]] = {
-            (str(p), str(m)) for p, m in (exclude_models or ())
-        }
-        excluded_names: set[str] = {
-            str(m) for m in (exclude_model_names or ()) if str(m)
-        }
-        seen: set[tuple[str, str]] = {
-            (
-                str(getattr(decision, "provider_name", "")),
-                str(getattr(decision, "model", "")),
-            )
-        }
-        supports_exclude_models = _router_supports_exclude_models(
-            self.router, router_fallback
-        )
-        for _ in range(8):
+        seen: set[tuple[str, str]] = set()
+        for _ in range(3):
             try:
-                candidate = _call_fallback_for(
-                    router_fallback,
-                    current,
-                    error,
-                    forbid,
-                    exclude_models=seen | excluded_pairs,
-                    allowed_families=allowed,
-                )
+                candidate = router_fallback(current, error)
             except Exception:  # noqa: BLE001 — fall through to the error path
                 return None
             if candidate is None:
@@ -1001,31 +445,16 @@ class AgentManager:
             seen.add(pair)
             candidate_model = str(getattr(candidate, "model", ""))
             candidate_family = str(getattr(candidate, "family", ""))
-            if pair in excluded_pairs or candidate_model in excluded_names:
-                if not supports_exclude_models:
-                    current = candidate
-                continue
-            if forbid and candidate_family in forbid:
-                logger.info(
-                    f"AgentMgr │ Skipping {candidate_family} for {role}: "
-                    "family is forbidden for independence "
-                    f"({', '.join(sorted(forbid))}); trying the next fallback."
-                )
-                if not supports_exclude_models:
-                    current = candidate
-                continue
             if allowed is not None and candidate_family not in allowed:
                 logger.info(
                     f"AgentMgr │ Skipping {candidate_family} for {role}: "
                     "outside pinned families "
                     f"({', '.join(allowed)}); trying the next fallback."
                 )
-                if not supports_exclude_models:
-                    current = candidate
+                current = candidate
                 continue
             if self.breaker.is_open(candidate_model, role):
-                if not supports_exclude_models:
-                    current = candidate
+                current = candidate
                 continue
             if memory.is_avoided(candidate_model, role):
                 logger.warning(
@@ -1033,19 +462,20 @@ class AgentManager:
                     "cross-run health memory holds recent failures "
                     "(30-minute window)."
                 )
-                if not supports_exclude_models:
-                    current = candidate
+                current = candidate
                 continue
             return candidate
         return None
 
-    def _reroute_agent(
-        self, agent: BaseAgent, reason_error: Exception, reason_label: str
-    ) -> str | None:
-        """Swap an agent onto a healthy independent model, keeping agent_id."""
+    def reroute_open_circuit(self, agent: BaseAgent) -> str | None:
+        """Swap an open-circuited agent onto a healthy model, same agent_id.
+
+        Returns the new "provider/model" label, or None when no closed
+        fallback exists (the caller keeps the original agent and logs it).
+        """
         decision = self._decisions.get(agent.agent_id)
         fallback = self._fallback_skipping_open(
-            decision, reason_error, agent.agent_type
+            decision, RuntimeError("circuit breaker open"), agent.agent_type
         )
         if fallback is None:
             return None
@@ -1056,213 +486,36 @@ class AgentManager:
         pending_results = (
             agent.search_results if hasattr(agent, "search_results") else []
         )
-        produced = (
-            self._produced_solver_families
-            if agent.agent_type == "solver"
-            else self._produced_critic_families
-            if agent.agent_type == "critic"
-            else None
-        )
-        provenance = getattr(agent, "last_output_provenance", None)
-        if isinstance(provenance, dict):
-            prior_outcome = str(provenance.get("outcome") or "").strip()
-            prior_provider = str(provenance.get("provider_name") or "").strip()
-            prior_model = str(provenance.get("model") or "").strip()
-            prior_family = str(provenance.get("family") or "").strip()
-            if prior_outcome not in ("failed", "not_run"):
-                if produced is not None and prior_family:
-                    produced[agent.agent_id] = prior_family
-                if prior_provider and prior_model:
-                    self._completed_output_provenance[agent.agent_id] = {
-                        "provider_name": prior_provider,
-                        "model": prior_model,
-                        "family": prior_family,
-                        "outcome": prior_outcome,
-                        "reason": str(getattr(decision, "reason", "") or ""),
-                    }
         fresh = self._instantiate(
             spec,
             fallback,
             agent_id=agent.agent_id,
             max_tokens=getattr(agent, "max_tokens", 2048),
-            forbid_families=self._forbid_families_for(fallback, agent.agent_type)
-            or None,
         )
         if pending_results:
             fresh.search_results = pending_results
-        if agent.agent_type in ("solver", "critic"):
-            self._sync_family_exclusions()
         label = f"{fallback.provider_name}/{fallback.model}"
         logger.info(
             f"AgentMgr │ {agent.agent_id} rerouted to {label} "
-            f"({reason_label} for {agent.model} on {agent.agent_type})"
+            f"(circuit breaker open for {agent.model} on {agent.agent_type})"
         )
         return label
-
-    def reroute_open_circuit(self, agent: BaseAgent) -> str | None:
-        """Swap an open-circuited agent onto a healthy model, same agent_id.
-
-        Returns the new "provider/model" label, or None when no closed
-        fallback exists (the caller keeps the original agent and logs it).
-        """
-        return self._reroute_agent(
-            agent, RuntimeError("circuit breaker open"), "circuit breaker open"
-        )
-
-    def reroute_critic_family_collisions(
-        self, agents: list[BaseAgent]
-    ) -> list[tuple[str, str]]:
-        """Reroute healthy critics whose active family collides with any solver family."""
-        solver_families = self._solver_families()
-        reroutes: list[tuple[str, str]] = []
-        for idx, agent in enumerate(agents):
-            if agent.agent_type != "critic":
-                continue
-            critic_family = str(getattr(agent, "family", "") or "").strip()
-            if critic_family and critic_family in solver_families:
-                label = self._reroute_agent(
-                    agent,
-                    RuntimeError("critic family collision"),
-                    "family collision with solver",
-                )
-                if label is not None:
-                    agents[idx] = self.agents[agent.agent_id]
-                    reroutes.append((agent.agent_id, label))
-        return reroutes
-
-    def record_attempt_outcome(self, agent_id: str, outcome: str) -> None:
-        """Record the latest attempt outcome for an agent."""
-        self._latest_attempt_outcome[agent_id] = outcome
-        if outcome == "not_run":
-            self._explicit_not_run.add(agent_id)
-        else:
-            self._explicit_not_run.discard(agent_id)
-
-    def _attempt_outcome_for(self, agent: BaseAgent) -> str:
-        """Return latest attempt outcome for an agent."""
-        outcome = self._latest_attempt_outcome.get(agent.agent_id, "not_run")
-        if outcome == "not_run" and agent.agent_id not in self._explicit_not_run:
-            provenance = getattr(agent, "last_output_provenance", None)
-            if isinstance(provenance, dict):
-                prov_outcome = str(provenance.get("outcome") or "").strip()
-                if prov_outcome:
-                    return prov_outcome
-        return outcome
-
-    def get_active_assignments(self) -> list[dict]:
-        """Get the latest active routing assignment and attempt outcome per agent."""
-        assignments = []
-        for agent in self.agents.values():
-            decision = getattr(agent, "_routing", None) or self._decisions.get(
-                agent.agent_id
-            )
-            assignments.append(
-                {
-                    "agent_id": agent.agent_id,
-                    "agent_type": agent.agent_type,
-                    "role_description": agent.role_description,
-                    "provider_name": agent.provider.provider_name,
-                    "model": agent.model,
-                    "family": getattr(agent, "family", "")
-                    or getattr(decision, "family", ""),
-                    "role": getattr(decision, "role", "") or agent.agent_type,
-                    "reason": getattr(decision, "reason", ""),
-                    "attempt_outcome": self._attempt_outcome_for(agent),
-                }
-            )
-        return assignments
 
     def get_agent_info(self) -> list[dict]:
         """Get summary info about all created agents, incl. routing provenance."""
         info = []
         for agent in self.agents.values():
-            decision = getattr(agent, "_routing", None) or self._decisions.get(
-                agent.agent_id
-            )
-            active_model = agent.model
-            active_provider_name = agent.provider.provider_name
-            active_family = getattr(agent, "family", "") or getattr(
-                decision, "family", ""
-            )
-            active_reason = getattr(decision, "reason", "")
-            attempt_outcome = self._attempt_outcome_for(agent)
-            model = active_model
-            provider_name = active_provider_name
-            family = active_family
-            reason = active_reason
-            provenance = getattr(agent, "last_output_provenance", None)
-            selected: dict[str, str] | None = None
-            from_completed_history = False
-            if (
-                isinstance(provenance, dict)
-                and provenance.get("model")
-                and provenance.get("provider_name")
-                and str(provenance.get("outcome") or "").strip()
-                not in ("failed", "not_run")
-            ):
-                selected = {
-                    "model": str(provenance["model"]),
-                    "provider_name": str(provenance["provider_name"]),
-                    "family": str(provenance.get("family") or active_family),
-                    "reason": active_reason,
-                    "outcome": str(provenance.get("outcome") or ""),
-                }
-            else:
-                completed = self._completed_output_provenance.get(agent.agent_id)
-                if (
-                    isinstance(completed, dict)
-                    and completed.get("model")
-                    and completed.get("provider_name")
-                ):
-                    from_completed_history = True
-                    selected = {
-                        "model": str(completed["model"]),
-                        "provider_name": str(completed["provider_name"]),
-                        "family": str(completed.get("family") or active_family),
-                        "reason": str(completed.get("reason") or active_reason),
-                        "outcome": str(completed.get("outcome") or ""),
-                    }
-            if selected is not None:
-                model = selected["model"]
-                provider_name = selected["provider_name"]
-                family = selected["family"]
-                reason = selected["reason"]
-                if selected["outcome"] == "fallback_success":
-                    if "validation fallback" not in reason:
-                        reason = (
-                            f"{reason} (validation fallback)".strip()
-                            if reason
-                            else "validation fallback"
-                        )
-            if selected is None:
-                provenance_source = "assigned_only"
-            elif from_completed_history and (
-                attempt_outcome in ("failed", "not_run")
-                or model != active_model
-                or provider_name != active_provider_name
-                or family != active_family
-            ):
-                provenance_source = "historical_completed"
-            elif attempt_outcome in ("failed", "not_run"):
-                provenance_source = "historical_completed"
-            else:
-                provenance_source = "latest_attempt"
+            decision = self._decisions.get(agent.agent_id)
             info.append(
                 {
                     "agent_id": agent.agent_id,
                     "agent_type": agent.agent_type,
-                    "model": model,
-                    "provider_name": provider_name,
+                    "model": agent.model,
+                    "provider_name": agent.provider.provider_name,
                     "role_description": agent.role_description,
-                    "family": family,
+                    "family": getattr(decision, "family", ""),
                     "role": getattr(decision, "role", "") or agent.agent_type,
-                    "reason": reason,
-                    "assigned_model": active_model,
-                    "assigned_provider_name": active_provider_name,
-                    "assigned_family": active_family,
-                    "assigned_reason": active_reason,
-                    "attempt_outcome": attempt_outcome,
-                    "provenance_source": provenance_source,
+                    "reason": getattr(decision, "reason", ""),
                 }
             )
         return info

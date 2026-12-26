@@ -17,12 +17,10 @@ Independent solve (PRD Section 6.1): run() with no critique context never
 sees other agents' answers — prompts are built from the question alone.
 """
 
-import inspect
 import json
 import math
 import re
 import time
-from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
@@ -176,98 +174,6 @@ def add_attachment_context(question: str, context: dict[str, Any] | None = None)
     return f"{question}{block}\n"
 
 
-def _accepts_kwarg(target: Any, name: str, *, allow_var_keyword: bool = True) -> bool:
-    """True when `target` accepts keyword argument `name` (optionally via **kwargs)."""
-    try:
-        params = inspect.signature(target).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    return any(
-        (
-            p.name == name
-            and p.kind
-            in (
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                inspect.Parameter.KEYWORD_ONLY,
-            )
-        )
-        or (allow_var_keyword and p.kind == inspect.Parameter.VAR_KEYWORD)
-        for p in params
-    )
-
-
-def _router_supports_exclude_models(router: Any, fallback_for: Any) -> bool:
-    """True only when every wrapper forwards and the inner router declares `exclude_models`.
-
-    Wrappers such as RecordingRouter declare `exclude_models` in their signature
-    even when wrapping a legacy 2-arg `fallback_for(decision, error)` and drop
-    unsupported kwargs before delegating. Keeping `current` anchored when the
-    inner router ignores `exclude_models` causes the fallback walker to cycle
-    immediately on the first rejected candidate.
-    """
-    current = router
-    seen_ids: set[int] = set()
-    for hop in range(8):
-        if current is None or id(current) in seen_ids:
-            return False
-        seen_ids.add(id(current))
-        fn = fallback_for if hop == 0 else getattr(current, "fallback_for", None)
-        if not callable(fn):
-            return False
-        obj_dict = getattr(current, "__dict__", None)
-        is_override = isinstance(obj_dict, dict) and "fallback_for" in obj_dict
-        next_inner = None
-        if not is_override and isinstance(obj_dict, dict):
-            if "_inner" in obj_dict:
-                next_inner = obj_dict["_inner"]
-            elif "_w" in obj_dict:
-                next_inner = obj_dict["_w"]
-        if next_inner is not None:
-            if not _accepts_kwarg(fn, "exclude_models", allow_var_keyword=True):
-                return False
-            current = next_inner
-            continue
-        return _accepts_kwarg(fn, "exclude_models", allow_var_keyword=False)
-    return False
-
-
-def _call_fallback_for(
-    fallback_for: Any,
-    current: Any,
-    error: Exception,
-    forbid: set[str],
-    exclude_models: set[tuple[str, str]] | None = None,
-    allowed_families: list[str] | None = None,
-) -> Any:
-    """Invoke router.fallback_for, passing optional kwargs when supported."""
-    kwargs: dict[str, Any] = {}
-    if forbid or exclude_models or allowed_families is not None:
-        try:
-            params = list(inspect.signature(fallback_for).parameters.values())
-        except (TypeError, ValueError):
-            pass
-        else:
-            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
-            kw_names = {
-                p.name
-                for p in params
-                if p.kind
-                in (
-                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                    inspect.Parameter.KEYWORD_ONLY,
-                )
-            }
-            if allowed_families is not None and (
-                has_var_kw or "allowed_families" in kw_names
-            ):
-                kwargs["allowed_families"] = allowed_families
-            if forbid and (has_var_kw or "forbid_families" in kw_names):
-                kwargs["forbid_families"] = forbid
-            if exclude_models and (has_var_kw or "exclude_models" in kw_names):
-                kwargs["exclude_models"] = exclude_models
-    return fallback_for(current, error, **kwargs)
-
-
 class BaseAgent:
     """
     Abstract base for all Assembly agents.
@@ -289,9 +195,7 @@ class BaseAgent:
         routing: Any = None,
         family: str = "",
         allowed_families: list[str] | tuple[str, ...] | set[str] | None = None,
-        forbid_families: list[str] | tuple[str, ...] | set[str] | None = None,
         max_tokens: int | None = None,
-        on_fallback_selected: Callable[[str, str], None] | None = None,
     ):
         self.agent_id = agent_id
         self.provider = provider
@@ -315,15 +219,6 @@ class BaseAgent:
                 {str(f).strip() for f in allowed_families if str(f).strip()}
             )
             self._allowed_families = cleaned or None
-        self._forbid_families: set[str] = {
-            str(f).strip() for f in (forbid_families or ()) if str(f).strip()
-        }
-        self._on_fallback_selected = on_fallback_selected
-        self._last_attempted_model: str = model
-        self._last_attempted_provider: str = str(
-            getattr(provider, "provider_name", "") or ""
-        )
-        self.last_output_provenance: dict[str, str] | None = None
         self.last_usage = self._zero_usage()
 
     @staticmethod
@@ -408,8 +303,6 @@ class BaseAgent:
         self.last_usage = self._zero_usage()
         provider_obj, model, family = self.provider, self.model, self.family
         provider_name = provider_obj.provider_name
-        self._last_attempted_model = model
-        self._last_attempted_provider = str(provider_name or "")
         started = time.perf_counter()
         try:
             response = await provider_obj.generate(
@@ -425,7 +318,6 @@ class BaseAgent:
         self._record_usage(response)
 
         valid_ids = self._valid_ids_from_context(context)
-        extra_forbid = self._peer_forbid_families_from_context(self.agent_type, context)
         try:
             output = self._parse_and_validate(response.content, valid_ids=valid_ids)
             output.outcome = "primary_success"
@@ -463,11 +355,7 @@ class BaseAgent:
                 output = self._parse_and_validate(response.content, valid_ids=valid_ids)
             except AgentValidationError as second_error:
                 output, response, latency_ms = await self._fallback_attempt(
-                    second_error,
-                    messages,
-                    temperature,
-                    valid_ids,
-                    extra_forbid_families=extra_forbid,
+                    second_error, messages, temperature, valid_ids
                 )
                 provider_name = output.provider
                 model = output.model
@@ -488,16 +376,6 @@ class BaseAgent:
         output.latency_ms = latency_ms
         output._numbered_sources = numbered_sources
         output.raw_content = response.content
-        if not is_successful_output(output):
-            output.outcome = "failed"
-            if provider_obj is None and callable(self._on_fallback_selected):
-                self._on_fallback_selected(self.agent_id, "")
-        self.last_output_provenance = {
-            "provider_name": output.provider,
-            "model": output.model,
-            "family": output.family,
-            "outcome": output.outcome,
-        }
         logger.info(
             f"Agent   │ {self.agent_id} → confidence: {output.confidence:.0%} "
             f"(raw {output.confidence_raw}), tokens: {output.tokens_used} "
@@ -512,61 +390,41 @@ class BaseAgent:
         messages: list[ChatMessage],
         temperature: float,
         valid_ids: list[str] | None,
-        extra_forbid_families: set[str] | None = None,
     ) -> tuple[AgentOutput, ProviderResponse, float]:
         """One attempt on another family via the router (or raise).
 
         Returns (output, response, latency_ms) with provenance pre-filled
         from the fallback decision.
         """
-        fallback = self._fallback_decision(
-            error, extra_forbid_families=extra_forbid_families
-        )
+        fallback = self._fallback_decision(error)
         if fallback is None:
             raise error
-        if callable(self._on_fallback_selected):
-            self._on_fallback_selected(
-                self.agent_id, str(getattr(fallback, "family", "") or "").strip()
-            )
         logger.info(
             f"Agent   │ {self.agent_id} → falling back to "
             f"{fallback.provider_name}/{fallback.model} "
             f"({getattr(fallback, 'family', '')})"
         )
+        started = time.perf_counter()
         try:
-            self._last_attempted_model = fallback.model
-            self._last_attempted_provider = str(
-                getattr(fallback, "provider_name", "") or ""
+            response = await fallback.provider.generate(
+                messages=messages,  # original messages: no error text leaks across families
+                model=fallback.model,
+                temperature=temperature,
+                max_tokens=self.max_tokens,
             )
-            started = time.perf_counter()
-            try:
-                response = await fallback.provider.generate(
-                    messages=messages,  # original messages: no error text leaks across families
-                    model=fallback.model,
-                    temperature=temperature,
-                    max_tokens=self.max_tokens,
-                )
-            except Exception as exc:
-                self._record_exception_usage(exc)
-                raise
-            latency_ms = (time.perf_counter() - started) * 1000.0
-            self._record_usage(response)
-            output = self._parse_and_validate(response.content, valid_ids=valid_ids)
-        except BaseException:
-            if callable(self._on_fallback_selected):
-                self._on_fallback_selected(self.agent_id, "")
+        except Exception as exc:
+            self._record_exception_usage(exc)
             raise
+        latency_ms = (time.perf_counter() - started) * 1000.0
+        self._record_usage(response)
+        output = self._parse_and_validate(response.content, valid_ids=valid_ids)
         output.provider = fallback.provider_name
         output.model = response.model or fallback.model
         output.family = getattr(fallback, "family", "")
         output.outcome = "fallback_success"
         return output, response, latency_ms
 
-    def _fallback_decision(
-        self,
-        error: Exception,
-        extra_forbid_families: set[str] | None = None,
-    ) -> Any:
+    def _fallback_decision(self, error: Exception) -> Any:
         """Ask the router for another family, or None if unavailable.
 
         Fail-open: routers without fallback_for (e.g. test doubles) simply
@@ -581,33 +439,11 @@ class BaseAgent:
         if router is None or routing is None or not callable(fallback_for):
             return None
         allowed = self._allowed_families
-        forbid = (
-            set(self._forbid_families)
-            | {
-                str(f).strip()
-                for f in (getattr(routing, "forbid_families", ()) or ())
-                if str(f).strip()
-            }
-            | {str(f).strip() for f in (extra_forbid_families or ()) if str(f).strip()}
-        )
         current = routing
-        seen: set[tuple[str, str]] = {
-            (
-                str(getattr(routing, "provider_name", "")),
-                str(getattr(routing, "model", "")),
-            )
-        }
-        supports_exclude_models = _router_supports_exclude_models(router, fallback_for)
-        for _ in range(8):
+        seen: set[tuple[str, str]] = set()
+        for _ in range(3):
             try:
-                candidate = _call_fallback_for(
-                    fallback_for,
-                    current,
-                    error,
-                    forbid,
-                    exclude_models=seen,
-                    allowed_families=allowed,
-                )
+                candidate = fallback_for(current, error)
             except Exception as e:  # noqa: BLE001 — fallback routing must not kill the run
                 logger.warning(
                     "Agent   │ %s — fallback routing failed (type=%s)",
@@ -624,22 +460,15 @@ class BaseAgent:
             if pair in seen:
                 return None
             seen.add(pair)
-            candidate_family = str(getattr(candidate, "family", ""))
-            if forbid and candidate_family in forbid:
-                logger.info(
-                    f"Agent   │ {self.agent_id} — fallback family in forbidden "
-                    f"set ({', '.join(sorted(forbid))}); trying the next fallback"
-                )
-                if not supports_exclude_models:
-                    current = candidate
-                continue
-            if allowed is not None and candidate_family not in allowed:
+            if (
+                allowed is not None
+                and str(getattr(candidate, "family", "")) not in allowed
+            ):
                 logger.info(
                     f"Agent   │ {self.agent_id} — fallback family outside "
                     f"pins ({', '.join(allowed)}); trying the next fallback"
                 )
-                if not supports_exclude_models:
-                    current = candidate
+                current = candidate
                 continue
             return candidate
         return None
@@ -652,31 +481,6 @@ class BaseAgent:
         if context and isinstance(context.get("valid_agent_ids"), list):
             return [str(aid) for aid in context["valid_agent_ids"]]
         return None
-
-    @staticmethod
-    def _peer_forbid_families_from_context(
-        agent_type: str,
-        context: dict[str, Any] | None,
-    ) -> set[str]:
-        """Families of peer outputs a critic is attacking (critique/adversarial)."""
-        if agent_type != "critic" or not context:
-            return set()
-        if context.get("mode") not in ("critique", "adversarial"):
-            return set()
-        other_outputs = context.get("other_outputs")
-        if not isinstance(other_outputs, list):
-            return set()
-        families: set[str] = set()
-        for item in other_outputs:
-            fam = (
-                item.get("family", "")
-                if isinstance(item, dict)
-                else getattr(item, "family", "")
-            )
-            cleaned = str(fam or "").strip()
-            if cleaned:
-                families.add(cleaned)
-        return families
 
     def _parse_and_validate(
         self, content: str, valid_ids: list[str] | None = None

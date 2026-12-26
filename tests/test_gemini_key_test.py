@@ -67,27 +67,22 @@ def _stub_list(
     monkeypatch.setattr(keys_mod, "_list_gemini", _fake)
 
 
-def test_list_200_is_valid(monkeypatch: pytest.MonkeyPatch, fake_key: str) -> None:
+def test_list_200_is_valid(monkeypatch, fake_key: str) -> None:
     # Freeze the catalog clock: quota readiness compares each provider's
     # quota_last_verified against the wall clock (14-day freshness window
     # in src/providers/config.py), so without a pinned date this assertion
-    # is a time bomb that expires the moment models.yaml ages out. Pin to
-    # gemini's verification date in models.yaml.
+    # is a time bomb that expires the moment models.yaml ages out. Pin a
+    # date inside gemini's verification window in models.yaml.
     from datetime import date
 
     import src.providers.config as config_mod
 
-    verified_day = (
-        config_mod.load_models_config().providers["gemini"].quota_last_verified
-    )
-    assert verified_day is not None
-
-    class _FrozenDate(date):
+    class _CatalogDate(date):
         @classmethod
         def today(cls) -> date:
-            return verified_day
+            return date(2026, 12, 10)
 
-    monkeypatch.setattr(config_mod, "date", _FrozenDate)
+    monkeypatch.setattr(config_mod, "date", _CatalogDate)
     _stub_list(
         monkeypatch,
         200,

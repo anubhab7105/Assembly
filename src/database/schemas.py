@@ -132,9 +132,6 @@ class AgentRunResponse(BaseModel):
     role_description: str | None = None
     model: str
     provider: str
-    assigned_model: str | None = None
-    assigned_provider: str | None = None
-    attempt_outcome: str | None = None
     status: str
     confidence: float | None = None
 

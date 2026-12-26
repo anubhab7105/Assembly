@@ -278,12 +278,10 @@ def isolated_web_database(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Pa
 
 @pytest.fixture(autouse=True)
 def clear_rate_limits() -> None:
-    """Reset process-wide rate limit and cross-run health singletons between tests."""
+    """Reset the global rate limit history between tests."""
     from src.core import rate_limit as rl
     from src.core.rate_limit import _rate_limit_history
-    from src.orchestration.circuit_breaker import reset_cross_run_health
 
     _rate_limit_history.clear()
     rl._global_executions = 0
     rl._ip_executions.clear()
-    reset_cross_run_health()

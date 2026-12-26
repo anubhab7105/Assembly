@@ -957,15 +957,16 @@ class ModelRouter:
                 "independent reasoning is weakened; answers carry correlated-error risk."
             )
 
-        # Solvers first (distinct families), then critic (independent of
-        # solvers), then remaining roles in spec order.
+        # Solvers first (distinct families), then other roles (researcher,
+        # etc.) avoiding reserved critic families when possible, then critic
+        # last (independent of solvers).
         def _role_priority(index: int) -> int:
             agent_type = specs[index]["agent_type"]
             if agent_type == "solver":
                 return 0
             if agent_type == "critic":
-                return 1
-            return 2
+                return 2
+            return 1
 
         order = sorted(range(len(specs)), key=_role_priority)
         by_index: dict[int, RoutingDecision] = {}
@@ -1011,7 +1012,19 @@ class ModelRouter:
                     forbid_families=forbid,
                     today=today,
                 )
-                decision = self._pick(agent_type, candidates, used_families, forbid)
+                prefer_avoid = (
+                    reserved_critic_families
+                    if reserved_critic_families
+                    and agent_type not in ("solver", "critic")
+                    else None
+                )
+                decision = self._pick(
+                    agent_type,
+                    candidates,
+                    used_families,
+                    forbid,
+                    prefer_avoid=prefer_avoid,
+                )
                 if decision is None:
                     if allowed is not None:
                         raise pin_error_for_role(agent_type, allowed)
@@ -1076,6 +1089,8 @@ class ModelRouter:
         candidates: list[tuple[str, str, str]],
         used_families: list[str],
         forbid_families: set[str],
+        *,
+        prefer_avoid: set[str] | None = None,
     ) -> RoutingDecision | None:
         """Best candidate: fresh family, then any non-forbidden family."""
         if not candidates:
@@ -1085,6 +1100,10 @@ class ModelRouter:
             for c in candidates
             if c[2] not in used_families and c[2] not in forbid_families
         ]
+        if fresh and prefer_avoid:
+            unavoided = [c for c in fresh if c[2] not in prefer_avoid]
+            if unavoided:
+                fresh = unavoided
         allowed = [c for c in candidates if c[2] not in forbid_families]
         if fresh:
             provider_id, model_id, family = fresh[0]
