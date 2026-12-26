@@ -43,7 +43,7 @@ async function startBackend() {
     statusEl.innerText = 'Loading frontend...';
 
     // Navigate without embedding any secret token or port in the URL query string.
-    window.location.href = '/frontend/index.html';
+    window.location.href = '/index.html';
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     showStartupError(message);

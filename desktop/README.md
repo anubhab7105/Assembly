@@ -42,19 +42,23 @@ Use the web frontend plus FastAPI backend described in the
 
 `desktop/scripts/prepare-artifacts.mjs` connects the real build outputs to Tauri and fails loudly when any artifact is missing or invalid:
 
-- **Frontend export:** `frontend/out/` (must contain non-empty `index.html` and `_next/`, never raw source or `node_modules/`) → staged cleanly to `desktop/public/frontend/` → bundled into `desktop/dist/` (`frontendDist: "../dist"` in `tauri.conf.json`).
-- **Backend sidecar:** `dist/assembly_backend.exe` (built from `assembly_backend.spec`) → staged to `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe` (matching `externalBin: ["binaries/backend"]`).
+- **Frontend export:** `frontend/out/` (must contain non-empty `index.html` and non-empty `_next/`, never raw source or `node_modules/`) → staged cleanly to `desktop/public/` (invalidated before validation; partial output removed on failure) with executable inline JS `<script>` tags extracted to deterministic `/_next/static/desktop-inline-<hash>.js` files so Next.js hydrates under `#92`'s `script-src 'self'` CSP, and all root-relative local asset references verified → copied by Vite into `desktop/dist/` (`frontendDist: "../dist"`). The splash screen builds from `desktop/splash.html` (`app.windows[0].url = "splash.html"`) and redirects to `/index.html` once the sidecar reports ready.
+- **Backend sidecar:** `dist/assembly_backend.exe` (previous file deleted before rebuilding from `assembly_backend.spec`) → validated as a non-empty Windows x64 PE executable (`Machine === 0x8664`) → staged to `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe` (matching `externalBin: ["binaries/backend"]`).
 
-Both staged directories (`desktop/public/frontend/` and `desktop/src-tauri/binaries/`) are gitignored.
+Both staged directories (`desktop/public/` and `desktop/src-tauri/binaries/`) are gitignored. **Concurrent build or staging commands in the same checkout are unsupported** — run one build at a time.
 
-```bash
+Run the setup commands below from the **repository root**:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller
 cd frontend && npm ci --legacy-peer-deps
-cd ../desktop && npm ci
+cd ..\desktop && npm ci
 
-npm run build:frontend    # runs Next.js static export in frontend/ and stages frontend/out
+npm run build:frontend    # runs Next.js static export in frontend/ and stages desktop/public/
 npm run copy:frontend     # re-stages an existing frontend/out without rebuilding
 npm run build:backend     # builds assembly_backend.spec via PyInstaller and stages the sidecar
-npm run verify:artifacts  # verifies tauri.conf.json, staged frontend export, and sidecar binary
+npm run verify:artifacts  # verifies tauri.conf.json, staged frontend export, and x64 PE sidecar
 npm run test:config       # runs offline packaging config and artifact validation tests
 npm run build             # prebuild (backend + frontend + verify) then tsc && vite build
 npm run tauri build       # bundles the sidecar and produces the Windows installer
@@ -64,8 +68,9 @@ Only `npm run tauri build` produces an MSI/NSIS package.
 
 ### Known limitations (why desktop remains experimental)
 
-- The Next.js static export (`frontend/out/`) emits root-relative URLs (`/_next/...`, `/theme-bootstrap.js`) and inline hydration scripts, while the desktop shell redirects to `/frontend/index.html` under the strict CSP from `#92` (`script-src 'self'; style-src 'self';`). Serving the real Next.js UI inside the desktop WebView without relaxing CSP or breaking the web app requires follow-up integration under [#19](https://github.com/anubhab7105/Assembly/issues/19) / [#93](https://github.com/anubhab7105/Assembly/issues/93).
-- Sidecar startup/keyring/IPC integration remains incomplete on `main` (closed PRs #99 and #107 were not merged; current desktop auth scaffolding lives in `desktop/src-tauri/src/desktop_auth.rs`).
+- Sidecar/keyring/IPC integration remains incomplete on `main` (closed PRs #99 and #107 were not merged; current desktop auth scaffolding lives in `desktop/src-tauri/src/desktop_auth.rs`).
+- Clean isolated Windows VM verification remains tracked under [#19](https://github.com/anubhab7105/Assembly/issues/19).
+- Inline HTML `style="..."` attributes remain ignored under `#92`'s `style-src 'self';` CSP (all CSS stylesheets load cleanly from `/_next/static/chunks/*.css`); strict CSP is intentionally not weakened.
 
 ## Release status
 

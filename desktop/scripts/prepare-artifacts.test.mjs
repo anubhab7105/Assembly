@@ -59,7 +59,10 @@ function writeValidTauriConfig(repoRoot, overrides = {}) {
 
 function writeValidFrontendExport(repoRoot, extraFiles = {}) {
   const outDir = path.join(repoRoot, "frontend", "out");
-  writeFile(path.join(outDir, "index.html"), "<!doctype html><html></html>");
+  writeFile(
+    path.join(outDir, "index.html"),
+    '<!doctype html><html><head><script src="/_next/static/chunks/app.js"></script><script id="_R_">globalThis.test=1;</script><script type="application/ld+json">{"@type":"WebSite"}</script></head><body></body></html>',
+  );
   writeFile(path.join(outDir, "_next", "static", "chunks", "app.js"), "console.log('ok');");
   for (const [rel, content] of Object.entries(extraFiles)) {
     writeFile(path.join(outDir, rel), content);
@@ -67,7 +70,7 @@ function writeValidFrontendExport(repoRoot, extraFiles = {}) {
   return outDir;
 }
 
-test("stageFrontend copies frontend/out and clears stale staged files", (t) => {
+test("stageFrontend copies frontend/out to desktop/public, externalizes inline scripts, and clears stale files", (t) => {
   const repoRoot = makeTempRepo(t);
   writeValidFrontendExport(repoRoot, { "chat.html": "<html>chat</html>" });
   const stalePath = path.join(getStagedFrontendDir(repoRoot), "stale.txt");
@@ -76,9 +79,30 @@ test("stageFrontend copies frontend/out and clears stale staged files", (t) => {
   const dest = stageFrontend({ repoRoot });
   assert.equal(dest, getStagedFrontendDir(repoRoot));
   assert.equal(fs.existsSync(stalePath), false);
-  assert.equal(fs.existsSync(path.join(dest, "index.html")), true);
+  const stagedHtml = fs.readFileSync(path.join(dest, "index.html"), "utf8");
+  assert.match(stagedHtml, /<script id="_R_" src="\/_next\/static\/desktop-inline-[a-f0-9]{16}\.js"><\/script>/);
+  assert.match(stagedHtml, /<script type="application\/ld\+json">\{"@type":"WebSite"\}<\/script>/);
   assert.equal(fs.existsSync(path.join(dest, "chat.html")), true);
   assert.equal(fs.existsSync(path.join(dest, "_next", "static", "chunks", "app.js")), true);
+});
+
+test("stageFrontend invalidates previous staged output on validation or copy failure", (t) => {
+  const repoRoot = makeTempRepo(t);
+  writeValidFrontendExport(repoRoot);
+  const dest = stageFrontend({ repoRoot });
+  assert.equal(fs.existsSync(path.join(dest, "index.html")), true);
+
+  // Invalid source export must still remove previously staged desktop/public.
+  fs.rmSync(path.join(repoRoot, "frontend", "out"), { recursive: true, force: true });
+  assert.throws(() => stageFrontend({ repoRoot }), /Missing Next\.js static export/);
+  assert.equal(fs.existsSync(dest), false);
+
+  // Post-copy missing asset failure must clean up partial desktop/public output.
+  writeValidFrontendExport(repoRoot, {
+    "broken.html": '<html><head><link rel="stylesheet" href="/_next/static/missing.css"></head></html>',
+  });
+  assert.throws(() => stageFrontend({ repoRoot }), /missing\.css/);
+  assert.equal(fs.existsSync(dest), false);
 });
 
 test("validateFrontendExport rejects missing export, missing index, empty index, raw source, and node_modules", (t) => {

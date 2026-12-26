@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -45,7 +46,7 @@ export function getFrontendExportDir(repoRoot = DEFAULT_REPO_ROOT) {
 }
 
 export function getStagedFrontendDir(repoRoot = DEFAULT_REPO_ROOT) {
-  return path.join(repoRoot, "desktop", "public", "frontend");
+  return path.join(repoRoot, "desktop", "public");
 }
 
 export function getBuiltBackendPath(
@@ -217,22 +218,130 @@ export function validateTauriConfig({
   }
 }
 
-export function stageFrontend({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
-  const sourceDir = getFrontendExportDir(repoRoot);
-  validateFrontendExport(sourceDir, "Next.js static export (frontend/out)");
+const SCRIPT_TAG_RE = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+const SCRIPT_SRC_RE = /\bsrc\s*=/i;
+const SCRIPT_TYPE_RE = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const EXECUTABLE_SCRIPT_TYPES = new Set(["", "text/javascript", "application/javascript", "module"]);
+const ASSET_TAG_RE = /<(script|link|img)\b([^>]*)>/gi;
+const ATTR_SRC_RE = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+const ATTR_HREF_RE = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+const ATTR_REL_RE = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+const CHECKED_LINK_RELS = new Set(["stylesheet", "preload", "icon", "apple-touch-icon", "shortcut"]);
 
-  const desktopPublicDir = path.join(repoRoot, "desktop", "public");
+function isExecutableInlineScript(attrs, body) {
+  if (!body.trim() || SCRIPT_SRC_RE.test(attrs)) return false;
+  const typeMatch = attrs.match(SCRIPT_TYPE_RE);
+  const rawType = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? "").trim().toLowerCase();
+  return EXECUTABLE_SCRIPT_TYPES.has(rawType);
+}
+
+function listHtmlFiles(rootDir) {
+  const results = [];
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const entryPath = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...listHtmlFiles(entryPath));
+    } else if (entry.isFile() && entry.name.endsWith(".html")) {
+      results.push(entryPath);
+    }
+  }
+  return results;
+}
+
+export function externalizeInlineScripts(stagedDir) {
+  const staticDir = path.join(stagedDir, "_next", "static");
+  fs.mkdirSync(staticDir, { recursive: true });
+  let count = 0;
+  for (const htmlPath of listHtmlFiles(stagedDir)) {
+    const original = fs.readFileSync(htmlPath, "utf8");
+    let modified = false;
+    const updated = original.replace(SCRIPT_TAG_RE, (full, attrs, body) => {
+      if (!isExecutableInlineScript(attrs, body)) return full;
+      const hash = crypto.createHash("sha256").update(body, "utf8").digest("hex").slice(0, 16);
+      const filename = `desktop-inline-${hash}.js`;
+      const outPath = assertInside(staticDir, path.join(staticDir, filename), "Externalized inline script");
+      if (!fs.existsSync(outPath)) {
+        fs.writeFileSync(outPath, body, "utf8");
+      }
+      modified = true;
+      count += 1;
+      const cleanAttrs = attrs.trim();
+      const attrPrefix = cleanAttrs ? ` ${cleanAttrs}` : "";
+      return `<script${attrPrefix} src="/_next/static/${filename}"></script>`;
+    });
+    if (modified) {
+      fs.writeFileSync(htmlPath, updated, "utf8");
+    }
+  }
+  return count;
+}
+
+function validateStagedHtml(stagedDir, label) {
+  const htmlFiles = listHtmlFiles(stagedDir);
+  for (const htmlPath of htmlFiles) {
+    const html = fs.readFileSync(htmlPath, "utf8");
+    const relHtml = path.relative(stagedDir, htmlPath).replaceAll("\\", "/");
+    for (const match of html.matchAll(SCRIPT_TAG_RE)) {
+      if (isExecutableInlineScript(match[1], match[2])) {
+        throw new Error(
+          `Invalid ${label}: "${relHtml}" still contains an inline executable <script> incompatible with script-src 'self'.`,
+        );
+      }
+    }
+    for (const match of html.matchAll(ASSET_TAG_RE)) {
+      const tag = match[1].toLowerCase();
+      const attrs = match[2];
+      let rawUrl = null;
+      if (tag === "script" || tag === "img") {
+        rawUrl = attrs.match(ATTR_SRC_RE)?.[1] ?? attrs.match(ATTR_SRC_RE)?.[2] ?? null;
+      } else if (tag === "link") {
+        const rel = (attrs.match(ATTR_REL_RE)?.[1] ?? attrs.match(ATTR_REL_RE)?.[2] ?? "").toLowerCase();
+        const tokens = rel.split(/\s+/).filter(Boolean);
+        if (tokens.some((tok) => CHECKED_LINK_RELS.has(tok))) {
+          rawUrl = attrs.match(ATTR_HREF_RE)?.[1] ?? attrs.match(ATTR_HREF_RE)?.[2] ?? null;
+        }
+      }
+      if (!rawUrl || !rawUrl.startsWith("/") || rawUrl.startsWith("//")) continue;
+      const cleanPath = decodeURIComponent(rawUrl.split(/[?#]/, 1)[0]).replace(/^\/+/, "");
+      if (!cleanPath) continue;
+      const resolved = assertInside(stagedDir, path.join(stagedDir, cleanPath), `Asset "${rawUrl}" in "${relHtml}"`);
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+        throw new Error(
+          `Invalid ${label}: asset "${rawUrl}" referenced by "${relHtml}" does not exist in "${stagedDir}".`,
+        );
+      }
+    }
+  }
+}
+
+export function validateStagedFrontend(dirPath, label = "staged desktop frontend (desktop/public)") {
+  const indexPath = validateFrontendExport(dirPath, label);
+  validateStagedHtml(dirPath, label);
+  return indexPath;
+}
+
+export function stageFrontend({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
+  const desktopDir = path.join(repoRoot, "desktop");
   const stagedDir = assertInside(
-    desktopPublicDir,
+    desktopDir,
     getStagedFrontendDir(repoRoot),
     "Staged frontend directory",
   );
 
-  fs.mkdirSync(desktopPublicDir, { recursive: true });
+  // Invalidate any previous staged output before validating so a failed run never leaves stale assets behind.
   fs.rmSync(stagedDir, { recursive: true, force: true });
-  fs.cpSync(sourceDir, stagedDir, { recursive: true });
 
-  validateFrontendExport(stagedDir, "staged desktop frontend (desktop/public/frontend)");
+  const sourceDir = getFrontendExportDir(repoRoot);
+  validateFrontendExport(sourceDir, "Next.js static export (frontend/out)");
+
+  try {
+    fs.cpSync(sourceDir, stagedDir, { recursive: true });
+    externalizeInlineScripts(stagedDir);
+    validateStagedFrontend(stagedDir, "staged desktop frontend (desktop/public)");
+  } catch (error) {
+    fs.rmSync(stagedDir, { recursive: true, force: true });
+    throw error;
+  }
   return stagedDir;
 }
 
@@ -282,7 +391,7 @@ export function verifyArtifacts({
   validateTauriConfig({ tauriConf, targetTriple });
 
   const stagedFrontend = getStagedFrontendDir(repoRoot);
-  validateFrontendExport(stagedFrontend, "staged desktop frontend (desktop/public/frontend)");
+  validateStagedFrontend(stagedFrontend, "staged desktop frontend (desktop/public)");
 
   const sidecarPath = resolveSidecarPath(repoRoot, targetTriple);
   const sidecarBytes = validateSidecarBinary(

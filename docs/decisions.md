@@ -2,11 +2,11 @@
 
 Append-only log of significant technical and product decisions.
 
-## 2026-12-26 — Issue #192: Stage verified Next.js static export and Windows sidecar without relaxing CSP or touching #93
+## 2026-12-26 — Issue #192: Stage Next.js static export at Tauri root and externalize inline scripts under strict CSP
 
-- Context: `desktop/package.json` copied raw `../frontend` (including source files and `node_modules/`) into `desktop/public/frontend` and invoked PyInstaller inline without validating either artifact or `tauri.conf.json`. At the same time, the real Next.js static export (`frontend/out/`) uses root-relative `/_next/...` paths and inline hydration scripts, which conflict with `/frontend/index.html` navigation and `#92`'s `script-src 'self'; style-src 'self';` CSP.
-- Decision: Centralize frontend/backend artifact staging and validation in `desktop/scripts/prepare-artifacts.mjs` (staging only validated `frontend/out/` and `dist/assembly_backend.exe` → `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe`, failing loudly on missing/invalid artifacts), gitignore generated staged outputs, and run offline `node:test` checks in CI. Keep `frontend/next.config.ts`, `#92`'s strict CSP, and `#93`'s Rust sidecar/IPC surface untouched; document the remaining WebView integration gap explicitly and keep desktop marked experimental.
-- Consequences: Reproducible artifact generation and loud failure modes are enforced before Tauri packaging without polluting the repo or weakening security defaults. Full standalone Next.js UI rendering inside the WebView remains a separate follow-up under #19 / #93.
+- Context: `desktop/package.json` copied raw `../frontend` (including source files and `node_modules/`) into `desktop/public/frontend` and invoked PyInstaller inline without validating either artifact or `tauri.conf.json`. Once the real `frontend/out/` export was staged under `/frontend/index.html`, root-relative `/_next/...` and `/theme-bootstrap.js` URLs 404'd and Next.js inline hydration scripts were blocked by `#92`'s `script-src 'self'; style-src 'self';` CSP, producing an unstyled launch.
+- Decision: Stage `frontend/out/` directly at the Tauri origin root (`desktop/public/` → `desktop/dist/`), move the desktop splash screen to `desktop/splash.html` (`app.windows[0].url = "splash.html"`, redirecting to `/index.html` after sidecar startup), and extract executable inline JS `<script>` tags during staging into deterministic `/_next/static/desktop-inline-<sha256>.js` files. Invalidate previous staged output before validation and clean up partial output on failure; keep `frontend/next.config.ts`, `#92`'s strict CSP, and `#93`'s Rust sidecar/IPC surface completely untouched.
+- Consequences: The packaged Tauri app renders the complete, styled, hydrated Assembly frontend with no dev server and no `'unsafe-inline'` or `'unsafe-eval'` CSP relaxation. Web builds are unaffected. Concurrent build/staging commands in the same checkout remain explicitly unsupported, and clean isolated Windows VM verification remains under #19.
 
 ## 2026-12-20 — Issue #181 (Phase 2): bounded claim-support verification over retrieved excerpts
 

@@ -14,7 +14,7 @@ const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 const tauriConf = JSON.parse(await read("../src-tauri/tauri.conf.json"));
 const desktopPkg = JSON.parse(await read("../package.json"));
 const cargoToml = await read("../src-tauri/Cargo.toml");
-const indexHtml = await read("../index.html");
+const indexHtml = await read("../splash.html");
 const mainTs = await read("../src/main.ts");
 const stylesCss = await read("../src/styles.css");
 const libRs = await read("../src-tauri/src/lib.rs");
@@ -43,6 +43,7 @@ test("desktop identity uses Assembly branding instead of Tauri defaults", () => 
   const mainWindow = tauriConf.app?.windows?.[0];
   assert.ok(mainWindow, "main window must be configured");
   assert.equal(mainWindow.title, "Assembly");
+  assert.equal(mainWindow.url, "splash.html");
   assert.ok(mainWindow.width >= 900 && mainWindow.height >= 600);
 });
 
@@ -106,7 +107,7 @@ test("desktop launcher keeps token out of stdout scraping, URLs, and generic IPC
   assert.doesNotMatch(mainTs, /@tauri-apps\/plugin-shell/);
   assert.match(mainTs, /invoke<BackendInfo>\('start_desktop_backend'\)/);
   assert.match(mainTs, /invoke<string>\('get_desktop_backend_logs'\)/);
-  assert.match(mainTs, /window\.location\.href\s*=\s*'\/frontend\/index\.html'/);
+  assert.match(mainTs, /window\.location\.href\s*=\s*'\/index\.html'/);
 
   // Rust must never expose a generic raw-token retrieval IPC command.
   assert.doesNotMatch(libRs, /fn\s+get_desktop_token\b/);
