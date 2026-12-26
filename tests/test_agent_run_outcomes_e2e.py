@@ -6,6 +6,7 @@ execution stores when mock providers fail, retry, and get rerouted (issue #238).
 
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import src.api.executions as exec_mod
 import src.orchestration.orchestrator as orch_mod
+from src.agents.base_agent import AgentOutput, BaseAgent
 from src.core.config import settings
 from src.database.base import Base
 from src.database.models import AgentRun, Execution
@@ -22,6 +24,7 @@ from src.orchestration.consensus import ConsensusEngine
 from src.providers.base import ChatMessage, ProviderResponse
 from src.providers.errors import ProviderDown
 from src.providers.mock_provider import MockProvider, _default_scripts
+from src.providers.replay_provider import RecordingRouter, ReplayRouter
 from tests.conftest import MockAssignment, MockRouter
 
 PRIMARY, REPLACEMENT, CRITIC, SYNTH = "mock-a", "mock-b", "mock-c", "mock-d"
@@ -197,6 +200,105 @@ async def test_replacement_contribution_survives_failed_later_attempt(
     ]
 
 
+async def test_debate_validation_fallback_names_the_agent_that_took_the_turn(
+    run: _Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The solver was replaced while solving; its debate turn came later.
+
+    The original model's debate reply is junk, so another model answers. The
+    assignment is the model that took the turn, whichever one that was.
+    """
+    turns: list[str] = []
+    critique = BaseAgent.critique
+
+    async def _spy(agent: BaseAgent, *args: Any, **kwargs: Any) -> Any:
+        if agent.agent_type == "solver":
+            turns.append(agent.provider.provider_name)
+        return await critique(agent, *args, **kwargs)
+
+    monkeypatch.setattr(BaseAgent, "critique", _spy)
+    run.providers[PRIMARY].fail_next = {"solver": "timeout"}
+    run.providers[PRIMARY].always_fail = {"solver": "malformed"}
+
+    status, rows = await run.execute()
+
+    assert status == "completed"
+    assert turns
+    assert [row[:3] for row in rows["solver"]] == [
+        ("completed", REPLACEMENT, turns[-1])
+    ]
+
+
+async def test_strike_validation_fallback_names_the_critic_that_took_the_turn(
+    run: _Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same for a critic replaced while solving whose own strike was junk."""
+    monkeypatch.setattr(_Router, "fallback_roles", ("critic",))
+    strikes: list[str] = []
+    strike = ConsensusEngine.adversarial_round
+
+    async def _spy(engine: Any, critic: Any, *args: Any, **kwargs: Any) -> Any:
+        strikes.append(critic.provider.provider_name)
+        return await strike(engine, critic, *args, **kwargs)
+
+    monkeypatch.setattr(ConsensusEngine, "adversarial_round", _spy)
+    # Mutual support in round 1 is suspicious enough to trigger a strike.
+    run.reply(PRIMARY, "solver", supports=["agent_02"])
+    run.reply(REPLACEMENT, "critic", position="It is 42.", supports=["agent_01"])
+    run.providers[CRITIC].fail_next = {"critic": "timeout"}
+    run.providers[CRITIC].always_fail = {"critic": "malformed"}
+
+    status, rows = await run.execute()
+
+    assert status == "completed"
+    assert len(strikes) == 1
+    assert [row[:3] for row in rows["critic"]] == [
+        ("completed", REPLACEMENT, strikes[0])
+    ]
+
+
+def test_later_turn_fallback_is_attributed_to_the_listed_agent() -> None:
+    """Only a solve-phase output may come from a replacement agent."""
+    agent = SimpleNamespace(
+        agent_id="a1",
+        agent_type="solver",
+        model="own-model",
+        provider=SimpleNamespace(provider_name="own"),
+    )
+    solved, debated = (
+        AgentOutput(
+            agent_id="a1",
+            agent_type="solver",
+            position="42",
+            confidence=0.9,
+            model="other-model",
+            provider="other",
+            outcome="fallback_success",
+        )
+        for _ in range(2)
+    )
+    for output, attempt in ((solved, None), (debated, "own-model")):
+        outcomes = orch_mod._summarize_team_outcomes([agent], [output], [solved])[2]
+        assert outcomes[0]["model"] == "other-model"
+        assert outcomes[0].get("attempt_model") == attempt
+
+
+async def test_solve_retry_without_a_later_turn_keeps_the_replacement(
+    run: _Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No debate followed, so the replacement also made the latest attempt."""
+    monkeypatch.setattr(orch_mod.BudgetController, "can_debate", lambda _self: False)
+    run.fail(PRIMARY, "solver")
+
+    status, rows = await run.execute()
+
+    assert status == "completed"
+    assert run.failures == [PRIMARY]
+    assert rows["solver"] == [
+        ("completed", REPLACEMENT, REPLACEMENT, "fallback_success")
+    ]
+
+
 async def test_carried_contribution_is_not_credited_to_failed_replacement(
     run: _Run,
 ) -> None:
@@ -278,3 +380,29 @@ async def test_synthesizer_retry_is_not_stored_as_primary_success(
     assert rows["synthesizer"] == [
         ("completed", REPLACEMENT, REPLACEMENT, "fallback_success")
     ]
+
+
+async def test_replayed_run_stores_the_routed_pair(
+    run: _Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replay hands out records in one shared order, whichever model is routed.
+
+    A row must not pair the routed provider with the recorded one's model, nor
+    show a replacement that never happened.
+    """
+    recorder = RecordingRouter(exec_mod._orchestrator.router)
+    monkeypatch.setattr(exec_mod._orchestrator, "router", recorder)
+    recorded = await exec_mod._orchestrator.execute("rec", "Q?", 5)
+    assert recorded.status == "completed"
+    replay = ReplayRouter(recorder.records, delay_scale=0.0)
+    monkeypatch.setattr(exec_mod._orchestrator, "router", replay)
+
+    # execute() checks that provider and model name the same assignment.
+    status, rows = await run.execute()
+
+    assert status == "completed"
+    assert replay.remaining == 0
+    assert set(rows) == {"solver", "critic", "synthesizer"}
+    for ((row_status, used, assigned, outcome),) in rows.values():
+        assert (row_status, outcome) == ("completed", "primary_success")
+        assert used == assigned

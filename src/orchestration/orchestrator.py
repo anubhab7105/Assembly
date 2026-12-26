@@ -175,12 +175,15 @@ def _output_succeeded(output: AgentOutput) -> bool:
     return is_successful_output(output)
 
 
-def _outcome_provenance(agent: object, out: AgentOutput | None) -> dict:
+def _outcome_provenance(
+    agent: object, out: AgentOutput | None, own_turn: bool = False
+) -> dict:
     """Names of the models behind one outcome (never keys), as far as provable.
 
     model/provider_name produced the usable output. attempt_model/
     attempt_provider_name made the latest attempt; they are left out when a
     manager retry may have replaced `agent`, because routing then knows better.
+    own_turn says `agent` itself made that attempt (a debate or strike turn).
     latest_attempt_failed marks an earlier output carried past a failed attempt.
     """
     names: dict = {}
@@ -192,7 +195,7 @@ def _outcome_provenance(agent: object, out: AgentOutput | None) -> dict:
     carried = out.failed_round is not None
     if carried:
         names["latest_attempt_failed"] = True
-    if carried or out.outcome == "primary_success":
+    if own_turn or carried or out.outcome == "primary_success":
         names["attempt_model"] = getattr(agent, "model", "")
         names["attempt_provider_name"] = getattr(
             getattr(agent, "provider", None), "provider_name", ""
@@ -201,9 +204,14 @@ def _outcome_provenance(agent: object, out: AgentOutput | None) -> dict:
 
 
 def _summarize_team_outcomes(
-    agents: list, outputs: list[AgentOutput]
+    agents: list,
+    outputs: list[AgentOutput],
+    solve_outputs: list[AgentOutput] | None = None,
 ) -> tuple[list[AgentOutput], list[str], list[dict], bool]:
     """Compare planned agents with outputs to derive valid outputs and role coverage.
+
+    Only the solve phase retries through the manager, so any output that is not
+    one of `solve_outputs` came from a turn of the listed agent itself.
 
     Returns (valid_outputs, missing_roles, agent_outcomes, has_usable_solver).
     """
@@ -240,7 +248,10 @@ def _summarize_team_outcomes(
             outcome = "failed"
         else:
             outcome = "not_run"
-        names = _outcome_provenance(agent, out)
+        own_turn = solve_outputs is not None and all(
+            o is not out for o in solve_outputs
+        )
+        names = _outcome_provenance(agent, out, own_turn)
         agent_outcomes.append(
             {"agent_id": aid, "role": role, "outcome": outcome, **names}
         )
@@ -1148,8 +1159,9 @@ class Orchestrator:
             # manager retry path; surface any trips they caused.
             await emit_breaker_trips()
 
+            solve_outputs = list(outputs)
             valid_outputs, missing_roles, agent_outcomes, has_usable_solver = (
-                _summarize_team_outcomes(agents, outputs)
+                _summarize_team_outcomes(agents, outputs, solve_outputs)
             )
             if not has_usable_solver:
                 reason = (
@@ -1252,7 +1264,7 @@ class Orchestrator:
                     logger.info("Exec    │ debate stagnated — forcing final synthesis")
                     break
                 valid_outputs, missing_roles, agent_outcomes, has_usable_solver = (
-                    _summarize_team_outcomes(agents, outputs)
+                    _summarize_team_outcomes(agents, outputs, solve_outputs)
                 )
                 missing_agent_count = sum(
                     1
@@ -1465,7 +1477,7 @@ class Orchestrator:
 
                 # Re-evaluate consensus (valid outputs only)
                 valid_outputs, missing_roles, agent_outcomes, has_usable_solver = (
-                    _summarize_team_outcomes(agents, outputs)
+                    _summarize_team_outcomes(agents, outputs, solve_outputs)
                 )
                 force = budget.should_force_synthesis()
                 state_machine.transition(ExecState.EVALUATING)
@@ -1529,7 +1541,7 @@ class Orchestrator:
             # PHASE 6: FINAL SYNTHESIS — Produce the answer
             # ════════════════════════════════════════════════════════════
             valid_outputs, missing_roles, agent_outcomes, has_usable_solver = (
-                _summarize_team_outcomes(agents, outputs)
+                _summarize_team_outcomes(agents, outputs, solve_outputs)
             )
             if not has_usable_solver:
                 reason = (

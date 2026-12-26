@@ -520,13 +520,13 @@ def _with_outcome_evidence(
     the item names the model that produced it: the agent id alone survives
     retries and reroutes, so it proves nothing about the listed model.
     """
-    if entry.get("attempt_outcome"):
+    if str(entry.get("attempt_outcome") or "").strip():
         return entry
     merged = dict(entry)
     outcome = evidence.get("outcome")
     if outcome in ("failed", "not_run"):
         merged["attempt_outcome"] = outcome
-    if entry.get("provenance_source") or entry.get("assigned_model"):
+    if entry.get("provenance_source") or str(entry.get("assigned_model") or "").strip():
         return merged
 
     assigned = (entry.get("model"), entry.get("provider_name"))

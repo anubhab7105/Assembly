@@ -734,6 +734,113 @@ def test_success_outcome_keyed_by_agent_id_is_not_attributed(
     assert row.attempt_outcome is None
 
 
+def test_blank_attempt_outcome_does_not_hide_a_failed_agent(
+    db_session: Session,
+) -> None:
+    """A whitespace-only outcome in the routing entry counts as missing."""
+    from src.api.executions import _persist_agent_runs
+    from src.database.models import AgentRun
+
+    _persist_agent_runs(
+        db_session,
+        "exec-blank",
+        [
+            {
+                "agent_id": "a1",
+                "agent_type": "solver",
+                "model": "m",
+                "provider_name": "p",
+                "attempt_outcome": "  ",
+            }
+        ],
+        [{"agent_id": "a1", "role": "solver", "outcome": "failed"}],
+    )
+    db_session.commit()
+    row = db_session.query(AgentRun).one()
+    assert (row.status, row.attempt_outcome) == ("failed", "failed")
+
+
+def test_blank_assigned_model_does_not_hide_agent_outcomes(
+    db_session: Session,
+) -> None:
+    """A whitespace-only assigned model in the routing entry counts as missing."""
+    from src.api.executions import _persist_agent_runs
+    from src.database.models import AgentRun
+
+    _persist_agent_runs(
+        db_session,
+        "exec-blank-model",
+        [
+            {
+                "agent_id": "a1",
+                "agent_type": "solver",
+                "model": "m",
+                "provider_name": "p",
+                "assigned_model": "  ",
+            }
+        ],
+        [
+            {
+                "agent_id": "a1",
+                "role": "solver",
+                "outcome": "primary_success",
+                "model": "m-used",
+                "provider_name": "p-used",
+                "attempt_model": "m-tried",
+                "attempt_provider_name": "p-tried",
+                "latest_attempt_failed": True,
+            }
+        ],
+    )
+    db_session.commit()
+    row = db_session.query(AgentRun).one()
+    assert (row.status, row.model, row.provider) == (
+        "completed_historical",
+        "m-used",
+        "p-used",
+    )
+    assert (row.assigned_model, row.assigned_provider, row.attempt_outcome) == (
+        "m-tried",
+        "p-tried",
+        "failed",
+    )
+
+
+def test_init_db_upgrades_an_existing_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """App startup itself must add the columns to a database made before them."""
+    from src.core.config import settings
+    from src.database import base
+    from src.database.models import AgentRun, Execution
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    base.Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        for column in ("assigned_model", "assigned_provider", "attempt_outcome"):
+            conn.execute(text(f"ALTER TABLE agent_runs DROP COLUMN {column}"))
+    monkeypatch.setattr(settings, "app_mode", "dev")
+    monkeypatch.setattr(base, "_engine", engine)
+
+    base.init_db()
+
+    with Session(engine) as db:
+        db.add(Execution(id="e1", question="q", time_budget_minutes=3))
+        db.add(
+            AgentRun(
+                id="r1",
+                execution_id="e1",
+                agent_type="solver",
+                model="m",
+                provider="p",
+                attempt_outcome="failed",
+            )
+        )
+        db.commit()
+        assert db.query(AgentRun).one().attempt_outcome == "failed"
+    engine.dispose()
+
+
 def test_explicit_routing_provenance_wins_over_agent_outcomes(
     db_session: Session,
 ) -> None:
