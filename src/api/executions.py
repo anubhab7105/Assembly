@@ -620,24 +620,22 @@ async def _run_execution(
         _persist_progress_event(execution_id, event)
         connections = list(_ws_connections.get(execution_id, []))
         message = json.dumps(event)
-        seq = event.get("seq")
+        sends = [
+            asyncio.create_task(
+                _send_to_ws(execution_id, ws, message, event.get("seq"))
+            )
+            for ws in connections
+        ]
         try:
             # In parallel, so one slow socket cannot delay or starve the others.
-            await asyncio.gather(
-                *(_send_to_ws(execution_id, ws, message, seq) for ws in connections)
-            )
+            await asyncio.gather(*sends)
         except asyncio.CancelledError:
             # The orchestrator's limit covers the database writes above as well,
             # so it can expire before WS_SEND_SECONDS. Clients do not notice a
-            # missed event, but they do replay it after reconnecting.
-            for ws in connections:
-                registered = ws in _ws_connections.get(execution_id, [])
-                if (
-                    registered
-                    and id(ws) not in _ws_replaying
-                    and isinstance(seq, int)
-                    and _ws_seq.get(id(ws), 0) < seq
-                ):
+            # missed event, but they do replay it after reconnecting. A send
+            # that finished has delivered the event or held it for a replay.
+            for ws, send in zip(connections, sends, strict=True):
+                if send.cancelled():
                     _drop_stalled_ws(execution_id, ws)
             raise
 

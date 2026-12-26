@@ -1592,7 +1592,8 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - `src/api/executions.py`: live events are held while a reconnecting WebSocket replays, then sent in order. A client that stalls during replay is dropped like any other.
 - `src/api/executions.py`: a client that misses an event because the whole delivery ran out of time is closed, so it reconnects and replays.
 - `frontend/src/lib/run-metrics.ts`, `process-sidebar.tsx`: runs that did not record how their score was calculated show "Not recorded" instead of the weighted formula.
-- `frontend/src/lib/storage.ts`: when history reaches its size limit, run metrics are left out before an answer is refused.
+- `frontend/src/lib/storage.ts`: when history reaches its size limit, saving and importing leave out run metrics before refusing an answer. The size is measured once when everything fits.
+- `frontend/src/lib/storage.ts`, `frontend/src/app/history/page.tsx`: importing a backup no longer replaces a finished run with its unfinished copy, and the history page shows why an import failed.
 - `docs/WORKFLOW.md`, `docs/deploy.md`: per-agent evidence formula; importing a backup also restores deleted runs.
 - `tests/test_critique_telemetry.py`, `tests/test_executions_ws.py`: cover both backend changes above, and check that a healthy socket receives an event before a stalled one times out.
 

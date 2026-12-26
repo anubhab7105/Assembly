@@ -312,6 +312,60 @@ async def test_client_is_dropped_when_the_whole_delivery_is_cut_off(
     assert not healthy.closed
 
 
+async def test_replaying_client_is_dropped_only_if_the_event_was_not_held(
+    ws_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel can stop the delivery before it even starts for a client."""
+    execution_id = "exec-ws-not-held"
+    _create_execution_row(ws_env, execution_id)
+    ws = _FakeWebSocket()
+    exec_mod._ws_connections[execution_id] = [ws]  # type: ignore[list-item]
+    exec_mod._ws_replaying[id(ws)] = []
+    # _run_execution swallows errors, so the states are checked at the end.
+    seen: list[Any] = []
+
+    async def fake_execute(*, on_progress: Any, **kwargs: Any) -> SimpleNamespace:
+        def emit(seq: int) -> asyncio.Task[None]:
+            return asyncio.create_task(
+                on_progress({"event_type": "timer.tick", "seq": seq, "data": {}})
+            )
+
+        # Event 1 is held, then the delivery is cut off by another client.
+        stalled = _StalledWebSocket()
+        exec_mod._ws_connections[execution_id].append(stalled)  # type: ignore[arg-type]
+        held = emit(1)
+        await asyncio.sleep(0.05)
+        held.cancel()
+        await asyncio.wait({held})
+        seen.append(list(exec_mod._ws_connections[execution_id]))
+        seen.append([seq for _, seq in exec_mod._ws_replaying[id(ws)]])
+
+        # Event 2 is cancelled before its delivery starts, so it is not held.
+        missed = emit(2)
+        await asyncio.sleep(0)
+        missed.cancel()
+        await asyncio.wait({missed})
+        seen.append(missed.cancelled())
+        return _make_result()
+
+    monkeypatch.setattr(exec_mod._orchestrator, "execute", fake_execute)
+    await rl.execution_tracker.acquire("127.0.0.1")
+    await asyncio.wait_for(
+        exec_mod._run_execution(
+            execution_id=execution_id,
+            question="Q?",
+            time_budget_minutes=3,
+            ip="127.0.0.1",
+        ),
+        timeout=5,
+    )
+    await asyncio.gather(*exec_mod._ws_close_tasks)
+    assert seen == [[ws], [1], True]
+    assert execution_id not in exec_mod._ws_connections
+    assert ws.close_code == status.WS_1013_TRY_AGAIN_LATER
+    assert exec_mod._ws_replaying == {}
+
+
 class _SlowWebSocket(_FakeWebSocket):
     """A client whose first send waits for ``release``; later ones yield."""
 

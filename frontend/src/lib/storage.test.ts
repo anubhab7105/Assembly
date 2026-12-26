@@ -560,6 +560,75 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(older).not.toHaveProperty("consensusMetrics")
   }, 30_000)
 
+  it("measures the history once when it fits", async () => {
+    const store = new BrowserStorage()
+    const encode = vi.spyOn(TextEncoder.prototype, "encode")
+    await store.saveHistory({ ...baseRecord, critiqueActivity: [] })
+    expect(encode).toHaveBeenCalledTimes(1)
+    encode.mockRestore()
+  })
+
+  it.each(["running", "interrupted"])(
+    "does not replace a finished answer with the %s copy from an older backup",
+    async (status) => {
+      const store = new BrowserStorage()
+      await store.saveHistory({ ...baseRecord, id: "unfinished", answer: "", status })
+      await store.saveHistory({ ...baseRecord, id: "other" })
+      const backup = await store.exportJSON()
+      await store.saveHistory({ ...baseRecord, id: "unfinished", answer: "Finished later." })
+      await store.deleteHistory("other")
+
+      await store.importJSON(backup)
+      expect(await store.getHistory("unfinished")).toMatchObject({
+        answer: "Finished later.",
+        status: "completed",
+      })
+      expect(await store.getHistory("other")).not.toBeNull()
+    },
+  )
+
+  it("does not reopen a run that ended without an answer after the backup was made", async () => {
+    const store = new BrowserStorage()
+    await store.saveHistory({ ...baseRecord, answer: "", status: "running" })
+    const backup = await store.exportJSON()
+    await store.saveHistory({ ...baseRecord, answer: "", status: "failed" })
+
+    await store.importJSON(backup)
+    expect((await store.getHistory("run-1"))?.status).toBe("failed")
+  })
+
+  it("imports a backup without its run metrics when only the metrics exceed the size limit", async () => {
+    const metrics = { critiqueActivity: [] }
+    const large = (id: string) => ({ ...baseRecord, id, answer: "€".repeat(240_000) })
+    const current = [{ ...large("current"), ...metrics }, ...Array.from({ length: 35 }, (_, i) => large(`current-${i}`))]
+    const older = Array.from({ length: 35 }, (_, i) => large(`backup-${i}`))
+    const last = { ...baseRecord, id: "backup-last", answer: "" }
+    const free = MAX_BACKUP_EXPORT_BYTES - calculateBackupSerializedBytes([...current, ...older, last], [])
+    const filled = { ...last, answer: "€".repeat(Math.floor(free / 3 / 2)) }
+    const filler = { ...last, id: "backup-filler", answer: "" }
+    const rest = MAX_BACKUP_EXPORT_BYTES
+      - calculateBackupSerializedBytes([...current, ...older, filled, filler], [])
+    const history = [...older, filled, { ...filler, answer: "€".repeat(Math.floor(rest / 3)) + "a".repeat(rest % 3) }]
+
+    local.set("assembly:history", JSON.stringify(current))
+    const store = new BrowserStorage()
+    await store.importJSON(JSON.stringify({
+      version: 1,
+      history: history.map((record) => ({ ...record, ...metrics })),
+      usage: [],
+    }))
+    expect(await store.listHistory()).toHaveLength(current.length + history.length)
+    expect(await store.getHistory("backup-last")).toEqual(filled)
+    // The runs that were already saved keep their metrics.
+    expect(await store.getHistory("current")).toMatchObject(metrics)
+
+    // Without room even for the answers, the message says what to do.
+    await expect(store.importJSON(JSON.stringify({ version: 1, history: [large("one-more")], usage: [] })))
+      .rejects.toThrow(/together exceed 50 MiB\. No saved data was changed\. .*delete runs/)
+    expect(await store.getHistory("one-more")).toBeNull()
+    expect(await store.getHistory("current")).toMatchObject(metrics)
+  }, 30_000)
+
   it("round-trips run metrics with zeros and keeps older records without them", async () => {
     const metrics = {
       consensusMetrics: {

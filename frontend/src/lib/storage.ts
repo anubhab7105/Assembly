@@ -655,14 +655,12 @@ class BaseStorage implements StorageService {
       const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
       const others = existing.filter((h) => h.id !== normalized.id)
       const usage = await this.getUsage()
-      const fits = (items: HistoryRecord[]) =>
-        calculateBackupSerializedBytes(items, usage) <= MAX_BACKUP_EXPORT_BYTES
-      // Run metrics are supplementary, so they must never cost the user an
-      // answer: leave out this run's first, then those of older runs.
-      let next = [normalized, ...others].slice(0, MAX_HISTORY)
-      if (!fits(next)) next = [withoutRunMetrics(normalized), ...others].slice(0, MAX_HISTORY)
-      if (!fits(next)) next = next.map(withoutRunMetrics)
-      if (!fits(next)) {
+      const next = fitToSizeLimit(
+        [normalized, ...others].slice(0, MAX_HISTORY),
+        usage,
+        new Set([normalized.id]),
+      )
+      if (!next) {
         throw new Error(
           `History exceeds maximum backup storage limit of ${MAX_BACKUP_IMPORT_MIB} MiB. Nothing was saved.`
         )
@@ -776,8 +774,12 @@ class BaseStorage implements StorageService {
 
       const mergedHistory = new Map(history.map((item) => [item.id, item]))
 
+      const imported = new Set<string>()
       for (const item of data.history) {
+        const current = mergedHistory.get(item.id)
+        if (current && isOlderCopy(item, current)) continue
         mergedHistory.set(item.id, item)
+        imported.add(item.id)
       }
 
       const mergedUsage = new Map(
@@ -795,12 +797,15 @@ class BaseStorage implements StorageService {
         } : item)
       }
 
-      const nextHistory = [...mergedHistory.values()].slice(0, MAX_HISTORY)
       const nextUsage = [...mergedUsage.values()].slice(0, MAX_USAGE)
-      const serializedBytes = calculateBackupSerializedBytes(nextHistory, nextUsage)
-      if (serializedBytes > MAX_BACKUP_EXPORT_BYTES) {
+      const nextHistory = fitToSizeLimit(
+        [...mergedHistory.values()].slice(0, MAX_HISTORY),
+        nextUsage,
+        imported,
+      )
+      if (!nextHistory) {
         throw new Error(
-          `History backup is too large. Maximum allowed backup size is ${MAX_BACKUP_IMPORT_MIB} MiB. No saved data was changed.`
+          `This backup and your saved history together exceed ${MAX_BACKUP_IMPORT_MIB} MiB. No saved data was changed. Export your current history to keep a copy, delete runs you no longer need, then import again.`
         )
       }
 
@@ -815,6 +820,37 @@ function withoutRunMetrics(record: HistoryRecord): HistoryRecord {
   delete copy.consensusMetrics
   delete copy.critiqueActivity
   return copy
+}
+
+/**
+ * Fit the history into the size limit, or return null when it cannot fit.
+ *
+ * Run metrics are supplementary, so they must never cost the user an answer:
+ * those of the incoming runs are left out first, then those of all runs.
+ */
+function fitToSizeLimit(
+  items: HistoryRecord[],
+  usage: UsageRecord[],
+  incoming: ReadonlySet<string>,
+): HistoryRecord[] | null {
+  const hasMetrics = (item: HistoryRecord) => Boolean(item.consensusMetrics || item.critiqueActivity)
+  const candidates = [items]
+  if (items.some((item) => incoming.has(item.id) && hasMetrics(item))) {
+    candidates.push(items.map((item) => (incoming.has(item.id) ? withoutRunMetrics(item) : item)))
+  }
+  if (items.some((item) => !incoming.has(item.id) && hasMetrics(item))) {
+    candidates.push(items.map(withoutRunMetrics))
+  }
+  // Measuring serializes the whole history, so stop at the first that fits.
+  return candidates.find(
+    (candidate) => calculateBackupSerializedBytes(candidate, usage) <= MAX_BACKUP_EXPORT_BYTES,
+  ) ?? null
+}
+
+/** True when a backup holds a run from before it finished in this browser. */
+function isOlderCopy(backup: HistoryRecord, current: HistoryRecord): boolean {
+  if (current.answer.trim() && !backup.answer.trim()) return true
+  return backup.status === "running" && current.status !== "running"
 }
 
 export class BrowserStorage extends BaseStorage { }
