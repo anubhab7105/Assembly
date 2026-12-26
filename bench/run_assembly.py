@@ -101,10 +101,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _answered_families(result: object) -> list[str]:
-    """Distinct families with at least one successful LLM call (total > 0).
+    """Distinct families with at least one successful LLM call.
 
-    Reads the orchestrator call log (stage/role/provider/model/counts);
-    falls back to routing info when the log is empty (old replays).
+    Reads the orchestrator call log: the ``ok`` flag decides, because providers
+    may omit token usage; legacy entries without ``ok`` need total_tokens > 0.
+    Falls back to routing info only when the log is empty (old replays).
     """
     call_log = list(getattr(result, "call_log", None) or [])
     answered: set[str] = set()
@@ -116,9 +117,9 @@ def _answered_families(result: object) -> list[str]:
             total = int(entry.get("total_tokens", 0) or 0)
         except (TypeError, ValueError):
             total = 0
-        if family and family != "unknown" and total > 0:
+        if family and family != "unknown" and entry.get("ok", total > 0):
             answered.add(family)
-    if answered:
+    if call_log:
         return sorted(answered)
     routed = [
         str(e.get("family", "unknown"))
@@ -530,7 +531,7 @@ async def run_all(args: argparse.Namespace, run_id: str) -> list[BenchResult]:
             "name": "assembly",
             "tier_minutes": args.tier,
             "providers": sorted(set(providers_used)),
-            "families": answered or sorted(set(routed)),
+            "families": answered,
             "answered_families": answered,
             "routed_families": sorted(set(routed)),
             "agent_count": team_size,

@@ -1,9 +1,12 @@
 """Offline tests for bench/run_assembly.py --pin-team helpers (no network)."""
 
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from bench import run_assembly
 from bench.run_assembly import (
     PIN_MAX_WAIT_CAP_SECONDS,
     PIN_REQUIRED_ROLES,
@@ -18,6 +21,9 @@ from bench.run_assembly import (
     parse_args,
     validate_pins,
 )
+from src.orchestration.orchestrator import Orchestrator
+from src.providers.mock_provider import MockProvider
+from tests.conftest import MockAssignment, MockRouter
 
 
 def test_parse_args_pin_team_defaults() -> None:
@@ -50,6 +56,181 @@ def test_answered_families_prefers_successful_calls() -> None:
 def test_answered_families_falls_back_to_routing() -> None:
     result = SimpleNamespace(call_log=[], routing=[{"family": "qwen"}])
     assert _answered_families(result) == ["qwen"]
+
+
+def test_answered_families_follow_ok_flag() -> None:
+    """ok decides; tokens only count for legacy entries without the flag."""
+    result = SimpleNamespace(
+        call_log=[
+            {"family": "qwen", "total_tokens": 120, "ok": False},
+            {"family": "gemini", "total_tokens": 0, "ok": True},
+            {"family": "llama", "total_tokens": 80},
+            {"family": "gpt-oss", "total_tokens": 0},
+        ],
+        routing=[],
+    )
+    assert _answered_families(result) == ["gemini", "llama"]
+
+
+def _role_family_orchestrator(
+    providers: list[MockProvider], monkeypatch: pytest.MonkeyPatch
+) -> Orchestrator:
+    """Real Orchestrator whose mock router gives every role its own family."""
+    router = MockRouter(providers)
+    base_route = router.route
+
+    def _route(agent_type: str, *args: Any, **kwargs: Any) -> MockAssignment:
+        decision = base_route(agent_type, *args, **kwargs)
+        decision.family = f"{agent_type}-family"
+        return decision
+
+    monkeypatch.setattr(router, "route", _route)
+    orchestrator = Orchestrator()
+    orchestrator.router = router  # type: ignore[assignment]
+    return orchestrator
+
+
+@pytest.mark.parametrize(
+    ("synthesis_fault", "tokens", "expected"),
+    [
+        # Providers may omit usage: a successful call still counts.
+        (None, 0, ["planner-family", "solver-family", "synthesizer-family"]),
+        (None, 10, ["planner-family", "solver-family", "synthesizer-family"]),
+        # A failed synthesis never counts, with (malformed) or without tokens.
+        ("timeout", 10, ["planner-family", "solver-family"]),
+        ("malformed", 10, ["planner-family", "solver-family"]),
+    ],
+)
+async def test_answered_families_from_real_run(
+    monkeypatch: pytest.MonkeyPatch,
+    synthesis_fault: str | None,
+    tokens: int,
+    expected: list[str],
+) -> None:
+    faults = {"critic": "timeout"}
+    if synthesis_fault:
+        faults["synthesize"] = synthesis_fault
+    provider = MockProvider(
+        input_tokens=tokens, output_tokens=tokens, always_fail=faults
+    )
+    result = await _role_family_orchestrator([provider], monkeypatch).execute(
+        execution_id="test-bench-answered",
+        question="What is the mock answer?",
+        time_budget_minutes=3,
+    )
+
+    assert result.status == "completed"
+    solve = {e["role"]: e for e in result.call_log if e["stage"] == "solve"}
+    assert solve["solver"]["ok"] is True
+    assert solve["solver"]["total_tokens"] == 2 * tokens
+    assert solve["critic"]["ok"] is False
+    synthesis = [e for e in result.call_log if e["stage"] == "synthesis"]
+    assert [e["family"] for e in synthesis] == ["synthesizer-family"]
+    assert synthesis[0]["ok"] is (synthesis_fault is None)
+    assert (synthesis[0]["total_tokens"] > 0) is (
+        tokens > 0 and synthesis_fault != "timeout"
+    )
+    assert _answered_families(result) == expected
+
+
+async def test_answered_families_empty_when_every_real_call_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The failed planner falls back to the zero-call heuristic (not logged).
+    provider = MockProvider(
+        always_fail={"plan": "timeout", "solver": "timeout", "critic": "timeout"}
+    )
+    result = await _role_family_orchestrator([provider], monkeypatch).execute(
+        execution_id="test-bench-all-failed",
+        question="What is the mock answer?",
+        time_budget_minutes=3,
+    )
+
+    assert result.status == "failed_partial"
+    assert result.call_log
+    assert all(e["ok"] is False for e in result.call_log)
+    # Routing still lists the assigned families; none of them answered.
+    assert _routed_families(result) == ["critic-family", "solver-family"]
+    assert _answered_families(result) == []
+
+
+async def test_run_all_saves_no_answering_family_when_every_call_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """grade.py reads method["families"] as the families that answered."""
+    provider = MockProvider(
+        always_fail={"plan": "timeout", "solver": "timeout", "critic": "timeout"}
+    )
+    orchestrator = _role_family_orchestrator([provider], monkeypatch)
+    monkeypatch.setattr(run_assembly, "Orchestrator", lambda: orchestrator)
+    args = parse_args(["--tier", "3", "--limit", "1", "--results-dir", str(tmp_path)])
+    args.verified_only = False
+
+    (record,) = await run_assembly.run_all(args, "failed-only")
+
+    assert record.method["routed_families"] == ["critic-family", "solver-family"]
+    assert record.method["answered_families"] == []
+    assert record.method["families"] == []
+
+
+async def test_answered_families_skip_real_failed_call_that_used_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rejected claim check spends tokens but is logged with ok=False."""
+    source = {
+        "title": "Doc",
+        "url": "https://good.test/doc",
+        "snippet": "Water boils at 100C.",
+    }
+
+    async def _search(router: Any, *_: Any, **__: Any) -> list[dict[str, str]]:
+        router._last_used = ["mock"]
+        return [dict(source)]
+
+    async def _crawl(results: list[dict[str, str]], **_: Any) -> list[dict[str, str]]:
+        return list(results)
+
+    monkeypatch.setattr("src.research.router.SearchRouter.search", _search)
+    monkeypatch.setattr("src.orchestration.orchestrator.crawl_search_results", _crawl)
+    reply = {
+        "position": "Water boils at 100C [1].",
+        "confidence": 0.9,
+        "sources": [source],
+        "evidence": [{"claim": "Water boils at 100C.", "source_id": "[1]"}],
+    }
+    plan = {
+        "problem_type": "general",
+        "complexity": "medium",
+        "needs_research": True,
+        "team": [
+            {"agent_type": "solver", "role_description": "S"},
+            {"agent_type": "researcher", "role_description": "R"},
+        ],
+        "reasoning": "x",
+    }
+    provider = MockProvider(
+        scripts={
+            "plan": plan,
+            "solver": reply,
+            "researcher": reply,
+            "synthesize": reply,
+        },
+        always_fail={"critic": "timeout", "verify_claims": "malformed"},
+        input_tokens=10,
+        output_tokens=10,
+    )
+    result = await _role_family_orchestrator([provider], monkeypatch).execute(
+        execution_id="test-bench-failed-with-tokens",
+        question="At what temperature does water boil?",
+        time_budget_minutes=3,
+    )
+
+    # The claim check runs on the critic's model, which never answered.
+    critic_calls = [e for e in result.call_log if e["family"] == "critic-family"]
+    assert any(e["total_tokens"] > 0 for e in critic_calls)
+    assert all(e["ok"] is False for e in critic_calls)
+    assert "solver-family" in _answered_families(result)
+    assert "critic-family" not in _answered_families(result)
 
 
 def test_has_quota_signal() -> None:
