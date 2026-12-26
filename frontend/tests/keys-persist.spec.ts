@@ -623,8 +623,8 @@ test.describe("Optional passphrase protection", () => {
     await expect.poll(() => sentKeys).toEqual({ groq: CANARY_GROQ, openrouter: CANARY_OPENROUTER })
   })
 
-  for (const [path, passphrase] of [["/chat", false], ["/chat", true], ["/models", false]] as const) {
-    test(`${path} checks a saved key that is due${passphrase ? " once it is unlocked" : ""}, without a visit to Settings`, async ({ page }) => {
+  for (const passphrase of [false, true]) {
+    test(`chat checks a saved key that is due${passphrase ? " once it is unlocked" : ""}, without a visit to Settings`, async ({ page }) => {
       await page.goto("/settings")
       await saveKey(page, "groq", CANARY_GROQ)
       if (passphrase) {
@@ -639,7 +639,7 @@ test.describe("Optional passphrase protection", () => {
         if (request.url().endsWith("/api/keys/test")) checks.push(request.postDataJSON())
       })
 
-      await page.goto(path)
+      await page.goto("/chat")
       if (passphrase) {
         await expect(page.getByTestId("unlock-prompt")).toBeVisible()
         expect(checks).toEqual([])

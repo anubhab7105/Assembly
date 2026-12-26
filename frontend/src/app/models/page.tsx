@@ -68,10 +68,8 @@ export default function ModelsPage() {
   const syncVault = useCallback(async (): Promise<VaultStatus> => {
     const vault = await globalVault.initialize().catch(() => null)
     const status = vault?.status ?? "loading"
-    const keys = vault?.keys ?? {}
-    setSavedKeys(keys)
+    setSavedKeys(vault?.keys ?? {})
     setVaultStatus(status)
-    if (Object.keys(keys).some((id) => id !== "tavily")) startProviderVerificationScheduler()
     return status
   }, [])
 
