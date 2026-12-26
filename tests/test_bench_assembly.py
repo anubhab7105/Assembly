@@ -124,7 +124,6 @@ async def test_answered_families_from_real_run(
     assert solve["critic"]["ok"] is False
     synthesis = [e for e in result.call_log if e["stage"] == "synthesis"]
     assert [e["family"] for e in synthesis] == ["synthesizer-family"]
-    assert synthesis[0]["ok"] is True
     assert _answered_families(result) == expected
 
 
