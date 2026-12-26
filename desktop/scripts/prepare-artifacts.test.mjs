@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   WINDOWS_X64_TARGET,
+  buildBackend,
   buildFrontend,
   getStagedFrontendDir,
   parseArgs,
@@ -132,6 +133,19 @@ test("buildFrontend removes stale staged output before failing", (t) => {
 
   assert.throws(() => buildFrontend({ repoRoot }), /Missing frontend dependencies/);
   assert.equal(fs.existsSync(getStagedFrontendDir(repoRoot)), false);
+});
+
+test("buildBackend removes stale built and staged outputs before prerequisite checks", (t) => {
+  const repoRoot = makeTempRepo(t);
+  const builtPath = path.join(repoRoot, "dist", "assembly_backend.exe");
+  const sidecarPath = resolveSidecarPath(repoRoot, WINDOWS_X64_TARGET);
+  const fakePe = makeFakePe();
+  writeFile(builtPath, fakePe);
+  writeFile(sidecarPath, fakePe);
+
+  assert.throws(() => buildBackend({ repoRoot }), /Missing PyInstaller spec/);
+  assert.equal(fs.existsSync(builtPath), false);
+  assert.equal(fs.existsSync(sidecarPath), false);
 });
 
 test("stageFrontend invalidates previous staged output on validation or copy failure", (t) => {

@@ -504,7 +504,11 @@ export function buildFrontend({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
 
   runChecked(process.execPath, [npmCli, "run", "build"], {
     cwd: frontendDir,
-    env: { ...process.env, NEXT_PUBLIC_ASSEMBLY_LOCAL: "true" },
+    env: {
+      ...process.env,
+      NEXT_PUBLIC_ASSEMBLY_LOCAL: "true",
+      NEXT_PUBLIC_APP_MODE: "desktop",
+    },
   });
   return stageFrontend({ repoRoot });
 }
@@ -546,12 +550,6 @@ export function buildBackend({
   targetTriple = WINDOWS_X64_TARGET,
 } = {}) {
   getTargetSpec(targetTriple);
-  const specPath = path.join(repoRoot, "assembly_backend.spec");
-  if (!fs.existsSync(specPath)) {
-    throw new Error(`Missing PyInstaller spec at "${specPath}".`);
-  }
-
-  const { command, argsPrefix } = findPyInstallerCommand(repoRoot);
   const builtPath = assertInside(
     path.join(repoRoot, "dist"),
     getBuiltBackendPath(repoRoot, targetTriple),
@@ -563,9 +561,16 @@ export function buildBackend({
     resolveSidecarPath(repoRoot, targetTriple),
     "Staged backend sidecar path",
   );
-  // Remove previous built and staged outputs so a failed or skipped run cannot leave stale binaries behind.
+  // Remove previous built and staged outputs before prerequisite checks so any failed run leaves no stale binary behind.
   fs.rmSync(sidecarPath, { force: true });
   fs.rmSync(builtPath, { force: true });
+
+  const specPath = path.join(repoRoot, "assembly_backend.spec");
+  if (!fs.existsSync(specPath)) {
+    throw new Error(`Missing PyInstaller spec at "${specPath}".`);
+  }
+
+  const { command, argsPrefix } = findPyInstallerCommand(repoRoot);
   runChecked(command, [...argsPrefix, "--noconfirm", specPath], { cwd: repoRoot });
   return stageBackend({ repoRoot, targetTriple });
 }

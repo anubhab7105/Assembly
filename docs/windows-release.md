@@ -8,8 +8,8 @@ This document outlines the prerequisites, build instructions, and expected behav
 
 - **WebView2**: Required for the Tauri frontend to run. Windows 10/11 typically comes with WebView2 pre-installed, but the Tauri MSI installer will automatically bootstrap and install it if it is missing.
 - **Node.js (`^20.19.0 || >=22.12.0`) & npm**: Required to build the frontend and Tauri app (matches locked Vite 8.3.4).
-- **Rust (Cargo)**: Required to compile the Tauri shell.
-- **Python 3.11+, backend dependencies, & PyInstaller**: Required to compile the Python backend sidecar (`pip install -r requirements.txt pyinstaller` in the same Python environment / `.venv`).
+- **Rust (Cargo)**: Required to compile the Tauri shell — use the **`x86_64-pc-windows-msvc`** toolchain and Visual Studio C++ build tools so Tauri bundles the matching MSVC-named sidecar.
+- **Python 3.11+ x64, backend dependencies, & PyInstaller**: Select an x64 Python 3.11+ interpreter before creating `.venv` so PyInstaller builds an x64 sidecar (`pip install -r requirements.txt pyinstaller` in the same Python environment / `.venv`).
 
 ## Build Commands
 
@@ -30,7 +30,7 @@ npm run tauri build
 
 `desktop/scripts/prepare-artifacts.mjs` handles staging and validation:
 1. `build:backend`: deletes any stale `dist/assembly_backend.exe` and staged sidecar, builds `assembly_backend.spec` with PyInstaller, validates the Windows x64 PE header (`Machine === 0x8664`), and stages it to `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe` (matching `externalBin: ["binaries/backend"]`).
-2. `build:frontend`: invalidates any previous `desktop/public/`, runs `npm run build` in `frontend/` with `NEXT_PUBLIC_ASSEMBLY_LOCAL=true`, validates `frontend/out/` (non-empty `index.html` and `_next/`, rejecting raw source / `node_modules/`), copies it to `desktop/public/`, externalizes executable inline JS `<script>` tags into `/_next/static/desktop-inline-<hash>.js` so they run under `#92`'s `script-src 'self'` CSP, and verifies root-relative local HTML asset references (`script[src]`, `link[href]` for stylesheet/preload/icon, and `img[src]`; CSS `url(...)` references are not scanned), cleaning up partial output on failure. Vite copies `desktop/public/` into `desktop/dist/` (`frontendDist: "../dist"`) and builds `desktop/splash.html` (`app.windows[0].url = "splash.html"`), which redirects to `/` once the sidecar is ready.
+2. `build:frontend`: invalidates any previous `desktop/public/`, runs `npm run build` in `frontend/` with `NEXT_PUBLIC_ASSEMBLY_LOCAL=true` and `NEXT_PUBLIC_APP_MODE=desktop`, validates `frontend/out/` (non-empty `index.html` and `_next/`, rejecting raw source / `node_modules/`), copies it to `desktop/public/`, externalizes executable inline JS `<script>` tags into `/_next/static/desktop-inline-<hash>.js` so they run under `#92`'s `script-src 'self'` CSP, and verifies root-relative local HTML asset references (`script[src]`, `link[href]` for stylesheet/preload/icon, and `img[src]`; CSS `url(...)` references are not scanned), cleaning up partial output on failure. Vite copies `desktop/public/` into `desktop/dist/` (`frontendDist: "../dist"`) and builds `desktop/splash.html` (`app.windows[0].url = "splash.html"`), which redirects to `/` once the sidecar is ready.
 3. `verify:artifacts`: verifies `tauri.conf.json`, the staged frontend export (no inline executable scripts, HTML asset refs present), and the non-empty x64 PE sidecar binary before packaging, failing with actionable errors if anything is missing or invalid.
 4. `tauri build`: compiles the Rust binary, bundles the sidecar, and produces an MSI installer inside `desktop/src-tauri/target/release/bundle/msi/`.
 

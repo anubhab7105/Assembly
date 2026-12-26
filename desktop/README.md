@@ -35,8 +35,8 @@ Use the web frontend plus FastAPI backend described in the
 ### Prerequisites (Windows x64 target)
 
 - Node.js `^20.19.0 || >=22.12.0` and npm (required by locked Vite 8.3.4; installed in both `frontend/` via `npm ci --legacy-peer-deps` and `desktop/` via `npm ci`)
-- Python 3.11+ with backend dependencies and PyInstaller installed in the same environment (`pip install -r requirements.txt pyinstaller` in `.venv`)
-- Rust (Cargo) toolchain for `npm run tauri build`
+- Python 3.11+ **x64** (select the x64 interpreter before creating `.venv` so PyInstaller builds an x64 PE sidecar) with backend dependencies and PyInstaller installed in the same environment (`pip install -r requirements.txt pyinstaller` in `.venv`)
+- Rust (Cargo) **`x86_64-pc-windows-msvc`** toolchain and Visual Studio C++ build tools for `npm run tauri build` (matching the staged MSVC-named sidecar)
 
 ### Artifact flow
 
@@ -63,8 +63,8 @@ npm run tauri build
 Optional individual commands (run inside `desktop/` — not needed before `npm run tauri build`, which runs them via `prebuild`):
 
 ```powershell
-npm run build:frontend    # runs Next.js static export with NEXT_PUBLIC_ASSEMBLY_LOCAL=true and stages desktop/public/
-npm run copy:frontend     # re-stages an existing frontend/out (must already be exported with NEXT_PUBLIC_ASSEMBLY_LOCAL=true)
+npm run build:frontend    # runs Next.js static export with NEXT_PUBLIC_ASSEMBLY_LOCAL=true and NEXT_PUBLIC_APP_MODE=desktop
+npm run copy:frontend     # re-stages an existing frontend/out (must already be exported with those flags)
 npm run build:backend     # builds assembly_backend.spec via PyInstaller and stages the sidecar
 npm run verify:artifacts  # verifies tauri.conf.json, staged HTML asset refs, and x64 PE sidecar
 npm run test:config       # runs offline packaging config and artifact validation tests
