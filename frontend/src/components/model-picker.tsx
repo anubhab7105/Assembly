@@ -17,12 +17,15 @@ export function ModelPicker({
   value,
   onChange,
   keyedProviderIds,
+  keysLocked = false,
 }: {
   value: ModelSelection
   onChange: (v: ModelSelection) => void
   /** Provider ids holding a usable key. Families count only from these —
    * counting keyless providers overpromises coverage the run cannot use. */
   keyedProviderIds?: string[]
+  /** Saved keys exist but need their passphrase first. */
+  keysLocked?: boolean
 }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -102,7 +105,7 @@ export function ModelPicker({
               {p.id}
               {!p.enabled && <span className="ml-2 normal-case text-danger">disabled</span>}
               {p.enabled && !p.limits_ready && <span className="ml-2 normal-case text-warning">{p.limits_issue || "quota limits unverified"}</span>}
-              {p.enabled && p.limits_ready && !keyed.has(p.id) && <span className="ml-2 normal-case text-muted-foreground">add API key to enable</span>}
+              {p.enabled && p.limits_ready && !keyed.has(p.id) && <span className="ml-2 normal-case text-muted-foreground">{keysLocked ? "unlock your keys to enable" : "add API key to enable"}</span>}
             </p>
             <div className="flex flex-wrap gap-2">
               {p.models.map((m) => (
@@ -115,7 +118,7 @@ export function ModelPicker({
                       ? "border-brand bg-brand/10 text-foreground"
                       : "border-border text-muted-foreground hover:text-foreground"
                   }`}
-                  title={!p.enabled ? "Provider is disabled" : !p.limits_ready ? (p.limits_issue || "Quota limits are not verified") : !keyed.has(p.id) ? "Add an API key for this provider" : undefined}
+                  title={!p.enabled ? "Provider is disabled" : !p.limits_ready ? (p.limits_issue || "Quota limits are not verified") : !keyed.has(p.id) ? (keysLocked ? "Unlock your saved keys first" : "Add an API key for this provider") : undefined}
                 >
                   <input
                     type="checkbox"
