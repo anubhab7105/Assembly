@@ -430,9 +430,12 @@ class AgentManager:
         except TimeoutError:
             if not inner_timeout:
                 active = self.agents.get(agent.agent_id, agent)
+                timed_out_model = (
+                    getattr(active, "_last_attempted_model", None) or active.model
+                )
                 self._latest_attempt_outcome[agent.agent_id] = "failed"
-                self.breaker.record_failure(active.model, active.agent_type)
-                cross_run_health().record_failure(active.model, active.agent_type)
+                self.breaker.record_failure(timed_out_model, active.agent_type)
+                cross_run_health().record_failure(timed_out_model, active.agent_type)
             raise
 
     async def _run_with_retry(
@@ -480,8 +483,9 @@ class AgentManager:
             finally:
                 self._clear_inflight_fallback(agent.agent_type, agent.agent_id)
         except RETRYABLE_ERRORS as e:
-            self.breaker.record_failure(agent.model, agent.agent_type)
-            cross_run_health().record_failure(agent.model, agent.agent_type)
+            failed_model = getattr(agent, "_last_attempted_model", None) or agent.model
+            self.breaker.record_failure(failed_model, agent.agent_type)
+            cross_run_health().record_failure(failed_model, agent.agent_type)
             decision = self._decisions.get(agent.agent_id)
             fallback = self._fallback_skipping_open(decision, e, agent.agent_type)
             if fallback is None:
@@ -533,8 +537,12 @@ class AgentManager:
                 return out
             except RETRYABLE_ERRORS as retry_error:
                 self._latest_attempt_outcome[agent.agent_id] = "failed"
-                self.breaker.record_failure(fallback.model, agent.agent_type)
-                cross_run_health().record_failure(fallback.model, agent.agent_type)
+                failed_model = (
+                    getattr(retry_agent, "_last_attempted_model", None)
+                    or fallback.model
+                )
+                self.breaker.record_failure(failed_model, agent.agent_type)
+                cross_run_health().record_failure(failed_model, agent.agent_type)
                 raise retry_error from e
             except Exception:
                 self._latest_attempt_outcome[agent.agent_id] = "failed"
@@ -739,8 +747,10 @@ class AgentManager:
             agent = self.agents.get(out.agent_id)
             if not is_successful_output(out):
                 self._latest_attempt_outcome[out.agent_id] = "failed"
+                self._explicit_not_run.discard(out.agent_id)
             elif getattr(out, "failed_round", None) is not None:
                 self._latest_attempt_outcome[out.agent_id] = "failed"
+                self._explicit_not_run.discard(out.agent_id)
                 self._record_completed_provenance(agent, out)
             else:
                 self._record_completed_provenance(agent, out)
@@ -755,6 +765,7 @@ class AgentManager:
                     self._latest_attempt_outcome[out.agent_id] = (
                         raw_outcome or "primary_success"
                     )
+                    self._explicit_not_run.discard(out.agent_id)
             role = out.agent_type or (agent.agent_type if agent is not None else "")
             if role == "solver":
                 produced = self._produced_solver_families

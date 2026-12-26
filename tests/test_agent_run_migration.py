@@ -285,6 +285,93 @@ def test_downgrade_preserves_foreign_key_children_with_pragma_fk_on(
     engine.dispose()
 
 
+def test_downgrade_preserves_foreign_key_children_on_legacy_sqlite_recreate(
+    tmp_path: Path,
+) -> None:
+    """Forced pre-3.35 batch recreation must preserve child rows with PRAGMA foreign_keys=ON."""
+    from unittest.mock import patch
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import event
+
+    base_rev = _load_revision("base_rev_fk_legacy", "db244319c60b_baseline.py")
+
+    for mode in ("engine_begin", "alembic_env"):
+        engine = create_engine(f"sqlite:///{tmp_path}/fk_legacy_{mode}.db")
+
+        @event.listens_for(engine, "connect")
+        def _enable_fk(dbapi_conn: Any, _record: Any) -> None:
+            dbapi_conn.execute("PRAGMA foreign_keys=ON")
+
+        with engine.begin() as conn:
+            ctx = MigrationContext.configure(conn)
+            with Operations.context(ctx):
+                base_rev.upgrade()
+                SCOPE.upgrade()
+                AGENT_RUN_REV.upgrade()
+            conn.execute(
+                text(
+                    "INSERT INTO users (id, email, name, hashed_password) "
+                    "VALUES ('u1', 'u@example.com', 'User', 'hash')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO conversations (id, user_id, title) "
+                    "VALUES ('c1', 'u1', 'Title')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO executions (id, user_id, conversation_id, question, "
+                    "time_budget_minutes, status) VALUES ('e1', 'u1', 'c1', 'Q?', 5, 'completed')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO agent_runs (id, execution_id, agent_type, model, provider, "
+                    "assigned_model, assigned_provider, attempt_outcome, status) "
+                    "VALUES ('r1', 'e1', 'solver', 'm1', 'p1', 'm2', 'p2', 'failed', 'completed_historical')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO agent_messages (id, agent_run_id, round_number, "
+                    "message_type, content) VALUES ('msg1', 'r1', 0, 'solution', 'hi')"
+                )
+            )
+
+        with patch.object(
+            AGENT_RUN_REV, "_supports_native_drop_column", return_value=False
+        ):
+            if mode == "engine_begin":
+                with engine.begin() as conn:
+                    ctx = MigrationContext.configure(conn)
+                    with Operations.context(ctx):
+                        AGENT_RUN_REV.downgrade()
+                    assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+            else:
+                with engine.connect() as conn:
+                    ctx = MigrationContext.configure(conn)
+                    with ctx.begin_transaction():
+                        with Operations.context(ctx):
+                            AGENT_RUN_REV.downgrade()
+                    assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+
+        with engine.connect() as conn:
+            cols = _agent_run_columns(conn)
+            for name in ("assigned_model", "assigned_provider", "attempt_outcome"):
+                assert name not in cols
+            assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+            assert conn.execute(text("PRAGMA foreign_key_check")).fetchall() == []
+            msg = conn.execute(
+                text("SELECT id, agent_run_id FROM agent_messages WHERE id = 'msg1'")
+            ).one()
+            assert tuple(msg) == ("msg1", "r1")
+        engine.dispose()
+
+
 def test_ensure_agent_run_columns_tolerates_concurrent_duplicate_column_race(
     tmp_path: Path,
 ) -> None:

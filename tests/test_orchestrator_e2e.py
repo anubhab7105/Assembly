@@ -1181,3 +1181,123 @@ async def test_cancelled_direct_rounds_record_not_run_and_preserve_prior_provena
         assert entry["provenance_source"] == "historical_completed"
         assert entry["model"]
         assert entry["provider_name"]
+
+
+async def test_partial_debate_cancellation_preserves_completed_agent_outcome(
+    orchestrator: Orchestrator,
+) -> None:
+    """When one debate critique settles before cancel, only pending agents become not_run."""
+    from unittest.mock import patch
+
+    from src.agents.base_agent import AgentOutput
+    from src.orchestration.consensus import ConsensusReport
+    from src.orchestration.debate import DebateManager
+
+    forced_debate = ConsensusReport(
+        score=0.3,
+        decision="DEBATE",
+        reason="open disagreement",
+        factors={"agreement": 0.5, "contradiction_ratio": 0.5},
+        open_disagreements=[{"agent_id": "agent_01", "disagrees_with": ["agent_02"]}],
+        new_info_rate=1.0,
+        agreement_count=0,
+        disagreement_count=1,
+        average_confidence=0.6,
+        round_number=1,
+    )
+    first_settled = asyncio.Event()
+    blocker = asyncio.Event()
+    completed_ids: list[str] = []
+    pending_ids: list[str] = []
+    real_run_debate = DebateManager.run_debate_round
+
+    async def _fake_agent_critique(
+        self: DebateManager,
+        agent: Any,
+        question: str,
+        others: list[AgentOutput],
+        round_number: int,
+        timeout_s: float | None = None,
+        attachment_context: str = "",
+    ) -> AgentOutput:
+        if not completed_ids:
+            completed_ids.append(agent.agent_id)
+            prov_name = agent.provider.provider_name
+            out = AgentOutput(
+                agent_id=agent.agent_id,
+                agent_type=agent.agent_type,
+                position=f"Debate position from {agent.agent_id}",
+                reasoning_summary="Completed before cancel.",
+                confidence=0.8,
+                confidence_raw=0.8,
+                provider=prov_name,
+                model=agent.model,
+                family=agent.family,
+                outcome="primary_success",
+            )
+            agent.last_output_provenance = {
+                "provider_name": prov_name,
+                "model": agent.model,
+                "family": agent.family,
+                "outcome": "primary_success",
+            }
+            return out
+        pending_ids.append(agent.agent_id)
+        await blocker.wait()
+        raise AssertionError("unreachable")
+
+    async def _fake_timed_run(
+        agent: Any,
+        question: str,
+        timeout_s: float | None,
+        attachment_context: str = "",
+    ) -> AgentOutput:
+        pending_ids.append(agent.agent_id)
+        await blocker.wait()
+        raise AssertionError("unreachable")
+
+    async def _wrapping_run_debate(self: DebateManager, *args: Any, **kwargs: Any):
+        orig_cb = kwargs.get("on_agent_settled")
+
+        def _cb(agent: Any, outcome: Any) -> None:
+            if orig_cb is not None:
+                orig_cb(agent, outcome)
+            if agent.agent_id in completed_ids:
+                first_settled.set()
+
+        kwargs["on_agent_settled"] = _cb
+        return await real_run_debate(self, *args, **kwargs)
+
+    with (
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.evaluate",
+            return_value=forced_debate,
+        ),
+        patch.object(DebateManager, "_agent_critique", _fake_agent_critique),
+        patch.object(DebateManager, "_timed_run", staticmethod(_fake_timed_run)),
+        patch.object(DebateManager, "run_debate_round", _wrapping_run_debate),
+    ):
+        task = asyncio.create_task(
+            orchestrator.execute(
+                execution_id="test-exec-debate-partial-cancel",
+                question="Should we adopt microservices or a modular monolith?",
+                time_budget_minutes=5,
+            )
+        )
+        await asyncio.wait_for(first_settled.wait(), timeout=5.0)
+        task.cancel()
+        cancelled = await task
+
+    assert cancelled.status == "cancelled"
+    assert len(completed_ids) == 1
+    assert len(pending_ids) >= 1
+    by_id = {entry["agent_id"]: entry for entry in cancelled.routing}
+    done_entry = by_id[completed_ids[0]]
+    assert done_entry["attempt_outcome"] == "primary_success"
+    assert done_entry["provenance_source"] == "latest_attempt"
+    for pid in pending_ids:
+        pending_entry = by_id[pid]
+        assert pending_entry["attempt_outcome"] == "not_run"
+        assert pending_entry["provenance_source"] == "historical_completed"
+        assert pending_entry["model"]
+        assert pending_entry["provider_name"]

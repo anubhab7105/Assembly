@@ -1418,6 +1418,28 @@ class Orchestrator:
                     (consensus_result.factors or {}).get("contradiction_ratio", 0.0)
                     or 0.0
                 )
+                settled_ids: set[str] = set()
+
+                def _on_debate_settled(
+                    settled_agent: object,
+                    settled_outcome: AgentOutput | BaseException,
+                ) -> None:
+                    aid = str(getattr(settled_agent, "agent_id", "") or "")
+                    if not aid:
+                        return
+                    settled_ids.add(aid)
+                    role = str(getattr(settled_agent, "agent_type", "") or "")
+                    if isinstance(settled_outcome, asyncio.CancelledError):
+                        agent_manager._clear_inflight_fallback(role, aid)
+                        agent_manager.record_attempt_outcome(aid, "not_run")
+                    elif isinstance(
+                        settled_outcome, BaseException
+                    ) or not is_successful_output(settled_outcome):
+                        agent_manager._clear_inflight_fallback(role, aid)
+                        agent_manager.record_attempt_outcome(aid, "failed")
+                    else:
+                        agent_manager.sync_round_outputs([settled_outcome])
+
                 try:
                     outputs = await debate_manager.run_debate_round(
                         agents=agents,
@@ -1426,9 +1448,12 @@ class Orchestrator:
                         round_number=round_number,
                         timeout_s=deadline.timeout_for_call(),
                         attachment_context=attachment_context,
+                        on_agent_settled=_on_debate_settled,
                     )
                 except asyncio.CancelledError:
                     for agent in agents:
+                        if agent.agent_id in settled_ids:
+                            continue
                         agent_manager._clear_inflight_fallback(
                             agent.agent_type, agent.agent_id
                         )
@@ -1446,11 +1471,15 @@ class Orchestrator:
                     if o.failed_round == round_number:
                         failed_agent = agents_by_id.get(o.agent_id)
                         if failed_agent is not None:
+                            failed_model = (
+                                getattr(failed_agent, "_last_attempted_model", None)
+                                or failed_agent.model
+                            )
                             agent_manager.breaker.record_failure(
-                                failed_agent.model, failed_agent.agent_type
+                                failed_model, failed_agent.agent_type
                             )
                             cross_run_health().record_failure(
-                                failed_agent.model, failed_agent.agent_type
+                                failed_model, failed_agent.agent_type
                             )
                 await emit_breaker_trips()
 
@@ -2210,10 +2239,13 @@ class Orchestrator:
                 from src.orchestration.circuit_breaker import cross_run_health
 
                 if isinstance(e, RETRYABLE_ERRORS):
-                    agent_manager.breaker.record_failure(
-                        critic.model, critic.agent_type
+                    failed_model = (
+                        getattr(critic, "_last_attempted_model", None) or critic.model
                     )
-                    cross_run_health().record_failure(critic.model, critic.agent_type)
+                    agent_manager.breaker.record_failure(
+                        failed_model, critic.agent_type
+                    )
+                    cross_run_health().record_failure(failed_model, critic.agent_type)
             return None
         except BaseException:
             if agent_manager is not None:

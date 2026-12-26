@@ -2730,3 +2730,79 @@ async def test_run_one_outer_timeout_records_active_model_failure_without_double
         assert cross_run_health()._failures.get(("m-direct-to", "solver")) == 1
     finally:
         cross_run_health().reset()
+
+
+async def test_run_one_outer_timeout_attributes_validation_fallback_model() -> None:
+    """Timeout during BaseAgent validation fallback credits failure to fallback model C, not A."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.circuit_breaker import cross_run_health
+    from src.providers.base import ProviderResponse
+    from src.providers.mock_provider import MockProvider
+
+    class _InvalidJsonProvider(MockProvider):
+        async def generate(self, *args: Any, **kwargs: Any) -> ProviderResponse:
+            return ProviderResponse(
+                content="not valid json",
+                model="m-primary-a",
+                provider="pa",
+                input_tokens=1,
+                output_tokens=1,
+                total_tokens=2,
+            )
+
+    class _HangingFallbackProvider(MockProvider):
+        async def generate(self, *args: Any, **kwargs: Any) -> ProviderResponse:
+            await asyncio.sleep(5.0)
+            raise AssertionError("unreachable")
+
+    d_a = SimpleNamespace(
+        provider=_InvalidJsonProvider(provider_name="pa"),
+        provider_name="pa",
+        model="m-primary-a",
+        family="gemini",
+        role="solver",
+        reason="primary",
+    )
+    d_c = SimpleNamespace(
+        provider=_HangingFallbackProvider(provider_name="pc"),
+        provider_name="pc",
+        model="m-fallback-c",
+        family="llama",
+        role="solver",
+        reason="validation-fallback",
+    )
+
+    class _ValidationFallbackRouter:
+        def fallback_for(
+            self,
+            decision: Any,
+            error: Exception,
+            *,
+            exclude_models: Any = None,
+            **_kwargs: Any,
+        ) -> Any:
+            if decision.model == "m-primary-a":
+                return d_c
+            return None
+
+    cross_run_health().reset()
+    try:
+        manager = AgentManager(_ValidationFallbackRouter(), "exec-val-fb-timeout")
+        agent = manager._instantiate(
+            {"agent_type": "solver", "role_description": "s"},
+            d_a,
+            agent_id="agent_01",
+        )
+        with pytest.raises(TimeoutError):
+            await manager._run_one(agent, "Q?", timeout_s=0.05)
+
+        assert manager._latest_attempt_outcome["agent_01"] == "failed"
+        assert manager.breaker.failure_count("m-fallback-c", "solver") == 1
+        assert manager.breaker.failure_count("m-primary-a", "solver") == 0
+        assert cross_run_health()._failures.get(("m-fallback-c", "solver")) == 1
+        assert cross_run_health()._failures.get(("m-primary-a", "solver"), 0) == 0
+    finally:
+        cross_run_health().reset()

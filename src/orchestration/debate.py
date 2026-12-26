@@ -9,6 +9,7 @@ when teams are large or debates run for many rounds.
 """
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 from src.agents.base_agent import (
@@ -62,6 +63,9 @@ class DebateManager:
         timeout_s: float | None = None,
         tracker: TaskTracker | None = None,
         attachment_context: str = "",
+        on_agent_settled: (
+            Callable[[BaseAgent, AgentOutput | BaseException], None] | None
+        ) = None,
     ) -> list[AgentOutput]:
         """
         Run one debate round: all agents review each other's work in parallel.
@@ -143,6 +147,25 @@ class DebateManager:
             else:
                 # No others to critique — re-run independently
                 coro = self._timed_run(agent, question, timeout_s, attachment_context)
+            if on_agent_settled is not None:
+                callback = on_agent_settled
+
+                async def _run_and_notify(
+                    target: BaseAgent = agent,
+                    target_coro: Any = coro,
+                    cb: Callable[[BaseAgent, AgentOutput | BaseException], None] = (
+                        callback
+                    ),
+                ) -> AgentOutput:
+                    try:
+                        res = await target_coro
+                    except BaseException as exc:
+                        cb(target, exc)
+                        raise
+                    cb(target, res)
+                    return res
+
+                coro = _run_and_notify()
             tasks.append(
                 own_tracker.create(
                     coro, name=f"assembly:{self.execution_id}:{agent.agent_id}"

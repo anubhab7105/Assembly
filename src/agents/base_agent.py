@@ -319,6 +319,7 @@ class BaseAgent:
             str(f).strip() for f in (forbid_families or ()) if str(f).strip()
         }
         self._on_fallback_selected = on_fallback_selected
+        self._last_attempted_model: str = model
         self.last_output_provenance: dict[str, str] | None = None
         self.last_usage = self._zero_usage()
 
@@ -403,6 +404,7 @@ class BaseAgent:
 
         self.last_usage = self._zero_usage()
         provider_obj, model, family = self.provider, self.model, self.family
+        self._last_attempted_model = model
         provider_name = provider_obj.provider_name
         started = time.perf_counter()
         try:
@@ -528,6 +530,7 @@ class BaseAgent:
             f"({getattr(fallback, 'family', '')})"
         )
         try:
+            self._last_attempted_model = fallback.model
             started = time.perf_counter()
             try:
                 response = await fallback.provider.generate(

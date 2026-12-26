@@ -66,14 +66,41 @@ def downgrade() -> None:
             for name in _NEW_COLUMNS:
                 batch_op.drop_column(name)
         return
-    inspector = sa.inspect(op.get_bind())
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
     if not inspector.has_table("agent_runs"):
         return
     existing = {col["name"] for col in inspector.get_columns("agent_runs")}
     present = [name for name in _NEW_COLUMNS if name in existing]
     if not present:
         return
-    recreate = "never" if _supports_native_drop_column() else "auto"
-    with op.batch_alter_table("agent_runs", recreate=recreate) as batch_op:
-        for name in present:
-            batch_op.drop_column(name)
+    if _supports_native_drop_column():
+        with op.batch_alter_table("agent_runs", recreate="never") as batch_op:
+            for name in present:
+                batch_op.drop_column(name)
+        return
+    fk_was_on = bind.dialect.name == "sqlite" and bool(
+        bind.exec_driver_sql("PRAGMA foreign_keys").scalar()
+    )
+    raw = bind.connection.dbapi_connection if fk_was_on else None
+    if fk_was_on:
+        # Toggle outside SQLite's transaction at DBAPI level so both
+        # engine.begin() and Alembic env.py transaction contexts work.
+        if raw is not None and raw.in_transaction:
+            raw.commit()
+        bind.exec_driver_sql("PRAGMA foreign_keys=OFF")
+    failed = False
+    try:
+        with op.batch_alter_table("agent_runs", recreate="auto") as batch_op:
+            for name in present:
+                batch_op.drop_column(name)
+    except BaseException:
+        failed = True
+        if fk_was_on and raw is not None and raw.in_transaction:
+            raw.rollback()
+        raise
+    finally:
+        if fk_was_on:
+            if not failed and raw is not None and raw.in_transaction:
+                raw.commit()
+            bind.exec_driver_sql("PRAGMA foreign_keys=ON")
