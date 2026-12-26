@@ -10,6 +10,24 @@ export default defineConfig(() => ({
   //
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
+  // In dev mode there is no project-root index.html (the splash entry is splash.html),
+  // so rewrite "/" to the staged Next.js export at public/index.html.
+  plugins: [
+    {
+      name: "assembly-staged-frontend-root",
+      apply: "serve",
+      configureServer(server) {
+        server.middlewares.use((req, _res, next) => {
+          if (req.url === "/") {
+            req.url = "/index.html";
+          } else if (req.url?.startsWith("/?")) {
+            req.url = `/index.html${req.url.slice(1)}`;
+          }
+          next();
+        });
+      },
+    },
+  ],
   build: {
     rollupOptions: {
       input: {
