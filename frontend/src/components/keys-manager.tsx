@@ -15,9 +15,9 @@ import {
 import { KeyProtection, VaultUnlock } from "@/components/key-protection"
 import {
   globalVault,
-  KeyStorageError,
   UndoFailedError,
   VaultLockedError,
+  VaultOutOfReachError,
   type VaultStatus,
 } from "@/lib/key-vault"
 import { env } from "@/lib/env"
@@ -266,6 +266,16 @@ export function KeysManager() {
       : { vault, replaced: shown.vault !== undefined && vault !== undefined })
   }, [])
 
+  /** Shows why the keys couldn't be read. If this tab has let go of them, the page does too. */
+  const showReadFailure = React.useCallback((error: unknown) => {
+    // The user locked the keys while they were being read. The page shows that already.
+    if (error instanceof VaultLockedError) return
+    setVaultError(error instanceof Error ? error.message : "Secure browser storage is unavailable.")
+    if (globalVault.isUnlocked()) return
+    setSavedKeys({})
+    setVaultStatus(globalVault.getStatus())
+  }, [])
+
   /** Shows what is saved right now, including changes made in another tab. */
   const syncVault = React.useCallback(async (providerCatalog: Catalog | null) => {
     try {
@@ -281,11 +291,9 @@ export function KeysManager() {
       }
       void verifyRestoredProviderKeys(keys, providerCatalog)
     } catch (error) {
-      // The user locked the keys while they were being read. The page shows that already.
-      if (error instanceof VaultLockedError) return
-      setVaultError(error instanceof Error ? error.message : "Secure browser storage is unavailable.")
+      showReadFailure(error)
     }
-  }, [updatePrompt, verifyRestoredProviderKeys])
+  }, [showReadFailure, updatePrompt, verifyRestoredProviderKeys])
 
   useEffect(() => {
     async function load() {
@@ -305,10 +313,7 @@ export function KeysManager() {
 
   /** Reads the vault again. The page is only updated if another tab changed something. */
   const refresh = React.useCallback(async () => {
-    const vault = await globalVault.initialize().catch((error: unknown) => {
-      if (error instanceof KeyStorageError) setVaultError(error.message)
-      return null
-    })
+    const vault = await globalVault.initialize().catch(showReadFailure)
     if (!vault) return
     setVaultError(null)
     setVaultWarning(vault.warning ?? null)
@@ -319,7 +324,7 @@ export function KeysManager() {
     ) return
     setPendingDelete(null)
     await syncVault(catalog)
-  }, [catalog, prompt.vault, savedKeys, syncVault, vaultStatus])
+  }, [catalog, prompt.vault, savedKeys, showReadFailure, syncVault, vaultStatus])
 
   // Another tab can change the keys or the passphrase while this one is in the background.
   useEffect(() => {
@@ -340,7 +345,7 @@ export function KeysManager() {
   /** Shows why a change failed and what is really saved. A vault that another tab changed has its own reason. */
   const reportVaultFailure = React.useCallback(async (error: unknown, title: string, description: string) => {
     const partial = error instanceof UndoFailedError
-    const ownReason = partial || error instanceof VaultLockedError
+    const ownReason = partial || error instanceof VaultLockedError || error instanceof VaultOutOfReachError
     toast({
       title: partial ? "Check your saved keys" : title,
       description: ownReason ? error.message : description,

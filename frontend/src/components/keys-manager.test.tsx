@@ -10,6 +10,7 @@ import {
   KeyStorageError,
   UndoFailedError,
   VaultLockedError,
+  VaultOutOfReachError,
   WeakPassphraseError,
 } from "@/lib/key-vault";
 
@@ -58,6 +59,7 @@ vi.mock("@/lib/key-vault", async (importOriginal) => ({
     initialize: vi.fn().mockResolvedValue({ keys: {}, status: "passwordless" }),
     getStatus: vi.fn(),
     getLockedVault: vi.fn(),
+    getWarning: vi.fn(),
     isUnlocked: vi.fn().mockReturnValue(false),
     unlock: vi.fn(),
     migrateLegacy: vi.fn(),
@@ -278,6 +280,17 @@ describe("Passphrase protection in Settings", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("lock-vault")));
   });
 
+  it("doesn't call it a success when a readable copy is left", async () => {
+    renderManager();
+    fireEvent.click(await screen.findByTestId("enable-protection"));
+    type("new-passphrase", "seven quiet rivers");
+    type("repeat-passphrase", "seven quiet rivers");
+    vi.mocked(globalVault.getWarning).mockReturnValue("An old copy is left.");
+    fireEvent.click(screen.getByTestId("key-protection-submit"));
+    expect(await screen.findByText("An old copy is left.")).toBeDefined();
+    expect(screen.queryByText("Your saved keys are now encrypted in this browser.")).toBeNull();
+  });
+
   it.each(["passwordless", "unlocked"] as const)("explains what a passphrase doesn't cover while %s", async (status) => {
     vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status });
     renderManager();
@@ -475,6 +488,25 @@ describe("Passphrase protection in Settings", () => {
     fireEvent.click(screen.getByTestId("tavily-save"));
     await waitFor(() => expect(globalVault.setKey).toHaveBeenCalledWith("tavily", "tvly-canary"));
     await waitFor(() => expect(screen.queryByTestId("vault-warning")).toBeNull());
+  });
+
+  it("lets go of the keys and gives the reason when the vault is out of reach", async () => {
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: { groq: "gsk-saved-canary" }, status: "passwordless" });
+    renderManager();
+    await screen.findByTestId("remove-groq");
+    vi.mocked(globalVault.removeKey).mockImplementation(async () => {
+      vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+      vi.mocked(globalVault.getStatus).mockReturnValue("loading");
+      throw new VaultOutOfReachError();
+    });
+    vi.mocked(globalVault.initialize).mockRejectedValue(new VaultOutOfReachError());
+    fireEvent.click(screen.getByTestId("remove-groq"));
+    fireEvent.click(await screen.findByTestId("confirm-delete-btn"));
+
+    expect((await screen.findByTestId("vault-error")).textContent).toContain("this tab can't use it");
+    expect(screen.getAllByText(/this tab can't use it/)).toHaveLength(2);
+    expect(screen.queryByTestId("remove-groq")).toBeNull();
+    expect(screen.queryByTestId("key-protection")).toBeNull();
   });
 
   it("shows what is really saved after a change that failed", async () => {

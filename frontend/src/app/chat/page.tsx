@@ -474,6 +474,7 @@ function ChatWorkspaceContent() {
       if (modelProviderIds.length > 0) startProviderVerificationScheduler()
     } catch (error) {
       setVaultError(error instanceof Error ? error.message : "Your saved keys could not be read.")
+      if (!globalVault.isUnlocked()) setEnabledIds([])
     }
   }, [])
 

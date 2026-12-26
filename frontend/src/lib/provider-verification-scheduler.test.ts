@@ -9,6 +9,7 @@ vi.mock("./api-client", () => ({
 
 vi.mock("./key-vault", () => ({
   globalVault: {
+    isSaved: vi.fn(),
     isUnlocked: vi.fn(),
     allKeys: vi.fn(),
     getKey: vi.fn(),
@@ -66,6 +67,7 @@ describe("provider verification refresh scheduler", () => {
     vi.clearAllMocks();
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
     vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+    vi.mocked(globalVault.isSaved).mockResolvedValue(true);
     vi.mocked(globalVault.allKeys).mockResolvedValue({
       groq: "groq-test-key",
       openrouter: "openrouter-test-key",
@@ -166,6 +168,22 @@ describe("provider verification refresh scheduler", () => {
     expect(summary.checked).toBe(0);
     expect(ApiClient.testKey).not.toHaveBeenCalled();
     expect(saveProviderVerification).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["another tab replaced or removed it", async () => false],
+    ["the keys are locked while it is looked up", async () => {
+      vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+      return true;
+    }],
+  ])("does not send a key when %s", async (_case, isSaved) => {
+    vi.mocked(globalVault.isSaved).mockImplementationOnce(isSaved);
+
+    const summary = await refreshProviderVerifications({ providerId: "groq" });
+
+    expect(globalVault.isSaved).toHaveBeenCalledWith("groq", "groq-test-key");
+    expect(summary.checked).toBe(0);
+    expect(ApiClient.testKey).not.toHaveBeenCalled();
   });
 
   it("starts a tab-lifetime periodic scheduler and refreshes after startup", async () => {

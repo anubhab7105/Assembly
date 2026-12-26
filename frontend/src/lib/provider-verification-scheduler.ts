@@ -177,7 +177,8 @@ async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshS
       }
 
       // Recheck immediately before dispatch so queued work does not send a key
-      // after the vault locks, the tab hides, or the saved credential changes.
+      // after the vault locks, the tab hides, or any tab changes the saved credential.
+      if (!await globalVault.isSaved(provider.id, key)) return;
       if (!await isCurrentUnlockedKey(provider.id, key)) return;
       publish({ providerId: provider.id, keyFingerprint, status: "testing" });
       let result: Awaited<ReturnType<typeof ApiClient.testKey>>;

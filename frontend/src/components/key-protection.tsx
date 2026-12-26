@@ -344,10 +344,12 @@ function PassphraseForm({
       if (action === "on") await globalVault.enableProtection(newPassphrase.value)
       else if (action === "change") await globalVault.changePassphrase(current, newPassphrase.value)
       else await globalVault.disableProtection(current)
+      const warning = globalVault.getWarning()
       toast({
         title: ACTIONS[action].done,
-        description: ACTIONS[action].detail,
-        variant: "success",
+        description: warning ?? ACTIONS[action].detail,
+        variant: warning ? "warning" : "success",
+        duration: warning ? 12_000 : undefined,
       })
       onClose()
     } catch (failure) {

@@ -665,6 +665,33 @@ test.describe("Optional passphrase protection", () => {
     expect(await savedText(page)).not.toMatch(/CANARY|assembly_keys_local_v4/)
   })
 
+  test("a tab without IndexedDB lets go of keys that another tab encrypted there", async ({ page, context }) => {
+    const other = await context.newPage()
+    await mockNetwork(other)
+    await other.addInitScript(() => Object.defineProperty(window, "indexedDB", { value: undefined }))
+    await other.goto("/settings")
+    await saveKey(other, "groq", CANARY_GROQ)
+    await saveKey(other, "openrouter", CANARY_OPENROUTER)
+    await other.goto("/chat")
+    await expect(other.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
+
+    await page.goto("/settings")
+    await expect(page.getByTestId("remove-groq")).toBeVisible({ timeout: 10000 })
+    await addPassphrase(page)
+    await expect(page.getByTestId("lock-vault")).toBeVisible()
+    expect(await savedText(page)).not.toMatch(/CANARY/)
+
+    await other.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await expect(other.getByText("this tab can't use it")).toBeVisible()
+    await expect(other.getByTestId("diversity-chip")).toContainText("0 families ready")
+    await other.goto("/settings")
+    await expect(other.getByTestId("vault-error")).toContainText("this tab can't use it", { timeout: 10000 })
+    await other.getByTestId("tavily-input").fill("tvly-CANARY-OTHER-TAB")
+    await other.getByTestId("tavily-save").click()
+    await expect(other.getByTestId("vault-error")).toBeVisible()
+    expect(await savedText(page)).not.toMatch(/CANARY/)
+  })
+
   test("an old unlock prompt can't remove keys after another tab turned protection off", async ({ page, context }) => {
     await page.goto("/settings")
     await saveKey(page, "groq", CANARY_GROQ)
