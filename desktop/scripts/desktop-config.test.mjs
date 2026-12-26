@@ -107,7 +107,7 @@ test("desktop launcher keeps token out of stdout scraping, URLs, and generic IPC
   assert.doesNotMatch(mainTs, /@tauri-apps\/plugin-shell/);
   assert.match(mainTs, /invoke<BackendInfo>\('start_desktop_backend'\)/);
   assert.match(mainTs, /invoke<string>\('get_desktop_backend_logs'\)/);
-  assert.match(mainTs, /window\.location\.href\s*=\s*'\/index\.html'/);
+  assert.match(mainTs, /window\.location\.href\s*=\s*'\/'/);
 
   // Rust must never expose a generic raw-token retrieval IPC command.
   assert.doesNotMatch(libRs, /fn\s+get_desktop_token\b/);
