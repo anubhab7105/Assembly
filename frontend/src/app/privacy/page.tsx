@@ -9,7 +9,7 @@ export const metadata = publicPageMetadata(
 
 export default function PrivacyPage() {
   return (
-    <LegalPageLayout title="Privacy Policy" lastUpdated="December 2, 2026">
+    <LegalPageLayout title="Privacy Policy" lastUpdated="December 26, 2026">
       <section className="space-y-4">
         <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
           The short version
@@ -24,7 +24,7 @@ export default function PrivacyPage() {
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
             <h3 className="text-sm font-semibold text-foreground">Local browser key storage</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              New provider keys are stored locally in this browser profile without application-level encryption or a separate vault password. Anyone with access to this profile or same-origin JavaScript may be able to read them.
+              New provider keys are stored locally in this browser profile, by default without application-level encryption or a separate vault password. Anyone with access to this profile or same-origin JavaScript may be able to read them. You can add a passphrase in Settings to encrypt them; a script on the page can still read them while they are unlocked.
             </p>
           </div>
           <div className="rounded-xl border border-border/40 bg-card/40 p-5 space-y-2">
@@ -67,10 +67,13 @@ export default function PrivacyPage() {
           <div className="space-y-2 rounded-xl border border-border/40 bg-card/20 p-6">
             <h3 className="text-base font-semibold text-foreground">Provider keys</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              New provider keys are saved as local browser-profile data in IndexedDB with a localStorage fallback. Assembly does not encrypt these new records or require a separate vault passphrase. Protect the operating-system account and browser profile because anyone with access to them may be able to read the saved keys.
+              New provider keys are saved as local browser-profile data in IndexedDB with a localStorage fallback. By default, Assembly does not encrypt these new records or require a separate vault passphrase. Protect the operating-system account and browser profile because anyone with access to them may be able to read the saved keys. If you run Assembly locally, another project served on the same address and port counts as the same site for the browser, so it can read them too.
             </p>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Existing passphrase-encrypted vaults are migrated only after a one-time unlock with the previous passphrase. If you do not know it, use Forget keys and add your provider keys again. Legacy plaintext records are migrated automatically. Same-origin JavaScript, including injected script in an XSS incident, can access saved keys while the workspace is open. A failed cleanup after migration can leave a copy of the old encrypted ciphertext in browser storage. Removing a key clears remaining legacy encrypted records before committing the deletion; if cleanup fails, removal fails and the key remains saved so you can retry. If storage fails during removal, a key may remain saved; clearing site data removes browser-held records.
+              You can add a passphrase in Settings to encrypt saved keys. Both stores then hold the keys only as ciphertext (AES-256-GCM, with an encryption key derived from the passphrase using PBKDF2-HMAC-SHA-256 and 600,000 iterations), and each tab is unlocked separately until you lock, refresh or close it. Assembly never saves the passphrase and cannot recover it; if you forget it, remove the saved keys and add them again. A script, extension or malware that can read the page while your keys are unlocked can still read them. Provider names, check results and one-way key fingerprints are not encrypted. A weak passphrase can be guessed by someone who copies the encrypted keys. Older readable copies can remain in the browser&apos;s files, backups or snapshots after you encrypt or remove a key; if a key may have been exposed, replace it at the provider.
+            </p>
+            <p className="text-sm text-muted-foreground leading-relaxed">
+              Passphrase-encrypted vaults from older versions are migrated only after a one-time unlock with the previous passphrase, and you choose whether to keep a passphrase. If you do not know it, use Remove saved keys and add your provider keys again. Legacy plaintext records are migrated automatically. Same-origin JavaScript, including injected script in an XSS incident, can access saved keys while the workspace is open, or, with a passphrase, while they are unlocked. A failed cleanup after migration can leave a copy of the old encrypted ciphertext in browser storage. Removing a key clears remaining legacy encrypted records before committing the deletion; if cleanup fails, removal fails and the key remains saved so you can retry. If storage fails during removal, a key may remain saved; clearing site data removes browser-held records.
             </p>
           </div>
           <div className="space-y-2 rounded-xl border border-border/40 bg-card/20 p-6">

@@ -41,7 +41,7 @@
 - **Content**:
   - **Cost**: $0. Exclusively utilizes free-tier APIs (Gemini, Groq, Cerebras).
   - **Security**: Bring Your Own Keys (BYOK).
-    - New keys are saved in the user's browser profile and are not encrypted by Assembly.
+    - New keys are saved in the user's browser profile. By default they are not encrypted by Assembly; the user can add a passphrase in Settings to encrypt them.
     - Preflight checks, key tests and runs send keys to the configured backend. For these requests it does not write keys to a database or disk, and it sends a provider its own key only when it has to call that provider.
     - A separate desktop-only endpoint, `POST /api/keys`, can save keys in the OS keyring. The current Settings flow does not use it.
     - The Assembly application logger masks recognized key-like values. This does not cover web server access or error logs, hosting logs or provider logs.

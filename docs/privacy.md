@@ -10,7 +10,9 @@ The source-controlled default workflow runs the Next.js frontend and FastAPI bac
 
 Selected model providers receive the prompts, context, and supported attachment contents needed to perform their inference requests. When the Researcher role performs a search, the full investigation question may be sent as a search query to providers used by the search router: Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo. Research is conditional; provider errors or empty results can leave a run with no external sources. Each model and search provider handles submitted data under its own terms and retention practices.
 
-Saved provider keys are stored locally in this browser profile using IndexedDB with a localStorage fallback. New keys are not encrypted by Assembly and do not require a separate vault passphrase. Anyone with access to this browser profile, the operating-system account running it, or same-origin JavaScript (including injected code in an XSS incident) may be able to read saved keys. Older passphrase-encrypted vaults are migrated only after a one-time unlock with the previous passphrase; if you no longer know it, choose Forget keys and add the provider keys again. A failed cleanup after migration can leave a copy of the old encrypted ciphertext in browser storage. Key removal clears remaining legacy encrypted records before committing the deletion; if cleanup fails, removal fails and the key remains saved so you can retry. If storage fails during removal, a key may remain saved. Clearing browser site data removes the browser-held copy.
+Saved provider keys are stored locally in this browser profile using IndexedDB with a localStorage fallback. By default, new keys are saved as readable text. They are not encrypted by Assembly and do not require a separate vault passphrase. Anyone with access to this browser profile, the operating-system account running it, or same-origin JavaScript (including injected code in an XSS incident) may be able to read saved keys. If you run Assembly locally, another project served on the same address and port counts as the same site for the browser, so it can read them too. Passphrase-encrypted vaults from older versions are migrated only after a one-time unlock with the previous passphrase, and you choose whether to keep a passphrase; if you no longer know it, choose Remove saved keys and add the provider keys again. A failed cleanup after migration can leave a copy of the old encrypted ciphertext in browser storage. Key removal clears remaining legacy encrypted records before committing the deletion; if cleanup fails, removal fails and the key remains saved so you can retry. If storage fails during removal, a key may remain saved. Clearing browser site data removes the browser-held copy.
+
+You can add a passphrase in Settings to encrypt saved keys. IndexedDB and localStorage then hold the keys only as ciphertext (AES-256-GCM, with an encryption key derived from the passphrase using PBKDF2-HMAC-SHA-256 and 600,000 iterations). Each tab is unlocked separately until you lock, refresh or close it. If the encrypted keys cannot be saved, you see an error and nothing changes; readable text is never saved instead. Assembly never saves the passphrase and cannot recover it; if you forget it, remove the saved keys and add them again. A script, extension or malware that can read the page while your keys are unlocked can still read them. Provider names, check results and one-way key fingerprints are not encrypted. A weak passphrase can be guessed by someone who copies the encrypted keys. Older readable copies can remain in the browser's files, backups or snapshots after you encrypt or remove a key; if a key may have been exposed, replace it at the provider.
 
 The local FastAPI service and the deployed stateless APP_MODE=web backend process active investigation requests in memory. The hosted backend does not persist web questions, answers, attachments, or submitted keys in an Assembly application database or on application disk. Application logs are limited to operational metadata such as run identifiers, tiers, timings, counts, and search-query lengths; they are not intended to record raw request bodies, full search queries, or key values. Separate desktop/development execution-history routes can use local SQLite when those routes are used; that database is not encrypted at rest by Assembly. Hosting providers may process network traffic and retain operational logs under their own policies.
 
@@ -37,7 +39,9 @@ Desktop/development execution-history routes can store execution records in loca
 
 When the Researcher role performs a search, the full investigation question may be sent to providers used by the search router: Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo. Research is conditional and can return no external sources. Selected model providers receive the prompts, context, and supported attachment contents needed for inference.
 
-Saved provider keys in browser/WebView storage are local to that profile and are not encrypted by Assembly or protected by Windows Credential Manager. The current Settings flow does not use the Credential Manager adapter as its primary key store. Same-origin JavaScript may read saved keys while the workspace is open. Existing passphrase-encrypted vaults require a one-time unlock with the previous passphrase to migrate, or can be removed and re-added. A failed migration cleanup can leave the old encrypted ciphertext in browser/WebView storage. Key removal clears remaining legacy encrypted records before committing the deletion; if cleanup fails, the key remains saved and removal fails so you can retry.
+Saved provider keys in browser/WebView storage are local to that profile and are not protected by Windows Credential Manager. By default, they are saved as readable text and are not encrypted by Assembly. The current Settings flow does not use the Credential Manager adapter as its primary key store. Same-origin JavaScript may read saved keys while the workspace is open. Passphrase-encrypted vaults from older versions require a one-time unlock with the previous passphrase to migrate, or can be removed and re-added. A failed migration cleanup can leave the old encrypted ciphertext in browser/WebView storage. Key removal clears remaining legacy encrypted records before committing the deletion; if cleanup fails, the key remains saved and removal fails so you can retry.
+
+You can add a passphrase in Settings to encrypt saved keys. IndexedDB and localStorage then hold the keys only as ciphertext, and each tab or window is unlocked separately until you lock, refresh or close it. Assembly never saves the passphrase and cannot recover it; if you forget it, remove the saved keys and add them again. A script, extension or malware that can read the page while your keys are unlocked can still read them. Provider names, check results and one-way key fingerprints are not encrypted. A weak passphrase can be guessed by someone who copies the encrypted keys. Older readable copies can remain in the browser or WebView files, backups or snapshots after you encrypt or remove a key; if a key may have been exposed, replace it at the provider.
 
 Each configured model provider and search provider applies its own data-handling, retention, and usage terms. Hosting providers may process network traffic and retain operational logs under their own policies.
 
@@ -55,14 +59,22 @@ updated notice.
 ## Implementation notes
 
 - The local key store implementation is in `frontend/src/lib/key-vault.ts`.
-  New credentials are stored without application-level encryption; no vault
-  creation, unlock, or lock step is required for new keys.
+  By default, new credentials are stored without application-level encryption;
+  no vault creation, unlock, or lock step is required for new keys.
+- The optional passphrase (`frontend/src/components/key-protection.tsx`)
+  encrypts the keys in both stores with AES-256-GCM. The encryption key is
+  derived with PBKDF2-HMAC-SHA-256 (600,000 iterations). Assembly saves neither
+  that key nor the passphrase, which needs at least 12 characters. A failed
+  encrypted write shows an error; readable text is never saved instead.
 - IndexedDB is the primary browser storage and localStorage is the fallback.
-  Provider keys, history, and settings are not encrypted by Assembly. Same-origin
-  JavaScript can read saved provider keys while the workspace is active.
+  History and settings are not encrypted by Assembly. By default, provider keys
+  are not encrypted either. Same-origin JavaScript can read saved provider keys
+  while the workspace is active, or, with a passphrase, while they are unlocked.
 - Existing passphrase-encrypted v3/v2 records have a one-time migration path:
   the previous passphrase decrypts the old record and copies keys into the new
-  local store. Users who do not know the old passphrase must forget those keys
+  local store, with or without a passphrase. Keeping one is preselected; an old
+  passphrase shorter than 12 characters has to be replaced for that.
+  Users who do not know the old passphrase must forget those keys
   and add them again. Legacy plaintext records are migrated automatically.
 - The default launcher starts a local FastAPI backend and Next.js frontend.
   The deployment guide configures the public Vercel frontend with
@@ -83,7 +95,7 @@ Remove provider keys in Settings and delete investigation history through the
 history UI. Use the available export before deleting browser data or moving to a
 different browser profile. Clearing browser/site data removes the browser-held
 copy, but does not delete data already received by external model providers,
-search providers, or hosting infrastructure. If cleanup of legacy ciphertext fails after migration, the old encrypted copy may remain in browser storage. A later key removal retries that cleanup before committing the deletion; if it still fails, the key remains saved and removal is reported as failed. Verify the UI state and clear site data when needed.
+search providers, or hosting infrastructure. If cleanup of legacy ciphertext fails after migration, the old encrypted copy may remain in browser storage. A later key removal retries that cleanup before committing the deletion; if it still fails, the key remains saved and removal is reported as failed. Verify the UI state and clear site data when needed. Older readable copies of a key can remain in the browser's files, backups or snapshots after it is encrypted or removed. If a key may have been exposed, replace it at the provider.
 
 ## File attachments
 
