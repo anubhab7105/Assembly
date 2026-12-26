@@ -27,7 +27,7 @@
 with a localStorage fallback, by default without application-level encryption or a
 user-created passphrase. Anyone with access to the browser profile/OS account
 or same-origin JavaScript may be able to read saved keys. A passphrase added in
-Settings encrypts the keys in both stores. Each tab is then unlocked separately
+Settings encrypts the saved keys. Each tab is then unlocked separately
 until it is locked, refreshed or closed, and same-origin JavaScript can still
 read the keys while they are unlocked. Existing encrypted
 v3/v2 vault records can be unlocked once with the previous passphrase and

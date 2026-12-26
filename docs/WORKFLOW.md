@@ -263,7 +263,7 @@ Preflight, test and run requests send keys from the WebView to the local backend
 Local backend uses the submitted keys to authenticate with the selected provider
 ```
 
-The experimental Tauri shell is not yet integrated with the web Settings flow, and the current Settings save path does not use the Windows Credential Manager adapter as its primary key store. By default, new browser/WebView key values are not encrypted by Assembly; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. A passphrase added in Settings encrypts them in both stores, and each tab is then unlocked separately until it is locked, refreshed or closed. Encrypted records from older versions can be migrated once with the previous passphrase or forgotten and re-added.
+The experimental Tauri shell is not yet integrated with the web Settings flow, and the current Settings save path does not use the Windows Credential Manager adapter as its primary key store. By default, new browser/WebView key values are not encrypted by Assembly; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. A passphrase added in Settings encrypts them, and each tab is then unlocked separately until it is locked, refreshed or closed. Encrypted records from older versions can be migrated once with the previous passphrase or forgotten and re-added.
 
 **Hosted website** (`POST /api/run`, SSE, stateless)
 ```text

@@ -40,7 +40,9 @@ describe("privacy-notice", () => {
   ])("describes the optional passphrase and its limits in the %s notice", (_mode, paragraphs) => {
     const notice = paragraphs.join(" ");
     expect(notice).toContain("You can add a passphrase in Settings to encrypt saved keys");
-    expect(notice).toContain("hold the keys only as ciphertext");
+    expect(notice).toContain("Assembly then saves them only as ciphertext in IndexedDB or localStorage");
+    expect(notice).toContain("that was open before Assembly was updated. Until you do, it can still save readable keys");
+    expect(notice).toContain("its Clear all keys button does not remove encrypted ones");
     expect(notice).toContain("unlocked separately until you lock, refresh or close it");
     expect(notice).toContain("Assembly never saves the passphrase and cannot recover it");
     expect(notice).toContain("A script, extension or malware that can read the page while your keys are unlocked can still read them");
@@ -126,6 +128,7 @@ describe("privacy-notice", () => {
     expect(publicPolicy).toContain("By default, Assembly does not encrypt these new records");
     expect(publicPolicy).toContain("You can add a passphrase in Settings to encrypt saved keys");
     expect(publicPolicy).toContain("while your keys are unlocked can still read them");
+    expect(publicPolicy).toContain("Refresh any tab that was open before Assembly was updated");
     expect(publicPolicy).toContain("same-origin JavaScript");
     expect(publicPolicy).toContain("does not enforce the URL scheme");
     expect(publicPolicy).toContain("old encrypted ciphertext in browser storage");

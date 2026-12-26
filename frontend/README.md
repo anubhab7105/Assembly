@@ -73,7 +73,7 @@ New provider keys are stored locally in the browser profile by
 records are not encrypted by default and do not require a passphrase; protect
 the browser profile/OS account because same-origin JavaScript can read saved
 keys. In Settings the user can add a passphrase
-(`src/components/key-protection.tsx`), which encrypts the keys in both stores.
+(`src/components/key-protection.tsx`), which encrypts the saved keys.
 Each tab is then unlocked separately until it is locked, refreshed or closed,
 and same-origin JavaScript can still read the keys while they are unlocked.
 Existing encrypted v3/v2 records can be migrated once with the previous
