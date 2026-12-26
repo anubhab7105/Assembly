@@ -936,3 +936,44 @@ def test_route_team_researcher_avoids_reserved_critic_family_when_another_unused
     by_role = {d.role: d.family for d in routing.decisions}
     assert by_role == {"solver": "llama", "researcher": "qwen", "critic": "gemini"}
     assert routing.families == ["llama", "qwen", "gemini"]
+
+
+# ── Sole-source families across roles ───────────────────────────────
+
+ALL_CORE = ("solver", "critic", "researcher")
+
+
+def test_solver_leaves_researcher_its_only_family(tmp_path: Path) -> None:
+    """Catalog-first solver pick must not take the only researcher family."""
+    providers = {
+        "pa": [{"id": "pa-m", "family": "mistral", "roles": list(ALL_CORE)}],
+        "pb": [{"id": "pb-m", "family": "qwen", "roles": ["critic"]}],
+        "pc": [{"id": "pc-m", "family": "gemini", "roles": ["solver"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    for order in (
+        ("solver", "researcher", "critic"),
+        ("critic", "researcher", "solver"),
+    ):
+        routing = router.route_team(_team(*order))
+        assert {d.role: d.family for d in routing.decisions} == {
+            "solver": "gemini",
+            "researcher": "mistral",
+            "critic": "qwen",
+        }
+
+
+def test_critic_reservation_leaves_researcher_its_only_family(tmp_path: Path) -> None:
+    """The reserved critic family is not the researcher's only option."""
+    providers = {
+        "pa": [{"id": "pa-m", "family": "mistral", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-m", "family": "qwen", "roles": ["solver"]}],
+        "pc": [{"id": "pc-m", "family": "llama", "roles": list(ALL_CORE)}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    routing = router.route_team(_team("solver", "critic", "researcher"))
+    assert {d.role: d.family for d in routing.decisions} == {
+        "solver": "qwen",
+        "critic": "mistral",
+        "researcher": "llama",
+    }
