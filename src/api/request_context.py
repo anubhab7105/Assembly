@@ -457,6 +457,7 @@ def _filtered_router(
             self,
             decision: Any,
             error: Exception,
+            allowed_families: list[str] | None = None,
             *,
             forbid_families: Collection[str] | None = None,
             exclude_models: Collection[tuple[str, str]] | None = None,
@@ -465,16 +466,14 @@ def _filtered_router(
             # normal fallback chain silently substitute another model.
             if getattr(decision, "role", "") in self._pins:
                 return None
+            kwargs: dict[str, Any] = {}
+            if allowed_families is not None:
+                kwargs["allowed_families"] = allowed_families
+            if forbid_families is not None:
+                kwargs["forbid_families"] = forbid_families
             if exclude_models is not None:
-                return self._w.fallback_for(
-                    decision,
-                    error,
-                    forbid_families=forbid_families,
-                    exclude_models=exclude_models,
-                )
-            return self._w.fallback_for(
-                decision, error, forbid_families=forbid_families
-            )
+                kwargs["exclude_models"] = exclude_models
+            return self._w.fallback_for(decision, error, **kwargs)
 
         def route_team(self, team: list[dict[str, Any]], *a: Any, **k: Any) -> Any:
             today = k.pop("today", None) or date.today()

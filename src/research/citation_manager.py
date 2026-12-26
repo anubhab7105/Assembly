@@ -29,7 +29,9 @@ Domain diversity describes the source set. Claim support requires a separate ass
 
 import difflib
 import re
-from urllib.parse import parse_qsl, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
+
+import idna
 
 # ── Credibility rule table ──────────────────────────────────────────
 
@@ -205,6 +207,26 @@ def host_of(url: str) -> str:
     return host
 
 
+def safe_http_url(url: str) -> str:
+    """Return a renderable HTTP(S) URL, or an empty string for unsafe input."""
+    value = (url or "").strip()
+    if not value or "\\" in value or any(ord(char) <= 0x20 for char in value):
+        return ""
+    try:
+        parts = urlsplit(value)
+        if (
+            parts.scheme.lower() not in {"http", "https"}
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            return ""
+        _ = parts.port
+    except ValueError:
+        return ""
+    return value
+
+
 def canonical_url(url: str) -> str:
     """Canonical form used for dedupe ("" for empty/unparseable URLs).
 
@@ -229,9 +251,10 @@ def canonical_url(url: str) -> str:
         parts.scheme.lower() == "https" and port == 443
     ):
         port = None
-    netloc = host if port is None else f"{host}:{port}"
+    host_netloc = f"[{host}]" if ":" in host else host
+    netloc = host_netloc if port is None else f"{host_netloc}:{port}"
     kept = sorted(
-        (k, v)
+        (quote(k, safe=""), quote(v, safe=""))
         for k, v in parse_qsl(parts.query, keep_blank_values=True)
         if k not in TRACKING_PARAMS
     )
@@ -263,11 +286,24 @@ def titles_match(first: str, second: str) -> bool:
 def registrable_domain(host: str) -> str:
     """Heuristic eTLD+1 used to judge source independence.
 
-    Takes the last two DNS labels, or three when the suffix is a known
-    two-part public suffix (``co.uk`` and friends).
+    Normalizes IDN hostnames using non-transitional IDNA2008 / UTS #46
+    punycode (consistent with browser URL handling) before taking the last
+    two DNS labels, or three when the suffix is a known two-part public
+    suffix (``co.uk`` and friends).
     """
-    labels = (host or "").lower().strip(".").split(".")
-    labels = [part for part in labels if part]
+    cleaned = (host or "").strip().strip(".").lower()
+    if not cleaned:
+        return ""
+    if not cleaned.isascii():
+        try:
+            cleaned = (
+                idna.encode(cleaned, uts46=True, transitional=False)
+                .decode("ascii")
+                .lower()
+            )
+        except (idna.IDNAError, UnicodeError):
+            pass
+    labels = [part for part in cleaned.split(".") if part]
     if len(labels) <= 2:
         return ".".join(labels)
     if ".".join(labels[-2:]) in PUBLIC_SUFFIX_2:
@@ -321,11 +357,16 @@ class CitationManager:
     cross-verification for the consensus engine.
     """
 
+    VALID_ASSESSMENT_STATUSES: frozenset[str] = frozenset(
+        {"not_assessed", "insufficient_evidence", "supported", "contradicted"}
+    )
+
     def __init__(self) -> None:
         self._sources: list[dict[str, str]] = []
         self._by_url: dict[str, dict[str, str]] = {}
         self._by_id: dict[str, dict[str, str]] = {}
         self._claims: dict[str, set[str]] = {}
+        self._assessments: dict[tuple[str, str], str] = {}
         self._next_id: int = 1
 
     def add_source(
@@ -445,17 +486,50 @@ class CitationManager:
             reverse=True,
         )
 
+    def record_assessment(self, claim: str, source_ref: str, status: str) -> bool:
+        """Record a semantic claim-support assessment for a known source."""
+        if status not in self.VALID_ASSESSMENT_STATUSES:
+            raise ValueError(f"Invalid claim assessment status: {status!r}")
+        resolved = self._resolve(source_ref)
+        if resolved is None:
+            return False
+        self._claims.setdefault(claim, set()).add(resolved)
+        self._assessments[(claim, resolved)] = status
+        return True
+
     def verification_for(self, claim: str) -> dict[str, object]:
-        """Source association and domain diversity for an unassessed claim."""
+        """Source association, semantic support, and corroboration for a claim."""
         records = self.sources_for_claim(claim)
         domains = sorted(
             {registrable_domain(r["domain"]) for r in records if r["domain"]}
         )
+        supported_records = [
+            r for r in records if self._assessments.get((claim, r["id"])) == "supported"
+        ]
+        contradicted_records = [
+            r
+            for r in records
+            if self._assessments.get((claim, r["id"])) == "contradicted"
+        ]
+        supported_domains = sorted(
+            {
+                registrable_domain(host_of(safe_url))
+                for r in supported_records
+                if (safe_url := safe_http_url(r.get("url", "")))
+                and registrable_domain(host_of(safe_url))
+            }
+        )
+        verified = bool(supported_records) and not contradicted_records
+        corroborated = len(supported_domains) >= 2 and not contradicted_records
         return {
             "claim": claim,
-            "verified": False,
+            "verified": verified,
             "domains": domains,
             "source_count": len(records),
+            "supported_count": len(supported_records),
+            "contradicted_count": len(contradicted_records),
+            "supported_domains": supported_domains,
+            "corroborated": corroborated,
         }
 
     def verified_claims(self) -> dict[str, bool]:
@@ -480,4 +554,5 @@ class CitationManager:
         self._by_url.clear()
         self._by_id.clear()
         self._claims.clear()
+        self._assessments.clear()
         self._next_id = 1

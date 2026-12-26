@@ -407,6 +407,7 @@ class RecordingRouter:
         self,
         decision: Any,
         error: Exception,
+        allowed_families: list[str] | None = None,
         *,
         forbid_families: Collection[str] | None = None,
         exclude_models: Collection[tuple[str, str]] | None = None,
@@ -414,7 +415,11 @@ class RecordingRouter:
         """Fall back through the inner router, wrapping the replacement."""
         inner_fallback = self._inner.fallback_for
         kwargs: dict[str, Any] = {}
-        if forbid_families is not None or exclude_models is not None:
+        if (
+            allowed_families is not None
+            or forbid_families is not None
+            or exclude_models is not None
+        ):
             try:
                 params = list(inspect.signature(inner_fallback).parameters.values())
             except (TypeError, ValueError):
@@ -424,6 +429,10 @@ class RecordingRouter:
                     p.kind == inspect.Parameter.VAR_KEYWORD for p in params
                 )
                 names = {p.name for p in params}
+                if allowed_families is not None and (
+                    has_var_kw or "allowed_families" in names
+                ):
+                    kwargs["allowed_families"] = allowed_families
                 if forbid_families is not None and (
                     has_var_kw or "forbid_families" in names
                 ):
@@ -487,6 +496,10 @@ class ReplayRouter:
     def remaining(self) -> int:
         """Recorded calls not yet consumed."""
         return len(self._queue)
+
+    def peek_record(self) -> dict[str, Any] | None:
+        """Return the next unconsumed recorded call without popping it."""
+        return self._queue[0] if self._queue else None
 
     def _next_name(self) -> str:
         name = self._names[self._cursor % len(self._names)]

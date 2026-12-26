@@ -1119,6 +1119,7 @@ class ModelRouter:
         self,
         decision: RoutingDecision,
         error: Exception,
+        allowed_families: list[str] | None = None,
         *,
         forbid_families: Collection[str] | None = None,
         exclude_models: Collection[tuple[str, str]] | None = None,
@@ -1131,6 +1132,7 @@ class ModelRouter:
         returned decision so multi-step fallback walks keep independence.
         Pairs in `exclude_models` are also skipped to prevent walk cycles.
         """
+        allowed = normalize_allowed_families(allowed_families)
         excluded = {
             str(fam).strip()
             for fam in (
@@ -1145,6 +1147,7 @@ class ModelRouter:
             for pid, mid, fam in self._role_models(decision.role or "solver")
             if (pid, mid) != (decision.provider_name, decision.model)
             and (pid, mid) not in excluded_models
+            and (allowed is None or fam in allowed)
             and fam not in excluded
             and self._usable_model(pid, mid)
         ]

@@ -288,6 +288,12 @@ class VerificationSummary:
         }
 
 
+AssessmentStatus = Literal[
+    "not_assessed", "insufficient_evidence", "supported", "contradicted"
+]
+MAX_ASSESSMENT_REASON_CHARS = 200
+
+
 class ClaimSourceAssessment(BaseModel):
     """Backend-owned assessment of one claim against one candidate pool entry."""
 
@@ -295,11 +301,99 @@ class ClaimSourceAssessment(BaseModel):
     claim_id: str
     claim: str
     source_id: str
-    status: Literal[
-        "not_assessed", "insufficient_evidence", "supported", "contradicted"
-    ] = "not_assessed"
+    status: AssessmentStatus = "not_assessed"
     reason: str = Field(
-        default="Semantic support has not been assessed.", max_length=200
+        default="Semantic support has not been assessed.",
+        max_length=MAX_ASSESSMENT_REASON_CHARS,
+    )
+
+
+def _normalize_sources_pool(
+    sources_pool: list[SourceRef] | dict[int, SourceRef],
+) -> dict[int, SourceRef]:
+    return (
+        sources_pool
+        if isinstance(sources_pool, dict)
+        else dict(enumerate(sources_pool or [], 1))
+    )
+
+
+def extract_claim_source_candidates(
+    synth_position: str,
+    synth_evidence: list | None,
+    sources_pool: list[SourceRef] | dict[int, SourceRef],
+) -> tuple[list[ClaimSourceAssessment], list[int], list[int], int]:
+    """Build default unassessed claim-source pairs from answer and evidence refs."""
+    pool = _normalize_sources_pool(sources_pool)
+    body, _old_footer = split_footer(synth_position or "")
+    body = body.strip()
+
+    referenced: list[int] = []
+    for index in collect_citation_indices(body) + evidence_referenced_indices(
+        synth_evidence
+    ):
+        if index not in referenced:
+            referenced.append(index)
+    valid_old = [index for index in referenced if index in pool]
+
+    candidates: list[ClaimSourceAssessment] = []
+    claim_ids: dict[str, str] = {}
+    seen: set[tuple[str, int]] = set()
+    malformed = 0
+    for item in synth_evidence or []:
+        claim = item.get("claim", "") if isinstance(item, dict) else item.claim
+        ref = item.get("source_id", "") if isinstance(item, dict) else item.source_id
+        index = evidence_index(str(ref or ""))
+        if index is None or not claim.strip():
+            malformed += 1
+            continue
+        if index not in valid_old or (claim, index) in seen:
+            continue
+        seen.add((claim, index))
+        claim_id = claim_ids.setdefault(claim, f"claim-{len(claim_ids) + 1}")
+        candidates.append(
+            ClaimSourceAssessment(
+                claim_id=claim_id, claim=claim, source_id=f"pool-{index}"
+            )
+        )
+    return candidates, referenced, valid_old, malformed
+
+
+def corroborated_claim_ids(
+    assessments: list[ClaimSourceAssessment],
+    sources_pool: list[SourceRef] | dict[int, SourceRef],
+) -> frozenset[str]:
+    """Return claim IDs supported by >=2 distinct domains with no contradictions."""
+    from src.research.citation_manager import host_of, registrable_domain
+
+    pool = _normalize_sources_pool(sources_pool)
+    contradicted: set[str] = set()
+    supported_domains: dict[str, set[str]] = {}
+    for assessment in assessments:
+        if assessment.status == "contradicted":
+            contradicted.add(assessment.claim_id)
+            continue
+        if assessment.status != "supported":
+            continue
+        if not assessment.source_id.startswith("pool-"):
+            continue
+        raw_index = assessment.source_id.removeprefix("pool-")
+        if not (raw_index.isascii() and raw_index.isdigit()):
+            continue
+        source = pool.get(int(raw_index))
+        if source is None:
+            continue
+        safe_url = safe_source_url(source.url)
+        if not safe_url:
+            continue
+        domain = registrable_domain(host_of(safe_url))
+        if domain:
+            supported_domains.setdefault(assessment.claim_id, set()).add(domain)
+
+    return frozenset(
+        claim_id
+        for claim_id, domains in supported_domains.items()
+        if claim_id not in contradicted and len(domains) >= 2
     )
 
 
@@ -318,6 +412,7 @@ class ComposedAnswer:
     assessments: list[ClaimSourceAssessment] = field(default_factory=list)
     # Stable pool ID -> 1-based citation in sources and answer_markdown.
     citation_numbers: dict[str, int] = field(default_factory=dict)
+    corroborated_claims: frozenset[str] = field(default_factory=frozenset)
 
 
 def compose_final_answer(
@@ -338,6 +433,7 @@ def compose_final_answer(
     family_degraded: bool = False,
     missing_roles: list[str] | tuple[str, ...] | None = None,
     role_degraded: bool = False,
+    claim_assessments: list[ClaimSourceAssessment] | None = None,
 ) -> ComposedAnswer:
     """Assemble the final Markdown answer with validated citations.
 
@@ -370,24 +466,16 @@ def compose_final_answer(
         family_degraded or role_degraded or bool(missing_roles)
     ) and label == LABEL_HIGH:
         label = "Moderate"
-    pool = (
-        sources_pool
-        if isinstance(sources_pool, dict)
-        else dict(enumerate(sources_pool or [], 1))
-    )
+    pool = _normalize_sources_pool(sources_pool)
 
     body, _old_footer = split_footer(synth_position or "")
     body = body.strip()
 
     # References in order of first appearance: text markers first, then
     # numeric evidence source_ids (both count as "referenced by evidence").
-    referenced: list[int] = []
-    for index in collect_citation_indices(body) + evidence_referenced_indices(
-        synth_evidence
-    ):
-        if index not in referenced:
-            referenced.append(index)
-    valid_old = [index for index in referenced if index in pool]
+    base_assessments, referenced, valid_old, malformed = (
+        extract_claim_source_candidates(synth_position, synth_evidence, pool)
+    )
     dropped = [index for index in referenced if index not in valid_old]
 
     rewritten_body, rewrite_warnings = renumber_citations(body, valid_old)
@@ -404,26 +492,26 @@ def compose_final_answer(
     }
 
     # Source identity uses the original pool slot, independent of display numbering.
-    assessments = []
-    claim_ids: dict[str, str] = {}
-    seen: set[tuple[str, int]] = set()
-    malformed = 0
-    for item in synth_evidence or []:
-        claim = item.get("claim", "") if isinstance(item, dict) else item.claim
-        ref = item.get("source_id", "") if isinstance(item, dict) else item.source_id
-        index = evidence_index(str(ref or ""))
-        if index is None or not claim.strip():
-            malformed += 1
-            continue
-        if index not in valid_old or (claim, index) in seen:
-            continue
-        seen.add((claim, index))
-        claim_id = claim_ids.setdefault(claim, f"claim-{len(claim_ids) + 1}")
-        assessments.append(
-            ClaimSourceAssessment(
-                claim_id=claim_id, claim=claim, source_id=f"pool-{index}"
+    overrides: dict[tuple[str, str], ClaimSourceAssessment] = {}
+    for item in claim_assessments or []:
+        overrides.setdefault((item.claim_id, item.source_id), item)
+
+    assessments: list[ClaimSourceAssessment] = []
+    for base in base_assessments:
+        override = overrides.get((base.claim_id, base.source_id))
+        if override is not None and override.claim == base.claim:
+            assessments.append(
+                ClaimSourceAssessment(
+                    claim_id=base.claim_id,
+                    claim=base.claim,
+                    source_id=base.source_id,
+                    status=override.status,
+                    reason=override.reason,
+                )
             )
-        )
+        else:
+            assessments.append(base)
+    corroborated = corroborated_claim_ids(assessments, pool)
     if malformed:
         warnings.append(
             f"{malformed} evidence item(s) lacked a claim or valid source reference."
@@ -534,6 +622,7 @@ def compose_final_answer(
         sources=final_sources,
         assessments=assessments,
         citation_numbers=citation_numbers,
+        corroborated_claims=corroborated,
         verification=verification,
         warnings=warnings,
         score=score,

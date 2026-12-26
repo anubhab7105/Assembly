@@ -246,6 +246,10 @@ For hosted demo readiness, timing measurements, safe failure scenarios, and the 
 - [Tech stack notes](docs/TECH_STACK.md) — implementation choices and historical design context.
 - [Windows release guide](docs/windows-release.md) — experimental desktop build procedure (tracked by [#19](https://github.com/anubhab7105/Assembly/issues/19)).
 
+⭐ **Support Assembly**
+
+If you find Assembly useful or interesting, consider giving the repository a star. It helps signal interest in the project and makes it easier for others to discover.
+
 ## License
 
 Assembly is distributed under the Apache License 2.0. See [LICENSE](LICENSE).

@@ -2283,3 +2283,73 @@ async def test_debate_round_treats_non_exception_failed_output_as_failure() -> N
     assert sentinel[0].failed_round == 2
     assert sentinel[0].outcome == "failed"
     publish.assert_not_awaited()
+
+
+def test_fallback_for_combines_allowed_forbid_and_exclude_across_wrappers(
+    tmp_path: Any,
+) -> None:
+    """fallback_for applies allowed_families, forbid_families, and exclude_models
+    together across ModelRouter, RecordingRouter, and _PinRouter."""
+    from unittest.mock import patch
+
+    from src.api.request_context import _filtered_router
+    from src.providers.config import load_models_config
+    from src.providers.quota import QuotaLimiter
+    from src.providers.replay_provider import RecordingRouter
+    from src.research.claim_verifier import _router_method_accepts_kwarg
+    from tests.conftest import make_models_yaml
+
+    catalog_path = make_models_yaml(tmp_path, _fam4())
+    catalog = load_models_config(catalog_path)
+    router, _ = _router(
+        tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    first = router.route("solver")
+    assert (first.provider_name, first.family) == ("pa", "gpt-oss")
+
+    # _fam4 families: pa=gpt-oss, pb=qwen, pc=gemini, pd=mistral
+    picked = router.fallback_for(
+        first,
+        RuntimeError("boom"),
+        allowed_families=["qwen", "gemini", "mistral"],
+        forbid_families=["qwen"],
+        exclude_models=[("pc", "pc-flash")],
+    )
+    assert picked is not None
+    assert (picked.provider_name, picked.family) == ("pd", "mistral")
+
+    rec_router = RecordingRouter(router)
+    rec_picked = rec_router.fallback_for(
+        first,
+        RuntimeError("boom"),
+        allowed_families=["qwen", "gemini", "mistral"],
+        forbid_families=["qwen"],
+        exclude_models=[("pc", "pc-flash")],
+    )
+    assert rec_picked is not None
+    assert (rec_picked.provider_name, rec_picked.family) == ("pd", "mistral")
+
+    isolated_limiter = QuotaLimiter(config=catalog)
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=catalog_path),
+        patch("src.providers.router.get_limiter", return_value=isolated_limiter),
+        patch("src.api.request_context.get_limiter", return_value=isolated_limiter),
+    ):
+        pin_router = _filtered_router(
+            {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"},
+            set(),
+            {"critic": "pc-flash"},
+        )
+    pin_picked = pin_router.fallback_for(
+        first,
+        RuntimeError("boom"),
+        allowed_families=["qwen", "gemini", "mistral"],
+        forbid_families=["qwen"],
+        exclude_models=[("pc", "pc-flash")],
+    )
+    assert pin_picked is not None
+    assert (pin_picked.provider_name, pin_picked.family) == ("pd", "mistral")
+
+    assert _router_method_accepts_kwarg(router, "fallback_for", "allowed_families")
+    assert _router_method_accepts_kwarg(rec_router, "fallback_for", "allowed_families")
+    assert _router_method_accepts_kwarg(pin_router, "fallback_for", "allowed_families")

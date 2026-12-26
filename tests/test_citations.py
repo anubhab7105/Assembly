@@ -243,6 +243,169 @@ def test_same_org_subdomains_are_not_independent() -> None:
     assert manager.verification_for("claim")["verified"] is False
 
 
+def test_record_assessment_separates_support_and_corroboration() -> None:
+    manager = _manager()
+    manager.add_source("Docs", "https://docs.python.org/3/")
+    manager.add_source("Main", "https://www.python.org/about/")
+    manager.add_source("Reuters", "https://reuters.com/story")
+    manager.add_source("AP", "https://apnews.com/story")
+    manager.add_source("Blog", "https://skeptic.example/post")
+
+    # Unknown source ref and invalid status are handled safely.
+    assert (
+        manager.record_assessment("missing", "https://unknown.test/x", "supported")
+        is False
+    )
+    try:
+        manager.record_assessment("bad", "https://reuters.com/story", "maybe")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected ValueError for invalid assessment status")
+
+    # Same-org subdomains both supported: verified=True, corroborated=False.
+    manager.record_assessment("same-org", "https://docs.python.org/3/", "supported")
+    manager.record_assessment("same-org", "https://www.python.org/about/", "supported")
+    same_org = manager.verification_for("same-org")
+    assert same_org["verified"] is True
+    assert same_org["corroborated"] is False
+    assert same_org["supported_count"] == 2
+    assert same_org["supported_domains"] == ["python.org"]
+
+    # Two independent domains both insufficient_evidence: neither verified nor corroborated.
+    manager.record_assessment(
+        "irrelevant", "https://reuters.com/story", "insufficient_evidence"
+    )
+    manager.record_assessment(
+        "irrelevant", "https://apnews.com/story", "insufficient_evidence"
+    )
+    irrelevant = manager.verification_for("irrelevant")
+    assert irrelevant["verified"] is False
+    assert irrelevant["corroborated"] is False
+    assert irrelevant["supported_domains"] == []
+
+    # Two independent domains both supported: verified=True, corroborated=True.
+    manager.record_assessment("corroborated", "https://reuters.com/story", "supported")
+    manager.record_assessment("corroborated", "https://apnews.com/story", "supported")
+    corroborated = manager.verification_for("corroborated")
+    assert corroborated["verified"] is True
+    assert corroborated["corroborated"] is True
+    assert corroborated["supported_domains"] == ["apnews.com", "reuters.com"]
+
+    # Adding a contradicting source removes both verified and corroborated status.
+    manager.record_assessment("contested", "https://reuters.com/story", "supported")
+    manager.record_assessment("contested", "https://apnews.com/story", "supported")
+    manager.record_assessment(
+        "contested", "https://skeptic.example/post", "contradicted"
+    )
+    contested = manager.verification_for("contested")
+    assert contested["verified"] is False
+    assert contested["corroborated"] is False
+    assert contested["contradicted_count"] == 1
+
+    assert manager.verified_claims() == {
+        "same-org": True,
+        "irrelevant": False,
+        "corroborated": True,
+        "contested": False,
+    }
+    assert manager.cross_verified_ratio() == 0.5
+
+    manager.clear()
+    assert manager.verification_for("corroborated")["verified"] is False
+    assert manager.verification_for("corroborated")["corroborated"] is False
+
+
+def test_idn_and_punycode_hostnames_do_not_corroborate_each_other() -> None:
+    from src.agents.base_agent import SourceRef
+    from src.orchestration.composer import (
+        ClaimSourceAssessment,
+        corroborated_claim_ids,
+    )
+
+    assert registrable_domain("bücher.de") == "xn--bcher-kva.de"
+    assert registrable_domain("xn--bcher-kva.de") == "xn--bcher-kva.de"
+    # Non-transitional IDNA2008 / UTS #46 deviation character (ß -> xn--fa-hia.de, not fass.de).
+    assert registrable_domain("faß.de") == "xn--fa-hia.de"
+    assert registrable_domain("xn--fa-hia.de") == "xn--fa-hia.de"
+
+    manager = CitationManager()
+    manager.add_source("Books A", "https://bücher.de/a")
+    manager.add_source("Books B", "https://xn--bcher-kva.de/b")
+    manager.add_source("Deviation A", "https://faß.de/a")
+    manager.add_source("Deviation B", "https://xn--fa-hia.de/b")
+    manager.record_assessment("idn-claim", "https://bücher.de/a", "supported")
+    manager.record_assessment("idn-claim", "https://xn--bcher-kva.de/b", "supported")
+    verdict = manager.verification_for("idn-claim")
+    assert verdict["verified"] is True
+    assert verdict["corroborated"] is False
+    assert verdict["supported_domains"] == ["xn--bcher-kva.de"]
+
+    manager.record_assessment("deviation-claim", "https://faß.de/a", "supported")
+    manager.record_assessment("deviation-claim", "https://xn--fa-hia.de/b", "supported")
+    dev_verdict = manager.verification_for("deviation-claim")
+    assert dev_verdict["verified"] is True
+    assert dev_verdict["corroborated"] is False
+    assert dev_verdict["supported_domains"] == ["xn--fa-hia.de"]
+
+    pool = {
+        1: SourceRef(title="Books A", url="https://bücher.de/a"),
+        2: SourceRef(title="Books B", url="https://xn--bcher-kva.de/b"),
+        3: SourceRef(title="Independent", url="https://example.org/c"),
+        4: SourceRef(title="Deviation A", url="https://faß.de/a"),
+        5: SourceRef(title="Deviation B", url="https://xn--fa-hia.de/b"),
+    }
+    same_idn_assessments = [
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim="Claim",
+            source_id="pool-1",
+            status="supported",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim="Claim",
+            source_id="pool-2",
+            status="supported",
+        ),
+    ]
+    assert corroborated_claim_ids(same_idn_assessments, pool) == frozenset()
+
+    same_deviation_assessments = [
+        ClaimSourceAssessment(
+            claim_id="claim-2",
+            claim="Deviation claim",
+            source_id="pool-4",
+            status="supported",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-2",
+            claim="Deviation claim",
+            source_id="pool-5",
+            status="supported",
+        ),
+    ]
+    assert corroborated_claim_ids(same_deviation_assessments, pool) == frozenset()
+
+    independent_assessments = [
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim="Claim",
+            source_id="pool-1",
+            status="supported",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim="Claim",
+            source_id="pool-3",
+            status="supported",
+        ),
+    ]
+    assert corroborated_claim_ids(independent_assessments, pool) == frozenset(
+        {"claim-1"}
+    )
+
+
 # ── Consensus input ─────────────────────────────────────────────────
 
 
@@ -284,6 +447,44 @@ def test_unverified_map_leaves_score_unchanged() -> None:
         list(outputs), 1, verification={"water boils at 100C": False}
     ).factors["evidence_quality"]
     assert same == plain
+
+
+def test_canonical_url_preserves_query_component_identity() -> None:
+    encoded = canonical_url("https://example.test/?a=x%26b=y")
+    split = canonical_url("https://example.test/?a=x&b=y")
+    assert encoded != split
+    assert canonical_url("https://example.test/?a=x%26b=y&utm_source=news") == encoded
+
+
+def test_canonical_url_restores_ipv6_brackets() -> None:
+    explicit_port = canonical_url("https://[2001:db8::1]:8443/p")
+    hextet_host = canonical_url("https://[2001:db8::1:8443]/p")
+    assert explicit_port == "https://[2001:db8::1]:8443/p"
+    assert hextet_host == "https://[2001:db8::1:8443]/p"
+    assert explicit_port != hextet_host
+    assert canonical_url("https://[2001:db8::1]:443/p") == canonical_url(
+        "https://[2001:db8::1]/p"
+    )
+
+
+def test_unsafe_url_excluded_from_supported_domains_but_contradiction_vetoes() -> None:
+    manager = _manager()
+    manager.add_source("FTP", "ftp://one.test/a")
+    manager.add_source("HTTPS", "https://two.test/b")
+    manager.add_source("FTP Contra", "ftp://contra.test/x")
+
+    manager.record_assessment("claim-safe", "ftp://one.test/a", "supported")
+    manager.record_assessment("claim-safe", "https://two.test/b", "supported")
+    info = manager.verification_for("claim-safe")
+    assert info["supported_domains"] == ["two.test"]
+    assert info["corroborated"] is False
+
+    manager.record_assessment("claim-veto", "https://two.test/b", "supported")
+    manager.record_assessment("claim-veto", "ftp://contra.test/x", "contradicted")
+    vetoed = manager.verification_for("claim-veto")
+    assert vetoed["verified"] is False
+    assert vetoed["corroborated"] is False
+    assert vetoed["contradicted_count"] == 1
 
 
 def test_end_to_end_manager_to_consensus() -> None:
