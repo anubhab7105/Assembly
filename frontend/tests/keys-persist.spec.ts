@@ -639,6 +639,28 @@ test.describe("Optional passphrase protection", () => {
     expect(await savedText(page)).not.toMatch(/CANARY|assembly_keys_local_v4/)
   })
 
+  test("an old unlock prompt can't remove keys after another tab turned protection off", async ({ page, context }) => {
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await addPassphrase(page)
+    await expect(page.getByTestId("lock-vault")).toBeVisible()
+    const other = await context.newPage()
+    await mockNetwork(other)
+    await other.goto("/settings")
+    await expect(other.getByTestId("unlock-prompt")).toBeVisible()
+
+    await page.getByTestId("disable-protection").click()
+    await page.getByTestId("current-passphrase").fill(PASSPHRASE)
+    await page.getByTestId("key-protection-submit").click()
+    await expect(page.getByTestId("key-protection-state")).toHaveText("Off")
+
+    await other.getByText("Forgot your passphrase?").click()
+    await other.getByTestId("forget-keys").click()
+    await expect(other.getByText(/changed in another tab/)).toBeVisible()
+    await expect(other.getByTestId("remove-groq")).toBeVisible()
+    expect(await savedText(page)).toContain(CANARY_GROQ)
+  })
+
   test("a change that fails halfway leaves the keys as they were", async ({ page }) => {
     await page.goto("/settings")
     await saveKey(page, "groq", CANARY_GROQ)

@@ -198,6 +198,15 @@ describe("KeyVault local persistence", () => {
     })
   })
 
+  it("loads readable keys from IndexedDB when localStorage is blocked", async () => {
+    store.set(KEYS_STORE_KEY, { groq: CANARY_A })
+    window.localStorage.getItem = () => { throw new Error("blocked") }
+    const vault = new KeyVault()
+    expect(await vault.initialize()).toEqual({ keys: { groq: CANARY_A }, status: "passwordless" })
+    await vault.setKey("tavily", CANARY_B)
+    expect(store.get(KEYS_STORE_KEY)).toEqual({ groq: CANARY_A, tavily: CANARY_B })
+  })
+
   it("automatically migrates legacy plaintext records into the current local store", async () => {
     await set("assembly_keys_v1", { groq: CANARY_A })
     const vault = new KeyVault()
@@ -377,6 +386,16 @@ describe("KeyVault local persistence", () => {
     onTransactionWrite.mockReset()
     await vault.clearAll()
     expect(store.size).toBe(0)
+  })
+
+  it("doesn't bring back an old localStorage copy when clearing fails", async () => {
+    const vault = new KeyVault()
+    await vault.initialize()
+    await vault.setKey("groq", CANARY_A)
+    localStorageBag.set(READABLE_LS_KEY, JSON.stringify({ tavily: CANARY_B }))
+    window.localStorage.removeItem = () => { throw new Error("blocked") }
+    await expect(vault.clearAll()).rejects.toBeInstanceOf(KeyStorageError)
+    expect(await new KeyVault().initialize()).toEqual({ keys: { groq: CANARY_A }, status: "passwordless" })
   })
 
   it("preserves the previous local record when an IndexedDB write fails", async () => {
@@ -600,12 +619,26 @@ describe("KeyVault passphrase protection", () => {
     expect(store.size).toBe(0)
   })
 
-  it("says that the change was saved when only an old localStorage copy stays behind", async () => {
+  it("changes nothing when an old localStorage copy can't be removed first", async () => {
     const vault = await openProtectedTab()
+    localStorageBag.set(READABLE_LS_KEY, JSON.stringify({ groq: CANARY_A }))
+    const before = savedText()
     window.localStorage.removeItem = () => { throw new Error("blocked") }
-    await expect(vault.changePassphrase(PASS, NEW_PASS)).rejects.toThrow(/The change was saved, but an old copy/)
+    await expect(vault.changePassphrase(PASS, NEW_PASS)).rejects.toThrow(/current passphrase still works/)
+    await expect(vault.disableProtection(PASS)).rejects.toThrow(/still encrypted/)
+    await expect(vault.setKey("tavily", CANARY_B)).rejects.toThrow(/Nothing was changed/)
+    expect(savedText()).toBe(before)
+    expect(await vault.initialize()).toEqual({ keys: { groq: CANARY_A }, status: "unlocked" })
+  })
+
+  it("says that the change was saved when only localStorage had the keys and can't be cleaned", async () => {
+    localStorageBag.set(READABLE_LS_KEY, JSON.stringify({ groq: CANARY_A }))
+    const vault = new KeyVault()
+    await vault.initialize()
+    window.localStorage.removeItem = () => { throw new Error("blocked") }
+    await expect(vault.enableProtection(PASS)).rejects.toThrow(/The change was saved, but an old copy/)
     expect((await vault.initialize()).status).toBe("locked")
-    expect(await vault.unlock(NEW_PASS)).toEqual({ groq: CANARY_A })
+    expect(await vault.unlock(PASS)).toEqual({ groq: CANARY_A })
   })
 
   it("clears a readable localStorage copy that a crash left next to the encrypted keys", async () => {
@@ -901,7 +934,7 @@ describe("KeyVault passphrase protection", () => {
   })
 
   it("removes a locked vault without its passphrase", async () => {
-    await openProtectedTab()
+    const other = await openProtectedTab()
     const vault = new KeyVault()
     await vault.initialize()
     onTransactionWrite.mockImplementationOnce(() => { throw new Error("delete blocked") })
@@ -909,8 +942,105 @@ describe("KeyVault passphrase protection", () => {
     expect(vault.getStatus()).toBe("locked")
     expect(store.has(PROTECTED_STORE_KEY)).toBe(true)
 
+    // One more key doesn't make it another vault.
+    await other.setKey("tavily", CANARY_B)
     await vault.clearAll()
     expect(vault.getStatus()).toBe("passwordless")
+    expect(store.size).toBe(0)
+  })
+
+  it.each([
+    ["turned protection off", "passwordless", (tab: KeyVault) => tab.disableProtection(PASS)],
+    ["changed the passphrase", "locked", (tab: KeyVault) => tab.changePassphrase(PASS, NEW_PASS)],
+    ["removed the vault and saved a new key", "passwordless", async (tab: KeyVault) => {
+      await tab.lock()
+      await tab.clearAll()
+      await tab.setKey("tavily", CANARY_B)
+    }],
+  ])("doesn't remove keys through an old prompt after another tab %s", async (_case, status, change) => {
+    const vault = await openProtectedTab()
+    const locked = new KeyVault()
+    await locked.initialize()
+    await change(vault)
+    const before = savedText()
+
+    await expect(locked.clearAll()).rejects.toThrow(/changed in another tab/)
+    vi.mocked(get).mockRejectedValueOnce(new Error("read failed"))
+    await expect(locked.clearAll()).rejects.toThrow(/couldn't be read/)
+    await expect(locked.clearAll()).rejects.toThrow(/changed in another tab/)
+    expect(savedText()).toBe(before)
+
+    expect((await locked.initialize()).status).toBe(status)
+    await locked.clearAll()
+    expect(store.size).toBe(0)
+  })
+
+  it.each([
+    ["with a passphrase", PASS],
+    ["as readable text", null],
+  ])("doesn't remove keys that another tab moved out of an old vault %s", async (_case, protectWith) => {
+    await makeLegacyBlob(LEGACY_PASS, { groq: CANARY_A })
+    const [first, second] = [new KeyVault(), new KeyVault()]
+    await first.initialize()
+    await second.initialize()
+    await first.migrateLegacy(LEGACY_PASS, protectWith)
+    const before = savedText()
+    await expect(second.clearAll()).rejects.toThrow(/changed in another tab/)
+    expect(savedText()).toBe(before)
+  })
+
+  it("doesn't remove a vault from a newer app version through an old prompt", async () => {
+    await makeLegacyBlob(LEGACY_PASS, { groq: CANARY_A })
+    const legacy = new KeyVault()
+    await legacy.initialize()
+    store.delete("assembly_keys_encrypted_v2")
+    store.set(PROTECTED_STORE_KEY, { v: 6 })
+    await expect(legacy.clearAll()).rejects.toThrow(/changed in another tab/)
+
+    store.set(PROTECTED_STORE_KEY, { v: 6, salt: "first" })
+    const locked = new KeyVault()
+    expect((await locked.initialize()).status).toBe("locked")
+    store.set(PROTECTED_STORE_KEY, { v: 6, salt: "second" })
+    await expect(locked.clearAll()).rejects.toThrow(/changed in another tab/)
+    await locked.initialize()
+    await locked.clearAll()
+    expect(store.size).toBe(0)
+  })
+
+  it.each([
+    ["a save", async () => {
+      const tab = new KeyVault()
+      await tab.initialize()
+      await openProtectedTab()
+      await expect(tab.setKey("tavily", CANARY_B)).rejects.toThrow(/turned on in another tab/)
+      return tab
+    }],
+    ["clearing the keys", async () => {
+      const tab = new KeyVault()
+      await tab.initialize()
+      await openProtectedTab()
+      await expect(tab.clearAll()).rejects.toThrow(/turned on in another tab/)
+      return tab
+    }],
+    ["a save with the old passphrase", async () => {
+      const other = await openProtectedTab()
+      const tab = new KeyVault()
+      await tab.initialize()
+      await tab.unlock(PASS)
+      await other.changePassphrase(PASS, NEW_PASS)
+      await expect(tab.setKey("tavily", CANARY_B)).rejects.toThrow(/changed in another tab/)
+      return tab
+    }],
+    ["moving an old vault", async () => {
+      await openProtectedTab()
+      const tab = new KeyVault()
+      await expect(tab.migrateLegacy(LEGACY_PASS, null)).rejects.toThrow(/already moved these keys/)
+      return tab
+    }],
+  ])("can remove a vault that turned out to be locked during %s", async (_case, findOut) => {
+    const tab = await findOut()
+    expect(tab.getStatus()).toBe("locked")
+    await tab.clearAll()
     expect(store.size).toBe(0)
   })
 
@@ -948,7 +1078,7 @@ describe("KeyVault passphrase protection", () => {
     // An old tab doesn't know the protected record, so it saves a readable one.
     store.set(KEYS_STORE_KEY, { tavily: CANARY_B })
     onTransactionWrite.mockImplementation(() => { throw new Error("quota exceeded") })
-    await expect(open.initialize()).rejects.toBeInstanceOf(KeyStorageError)
+    await expect(open.initialize()).rejects.toThrow(/They are still readable in this browser/)
     expect(open.getStatus()).toBe("unlocked")
     onTransactionWrite.mockImplementation((_key, value) => value)
     expect(await open.initialize()).toEqual({
@@ -956,6 +1086,12 @@ describe("KeyVault passphrase protection", () => {
       status: "unlocked",
     })
     expect([...store.keys()]).toEqual([PROTECTED_STORE_KEY])
+
+    // An old tab that removed its last key leaves an empty record, which can wait.
+    store.set(KEYS_STORE_KEY, {})
+    onTransactionWrite.mockImplementation(() => { throw new Error("quota exceeded") })
+    expect((await open.initialize()).status).toBe("unlocked")
+    onTransactionWrite.mockImplementation((_key, value) => value)
 
     store.set(KEYS_STORE_KEY, { groq: "gsk-CANARY-NEWER" })
     const locked = new KeyVault()
@@ -1042,6 +1178,8 @@ describe("KeyVault passphrase protection", () => {
   })
 
   describe("in the localStorage fallback", () => {
+    /** A record from an older version, which every change removes. */
+    const OLD_LS_KEY = "assembly:keys_encrypted_v3"
     let realSetItem: (key: string, value: string) => void
     beforeEach(() => {
       vi.stubGlobal("indexedDB", undefined)
@@ -1123,6 +1261,62 @@ describe("KeyVault passphrase protection", () => {
       expect(savedText()).toBe(encrypted)
     })
 
+    it("puts the current passphrase back even when nothing can be removed", async () => {
+      const vault = await openProtectedTab()
+      localStorageBag.set(OLD_LS_KEY, "{}")
+      const before = savedText()
+      window.localStorage.removeItem = () => { throw new Error("remove blocked") }
+      await expect(vault.changePassphrase(PASS, NEW_PASS)).rejects.toThrow(/current passphrase still works/)
+      expect(savedText()).toBe(before)
+      expect(await vault.initialize()).toEqual({ keys: { groq: CANARY_A }, status: "unlocked" })
+    })
+
+    it.each([
+      ["turning protection on", PASS, (vault: KeyVault) => vault.enableProtection(PASS)],
+      ["changing the passphrase", NEW_PASS, (vault: KeyVault) => vault.changePassphrase(PASS, NEW_PASS)],
+      ["turning protection off", PASS, (vault: KeyVault) => vault.disableProtection(PASS)],
+    ])("says so when %s fails halfway and can't be undone", async (action, opensWith, change) => {
+      const vault = await openProtectedTab()
+      if (action === "turning protection on") await vault.disableProtection(PASS)
+      localStorageBag.set(OLD_LS_KEY, "{}")
+      const { removeItem } = window.localStorage
+      window.localStorage.removeItem = () => { throw new Error("remove blocked") }
+      window.localStorage.setItem = (key, value) => {
+        realSetItem(key, value)
+        window.localStorage.setItem = () => { throw new Error("quota exceeded") }
+      }
+      await expect(change(vault)).rejects.toThrow(/couldn't be fully undone, so it may apply anyway/)
+
+      // The keys are still there, and the next unlock cleans up.
+      Object.assign(window.localStorage, { setItem: realSetItem, removeItem })
+      const reloaded = new KeyVault()
+      expect((await reloaded.initialize()).status).toBe("locked")
+      expect(await reloaded.unlock(opensWith)).toEqual({ groq: CANARY_A })
+      expect(localStorageBag.has(READABLE_LS_KEY)).toBe(false)
+    })
+
+    it("never removes the only copy while it undoes a change", async () => {
+      const vault = new KeyVault()
+      await vault.initialize()
+      await vault.setKey("groq", CANARY_A)
+      localStorageBag.set(OLD_LS_KEY, "{}")
+      const { removeItem } = window.localStorage
+      window.localStorage.removeItem = key => {
+        if (key === OLD_LS_KEY) throw new Error("remove blocked")
+        removeItem(key)
+      }
+      window.localStorage.setItem = (key, value) => {
+        if (key === READABLE_LS_KEY) throw new Error("quota exceeded")
+        realSetItem(key, value)
+      }
+      await expect(vault.enableProtection(PASS)).rejects.toThrow(/couldn't be fully undone/)
+
+      Object.assign(window.localStorage, { setItem: realSetItem, removeItem })
+      const reloaded = new KeyVault()
+      expect((await reloaded.initialize()).status).toBe("locked")
+      expect(await reloaded.unlock(PASS)).toEqual({ groq: CANARY_A })
+    })
+
     it("cleans up at the next unlock when the browser stopped between two steps", async () => {
       await openProtectedTab()
       localStorageBag.set(READABLE_LS_KEY, JSON.stringify({ groq: CANARY_A }))
@@ -1133,17 +1327,50 @@ describe("KeyVault passphrase protection", () => {
       expect(savedText()).not.toMatch(/CANARY/)
     })
 
-    it("moves into IndexedDB with the next change once it is available again", async () => {
+    it("moves into IndexedDB with the next unlock once it is available again", async () => {
       await openProtectedTab()
       vi.stubGlobal("indexedDB", {})
       const vault = new KeyVault()
       expect((await vault.initialize()).status).toBe("locked")
       await vault.unlock(PASS)
-      await vault.setKey("tavily", CANARY_B)
       expect([...store.keys()]).toEqual([PROTECTED_STORE_KEY])
       expect(localStorageBag.size).toBe(0)
-      await vault.lock()
+
+      // Nothing is left in localStorage that could bring the encrypted keys back.
+      window.localStorage.removeItem = () => { throw new Error("blocked") }
+      await vault.disableProtection(PASS)
+      expect(await new KeyVault().initialize()).toEqual({ keys: { groq: CANARY_A }, status: "passwordless" })
+    })
+
+    it("still unlocks when it can't move into IndexedDB yet", async () => {
+      await openProtectedTab()
+      vi.stubGlobal("indexedDB", {})
+      const vault = new KeyVault()
+      await vault.initialize()
+      onTransactionWrite.mockImplementation(() => { throw new Error("quota exceeded") })
+      expect(await vault.unlock(PASS)).toEqual({ groq: CANARY_A })
+      expect([...localStorageBag.keys()]).toEqual([PROTECTED_LS_KEY])
+
+      // Turning protection off has to wait for the move, or the encrypted copy would win.
+      onTransactionWrite.mockImplementation((_key, value) => value)
+      await expect(vault.disableProtection(PASS)).rejects.toThrow(/still encrypted/)
+      expect(store.size).toBe(0)
+      expect((await vault.initialize()).status).toBe("unlocked")
+      expect([...store.keys()]).toEqual([PROTECTED_STORE_KEY])
+      expect(localStorageBag.size).toBe(0)
+      await vault.disableProtection(PASS)
+      expect(await new KeyVault().initialize()).toEqual({ keys: { groq: CANARY_A }, status: "passwordless" })
+    })
+
+    it("isn't hidden by readable keys that an older version saves in IndexedDB later", async () => {
+      await openProtectedTab()
+      vi.stubGlobal("indexedDB", {})
+      store.set(KEYS_STORE_KEY, { tavily: CANARY_B })
+      const vault = new KeyVault()
+      expect((await vault.initialize()).status).toBe("locked")
       expect(await vault.unlock(PASS)).toEqual({ groq: CANARY_A, tavily: CANARY_B })
+      expect([...store.keys()]).toEqual([PROTECTED_STORE_KEY])
+      expect(localStorageBag.size).toBe(0)
     })
   })
 })

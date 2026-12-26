@@ -13,7 +13,14 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog"
 import { KeyProtection, VaultUnlock } from "@/components/key-protection"
-import { globalVault, VaultLockedError, type VaultStatus } from "@/lib/key-vault"
+import {
+  globalVault,
+  KeyStorageError,
+  LeftoverCopyError,
+  UndoFailedError,
+  VaultLockedError,
+  type VaultStatus,
+} from "@/lib/key-vault"
 import { env } from "@/lib/env"
 import { ApiClient, type Catalog, type KeyMetadataVerification } from "@/lib/api-client"
 import {
@@ -282,7 +289,10 @@ export function KeysManager() {
   // Another tab can change the keys or the passphrase while this one is in the background.
   useEffect(() => {
     const refresh = async () => {
-      const vault = await globalVault.initialize().catch(() => null)
+      const vault = await globalVault.initialize().catch((error: unknown) => {
+        if (error instanceof KeyStorageError) setVaultError(error.message)
+        return null
+      })
       if (!vault) return
       setVaultError(null)
       if (vault.status === vaultStatus && JSON.stringify(vault.keys) === JSON.stringify(savedKeys)) return
@@ -296,13 +306,32 @@ export function KeysManager() {
 
   /** Shows why a change failed. A vault that another tab changed has its own reason and is read again. */
   const reportVaultFailure = React.useCallback(async (error: unknown, title: string, description: string) => {
+    const partial = error instanceof LeftoverCopyError || error instanceof UndoFailedError
+    const ownReason = partial || error instanceof VaultLockedError
     toast({
-      title,
-      description: error instanceof VaultLockedError ? error.message : description,
+      title: partial ? "Check your saved keys" : title,
+      description: ownReason ? error.message : description,
       variant: "danger",
+      duration: ownReason ? 12_000 : undefined,
     })
-    if (!globalVault.isUnlocked()) await syncVault(catalog)
+    if (partial || !globalVault.isUnlocked()) await syncVault(catalog)
   }, [catalog, syncVault, toast])
+
+  /**
+   * The keys can change before this page shows it, for example when another tab
+   * was faster or reading them again failed. Nothing may be removed in that case.
+   */
+  const showsOldVault = async (): Promise<boolean> => {
+    if (globalVault.getStatus() === vaultStatus) return false
+    toast({
+      title: "Nothing was removed",
+      description: "Your saved keys changed before this page was updated. Check them and try again.",
+      variant: "warning",
+      duration: 12_000,
+    })
+    await syncVault(catalog)
+    return true
+  }
 
   // Auto-detect provider when typing or pasting into universal bar
   const handleUniversalInputChange = (val: string) => {
@@ -332,6 +361,7 @@ export function KeysManager() {
   }
 
   const handleForget = async () => {
+    if (await showsOldVault()) return
     invalidateVerificationGenerations(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
     try {
       await globalVault.clearAll()
@@ -531,6 +561,7 @@ export function KeysManager() {
 
   const handleClearAll = async () => {
     if (!confirm("Remove all saved keys from this browser? This cannot be undone.")) return
+    if (await showsOldVault()) return
     invalidateVerificationGenerations(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
     try {
       await globalVault.clearAll()

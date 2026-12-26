@@ -11,6 +11,7 @@ import { LockKeyhole } from "lucide-react"
 const LIMITS = [
   "While your keys are unlocked, a script or extension that can run on this page can read them.",
   "Older readable copies can stay in this browser's files or backups after your keys are encrypted. If a key may have been exposed, replace it at the provider.",
+  'Refresh any tab that was open before Assembly was updated. Until you do, it can still save readable keys, and its "Clear all keys" doesn\'t remove encrypted ones.',
   "Provider names, check results and a one-way fingerprint of each key aren't encrypted.",
   "A forgotten passphrase can't be recovered. You would have to remove the saved keys and add them again.",
 ]
@@ -258,6 +259,7 @@ export function VaultUnlock({
             type="button"
             variant="destructive"
             size="sm"
+            disabled={busy}
             onClick={() => void onForget()}
             data-testid="forget-keys"
           >
