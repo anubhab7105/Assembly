@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { KeysManager } from "./keys-manager";
 import { ToastProvider } from "./ui/toast";
@@ -104,6 +104,11 @@ beforeEach(() => {
   vi.mocked(globalVault.setKey).mockResolvedValue(undefined);
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+  delete (window as Window & { ASSEMBLY_APP_MODE?: string }).ASSEMBLY_APP_MODE;
+});
+
 describe("KeysManager setup page (FR-30 snapshot)", () => {
 
   it("initializes local key storage and saves a key without creating a vault passphrase", async () => {
@@ -178,6 +183,42 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     await waitFor(() => {
       expect(refreshProviderVerifications).toHaveBeenCalledWith({ force: true });
     });
+  });
+
+  it("keeps a retry OS clear action after desktop store clear fails with empty browser vault", async () => {
+    (window as Window & { ASSEMBLY_APP_MODE?: string }).ASSEMBLY_APP_MODE = "desktop";
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+    vi.mocked(globalVault.initialize).mockResolvedValue({
+      keys: { groq: "gsk-saved-canary" },
+      requiresLegacyUnlock: false,
+    });
+    vi.mocked(globalVault.clearAll).mockResolvedValue(undefined);
+    vi.mocked(ApiClient.clearAllKeys)
+      .mockRejectedValueOnce(new Error("sidecar offline"))
+      .mockResolvedValueOnce(undefined);
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("clear-all-keys"));
+    await waitFor(() => expect(screen.getByTestId("retry-desktop-clear")).toBeDefined());
+    expect(confirmSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.stringMatching(/browser and the OS credential store/i),
+    );
+    expect(screen.queryByTestId("clear-all-keys")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("retry-desktop-clear"));
+    await waitFor(() => expect(screen.queryByTestId("retry-desktop-clear")).toBeNull());
+    expect(ApiClient.clearAllKeys).toHaveBeenCalledTimes(2);
+    expect(confirmSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.stringMatching(/OS credential store/i),
+    );
   });
 
   it("shows banner, stepper, copy-link, hint, why line and fallback", async () => {

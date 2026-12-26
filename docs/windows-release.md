@@ -55,7 +55,7 @@ Both `desktop/public/` and `desktop/src-tauri/binaries/` are gitignored generate
 
 When uninstalling the application via "Add or Remove Programs":
 - **Application Files**: The installed binaries and frontend assets in `C:\Program Files\Assembly` will be removed.
-- **History & Data**: The `assembly.db` file in `%LOCALAPPDATA%\Assembly\Assembly\` is **retained** by default. Reinstalling the app will restore your history.
+- **History & Data**: Two separate stores exist. The backend SQLite database (`%LOCALAPPDATA%\Assembly\Assembly\assembly.db`) stores backend execution records and is **retained** by default on uninstall. However, the **History UI** (`DesktopStorage` in `frontend/src/lib/storage.ts`) reads and exports from client-side **WebView profile storage** (IndexedDB / `localStorage`), **not** from SQLite. Clearing or losing the WebView profile clears the History UI even when `assembly.db` remains — export History from the History view before clearing the WebView profile.
 - **API Keys**: the browser workspace stores new keys as unencrypted local browser-profile values. A desktop build will use browser/WebView profile storage only after the web frontend is integrated into the Tauri shell; until the Settings save path is integrated with the keyring adapter, Credential Manager entries should only be expected for keys explicitly written through that adapter.
 
 ## SmartScreen and Code Signing
@@ -82,7 +82,7 @@ Use this checklist to verify a release build on a clean Windows VM:
 - [ ] **Add Keys**: After the web frontend is integrated into the Tauri shell, enter disposable test keys in Settings and verify the vault/loopback flow. Do not expect Credential Manager entries until the Settings/keyring integration is completed.
 - [ ] **Run Execution**: Start a conversation that triggers a multi-agent execution (ensure it takes ~3 minutes to complete). Verify that the agents can communicate, debate, and resolve the final consensus.
 - [ ] **Restart**: Close the application window completely. Reopen it from the Start Menu to ensure the backend starts up correctly a second time.
-- [ ] **History Persists**: After restarting, verify that the previous conversation and its 3-minute execution result are fully loaded from the local database.
+- [ ] **History Persists**: After restarting, verify that the previous conversation and its 3-minute execution result still appear in the History view (stored in the WebView profile) and note separately whether `%LOCALAPPDATA%\Assembly\Assembly\assembly.db` exists on disk. If you plan to clear WebView site data, export History from the History view first because retaining `assembly.db` alone does not restore the History UI.
 - [ ] **Remove test keys**: Before uninstalling, open Settings and remove the disposable API keys created for this test.
 - [ ] **Uninstall**: Close the application. Go to "Add or Remove Programs" and uninstall the application. Verify the installation folder is removed.
-- [ ] *(Optional post-uninstall cleanup)*: Clear WebView site data separately if the WebView profile remains after uninstall. Inspect Windows Credential Manager separately only when testing code paths that explicitly use the keyring adapter. Delete `%LOCALAPPDATA%\Assembly` to wipe local history.
+- [ ] *(Optional post-uninstall cleanup)*: Export History from the History view first if you want to keep it, then clear WebView site data separately if the WebView profile remains after uninstall. Inspect Windows Credential Manager separately only when testing code paths that explicitly use the keyring adapter. Delete `%LOCALAPPDATA%\Assembly` to remove the backend SQLite database (`assembly.db`).

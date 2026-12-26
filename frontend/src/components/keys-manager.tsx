@@ -96,6 +96,8 @@ export function KeysManager() {
   const [savedKeys, setSavedKeys] = useState<Record<string, string>>({})
   const [statuses, setStatuses] = useState<Record<string, KeyStatus>>({})
   const [refreshingProviders, setRefreshingProviders] = useState(false)
+  const [desktopStoreClearPending, setDesktopStoreClearPending] = useState(false)
+  const [clearingDesktopStore, setClearingDesktopStore] = useState(false)
   const [verifications, setVerifications] = useState<Record<string, KeyMetadataVerification>>({})
   const savedKeysRef = React.useRef(savedKeys)
   const verificationGenerations = React.useRef<Record<string, number>>({})
@@ -515,7 +517,11 @@ export function KeysManager() {
   }, [pendingDelete, handleRemove])
 
   const handleClearAll = async () => {
-    if (!confirm("Remove all saved keys from this browser? This cannot be undone.")) return
+    const isDesktop = env.NEXT_PUBLIC_APP_MODE === "desktop"
+    const promptMessage = isDesktop
+      ? "Remove all saved keys from this browser and the OS credential store? This cannot be undone."
+      : "Remove all saved keys from this browser? This cannot be undone."
+    if (!confirm(promptMessage)) return
     invalidateVerificationGenerations(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
     try {
       await globalVault.clearAll()
@@ -534,15 +540,22 @@ export function KeysManager() {
     void clearProviderVerifications(TARGET_PROVIDERS.map((provider) => provider.id))
 
     let desktopStoreCleared = true
-    if (env.NEXT_PUBLIC_APP_MODE === "desktop") {
+    if (isDesktop) {
+      setClearingDesktopStore(true)
       try {
         await ApiClient.clearAllKeys()
+        setDesktopStoreClearPending(false)
       } catch {
         desktopStoreCleared = false
+        setDesktopStoreClearPending(true)
         // The OS-backed keys were not confirmed deleted. Keep their state
         // retryable rather than leaving invalidated checks stuck at testing.
         resetTestingStatuses(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
+      } finally {
+        setClearingDesktopStore(false)
       }
+    } else {
+      setDesktopStoreClearPending(false)
     }
     setNeedsUnlock(false)
     setUnlockError(null)
@@ -554,13 +567,38 @@ export function KeysManager() {
     setUniversalInput("")
     setPassphrase("")
     if (desktopStoreCleared) {
-      toast({ title: "Keys cleared", description: "Browser-stored keys were removed." })
+      toast({
+        title: "Keys cleared",
+        description: isDesktop
+          ? "Browser-stored and OS-stored keys were removed."
+          : "Browser-stored keys were removed.",
+      })
     } else {
       toast({
         title: "Browser keys cleared; desktop store not confirmed",
-        description: "Browser-stored keys were removed, but the desktop credential-store request failed. Some OS-stored keys may remain; reconnect and clear them again.",
+        description: "Browser-stored keys were removed, but the desktop credential-store request failed. Some OS-stored keys may remain; use Retry OS clear after reconnecting.",
         variant: "warning",
       })
+    }
+  }
+
+  const handleRetryDesktopStoreClear = async () => {
+    if (env.NEXT_PUBLIC_APP_MODE !== "desktop") return
+    if (!confirm("Remove all saved Assembly keys from the OS credential store? This cannot be undone.")) return
+    setClearingDesktopStore(true)
+    try {
+      await ApiClient.clearAllKeys()
+      setDesktopStoreClearPending(false)
+      toast({ title: "OS credential store cleared", description: "OS-stored Assembly keys were removed." })
+    } catch {
+      setDesktopStoreClearPending(true)
+      toast({
+        title: "OS credential store clear failed",
+        description: "The desktop credential-store request failed. Some OS-stored keys may remain; reconnect and try again.",
+        variant: "warning",
+      })
+    } finally {
+      setClearingDesktopStore(false)
     }
   }
 
@@ -879,29 +917,47 @@ export function KeysManager() {
               {activeProviderCount + (tavilySaved ? 1 : 0)} Active
             </span>
           </div>
-          {(activeProviderCount > 0 || tavilySaved) && (
+          {(activeProviderCount > 0 || tavilySaved || (env.NEXT_PUBLIC_APP_MODE === "desktop" && desktopStoreClearPending)) && (
             <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void handleRefreshAllProviders()}
-                disabled={refreshingProviders || activeProviderCount === 0}
-                data-testid="refresh-all-providers"
-                className="text-xs h-8"
-              >
-                <RefreshCw className={`size-3.5 mr-1.5 ${refreshingProviders ? "animate-spin" : ""}`} />
-                Refresh all
-              </Button>
-              <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void handleClearAll()}
-              className="text-xs text-muted-foreground hover:text-red-400 h-8"
-              data-testid="clear-all-keys"
-            >
-              Clear all keys
-            </Button>
+              {env.NEXT_PUBLIC_APP_MODE === "desktop" && desktopStoreClearPending && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleRetryDesktopStoreClear()}
+                  disabled={clearingDesktopStore}
+                  data-testid="retry-desktop-clear"
+                  className="text-xs h-8 text-amber-400 border-amber-500/40 hover:text-amber-300"
+                >
+                  {clearingDesktopStore ? "Clearing OS store…" : "Retry OS clear"}
+                </Button>
+              )}
+              {(activeProviderCount > 0 || tavilySaved) && (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleRefreshAllProviders()}
+                    disabled={refreshingProviders || activeProviderCount === 0}
+                    data-testid="refresh-all-providers"
+                    className="text-xs h-8"
+                  >
+                    <RefreshCw className={`size-3.5 mr-1.5 ${refreshingProviders ? "animate-spin" : ""}`} />
+                    Refresh all
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void handleClearAll()}
+                    disabled={clearingDesktopStore}
+                    className="text-xs text-muted-foreground hover:text-red-400 h-8"
+                    data-testid="clear-all-keys"
+                  >
+                    Clear all keys
+                  </Button>
+                </>
+              )}
             </div>
           )}
         </div>
