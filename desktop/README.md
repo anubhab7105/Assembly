@@ -54,21 +54,21 @@ python -m venv .venv
 $env:PYTHON = "$PWD\.venv\Scripts\python.exe"
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller
 cd frontend
-npm ci --legacy-peer-deps
+npm.cmd ci --legacy-peer-deps
 cd ..\desktop
-npm ci
-npm run tauri build
+npm.cmd ci
+npm.cmd run tauri build
 ```
 
-Optional individual commands (run inside `desktop/` — not needed before `npm run tauri build`, which runs them via `prebuild`):
+Optional individual commands (run inside `desktop/` — not needed before `npm.cmd run tauri build`, which runs them via `prebuild`):
 
 ```powershell
-npm run build:frontend    # runs Next.js static export with NEXT_PUBLIC_ASSEMBLY_LOCAL=true and NEXT_PUBLIC_APP_MODE=desktop
-npm run copy:frontend     # re-stages an existing frontend/out (must already be exported with those flags)
-npm run build:backend     # builds assembly_backend.spec via PyInstaller and stages the sidecar
-npm run verify:artifacts  # verifies tauri.conf.json, staged HTML asset refs, and x64 PE sidecar
-npm run test:config       # runs offline packaging config and artifact validation tests
-npm run build             # prebuild (backend + frontend + verify) then tsc && vite build
+npm.cmd run build:frontend    # runs Next.js static export with NEXT_PUBLIC_ASSEMBLY_LOCAL=true and NEXT_PUBLIC_APP_MODE=desktop
+npm.cmd run copy:frontend     # re-stages an existing frontend/out (must already be exported with those flags)
+npm.cmd run build:backend     # builds assembly_backend.spec via PyInstaller and stages the sidecar
+npm.cmd run verify:artifacts  # verifies tauri.conf.json, staged HTML asset refs, and x64 PE sidecar
+npm.cmd run test:config       # runs offline packaging config and artifact validation tests
+npm.cmd run build             # prebuild (backend + frontend + verify) then tsc && vite build
 ```
 
 Only `npm run tauri build` produces an MSI/NSIS package.

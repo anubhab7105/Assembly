@@ -20,10 +20,10 @@ python -m venv .venv
 $env:PYTHON = "$PWD\.venv\Scripts\python.exe"
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller
 cd frontend
-npm ci --legacy-peer-deps
+npm.cmd ci --legacy-peer-deps
 cd ..\desktop
-npm ci
-npm run tauri build
+npm.cmd ci
+npm.cmd run tauri build
 ```
 
 `npm run build` runs the `prebuild` artifact pipeline (`build:backend`, `build:frontend`, `verify:artifacts`) and `tsc && vite build` for the desktop shell, but does **not** produce an installer. The Tauri build is the step that bundles the sidecar and writes the MSI.
