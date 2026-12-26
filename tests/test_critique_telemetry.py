@@ -245,6 +245,12 @@ async def test_cancel_during_the_started_report_stops_the_critiques() -> None:
 async def test_cancel_mid_round_keeps_failures_that_already_happened() -> None:
     """Ended calls keep their outcome; the one stopped by the cancel has none."""
     failed: list[str] = []
+    both_ended = asyncio.Event()
+
+    async def on_activity(counts: dict) -> None:
+        if counts["completed"] and counts["failed"]:
+            both_ended.set()
+
     manager = DebateManager("exec-mid")
     round_task = asyncio.create_task(
         manager.run_debate_round(
@@ -253,9 +259,10 @@ async def test_cancel_mid_round_keeps_failures_that_already_happened() -> None:
             "Q?",
             2,
             on_agent_failed=lambda agent: failed.append(agent.agent_id),
+            on_critique_activity=on_activity,
         )
     )
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(both_ended.wait(), timeout=10)
     round_task.cancel()
     await asyncio.wait({round_task}, timeout=1)
     assert round_task.cancelled()
@@ -308,6 +315,20 @@ async def test_adversarial_strike_reports_its_outcome(
     assert (started["attempted"], started["completed"], started["failed"]) == (1, 0, 0)
     assert finished["attempted"] == 1
     assert (finished["completed"], finished["failed"]) == (completed, failed)
+
+
+class _SignallingEngine(ConsensusEngine):
+    """Says when the strike has ended, whatever its outcome."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.strike_ended = asyncio.Event()
+
+    async def adversarial_round(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await super().adversarial_round(*args, **kwargs)
+        finally:
+            self.strike_ended.set()
 
 
 async def _cancel_when_set(run: asyncio.Task, sending: asyncio.Event) -> None:
@@ -391,10 +412,11 @@ async def test_strike_failure_survives_a_cancel_while_sending(blocked_on: str) -
     """The failure is kept whether the first or the final event is blocked."""
     recorded: list[tuple[str, str]] = []
     sending = asyncio.Event()
+    engine = _SignallingEngine()
 
     async def blocked_send(counts: dict) -> None:
         if counts[blocked_on]:
-            await asyncio.sleep(0.05)  # let the strike fail first
+            await engine.strike_ended.wait()
             sending.set()
             await asyncio.sleep(30)
 
@@ -417,7 +439,7 @@ async def test_strike_failure_survives_a_cancel_while_sending(blocked_on: str) -
         )
         run = asyncio.create_task(
             Orchestrator()._run_adversarial_round(
-                ConsensusEngine(),
+                engine,
                 [_DownCritic("critic")],
                 "Q?",
                 [_output("a")],
@@ -443,11 +465,12 @@ async def test_cancel_after_the_strike_ended_keeps_its_outcome(
     """The run is cancelled while the outcome waits for the started report."""
     reports: list[dict] = []
     sending = asyncio.Event()
+    engine = _SignallingEngine()
 
     async def blocked_start(counts: dict) -> None:
         reports.append(counts)
         if len(reports) == 1:
-            await asyncio.sleep(0.1)  # let the strike end first
+            await engine.strike_ended.wait()
             sending.set()
             await asyncio.sleep(30)
 
@@ -456,7 +479,7 @@ async def test_cancel_after_the_strike_ended_keeps_its_outcome(
 
     run = asyncio.create_task(
         Orchestrator()._run_adversarial_round(
-            ConsensusEngine(),
+            engine,
             [_Agent("critic", behavior)],
             "Q?",
             [_output("a")],

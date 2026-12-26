@@ -963,21 +963,28 @@ function ChatWorkspaceContent() {
             })
           }
           if (event.event_type === "run.finished" && Array.isArray(event.usage)) {
-            void storage.setUsage(event.usage as UsageEntry[])
+            void storage.setUsage(event.usage as UsageEntry[]).catch(() => {})
           }
         },
       )
 
       const result = await runPromise
 
-      const persistFinalRecord = async (record: HistoryRecord) => {
+      // Returns why the run could not be saved, or null once it is saved.
+      const persistFinalRecord = async (record: HistoryRecord): Promise<string | null> => {
         const finalSnapshot = executionStateFromHistory(record)
         setSessionTurns((prev) =>
           prev.map((turn) =>
             turn.runId === runId ? { ...turn, persistedState: finalSnapshot } : turn,
           ),
         )
-        await storage.saveHistory(record)
+        try {
+          await storage.saveHistory(record)
+          return null
+        } catch (error) {
+          // The run itself ended as recorded: keep showing it, and say it was not saved.
+          return error instanceof Error ? error.message : "The run could not be saved on this device."
+        }
       }
 
       if (!isPresentableRun({ status: result.status, finalAnswer })) {
@@ -991,7 +998,7 @@ function ChatWorkspaceContent() {
           elapsedSeconds ?? Math.max(0, Math.round((Date.now() - runStartedAt) / 1000))
         if (failedStatus === "failed") liveRun.failOutcome(runId, outcomeMessage)
         pushStreamFeed(outcomeMessage, "error")
-        await persistFinalRecord({
+        const saveError = await persistFinalRecord({
           id: runId,
           sessionId: activeSessionId,
           question: questionForRun,
@@ -1020,13 +1027,13 @@ function ChatWorkspaceContent() {
         })
         liveRun.clear(runId)
         if (isCurrentLaunch()) {
-          setStatus(makeChatStatus(outcomeMessage, "error"))
+          setStatus(makeChatStatus([outcomeMessage, saveError].filter(Boolean).join(" "), "error"))
           setLoading(false)
         }
         return
       }
 
-      await persistFinalRecord({
+      const saveError = await persistFinalRecord({
         id: runId,
         sessionId: activeSessionId,
         question: questionForRun,
@@ -1056,6 +1063,7 @@ function ChatWorkspaceContent() {
       })
       liveRun.clear(runId)
       if (isCurrentLaunch()) {
+        if (saveError) setStatus(makeChatStatus(saveError, "error"))
         setLoading(false)
       }
     } catch (err) {

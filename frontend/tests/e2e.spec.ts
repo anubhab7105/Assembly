@@ -257,8 +257,8 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
       sendRest = () => {
         send({ event_type: "critique.activity", data: { ...counts, completed: 1 } })
         send({ event_type: "execution.cancelled", data: { status: "cancelled" } })
+        // The stream stays open, so the page has to close it after Stop's deadline.
         send({ event_type: "run.finished", run_id: "run-1", status: "cancelled" })
-        res.end()
       }
     })
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
@@ -292,6 +292,35 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
       server.closeAllConnections()
       server.close()
     }
+  })
+
+  test("an answer that cannot be saved stays on screen and is reported as unsaved", async ({ page }) => {
+    // IndexedDB can be read but has no room for the answer. localStorage has.
+    await page.addInitScript(() => {
+      const put = IDBObjectStore.prototype.put
+      IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+        if (args[1] === "history" && JSON.stringify(args[0]).includes("Mock answer")) {
+          throw new DOMException("Full", "QuotaExceededError")
+        }
+        return put.apply(this, args)
+      }
+    })
+    await page.goto("/settings")
+    await unlockVault(page)
+    for (const provider of ["groq", "openrouter"]) {
+      const card = page.getByTestId(`provider-card-${provider}`)
+      await card.locator('input[type="password"]').fill(CANARY_KEY)
+      await card.getByRole("button", { name: /Test Saved Key|Save & Test/i }).click()
+      await expect(card.getByTestId(`test-result-${provider}`)).toContainText(/valid/i, { timeout: 10000 })
+    }
+    await page.getByRole("link", { name: /Back to investigation/i }).click()
+    await page.locator("#research-question").fill("Is there room for this?")
+    await page.getByRole("button", { name: /Start run/i }).click()
+
+    await expect(page.getByText(/Couldn't save data on this device/)).toBeVisible()
+    await expect(page.getByText(/Mock answer/).first()).toBeVisible()
+    await expect(page.getByText("Confidence: Moderate")).toBeVisible()
+    expect(await page.evaluate(() => localStorage.getItem("assembly:history"))).toBeNull()
   })
 
   test("rechecks availability after a cached quota cooldown block", async ({ page }) => {

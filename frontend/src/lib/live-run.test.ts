@@ -75,6 +75,29 @@ describe("liveRun browser lifecycle", () => {
       vi.useRealTimers()
     })
 
+    it.each(["the deadline", "a second press"])(
+      "closes a stream that hangs after the final event on %s and keeps the outcome",
+      (closedBy) => {
+        vi.useFakeTimers()
+        const signal = begin()
+        const requestCancel = () => new Promise<void>(() => {})
+        liveRun.stop("local-test", requestCancel)
+        // The run completed before the cancel request arrived.
+        liveRun.append("local-test", { event_type: "execution.completed", data: { answer: "42" } })
+        liveRun.append("local-test", { event_type: "run.finished", status: "completed" })
+        const finished = liveRun.get("local-test")
+
+        vi.advanceTimersByTime(STOP_GRACE_MS - 1)
+        expect(signal.aborted).toBe(false)
+        if (closedBy === "the deadline") vi.advanceTimersByTime(1)
+        else liveRun.stop("local-test", requestCancel)
+        expect(signal.aborted).toBe(true)
+        expect(finished?.status).toBe("completed")
+        expect(liveRun.get("local-test")).toEqual(finished)
+        vi.useRealTimers()
+      },
+    )
+
     it("closes the stream at once when the server cannot be asked", async () => {
       const signal = begin()
       liveRun.stop("local-test", () => Promise.reject(new Error("offline")))

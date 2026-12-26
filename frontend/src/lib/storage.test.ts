@@ -33,6 +33,57 @@ function setLocalStorage(options?: { blocked?: boolean; full?: boolean; failAt?:
   } as unknown as Window)
 }
 
+/** IndexedDB holding ``values``. It rejects deletes, and writes or reads when told to. */
+function setIndexedDB(
+  values: Map<string, unknown>,
+  { rejectsWrite, readable = true }: { rejectsWrite: (value: unknown) => boolean; readable?: boolean },
+) {
+  const transaction = () => {
+    const tx: { error?: Error; oncomplete?: () => void; onabort?: () => void } = {}
+    return Object.assign(tx, {
+      objectStore: () => ({
+        get: (key: string) => {
+          const request: { result?: unknown; error?: Error; onsuccess?: () => void; onerror?: () => void } = {}
+          queueMicrotask(() => {
+            if (readable) {
+              request.result = values.get(key)
+              request.onsuccess?.()
+            } else {
+              request.error = new Error("IndexedDB read failed")
+              request.onerror?.()
+            }
+          })
+          return request
+        },
+        put: (value: unknown, key: string) => {
+          queueMicrotask(() => {
+            if (rejectsWrite(value)) {
+              tx.error = new DOMException("Full", "QuotaExceededError")
+              tx.onabort?.()
+            } else {
+              values.set(key, value)
+              tx.oncomplete?.()
+            }
+          })
+        },
+        delete: () => {
+          queueMicrotask(() => {
+            tx.error = new Error("IndexedDB delete failed")
+            tx.onabort?.()
+          })
+        },
+      }),
+    })
+  }
+  vi.stubGlobal("indexedDB", {
+    open: () => {
+      const request: { result?: unknown; onsuccess?: () => void } = { result: { transaction } }
+      queueMicrotask(() => request.onsuccess?.())
+      return request
+    },
+  })
+}
+
 const baseRecord = {
   id: "run-1",
   question: "Which option is correct?",
@@ -577,6 +628,40 @@ describe("BrowserStorage lifecycle contracts", () => {
     await store.importJSON(JSON.stringify({ version: 1, history: [{ ...imported, ...metrics }], usage: [] }))
     expect(await store.getHistory("imported")).toEqual(imported)
     expect(await store.listHistory()).toHaveLength(3)
+  })
+
+  it("saves a finished answer without its metrics where History and Export read it", async () => {
+    const running = { ...baseRecord, answer: "", status: "running" }
+    const values = new Map<string, unknown>([["history", [running]]])
+    // IndexedDB only has room without metrics; localStorage would take both.
+    setIndexedDB(values, { rejectsWrite: (value) => JSON.stringify(value).includes("critiqueActivity") })
+    const store = new BrowserStorage()
+    await store.saveHistory({ ...baseRecord, critiqueActivity: [] })
+
+    expect(await store.listHistory()).toEqual([baseRecord])
+    expect(JSON.parse(await store.exportJSON()).history).toEqual([baseRecord])
+    expect(local.has("assembly:history")).toBe(false)
+  })
+
+  it("does not report a save or a clear that History and Export cannot see", async () => {
+    const running = { ...baseRecord, answer: "", status: "running" }
+    const values = new Map<string, unknown>([["history", [running]]])
+    setIndexedDB(values, { rejectsWrite: () => true })
+    const store = new BrowserStorage()
+
+    await expect(store.saveHistory(baseRecord)).rejects.toBeInstanceOf(StorageError)
+    await expect(store.clearHistory()).rejects.toBeInstanceOf(StorageError)
+    expect(await store.listHistory()).toEqual([running])
+    expect(local.has("assembly:history")).toBe(false)
+  })
+
+  it("still falls back to localStorage when IndexedDB opens but cannot be read", async () => {
+    setIndexedDB(new Map(), { rejectsWrite: () => true, readable: false })
+    local.set("assembly:history", "[]")
+    local.set("assembly:usage", "[]")
+    const store = new BrowserStorage()
+    await store.saveHistory(baseRecord)
+    expect(await store.listHistory()).toEqual([baseRecord])
   })
 
   it("measures the history once when it fits", async () => {

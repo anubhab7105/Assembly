@@ -153,17 +153,29 @@ function storageError(operation: string, cause: unknown): StorageError {
   return error
 }
 
+async function idbRead<T>(key: string): Promise<T | null> {
+  const db = await idb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, "readonly")
+    const rq = tx.objectStore(STORE).get(key)
+    rq.onsuccess = () => resolve((rq.result as T) ?? null)
+    rq.onerror = () => reject(rq.error ?? new Error("IndexedDB read failed"))
+    tx.onabort = () => reject(tx.error ?? new Error("IndexedDB read aborted"))
+  })
+}
+
+/**
+ * Whether IndexedDB can still be read. Reads prefer it, so a change made only
+ * in localStorage would then stay hidden behind the older value.
+ */
+function idbReadable(key: string): Promise<boolean> {
+  return idbRead(key).then(() => true, () => false)
+}
+
 async function idbGet<T>(key: string, requireFallback = false): Promise<T | null> {
   let idbError: unknown
   try {
-    const db = await idb()
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, "readonly")
-      const rq = tx.objectStore(STORE).get(key)
-      rq.onsuccess = () => resolve((rq.result as T) ?? null)
-      rq.onerror = () => reject(rq.error ?? new Error("IndexedDB read failed"))
-      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB read aborted"))
-    })
+    return await idbRead<T>(key)
   } catch (error) {
     idbError = error
   }
@@ -197,6 +209,7 @@ async function idbSet(key: string, value: unknown): Promise<void> {
     })
     return
   } catch (idbError) {
+    if (await idbReadable(key)) throw storageError("save data", idbError)
     try {
       if (typeof window === "undefined") throw new Error("Browser storage is unavailable")
       window.localStorage.setItem(`assembly:${key}`, JSON.stringify(value))
@@ -291,6 +304,7 @@ async function idbDel(key: string, fallbackValue?: unknown): Promise<void> {
   } catch (error) {
     idbError = error
   }
+  if (await idbReadable(key)) throw storageError("delete data", idbError)
 
   try {
     if (typeof window === "undefined") throw new Error("Browser storage is unavailable")

@@ -8,6 +8,7 @@ export default defineConfig({
     include: [
       "src/lib/storage.test.ts",
       "src/lib/privacy-notice.test.ts",
+      "src/lib/api-client.test.ts",
       "src/lib/api-client-attachments.test.ts",
       "src/lib/history-import.test.ts",
       "src/lib/attachments.test.ts",

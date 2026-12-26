@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -64,6 +64,23 @@ class _FakeWebSocket:
         self, code: int = status.WS_1000_NORMAL_CLOSURE
     ) -> None:
         await self._recv_queue.put(WebSocketDisconnect(code=code))
+
+
+async def _wait_until(condition: Callable[[], object]) -> None:
+    """Let the other tasks run until ``condition`` holds."""
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0)
+
+
+async def _skip_time(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Move the event loop's clock forward and let every timer due by then fire."""
+    loop = asyncio.get_running_loop()
+    now = loop.time
+    timer = asyncio.create_task(asyncio.sleep(seconds))
+    await asyncio.sleep(0)  # the timer has started
+    monkeypatch.setattr(loop, "time", lambda: now() + seconds)
+    await timer
 
 
 def _make_result() -> SimpleNamespace:
@@ -181,8 +198,7 @@ async def test_close_all_websockets_closes_sockets_after_execution_completes(
 
     # Confirm the handler is still alive and parked on receive_text().
     await ws.push_client_text("ping")
-    await asyncio.sleep(0.05)
-    assert "pong" in ws.sent_texts
+    await _wait_until(lambda: "pong" in ws.sent_texts)
 
     # Shutdown must still reach and close the live socket so its handler exits cleanly.
     await exec_mod.close_all_websockets(reason="Server shutting down")
@@ -334,7 +350,9 @@ async def test_replaying_client_is_dropped_only_if_the_event_was_not_held(
         stalled = _StalledWebSocket()
         exec_mod._ws_connections[execution_id].append(stalled)  # type: ignore[arg-type]
         held = emit(1)
-        await asyncio.sleep(0.05)
+        await _wait_until(
+            lambda: exec_mod._ws_replaying[id(ws)] and stalled.send_attempts
+        )
         held.cancel()
         await asyncio.wait({held})
         seen.append(list(exec_mod._ws_connections[execution_id]))
@@ -419,9 +437,8 @@ async def test_live_events_wait_until_replay_has_finished(
         ),
         timeout=5,
     )
-    await asyncio.sleep(0.05)
+    await _wait_until(lambda: not exec_mod._ws_replaying)  # now live
     assert [json.loads(m)["seq"] for m in ws.sent_texts] == list(range(1, 12))
-    assert exec_mod._ws_replaying == {}  # switched to live delivery
     await ws.disconnect_client()
     await asyncio.wait_for(handlers[0], timeout=2)
 
@@ -480,9 +497,12 @@ async def test_stalled_client_is_told_to_reconnect_once_it_reads_again(
     ws = _ClosesLate()
     exec_mod._ws_connections["exec-ws-late"] = [ws]  # type: ignore[list-item]
     await exec_mod._send_to_ws("exec-ws-late", ws, "{}", 1)  # type: ignore[arg-type]
-    await asyncio.sleep(0.1)  # longer than a send may take
+    (closing,) = exec_mod._ws_close_tasks
+    # Far longer than a send may take, but still within the limit for a close.
+    await _skip_time(monkeypatch, exec_mod.WS_CLOSE_SECONDS - 1)
+    assert not closing.done()
     reads_again.set()
-    await asyncio.gather(*exec_mod._ws_close_tasks)
+    await closing
     assert ws.close_code == status.WS_1013_TRY_AGAIN_LATER
 
 

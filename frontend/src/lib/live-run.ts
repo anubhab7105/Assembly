@@ -112,9 +112,9 @@ export const liveRun = {
    */
   stop(id: string, requestCancel: (runId: string) => Promise<void>) {
     const record = records.get(id)
-    if (!record || record.terminal) return false
+    if (!record) return false
     const runId = record.events.find((event) => event.event_type === "run.started")?.run_id
-    if (record.stopping || typeof runId !== "string") return liveRun.cancel(id)
+    if (record.terminal || record.stopping || typeof runId !== "string") return liveRun.cancel(id)
     record.stopping = true
     const close = () => {
       if (records.get(id) === record) liveRun.cancel(id)
@@ -124,11 +124,15 @@ export const liveRun = {
     return true
   },
 
-  /** Close the stream now. The server cancels the run when it notices. */
+  /**
+   * Close the stream now. The server cancels the run when it notices. A run
+   * that already ended keeps its outcome; only its open stream is closed.
+   */
   cancel(id: string) {
     const record = records.get(id)
-    if (!record || record.terminal) return false
+    if (!record) return false
     record.controller.abort()
+    if (record.terminal) return false
     // The server may have reported it already, before a slow end of the stream.
     if (!record.events.some((event) => event.event_type === "execution.cancelled")) {
       record.events.push({ event_type: "execution.cancelled", data: {} })

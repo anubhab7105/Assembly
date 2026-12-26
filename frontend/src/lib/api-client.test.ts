@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ApiClient } from "./api-client";
 
@@ -154,6 +155,29 @@ describe("ApiClient.startRunStream terminal handling", () => {
     expect(res.stage).toBe("planning");
     expect(res.errorCode).toBe("no_usable_models");
     expect(res.errorClass).toBe("RuntimeError");
+  });
+
+  it.each([true, false])("handles a stream aborted when run.finished was received: %s", async (finished) => {
+    const events: object[] = [{ event_type: "execution.started" }];
+    if (finished) events.push({ event_type: "run.finished", status: "cancelled", usage: [] });
+    const chunks = events.map((event) => new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: {
+        getReader: () => ({
+          read: async () => {
+            const value = chunks.shift();
+            if (value) return { done: false, value };
+            throw new DOMException("The operation was aborted.", "AbortError");
+          },
+        }),
+      },
+    }) as unknown as typeof fetch;
+
+    const run = ApiClient.startRunStream(baseArgs, () => {});
+    if (finished) expect((await run).status).toBe("cancelled");
+    else await expect(run).rejects.toThrow(/aborted/);
   });
 
   it("rejects a stream that closes without run.finished", async () => {

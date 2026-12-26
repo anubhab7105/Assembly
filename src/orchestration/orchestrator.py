@@ -573,7 +573,8 @@ class Orchestrator:
         an expired deadline instead falls through to synthesis with
         whatever positions exist.
         """
-        logger.info(f"═══ EXECUTION START: {execution_id} ═══")
+        # Logs show only the start of the ID: a web run's full ID can cancel it.
+        logger.info(f"═══ EXECUTION START: {execution_id[:8]}... ═══")
         logger.info(f"Question chars: {len(question)}")
         logger.info(f"Budget: {time_budget_minutes} minutes")
         if allowed_families is not None:
@@ -1934,7 +1935,7 @@ class Orchestrator:
             )
 
             logger.info(
-                f"═══ EXECUTION COMPLETE: {execution_id} ═══\n"
+                f"═══ EXECUTION COMPLETE: {execution_id[:8]}... ═══\n"
                 f"    Consensus: {final_consensus_score:.0%}\n"
                 f"    Agents: {len(agents)}\n"
                 f"    Debate rounds: {round_number}\n"
@@ -1955,7 +1956,7 @@ class Orchestrator:
             # the failure path (workspace + per-request keys) but re-raise
             # so the bench records a PinViolation instead of a generic
             # failure. Unreachable in production (pins are bench-only).
-            logger.error(f"═══ EXECUTION PIN-VIOLATION: {execution_id} ═══")
+            logger.error(f"═══ EXECUTION PIN-VIOLATION: {execution_id[:8]}... ═══")
             workspace.cleanup(execution_id)
             if key_store is not None:
                 key_store.clear()
@@ -1963,7 +1964,7 @@ class Orchestrator:
         except asyncio.CancelledError:
             # User cancellation (API cancel endpoint or deadline flag):
             # no new work, keys wiped, state CANCELLED from anywhere.
-            logger.info(f"═══ EXECUTION CANCELLED: {execution_id} ═══")
+            logger.info(f"═══ EXECUTION CANCELLED: {execution_id[:8]}... ═══")
             try:
                 if not state_machine.terminal:
                     state_machine.transition(ExecState.CANCELLED)
@@ -1998,8 +1999,8 @@ class Orchestrator:
             # Server side keeps the full (masked) error; clients get a
             # generic message — exception text may carry provider details.
             logger.error(
-                "═══ EXECUTION FAILED: %s (error_type=%s) ═══",
-                execution_id,
+                "═══ EXECUTION FAILED: %s... (error_type=%s) ═══",
+                execution_id[:8],
                 type(e).__name__,
             )
             await emit_event(

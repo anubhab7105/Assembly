@@ -455,7 +455,7 @@ async def _execute_run(
             stage = stage_holder["stage"]
             code = "execution_failed"
             logger.error(
-                f"Run     │ {run_id} failed stage={stage} code={code} "
+                f"Run     │ {run_id[:8]}... failed stage={stage} code={code} "
                 f"events={stage_holder['events']} status={result_status}"
             )
             await entry.queue.put(
@@ -480,13 +480,13 @@ async def _execute_run(
             }
         )
     except Exception as exc:  # noqa: BLE001 — run must finish as an event, not a crash
-        # Safe diagnostics only: run ID, stage, exception class, sanitized
+        # Safe diagnostics only: start of the run ID, stage, exception class, sanitized
         # code. Never log keys, bodies, auth headers, or the raw message.
         stage = stage_holder["stage"]
         error_class = type(exc).__name__[:64]
         code = _failure_code_for(exc)
         logger.error(
-            f"Run     │ {run_id} failed stage={stage} "
+            f"Run     │ {run_id[:8]}... failed stage={stage} "
             f"error={error_class} code={code} events={stage_holder['events']}"
         )
         await entry.queue.put(

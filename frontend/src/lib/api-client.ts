@@ -248,7 +248,11 @@ export class ApiClient {
     let errorClass: string | undefined
     let message: string | undefined
     for (;;) {
-      const { done, value } = await reader.read()
+      const { done, value } = await reader.read().catch((error: unknown) => {
+        // The run has ended: closing a stream that hangs here loses nothing.
+        if (finished) return { done: true, value: undefined }
+        throw error
+      })
       if (done) break
       buffer += decoder.decode(value, { stream: true })
       const parts = buffer.split("\n\n")
