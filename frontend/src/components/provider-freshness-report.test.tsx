@@ -632,6 +632,90 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     });
   });
 
+  it("never re-fetches when the browser clock is a day ahead and tz_offset_minutes is present", async () => {
+    // Server-anchored estimate (review: backendToday must not trust the
+    // browser clock in the tz_offset_minutes path): the backend
+    // classified this snapshot at 2026-12-24T12:00Z and the browser's
+    // clock is a full day ahead. checked_at plus the locally-measured
+    // elapsed time since receipt still lands on the server's 2026-12-24,
+    // so a fresh snapshot must not be re-fetched — the pre-fix raw
+    // Date.now() read would roll the server date forward and force
+    // refetches on every focus and tick.
+    const aheadSpy = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2026-12-25T12:00:00Z"));
+    try {
+      vi.mocked(ApiClient.freshness).mockResolvedValue({
+        ...fixture,
+        checked_at: "2026-12-24T12:00:00Z",
+        classified_on: "2026-12-24",
+        tz_offset_minutes: 0,
+        stale_providers: [],
+        providers: fixture.providers.map((provider) => ({
+          ...provider,
+          state: "fresh",
+          routable: true,
+          issue: null,
+          quota_last_verified: "2026-12-10",
+          expires_on: "2027-01-06",
+        })),
+      });
+
+      render(<ProviderFreshnessReport />);
+      await waitFor(() => {
+        expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+      });
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+      window.dispatchEvent(new Event("focus"));
+      await act(async () => {});
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+    } finally {
+      aheadSpy.mockRestore();
+    }
+  });
+
+  it("still re-checks expired evidence when the browser clock is a day behind and tz_offset_minutes is present", async () => {
+    // Mirror direction: the server classified on 2026-12-24 and the
+    // fresh provider's evidence expired 2026-12-23, but the browser's
+    // clock is a full day behind. Anchoring to checked_at keeps the
+    // server's date authoritative, so the active view re-checks; the
+    // pre-fix raw Date.now() read would roll the server date back and
+    // keep the expired row displayed as current.
+    const behindSpy = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2026-12-23T12:00:00Z"));
+    try {
+      vi.mocked(ApiClient.freshness).mockResolvedValue({
+        ...fixture,
+        checked_at: "2026-12-24T12:00:00Z",
+        classified_on: "2026-12-24",
+        tz_offset_minutes: 0,
+        stale_providers: [],
+        providers: fixture.providers.map((provider) => ({
+          ...provider,
+          state: "fresh",
+          routable: true,
+          issue: null,
+          quota_last_verified: "2026-12-09",
+          expires_on: "2026-12-23",
+        })),
+      });
+
+      render(<ProviderFreshnessReport />);
+      await waitFor(() => {
+        expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+      });
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+      window.dispatchEvent(new Event("focus"));
+      await act(async () => {});
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+    } finally {
+      behindSpy.mockRestore();
+    }
+  });
+
   it("does not stack a duplicate fetch when the view becomes active while one is pending", async () => {
     // Focus while the initial fetch is still in flight must not start a
     // second request; once it settles, the next activity re-check is
