@@ -73,8 +73,10 @@ function asPercent(value: number): string {
   return `${Math.round(value * 100)}%`
 }
 
-function describeScore(metrics: ConsensusMetrics | null, missingLabel: string): string {
-  if (!metrics?.score_basis) return missingLabel
+function describeScore(metrics: ConsensusMetrics | null, active: boolean): string {
+  if (!metrics?.score_basis) {
+    return active ? "Pending" : "How this score was calculated was not recorded."
+  }
   if (metrics.score_basis === "no_sources") {
     return "Blend of confidence, agreement and absence of contradictions. Evidence is left out because this run neither needed nor used outside sources."
   }
@@ -257,7 +259,7 @@ function ProcessRunBlock({
               <summary>What these numbers mean</summary>
               <dl>
                 <dt>Consensus score</dt>
-                <dd>{describeScore(metrics, missingLabel)}</dd>
+                <dd>{describeScore(metrics, active)}</dd>
                 {meters.map((meter) => (
                   <React.Fragment key={meter.label}>
                     <dt>{meter.label}</dt>

@@ -3975,9 +3975,11 @@ html.comfort-reduce-3d .cin-watch-float {
   margin-inline: auto;
 }
 
+/* Stacked above the sidebar on narrow screens, so it must not shrink: its
+   content would be cut off and the composer would cover the sidebar. */
 .ag-chat-main {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 0 auto;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
@@ -4407,6 +4409,7 @@ html.comfort-reduce-3d .cin-watch-float {
 }
 
 .ag-metric-help > summary {
+  padding: 4px 0;
   cursor: pointer;
 }
 
@@ -4608,6 +4611,12 @@ html.comfort-reduce-3d .cin-watch-float {
   opacity: 0.7;
 }
 
+/* Long URLs wrap instead of scrolling the log sideways. */
+.ag-trace-row span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .ag-trace-row[data-type="success"] span {
   color: var(--success);
 }
@@ -4661,6 +4670,7 @@ html.comfort-reduce-3d .cin-watch-float {
   }
 
   .ag-chat-main {
+    flex-shrink: 1;
     height: 100%;
     overflow: hidden;
   }

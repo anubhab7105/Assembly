@@ -185,7 +185,7 @@ Final answer wording:
 | New info (`new_info_rate`) | Agents whose position is new or changed since the last evaluation; always 1 at the first evaluation. Not a source count. | Agents whose call succeeded this round |
 
 - `weights` holds the configured weights. `score_basis` is `weighted` for the formula above, or `no_sources` when the final score is the `effective_consensus_score` blend, which leaves evidence out.
-  It is missing for runs recorded before this field existed; the UI then shows "Not recorded".
+  It is missing for runs recorded before this field existed; the UI then says that it was not recorded.
 - `factors` is `null` when there was no valid answer to score.
 - Evidence score per agent: `min(1, min(1, claims / 3) + min(0.2, 0.05 × (claims linked to a source + attached sources)))`.
 

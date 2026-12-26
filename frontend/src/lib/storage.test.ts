@@ -597,6 +597,24 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect((await store.getHistory("run-1"))?.status).toBe("failed")
   })
 
+  it("keeps stored run metrics when a backup from an older version has none", async () => {
+    const metrics = {
+      consensusMetrics: { factors: null, weights: null, new_info_rate: 0.5, score_basis: "weighted" as const },
+      critiqueActivity: [],
+    }
+    const store = new BrowserStorage()
+    await store.saveHistory({ ...baseRecord, ...metrics })
+    const olderBackup = (answer: string) =>
+      JSON.stringify({ version: 1, history: [{ ...baseRecord, answer }], usage: [] })
+
+    await store.importJSON(olderBackup(baseRecord.answer))
+    expect(await store.getHistory("run-1")).toEqual({ ...baseRecord, ...metrics })
+
+    // The metrics describe one answer, so they are not attached to another one.
+    await store.importJSON(olderBackup("A different answer."))
+    expect(await store.getHistory("run-1")).toEqual({ ...baseRecord, answer: "A different answer." })
+  })
+
   it("imports a backup without its run metrics when only the metrics exceed the size limit", async () => {
     const metrics = { critiqueActivity: [] }
     const large = (id: string) => ({ ...baseRecord, id, answer: "€".repeat(240_000) })

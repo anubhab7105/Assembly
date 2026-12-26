@@ -209,6 +209,21 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expectRecordedMetrics()
     await page.reload()
     await expectRecordedMetrics()
+
+    // On narrow screens the sidebar sits below the chat. The answer must stay
+    // readable and the composer must not cover the sidebar.
+    for (const width of [390, 768]) {
+      await page.setViewportSize({ width, height: 844 })
+      await expect.poll(() => page.evaluate(() => {
+        const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect()
+        const thread = document.querySelector(".ag-chat-thread-scroll")!
+        return {
+          answerCutOff: thread.scrollHeight - thread.clientHeight > 1,
+          composerCoversSidebar: box(".ag-composer-footer-wrap").bottom > box(".ag-right-sidebar").top + 1,
+          scrollsSideways: document.documentElement.scrollWidth > window.innerWidth,
+        }
+      })).toEqual({ answerCutOff: false, composerCoversSidebar: false, scrollsSideways: false })
+    }
   })
 
   test("rechecks availability after a cached quota cooldown block", async ({ page }) => {

@@ -192,7 +192,7 @@ describe("ProcessSidebar", () => {
     ])("does not guess how the score was calculated for a run with %s", (_label, consensusMetrics) => {
       renderCompleted({ consensusScore: 0.9, consensusMetrics })
       const term = screen.getByText("Consensus score", { selector: "dt" })
-      expect(term.nextElementSibling?.textContent).toBe("Not recorded")
+      expect(term.nextElementSibling?.textContent).toBe("How this score was calculated was not recorded.")
     })
 
     it("shows critiques without disagreements and separates failures and solo re-runs", () => {

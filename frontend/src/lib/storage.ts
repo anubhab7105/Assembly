@@ -778,7 +778,7 @@ class BaseStorage implements StorageService {
       for (const item of data.history) {
         const current = mergedHistory.get(item.id)
         if (current && isOlderCopy(item, current)) continue
-        mergedHistory.set(item.id, item)
+        mergedHistory.set(item.id, current ? withStoredRunMetrics(item, current) : item)
         imported.add(item.id)
       }
 
@@ -845,6 +845,15 @@ function fitToSizeLimit(
   return candidates.find(
     (candidate) => calculateBackupSerializedBytes(candidate, usage) <= MAX_BACKUP_EXPORT_BYTES,
   ) ?? null
+}
+
+/** Keep the stored metrics when a backup from an older version has none for the same answer. */
+function withStoredRunMetrics(backup: HistoryRecord, current: HistoryRecord): HistoryRecord {
+  if (backup.answer !== current.answer) return backup
+  const merged = { ...backup }
+  if (!merged.consensusMetrics && current.consensusMetrics) merged.consensusMetrics = current.consensusMetrics
+  if (!merged.critiqueActivity && current.critiqueActivity) merged.critiqueActivity = current.critiqueActivity
+  return merged
 }
 
 /** True when a backup holds a run from before it finished in this browser. */
