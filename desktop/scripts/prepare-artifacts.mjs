@@ -219,19 +219,50 @@ export function validateTauriConfig({
 }
 
 const SCRIPT_TAG_RE = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
-const SCRIPT_SRC_RE = /(?:^|\s)src\s*=/i;
-const SCRIPT_TYPE_RE = /(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const EXECUTABLE_SCRIPT_TYPES = new Set(["", "text/javascript", "application/javascript", "module"]);
 const ASSET_TAG_RE = /<(script|link|img)\b([^>]*)>/gi;
-const ATTR_SRC_RE = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
-const ATTR_HREF_RE = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
-const ATTR_REL_RE = /(?:^|\s)rel\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 const CHECKED_LINK_RELS = new Set(["stylesheet", "preload", "icon", "apple-touch-icon", "shortcut"]);
 
-function isExecutableInlineScript(attrs, body) {
-  if (!body.trim() || SCRIPT_SRC_RE.test(attrs)) return false;
-  const typeMatch = attrs.match(SCRIPT_TYPE_RE);
-  const rawType = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? "").trim().toLowerCase();
+function parseHtmlAttributes(attrsStr) {
+  const attrs = new Map();
+  let i = 0;
+  const len = attrsStr.length;
+  while (i < len) {
+    while (i < len && /\s/.test(attrsStr[i])) i += 1;
+    if (i >= len || attrsStr[i] === "/") break;
+    const nameStart = i;
+    while (i < len && !/[\s=/>]/.test(attrsStr[i])) i += 1;
+    const name = attrsStr.slice(nameStart, i).toLowerCase();
+    while (i < len && /\s/.test(attrsStr[i])) i += 1;
+    let value = "";
+    if (i < len && attrsStr[i] === "=") {
+      i += 1;
+      while (i < len && /\s/.test(attrsStr[i])) i += 1;
+      if (i < len && (attrsStr[i] === '"' || attrsStr[i] === "'")) {
+        const quote = attrsStr[i];
+        i += 1;
+        const valStart = i;
+        while (i < len && attrsStr[i] !== quote) i += 1;
+        value = attrsStr.slice(valStart, i);
+        if (i < len) i += 1;
+      } else {
+        const valStart = i;
+        while (i < len && !/[\s>]/.test(attrsStr[i])) i += 1;
+        value = attrsStr.slice(valStart, i);
+      }
+    }
+    if (name && !attrs.has(name)) {
+      attrs.set(name, value);
+    }
+  }
+  return attrs;
+}
+
+function isExecutableInlineScript(attrsStr, body) {
+  if (!body.trim()) return false;
+  const attrs = parseHtmlAttributes(attrsStr);
+  if (attrs.has("src")) return false;
+  const rawType = (attrs.get("type") ?? "").trim().toLowerCase();
   return EXECUTABLE_SCRIPT_TYPES.has(rawType);
 }
 
@@ -290,15 +321,15 @@ function validateStagedHtml(stagedDir, label) {
     }
     for (const match of html.matchAll(ASSET_TAG_RE)) {
       const tag = match[1].toLowerCase();
-      const attrs = match[2];
+      const attrs = parseHtmlAttributes(match[2]);
       let rawUrl = null;
       if (tag === "script" || tag === "img") {
-        rawUrl = attrs.match(ATTR_SRC_RE)?.[1] ?? attrs.match(ATTR_SRC_RE)?.[2] ?? null;
+        rawUrl = attrs.get("src") ?? null;
       } else if (tag === "link") {
-        const rel = (attrs.match(ATTR_REL_RE)?.[1] ?? attrs.match(ATTR_REL_RE)?.[2] ?? "").toLowerCase();
+        const rel = (attrs.get("rel") ?? "").toLowerCase();
         const tokens = rel.split(/\s+/).filter(Boolean);
         if (tokens.some((tok) => CHECKED_LINK_RELS.has(tok))) {
-          rawUrl = attrs.match(ATTR_HREF_RE)?.[1] ?? attrs.match(ATTR_HREF_RE)?.[2] ?? null;
+          rawUrl = attrs.get("href") ?? null;
         }
       }
       if (!rawUrl || !rawUrl.startsWith("/") || rawUrl.startsWith("//")) continue;
@@ -443,6 +474,13 @@ function runChecked(command, args, options) {
 
 export function buildFrontend({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
   const frontendDir = path.join(repoRoot, "frontend");
+  const stagedDir = assertInside(
+    path.join(repoRoot, "desktop"),
+    getStagedFrontendDir(repoRoot),
+    "Staged frontend directory",
+  );
+  fs.rmSync(stagedDir, { recursive: true, force: true });
+
   const nodeModulesDir = path.join(frontendDir, "node_modules");
   if (!fs.existsSync(nodeModulesDir)) {
     throw new Error(

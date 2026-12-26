@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   WINDOWS_X64_TARGET,
+  buildFrontend,
   getStagedFrontendDir,
   parseArgs,
   resolveSidecarPath,
@@ -100,6 +101,37 @@ test("stageFrontend ignores data-src attributes and externalizes scripts with da
   const match = html.match(/src="(\/_next\/static\/desktop-inline-[a-f0-9]{16}\.js)"/);
   assert.ok(match, "script with only data-src must still be externalized");
   assert.equal(fs.readFileSync(path.join(dest, match[1].replace(/^\/+/, "")), "utf8"), "window.__x=1;");
+});
+
+test("stageFrontend ignores attribute-like text inside quoted values", (t) => {
+  const repoRoot = makeTempRepo(t);
+  writeValidFrontendExport(repoRoot, {
+    "quoted.html":
+      '<html><head><script data-x=" src=1">window.q1=1;</script><script data-x=" type=\'application/ld+json\'">window.q2=2;</script><script data-x="foo" src="/_next/static/chunks/app.js"></script></head><body><img alt=" src=\'/missing.png\'" src="/_next/static/chunks/app.js"></body></html>',
+  });
+  const dest = stageFrontend({ repoRoot });
+  const html = fs.readFileSync(path.join(dest, "quoted.html"), "utf8");
+  const matches = [...html.matchAll(/<script data-x="[^"]*" src="(\/_next\/static\/desktop-inline-[a-f0-9]{16}\.js)"><\/script>/g)];
+  assert.equal(matches.length, 2, "both inline scripts with quoted fake attrs must be externalized");
+  assert.equal(fs.readFileSync(path.join(dest, matches[0][1].replace(/^\/+/, "")), "utf8"), "window.q1=1;");
+  assert.equal(fs.readFileSync(path.join(dest, matches[1][1].replace(/^\/+/, "")), "utf8"), "window.q2=2;");
+  assert.match(html, /<script data-x="foo" src="\/_next\/static\/chunks\/app\.js"><\/script>/);
+
+  // Reversing the attributes must still catch the missing real src.
+  writeValidFrontendExport(repoRoot, {
+    "quoted-missing.html":
+      '<html><body><img src="/missing.png" alt=" src=\'/_next/static/chunks/app.js\'"></body></html>',
+  });
+  assert.throws(() => stageFrontend({ repoRoot }), /missing\.png/);
+});
+
+test("buildFrontend removes stale staged output before failing", (t) => {
+  const repoRoot = makeTempRepo(t);
+  const stagedIndex = path.join(getStagedFrontendDir(repoRoot), "index.html");
+  writeFile(stagedIndex, "<html>stale</html>");
+
+  assert.throws(() => buildFrontend({ repoRoot }), /Missing frontend dependencies/);
+  assert.equal(fs.existsSync(getStagedFrontendDir(repoRoot)), false);
 });
 
 test("stageFrontend invalidates previous staged output on validation or copy failure", (t) => {
