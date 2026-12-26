@@ -1677,7 +1677,7 @@ class Orchestrator:
                         providers_used=providers_used,
                         attempt_timeout_s=attempt_timeout,
                     )
-                synthesis_succeeded = True
+                synthesis_succeeded = _output_succeeded(final_output)
                 numbered_sources = final_output._numbered_sources
             except (
                 TimeoutError,
@@ -1730,14 +1730,15 @@ class Orchestrator:
             synth_routing = getattr(synthesizer, "_routing", None)
             if synth_routing is not None:
                 agent_manager._decisions[synthesizer.agent_id] = synth_routing
-            synth_ok = synthesis_succeeded and _output_succeeded(final_output)
             agent_manager.record_attempt_outcome(
                 synthesizer.agent_id,
-                (final_output.outcome or "primary_success") if synth_ok else "failed",
+                (final_output.outcome or "primary_success")
+                if synthesis_succeeded
+                else "failed",
             )
 
             # Aggregate token usage from synthesis
-            if synth_ok:
+            if synthesis_succeeded:
                 providers_used = _refresh_providers_used([final_output])
             total_tokens += final_output.tokens_used
             budget.record_tokens(final_output.tokens_used)
@@ -1753,7 +1754,7 @@ class Orchestrator:
                 final_output.reasoning_tokens,
                 final_output.tokens_used,
                 round_number,
-                ok=synth_ok,
+                ok=synthesis_succeeded,
             )
 
             # ════════════════════════════════════════════════════════════
