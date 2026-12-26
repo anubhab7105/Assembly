@@ -660,6 +660,7 @@ def test_api_run_blocked_omits_unkeyed_stale_providers(
     from fastapi.testclient import TestClient
 
     import src.api.request_context as req_ctx
+    import src.providers.router as router_mod
     import src.api.run as run_api
     from src.main import app
 
@@ -681,6 +682,7 @@ def test_api_run_blocked_omits_unkeyed_stale_providers(
 
     monkeypatch.setattr(run_api, "verify_run_provider_keys", _fake_verify)
     monkeypatch.setattr(req_ctx, "load_models_config", lambda: config)
+    monkeypatch.setattr(router_mod, "load_models_config", lambda: config)
 
     res = TestClient(app).post(
         "/api/run",

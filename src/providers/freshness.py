@@ -272,11 +272,6 @@ def _evaluate_family_headroom(
                     remediation = (
                         "Runs are blocked until enabled catalog models cover them."
                     )
-            elif family_shortfall:
-                remediation = (
-                    "Runs are blocked until enabled catalog models cover them "
-                    f"and at least {warn_at} distinct usable model families are ready."
-                )
             else:
                 remediation = (
                     "Runs are blocked until enabled catalog models cover them "

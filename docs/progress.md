@@ -26,7 +26,7 @@
 - **Role pins under thin quota (`src/api/request_context.py`)**: a pin is rejected for reduced diversity only if it would also cost a family with ample quota; a nearly spent provider alone no longer rejects it.
 - **Last-resort routing (`src/providers/router.py`)**: `_last_resort()` now picks the first usable model in catalog order, and keeps the first routable one when every model is cooling down or spent.
 - **Fallback scope**: router fallbacks exclude the original team's solver/critic families only. Later fallback changes to peers are not tracked here; that is #237 / PR #240.
-- **Validation**: Added offline regression tests in `tests/test_freshness.py`, `tests/test_diversity_gate.py`, `tests/test_preflight_context.py`, and `tests/test_routing.py`. `ruff check .` and `ruff format --check .` clean; `pytest -m "not live" -q` reported 1194 passed, 3 skipped. No real-key run was made, because the change is covered offline with mock providers. DB execution-history columns and benchmark accounting were split into separate follow-up PRs.
+- **Validation**: Added offline regression tests in `tests/test_freshness.py`, `tests/test_diversity_gate.py`, `tests/test_preflight_context.py`, and `tests/test_routing.py`. `ruff check .` and `ruff format --check .` clean; `pytest -m "not live" -q` reported 1195 passed, 3 skipped. No real-key run was made, because the change is covered offline with mock providers. DB execution-history columns and benchmark accounting were split into separate follow-up PRs.
 
 ## 2026-12-17 — Issue #172: production site metadata and discovery
 

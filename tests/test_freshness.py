@@ -1186,6 +1186,30 @@ def test_family_headroom_missing_critic_with_stale_distinct_solver_only(
     ) in hr.warning
 
 
+def test_provider_families_list_only_core_role_families(tmp_path: Path) -> None:
+    """A researcher-only family does not count as a solver/critic family."""
+    config = _catalog(
+        tmp_path,
+        {
+            "pa": {
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+                "models": [
+                    {
+                        "id": f"pa-{family}",
+                        "family": family,
+                        "roles": [role],
+                        "scope": "model",
+                        "limits": dict(_FILLED_LIMITS),
+                    }
+                    for family, role in (("llama", "solver"), ("qwen", "researcher"))
+                ],
+            }
+        },
+    )
+    assert sweep_freshness(config, today=_TODAY).providers[0].families == ["llama"]
+
+
 def test_family_headroom_matches_router_diversity_gate(tmp_path: Path) -> None:
     from src.providers.router import ModelRouter
 
