@@ -1144,15 +1144,23 @@ class ModelRouter:
     def _last_resort(
         self, agent_type: str, *, today: date | None = None
     ) -> RoutingDecision:
-        """First model of the first live routable provider (catalog order)."""
+        """First usable model of the live routable providers (catalog order).
+
+        When every model is cooling down or spent, keeps the first routable
+        one: quota never raises here, only a lack of routable providers does.
+        """
         current_date = today if today is not None else date.today()
-        for provider_id in self._providers:
-            spec = self.config.providers.get(provider_id)
-            if spec is None or not self._provider_is_routable(
-                provider_id, spec, today=current_date
-            ):
-                continue
-            model_id = spec.models[0].id
+        routable = [
+            (provider_id, model.id)
+            for provider_id in self._providers
+            if (spec := self.config.providers.get(provider_id)) is not None
+            and self._provider_is_routable(provider_id, spec, today=current_date)
+            for model in spec.models
+        ]
+        if routable:
+            provider_id, model_id = next(
+                (c for c in routable if self._usable_model(*c)), routable[0]
+            )
             return RoutingDecision(
                 provider=self._providers[provider_id],
                 model=model_id,
@@ -1212,7 +1220,9 @@ class ModelRouter:
 
         Any families in `decision.forbid_families` or `forbid_families` (e.g.
         solver families for a critic) are excluded and propagated to the
-        returned decision so multi-step fallback walks keep independence.
+        returned decision. `route_team` fills them from the original team, so
+        they do not track peers that later fall back themselves; that is
+        tracked by #237 / PR #240.
         Pairs in `exclude_models` are also skipped to prevent walk cycles.
         """
         allowed = normalize_allowed_families(allowed_families)

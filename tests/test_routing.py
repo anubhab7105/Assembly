@@ -701,6 +701,46 @@ def test_last_resort_warning_survives_pin_edits(tmp_path) -> None:
     assert any("No usable researcher model" in w for w in routing.warnings)
 
 
+def _last_resort_catalog() -> dict[str, list[dict[str, Any]]]:
+    """No model offers researcher, so routing it always hits the last resort."""
+    return {
+        "pa": [
+            {"id": "pa-one", "family": "gpt-oss", "roles": list(SOLVER_ROLES)},
+            {"id": "pa-two", "family": "qwen", "roles": list(SOLVER_ROLES)},
+        ],
+        "pb": [{"id": "pb-one", "family": "gemini", "roles": list(SOLVER_ROLES)}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("cooling", "expected"),
+    [
+        ([], ("pa", "pa-one")),
+        ([("pa", "pa-one")], ("pa", "pa-two")),
+        ([("pa", "pa-one"), ("pa", "pa-two")], ("pb", "pb-one")),
+        (
+            [("pa", "pa-one"), ("pa", "pa-two"), ("pb", "pb-one")],
+            ("pa", "pa-one"),
+        ),
+    ],
+    ids=["none-cooling", "first-model", "first-provider", "all-cooling"],
+)
+def test_last_resort_prefers_usable_model_and_never_raises_on_cooldown(
+    tmp_path: Path, cooling: list[tuple[str, str]], expected: tuple[str, str]
+) -> None:
+    keys = {"pa": "k1", "pb": "k2"}
+    router, limiter = _router(tmp_path, _last_resort_catalog(), keys)
+    for provider_id, model_id in cooling:
+        limiter.report_429(
+            provider_id, fingerprint_key(keys[provider_id]), model_id, retry_after=60.0
+        )
+
+    decision = router.route("researcher")
+
+    assert (decision.provider_name, decision.model) == expected
+    assert decision.role == "researcher"
+
+
 async def test_fallback_for_prefers_least_loaded_model_bucket(tmp_path) -> None:
     """fallback_for spreads retries onto an idle bucket instead of a busy one."""
     providers = {
