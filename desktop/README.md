@@ -32,17 +32,40 @@ Use the web frontend plus FastAPI backend described in the
 
 ## Build commands
 
-`desktop/package.json` separates the two builds:
+### Prerequisites (Windows x64 target)
+
+- Node.js 20.9+ and npm (installed in both `frontend/` via `npm ci --legacy-peer-deps` and `desktop/` via `npm ci`)
+- Python 3.11+ with backend dependencies and PyInstaller installed in the same environment (`pip install -r requirements.txt pyinstaller` in `.venv`)
+- Rust (Cargo) toolchain for `npm run tauri build`
+
+### Artifact flow
+
+`desktop/scripts/prepare-artifacts.mjs` connects the real build outputs to Tauri and fails loudly when any artifact is missing or invalid:
+
+- **Frontend export:** `frontend/out/` (must contain non-empty `index.html` and `_next/`, never raw source or `node_modules/`) → staged cleanly to `desktop/public/frontend/` → bundled into `desktop/dist/` (`frontendDist: "../dist"` in `tauri.conf.json`).
+- **Backend sidecar:** `dist/assembly_backend.exe` (built from `assembly_backend.spec`) → staged to `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe` (matching `externalBin: ["binaries/backend"]`).
+
+Both staged directories (`desktop/public/frontend/` and `desktop/src-tauri/binaries/`) are gitignored.
 
 ```bash
-cd desktop
-npm ci
-npm run build          # tsc + vite build for desktop/src (does NOT build an installer)
-npm run tauri build    # bundles the sidecar and produces the Windows installer
+cd frontend && npm ci --legacy-peer-deps
+cd ../desktop && npm ci
+
+npm run build:frontend    # runs Next.js static export in frontend/ and stages frontend/out
+npm run copy:frontend     # re-stages an existing frontend/out without rebuilding
+npm run build:backend     # builds assembly_backend.spec via PyInstaller and stages the sidecar
+npm run verify:artifacts  # verifies tauri.conf.json, staged frontend export, and sidecar binary
+npm run test:config       # runs offline packaging config and artifact validation tests
+npm run build             # prebuild (backend + frontend + verify) then tsc && vite build
+npm run tauri build       # bundles the sidecar and produces the Windows installer
 ```
 
-Only `npm run tauri build` produces an MSI/NSIS package. The `prebuild` step
-builds the PyInstaller sidecar and copies the frontend output.
+Only `npm run tauri build` produces an MSI/NSIS package.
+
+### Known limitations (why desktop remains experimental)
+
+- The Next.js static export (`frontend/out/`) emits root-relative URLs (`/_next/...`, `/theme-bootstrap.js`) and inline hydration scripts, while the desktop shell redirects to `/frontend/index.html` under the strict CSP from `#92` (`script-src 'self'; style-src 'self';`). Serving the real Next.js UI inside the desktop WebView without relaxing CSP or breaking the web app requires follow-up integration under [#19](https://github.com/anubhab7105/Assembly/issues/19) / [#93](https://github.com/anubhab7105/Assembly/issues/93).
+- Sidecar startup/keyring/IPC integration remains incomplete on `main` (closed PRs #99 and #107 were not merged; current desktop auth scaffolding lives in `desktop/src-tauri/src/desktop_auth.rs`).
 
 ## Release status
 

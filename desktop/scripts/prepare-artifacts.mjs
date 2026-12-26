@@ -1,0 +1,409 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+
+export const WINDOWS_X64_TARGET = "x86_64-pc-windows-msvc";
+
+export const SUPPORTED_SIDECAR_TARGETS = Object.freeze({
+  [WINDOWS_X64_TARGET]: Object.freeze({
+    builtBinary: "assembly_backend.exe",
+    sidecarBinary: `backend-${WINDOWS_X64_TARGET}.exe`,
+  }),
+});
+
+export const EXPECTED_FRONTEND_DIST = "../dist";
+export const EXPECTED_EXTERNAL_BIN = "binaries/backend";
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+export const DEFAULT_REPO_ROOT = path.resolve(SCRIPT_DIR, "../..");
+
+function getTargetSpec(targetTriple = WINDOWS_X64_TARGET) {
+  if (!Object.hasOwn(SUPPORTED_SIDECAR_TARGETS, targetTriple)) {
+    const supported = Object.keys(SUPPORTED_SIDECAR_TARGETS).join(", ");
+    throw new Error(
+      `Unsupported sidecar target "${targetTriple}". Supported targets: ${supported}.`,
+    );
+  }
+  return SUPPORTED_SIDECAR_TARGETS[targetTriple];
+}
+
+function assertInside(parentDir, childPath, label) {
+  const resolvedParent = path.resolve(parentDir);
+  const resolvedChild = path.resolve(childPath);
+  const rel = path.relative(resolvedParent, resolvedChild);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`${label} escapes expected directory (${resolvedChild}).`);
+  }
+  return resolvedChild;
+}
+
+export function getFrontendExportDir(repoRoot = DEFAULT_REPO_ROOT) {
+  return path.join(repoRoot, "frontend", "out");
+}
+
+export function getStagedFrontendDir(repoRoot = DEFAULT_REPO_ROOT) {
+  return path.join(repoRoot, "desktop", "public", "frontend");
+}
+
+export function getBuiltBackendPath(
+  repoRoot = DEFAULT_REPO_ROOT,
+  targetTriple = WINDOWS_X64_TARGET,
+) {
+  const spec = getTargetSpec(targetTriple);
+  return path.join(repoRoot, "dist", spec.builtBinary);
+}
+
+export function resolveSidecarPath(
+  repoRoot = DEFAULT_REPO_ROOT,
+  targetTriple = WINDOWS_X64_TARGET,
+) {
+  const spec = getTargetSpec(targetTriple);
+  return path.join(repoRoot, "desktop", "src-tauri", "binaries", spec.sidecarBinary);
+}
+
+function hasAnyFile(dirPath) {
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const entryPath = path.join(dirPath, entry.name);
+    if (entry.isFile()) return true;
+    if (entry.isDirectory() && hasAnyFile(entryPath)) return true;
+  }
+  return false;
+}
+
+export function validateFrontendExport(dirPath, label = "frontend export") {
+  if (!fs.existsSync(dirPath)) {
+    throw new Error(
+      `Missing ${label} at "${dirPath}". Run "npm run build:frontend" in desktop/ (or "npm run build" in frontend/) first.`,
+    );
+  }
+  const dirStat = fs.statSync(dirPath);
+  if (!dirStat.isDirectory()) {
+    throw new Error(`Expected ${label} at "${dirPath}" to be a directory.`);
+  }
+
+  const indexPath = path.join(dirPath, "index.html");
+  if (!fs.existsSync(indexPath) || !fs.statSync(indexPath).isFile()) {
+    throw new Error(
+      `Invalid ${label} at "${dirPath}": missing index.html. Ensure Next.js static export ("output: 'export'") completed.`,
+    );
+  }
+  if (fs.statSync(indexPath).size === 0) {
+    throw new Error(`Invalid ${label} at "${dirPath}": index.html is empty.`);
+  }
+
+  const nextDir = path.join(dirPath, "_next");
+  if (!fs.existsSync(nextDir) || !fs.statSync(nextDir).isDirectory()) {
+    throw new Error(
+      `Invalid ${label} at "${dirPath}": missing _next/ directory. Do not stage raw frontend source files.`,
+    );
+  }
+  if (!hasAnyFile(nextDir)) {
+    throw new Error(
+      `Invalid ${label} at "${dirPath}": _next/ directory contains no generated asset files.`,
+    );
+  }
+
+  if (fs.existsSync(path.join(dirPath, "node_modules"))) {
+    throw new Error(
+      `Invalid ${label} at "${dirPath}": unexpected node_modules/ directory found. Stage only frontend/out.`,
+    );
+  }
+
+  return indexPath;
+}
+
+export function validateSidecarBinary(binaryPath, label = "backend sidecar binary") {
+  if (!fs.existsSync(binaryPath)) {
+    throw new Error(
+      `Missing ${label} at "${binaryPath}". Run "npm run build:backend" in desktop/ with PyInstaller installed.`,
+    );
+  }
+  const stat = fs.statSync(binaryPath);
+  if (!stat.isFile()) {
+    throw new Error(`Invalid ${label} at "${binaryPath}": expected a regular file.`);
+  }
+  if (stat.size === 0) {
+    throw new Error(`Invalid ${label} at "${binaryPath}": file is empty (0 bytes).`);
+  }
+  return stat.size;
+}
+
+export function validateTauriConfig({
+  tauriConf,
+  targetTriple = WINDOWS_X64_TARGET,
+}) {
+  getTargetSpec(targetTriple);
+
+  if (!tauriConf || typeof tauriConf !== "object") {
+    throw new Error("Invalid tauri.conf.json: expected a JSON object.");
+  }
+  if (tauriConf.build?.frontendDist !== EXPECTED_FRONTEND_DIST) {
+    throw new Error(
+      `Invalid tauri.conf.json: build.frontendDist must be "${EXPECTED_FRONTEND_DIST}", got ${JSON.stringify(tauriConf.build?.frontendDist)}.`,
+    );
+  }
+
+  const externalBin = tauriConf.bundle?.externalBin;
+  if (!Array.isArray(externalBin) || !externalBin.includes(EXPECTED_EXTERNAL_BIN)) {
+    throw new Error(
+      `Invalid tauri.conf.json: bundle.externalBin must include "${EXPECTED_EXTERNAL_BIN}".`,
+    );
+  }
+
+  if (tauriConf.bundle?.createUpdaterArtifacts !== false) {
+    throw new Error(
+      "Invalid tauri.conf.json: bundle.createUpdaterArtifacts must stay false until signing and release channels exist.",
+    );
+  }
+}
+
+export function stageFrontend({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
+  const sourceDir = getFrontendExportDir(repoRoot);
+  validateFrontendExport(sourceDir, "Next.js static export (frontend/out)");
+
+  const desktopPublicDir = path.join(repoRoot, "desktop", "public");
+  const stagedDir = assertInside(
+    desktopPublicDir,
+    getStagedFrontendDir(repoRoot),
+    "Staged frontend directory",
+  );
+
+  fs.mkdirSync(desktopPublicDir, { recursive: true });
+  fs.rmSync(stagedDir, { recursive: true, force: true });
+  fs.cpSync(sourceDir, stagedDir, { recursive: true });
+
+  validateFrontendExport(stagedDir, "staged desktop frontend (desktop/public/frontend)");
+  return stagedDir;
+}
+
+export function stageBackend({
+  repoRoot = DEFAULT_REPO_ROOT,
+  targetTriple = WINDOWS_X64_TARGET,
+} = {}) {
+  const builtPath = getBuiltBackendPath(repoRoot, targetTriple);
+  const sourceSize = validateSidecarBinary(builtPath, "PyInstaller backend executable");
+
+  const binariesDir = path.join(repoRoot, "desktop", "src-tauri", "binaries");
+  const sidecarPath = assertInside(
+    binariesDir,
+    resolveSidecarPath(repoRoot, targetTriple),
+    "Staged backend sidecar path",
+  );
+
+  fs.mkdirSync(binariesDir, { recursive: true });
+  fs.copyFileSync(builtPath, sidecarPath);
+
+  const stagedSize = validateSidecarBinary(sidecarPath, "staged backend sidecar");
+  if (stagedSize !== sourceSize) {
+    throw new Error(
+      `Staged backend sidecar size mismatch (${stagedSize} bytes vs ${sourceSize} bytes source).`,
+    );
+  }
+  return sidecarPath;
+}
+
+export function verifyArtifacts({
+  repoRoot = DEFAULT_REPO_ROOT,
+  targetTriple = WINDOWS_X64_TARGET,
+} = {}) {
+  const tauriConfPath = path.join(repoRoot, "desktop", "src-tauri", "tauri.conf.json");
+  if (!fs.existsSync(tauriConfPath)) {
+    throw new Error(`Missing Tauri configuration at "${tauriConfPath}".`);
+  }
+  const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, "utf8"));
+  validateTauriConfig({ tauriConf, targetTriple });
+
+  const stagedFrontend = getStagedFrontendDir(repoRoot);
+  validateFrontendExport(stagedFrontend, "staged desktop frontend (desktop/public/frontend)");
+
+  const sidecarPath = resolveSidecarPath(repoRoot, targetTriple);
+  const sidecarBytes = validateSidecarBinary(sidecarPath, "staged backend sidecar");
+
+  return { stagedFrontend, sidecarPath, sidecarBytes };
+}
+
+function resolveNpmCli() {
+  if (process.env.npm_execpath && fs.existsSync(process.env.npm_execpath)) {
+    return process.env.npm_execpath;
+  }
+  const bundledNpmCli = path.join(
+    path.dirname(process.execPath),
+    "node_modules",
+    "npm",
+    "bin",
+    "npm-cli.js",
+  );
+  if (fs.existsSync(bundledNpmCli)) {
+    return bundledNpmCli;
+  }
+  return null;
+}
+
+function runChecked(command, args, options) {
+  const result = spawnSync(command, args, {
+    stdio: "inherit",
+    shell: false,
+    ...options,
+  });
+  if (result.error) {
+    throw new Error(`Failed to execute "${command}": ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    throw new Error(`Command "${command} ${args.join(" ")}" failed with exit code ${result.status}.`);
+  }
+}
+
+export function buildFrontend({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
+  const frontendDir = path.join(repoRoot, "frontend");
+  const nodeModulesDir = path.join(frontendDir, "node_modules");
+  if (!fs.existsSync(nodeModulesDir)) {
+    throw new Error(
+      `Missing frontend dependencies at "${nodeModulesDir}". Run "npm ci --legacy-peer-deps" in frontend/ first.`,
+    );
+  }
+
+  const npmCli = resolveNpmCli();
+  if (!npmCli) {
+    throw new Error(
+      "Could not locate npm-cli.js to build frontend/. Run this command through npm or install Node.js with npm.",
+    );
+  }
+
+  runChecked(process.execPath, [npmCli, "run", "build"], { cwd: frontendDir });
+  return stageFrontend({ repoRoot });
+}
+
+function findPyInstallerCommand(repoRoot = DEFAULT_REPO_ROOT) {
+  const venvPython =
+    process.platform === "win32"
+      ? path.join(repoRoot, ".venv", "Scripts", "python.exe")
+      : path.join(repoRoot, ".venv", "bin", "python");
+  const pythonCandidates = [
+    process.env.PYTHON,
+    fs.existsSync(venvPython) ? venvPython : null,
+    "python",
+    "python3",
+  ].filter(Boolean);
+  for (const py of pythonCandidates) {
+    const check = spawnSync(py, ["-m", "PyInstaller", "--version"], {
+      stdio: "ignore",
+      shell: false,
+    });
+    if (!check.error && check.status === 0) {
+      return { command: py, argsPrefix: ["-m", "PyInstaller"] };
+    }
+  }
+  const direct = spawnSync("pyinstaller", ["--version"], {
+    stdio: "ignore",
+    shell: false,
+  });
+  if (!direct.error && direct.status === 0) {
+    return { command: "pyinstaller", argsPrefix: [] };
+  }
+  throw new Error(
+    "PyInstaller is not installed or not on PATH. Install it in your Python 3.11+ environment (e.g. \"pip install pyinstaller\") before running build:backend.",
+  );
+}
+
+export function buildBackend({
+  repoRoot = DEFAULT_REPO_ROOT,
+  targetTriple = WINDOWS_X64_TARGET,
+} = {}) {
+  getTargetSpec(targetTriple);
+  const specPath = path.join(repoRoot, "assembly_backend.spec");
+  if (!fs.existsSync(specPath)) {
+    throw new Error(`Missing PyInstaller spec at "${specPath}".`);
+  }
+
+  const { command, argsPrefix } = findPyInstallerCommand(repoRoot);
+  runChecked(command, [...argsPrefix, "--noconfirm", specPath], { cwd: repoRoot });
+  return stageBackend({ repoRoot, targetTriple });
+}
+
+export function parseArgs(argv) {
+  const [command, ...rest] = argv;
+  let targetTriple = WINDOWS_X64_TARGET;
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i];
+    if (arg === "--target") {
+      const value = rest[i + 1];
+      if (!value || value.startsWith("-")) {
+        throw new Error("Missing value for --target.");
+      }
+      targetTriple = value;
+      i += 1;
+    } else if (arg.startsWith("--target=")) {
+      const value = arg.slice("--target=".length);
+      if (!value) {
+        throw new Error("Missing value for --target=.");
+      }
+      targetTriple = value;
+    } else {
+      throw new Error(`Unknown argument "${arg}".`);
+    }
+  }
+  return { command, targetTriple };
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  const invoked = path.resolve(process.argv[1]);
+  const current = fileURLToPath(import.meta.url);
+  if (process.platform === "win32") {
+    return invoked.toLowerCase() === current.toLowerCase();
+  }
+  return invoked === current;
+}
+
+if (isMainModule()) {
+  try {
+    const { command, targetTriple } = parseArgs(process.argv.slice(2));
+    switch (command) {
+      case "build-frontend": {
+        const dest = buildFrontend();
+        console.log(`Staged frontend export at ${dest}`);
+        break;
+      }
+      case "copy-frontend": {
+        const dest = stageFrontend();
+        console.log(`Staged frontend export at ${dest}`);
+        break;
+      }
+      case "build-backend": {
+        const dest = buildBackend({ targetTriple });
+        console.log(`Staged backend sidecar at ${dest}`);
+        break;
+      }
+      case "copy-backend": {
+        const dest = stageBackend({ targetTriple });
+        console.log(`Staged backend sidecar at ${dest}`);
+        break;
+      }
+      case "verify": {
+        const result = verifyArtifacts({ targetTriple });
+        console.log(
+          `Verified desktop artifacts: frontend=${result.stagedFrontend}, sidecar=${result.sidecarPath} (${result.sidecarBytes} bytes)`,
+        );
+        break;
+      }
+      case "prepare": {
+        buildFrontend();
+        buildBackend({ targetTriple });
+        const result = verifyArtifacts({ targetTriple });
+        console.log(
+          `Prepared desktop artifacts: frontend=${result.stagedFrontend}, sidecar=${result.sidecarPath} (${result.sidecarBytes} bytes)`,
+        );
+        break;
+      }
+      default:
+        throw new Error(
+          `Unknown command "${command ?? ""}". Expected one of: build-frontend, copy-frontend, build-backend, copy-backend, verify, prepare.`,
+        );
+    }
+  } catch (error) {
+    console.error(`[desktop artifacts] ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  }
+}

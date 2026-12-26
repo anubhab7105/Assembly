@@ -13,23 +13,29 @@ This document outlines the prerequisites, build instructions, and expected behav
 
 ## Build Commands
 
-To build the MSI installer, open a terminal in the `desktop/` directory and run:
+Install dependencies once per directory, then run the Tauri build from `desktop/`:
 
 ```bash
+cd frontend
+npm ci --legacy-peer-deps
+cd ../desktop
 npm ci
 npm run tauri build
 ```
 
-`npm run build` only runs `tsc && vite build` for the desktop scaffold and does **not** produce an installer. The Tauri build is the step that bundles the sidecar and writes the MSI.
+`npm run build` runs the `prebuild` artifact pipeline (`build:backend`, `build:frontend`, `verify:artifacts`) and `tsc && vite build` for the desktop shell, but does **not** produce an installer. The Tauri build is the step that bundles the sidecar and writes the MSI.
 
-The build will:
-1. Run the `prebuild` step: compile the Python backend into a single executable using PyInstaller and copy the frontend output.
-2. Copy the executable into `desktop/src-tauri/binaries/` with the Windows MSVC target triple (`backend-x86_64-pc-windows-msvc.exe` for `externalBin: ["binaries/backend"]`).
-3. Compile the Rust binary, bundle the sidecar, and produce an MSI installer inside `desktop/src-tauri/target/release/bundle/msi/`.
+`desktop/scripts/prepare-artifacts.mjs` handles staging and validation:
+1. `build:backend`: builds `assembly_backend.spec` with PyInstaller into `dist/assembly_backend.exe` and stages it to `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe` (matching `externalBin: ["binaries/backend"]`).
+2. `build:frontend`: runs `npm run build` in `frontend/` and stages the verified Next.js static export (`frontend/out/`, requiring non-empty `index.html` and `_next/` and rejecting raw source / `node_modules/`) to `desktop/public/frontend/`, which Vite copies into `desktop/dist/` (`frontendDist: "../dist"`).
+3. `verify:artifacts`: verifies `tauri.conf.json`, the staged frontend export, and the non-empty sidecar binary before packaging, failing with actionable errors if anything is missing or invalid.
+4. `tauri build`: compiles the Rust binary, bundles the sidecar, and produces an MSI installer inside `desktop/src-tauri/target/release/bundle/msi/`.
+
+Both `desktop/public/frontend/` and `desktop/src-tauri/binaries/` are gitignored generated artifacts. Run `npm run test:config` in `desktop/` for offline regression checks of config paths and missing-artifact failures.
 
 > **Auto-updater status:** Explicitly disabled (`bundle.createUpdaterArtifacts: false` in `desktop/src-tauri/tauri.conf.json`; `tauri-plugin-updater` is not installed). Do not enable auto-update until code signing, release-channel configuration, and artifact validation are implemented and tested.
 
-These steps have not been verified end-to-end on a clean Windows VM in this documentation change; see #19.
+> **Known runtime limitation:** `frontend/out/` uses root-relative asset paths (`/_next/...`) and inline Next.js hydration scripts, while `desktop/src/main.ts` redirects to `/frontend/index.html` under `#92`'s `script-src 'self'; style-src 'self';` CSP. End-to-end UI rendering and full sidecar/keyring/IPC remain tracked under #19 / #93; these build-artifact wiring steps have not yet been verified on a clean Windows VM with PyInstaller + Cargo installed.
 
 ## Application Data and Logs
 

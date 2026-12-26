@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-26 — Issue #192: Stage verified Next.js static export and Windows sidecar without relaxing CSP or touching #93
+
+- Context: `desktop/package.json` copied raw `../frontend` (including source files and `node_modules/`) into `desktop/public/frontend` and invoked PyInstaller inline without validating either artifact or `tauri.conf.json`. At the same time, the real Next.js static export (`frontend/out/`) uses root-relative `/_next/...` paths and inline hydration scripts, which conflict with `/frontend/index.html` navigation and `#92`'s `script-src 'self'; style-src 'self';` CSP.
+- Decision: Centralize frontend/backend artifact staging and validation in `desktop/scripts/prepare-artifacts.mjs` (staging only validated `frontend/out/` and `dist/assembly_backend.exe` → `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe`, failing loudly on missing/invalid artifacts), gitignore generated staged outputs, and run offline `node:test` checks in CI. Keep `frontend/next.config.ts`, `#92`'s strict CSP, and `#93`'s Rust sidecar/IPC surface untouched; document the remaining WebView integration gap explicitly and keep desktop marked experimental.
+- Consequences: Reproducible artifact generation and loud failure modes are enforced before Tauri packaging without polluting the repo or weakening security defaults. Full standalone Next.js UI rendering inside the WebView remains a separate follow-up under #19 / #93.
+
 ## 2026-12-20 — Issue #181 (Phase 2): bounded claim-support verification over retrieved excerpts
 
 - Context: Phase 1 (PR #202) corrected false verification indicators and introduced the backend `ClaimSourceAssessment` contract defaulting every pair to `not_assessed`, but did not yet evaluate whether retrieved source content supports, contradicts, or fails to settle each claim, nor separate independent-domain corroboration from unassessed domain counts.

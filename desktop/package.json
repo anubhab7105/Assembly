@@ -4,13 +4,16 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "copy:frontend": "node -e \"const fs = require('fs'); fs.mkdirSync('public', {recursive: true}); fs.cpSync('../frontend', 'public/frontend', {recursive: true})\"",
+    "build:frontend": "node scripts/prepare-artifacts.mjs build-frontend",
+    "copy:frontend": "node scripts/prepare-artifacts.mjs copy-frontend",
     "predev": "npm run copy:frontend",
     "dev": "vite",
-    "build:backend": "cd .. && pyinstaller assembly_backend.spec && node -e \"require('fs').mkdirSync('desktop/src-tauri/binaries', {recursive: true}); require('fs').copyFileSync('dist/assembly_backend.exe', 'desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe')\"",
-    "prebuild": "npm run build:backend && npm run copy:frontend",
+    "build:backend": "node scripts/prepare-artifacts.mjs build-backend --target x86_64-pc-windows-msvc",
+    "verify:artifacts": "node scripts/prepare-artifacts.mjs verify --target x86_64-pc-windows-msvc",
+    "prebuild": "npm run build:backend && npm run build:frontend && npm run verify:artifacts",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "test:config": "node --test scripts/desktop-config.test.mjs scripts/prepare-artifacts.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
