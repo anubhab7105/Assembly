@@ -452,19 +452,30 @@ class DebateManager:
                 if context
                 else await agent.critique(question, others, round_number)
             )
+        return await self._within_deadline(
+            agent.critique(question, others, round_number, context=context)
+            if context
+            else agent.critique(question, others, round_number),
+            timeout_s,
+        )
+
+    @staticmethod
+    async def _within_deadline(
+        call: Awaitable[AgentOutput], timeout_s: float
+    ) -> AgentOutput:
+        """Await one agent call, telling our deadline apart from its own timeout."""
+        inner_timeout = False
         try:
-            async with asyncio.timeout(timeout_s) as deadline:
-                return (
-                    await agent.critique(
-                        question, others, round_number, context=context
-                    )
-                    if context
-                    else await agent.critique(question, others, round_number)
-                )
+            async with asyncio.timeout(timeout_s):
+                try:
+                    return await call
+                except TimeoutError:
+                    inner_timeout = True
+                    raise
         except TimeoutError as exc:
-            if deadline.expired():
-                raise RoundDeadlineExceeded("debate critique deadline") from exc
-            raise
+            if inner_timeout:
+                raise
+            raise RoundDeadlineExceeded("debate round deadline") from exc
 
     @staticmethod
     async def _timed_run(
@@ -481,15 +492,12 @@ class DebateManager:
                 if attachment_context
                 else None,
             )
-        try:
-            async with asyncio.timeout(timeout_s) as deadline:
-                return await agent.run(
-                    question,
-                    context={"attachment_context": attachment_context}
-                    if attachment_context
-                    else None,
-                )
-        except TimeoutError as exc:
-            if deadline.expired():
-                raise RoundDeadlineExceeded("debate solo-run deadline") from exc
-            raise
+        return await DebateManager._within_deadline(
+            agent.run(
+                question,
+                context={"attachment_context": attachment_context}
+                if attachment_context
+                else None,
+            ),
+            timeout_s,
+        )
