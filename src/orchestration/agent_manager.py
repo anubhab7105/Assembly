@@ -138,7 +138,8 @@ class AgentManager:
         self._completed_output_provenance: dict[str, dict[str, str]] = {}
         # Latest execution attempt outcome per agent ("not_run", "primary_success",
         # "fallback_success", "failed"), tracked separately from historical
-        # completed-output provenance.
+        # completed-output provenance. "not_run" covers both never-completed and
+        # user-cancelled (asyncio.CancelledError) attempts.
         self._latest_attempt_outcome: dict[str, str] = {}
 
     def create_agent(
@@ -519,6 +520,7 @@ class AgentManager:
             finally:
                 self._clear_inflight_fallback(agent.agent_type, agent.agent_id)
         except Exception:
+            # asyncio.CancelledError is a BaseException and propagates uncaught, leaving "not_run".
             self._latest_attempt_outcome[agent.agent_id] = "failed"
             raise
 
@@ -908,6 +910,7 @@ class AgentManager:
                 str(getattr(decision, "model", "")),
             )
         }
+        supports_exclude_models = _accepts_kwarg(router_fallback, "exclude_models")
         for _ in range(8):
             try:
                 candidate = _call_fallback_for(
@@ -937,7 +940,8 @@ class AgentManager:
                     "family is forbidden for independence "
                     f"({', '.join(sorted(forbid))}); trying the next fallback."
                 )
-                current = candidate
+                if not supports_exclude_models:
+                    current = candidate
                 continue
             if allowed is not None and candidate_family not in allowed:
                 logger.info(
@@ -945,10 +949,12 @@ class AgentManager:
                     "outside pinned families "
                     f"({', '.join(allowed)}); trying the next fallback."
                 )
-                current = candidate
+                if not supports_exclude_models:
+                    current = candidate
                 continue
             if self.breaker.is_open(candidate_model, role):
-                current = candidate
+                if not supports_exclude_models:
+                    current = candidate
                 continue
             if memory.is_avoided(candidate_model, role):
                 logger.warning(
@@ -956,7 +962,8 @@ class AgentManager:
                     "cross-run health memory holds recent failures "
                     "(30-minute window)."
                 )
-                current = candidate
+                if not supports_exclude_models:
+                    current = candidate
                 continue
             return candidate
         return None

@@ -514,7 +514,10 @@ def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
 def _persist_agent_runs(
     db: Session, execution_id: str, routing: list[dict[str, Any]]
 ) -> None:
-    """Store one AgentRun row per agent: model/provider names only, never keys."""
+    """Store one AgentRun row per agent: model/provider names only, never keys.
+
+    "not_run" covers both never-completed and user-cancelled attempts.
+    """
     for entry in routing or []:
         provenance_source = entry.get("provenance_source")
         attempt_outcome = entry.get("attempt_outcome")
@@ -537,8 +540,27 @@ def _persist_agent_runs(
             status = "completed"
         model = str(entry.get("model") or "")
         provider = str(entry.get("provider_name") or "")
-        assigned_model = entry.get("assigned_model") or model or None
-        assigned_provider = entry.get("assigned_provider_name") or provider or None
+        raw_assigned_model = entry.get("assigned_model")
+        assigned_model = (
+            (
+                raw_assigned_model.strip()
+                if isinstance(raw_assigned_model, str) and raw_assigned_model.strip()
+                else None
+            )
+            or model
+            or None
+        )
+        raw_assigned_provider = entry.get("assigned_provider_name")
+        assigned_provider = (
+            (
+                raw_assigned_provider.strip()
+                if isinstance(raw_assigned_provider, str)
+                and raw_assigned_provider.strip()
+                else None
+            )
+            or provider
+            or None
+        )
         db.add(
             AgentRun(
                 execution_id=execution_id,

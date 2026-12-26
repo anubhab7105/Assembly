@@ -176,6 +176,26 @@ def add_attachment_context(question: str, context: dict[str, Any] | None = None)
     return f"{question}{block}\n"
 
 
+def _accepts_kwarg(target: Any, name: str) -> bool:
+    """True when `target` explicitly accepts keyword argument `name` or **kwargs."""
+    try:
+        params = inspect.signature(target).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        (
+            p.name == name
+            and p.kind
+            in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            )
+        )
+        or p.kind == inspect.Parameter.VAR_KEYWORD
+        for p in params
+    )
+
+
 def _call_fallback_for(
     fallback_for: Any,
     current: Any,
@@ -532,6 +552,7 @@ class BaseAgent:
                 str(getattr(routing, "model", "")),
             )
         }
+        supports_exclude_models = _accepts_kwarg(fallback_for, "exclude_models")
         for _ in range(8):
             try:
                 candidate = _call_fallback_for(
@@ -564,14 +585,16 @@ class BaseAgent:
                     f"Agent   │ {self.agent_id} — fallback family in forbidden "
                     f"set ({', '.join(sorted(forbid))}); trying the next fallback"
                 )
-                current = candidate
+                if not supports_exclude_models:
+                    current = candidate
                 continue
             if allowed is not None and candidate_family not in allowed:
                 logger.info(
                     f"Agent   │ {self.agent_id} — fallback family outside "
                     f"pins ({', '.join(allowed)}); trying the next fallback"
                 )
-                current = candidate
+                if not supports_exclude_models:
+                    current = candidate
                 continue
             return candidate
         return None

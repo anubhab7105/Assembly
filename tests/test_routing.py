@@ -2122,6 +2122,8 @@ def test_persist_agent_runs_maps_assigned_only_to_not_run() -> None:
                 "role_description": "r1",
                 "model": None,
                 "provider_name": None,
+                "assigned_model": "   ",
+                "assigned_provider_name": "  ",
                 "attempt_outcome": "  failed  ",
                 "provenance_source": "assigned_only",
             },
@@ -2434,3 +2436,57 @@ def test_fallback_walkers_forward_allowed_families_past_many_out_of_pin_models(
         "gemini",
     )
     assert calls == 1
+
+
+def test_fallback_skipping_open_keeps_anchor_when_exclude_models_supported(
+    tmp_path: Path,
+) -> None:
+    """Keeping `current` anchored lets fallback_for find sibling and cross-family backups."""
+    # (a) Primary pa/pa-m (gpt-oss) fails; pb/pb-m1 (qwen) is open -> reaches pb/pb-m2 (qwen).
+    providers_a = {
+        "pa": [{"id": "pa-m", "family": "gpt-oss", "roles": ["solver"]}],
+        "pb": [
+            {"id": "pb-m1", "family": "qwen", "roles": ["solver"]},
+            {"id": "pb-m2", "family": "qwen", "roles": ["solver"]},
+        ],
+    }
+    dir_a = tmp_path / "a"
+    dir_a.mkdir()
+    router_a, _ = _router(dir_a, providers_a, {"pa": "k1", "pb": "k2"})
+    primary_a = router_a.route("solver")
+    assert (primary_a.provider_name, primary_a.model, primary_a.family) == (
+        "pa",
+        "pa-m",
+        "gpt-oss",
+    )
+    manager_a = AgentManager(router_a, "exec-anchor-a")
+    for _ in range(3):
+        manager_a.breaker.record_failure("pb-m1", "solver")
+    fb_a = manager_a._fallback_skipping_open(primary_a, RuntimeError("boom"), "solver")
+    assert fb_a is not None
+    assert (fb_a.provider_name, fb_a.model, fb_a.family) == ("pb", "pb-m2", "qwen")
+
+    # (b) With same-family pc/pc-m (gpt-oss) present, still prefers different-family pb/pb-m2.
+    providers_b = {
+        "pa": [{"id": "pa-m", "family": "gpt-oss", "roles": ["solver"]}],
+        "pb": [
+            {"id": "pb-m1", "family": "qwen", "roles": ["solver"]},
+            {"id": "pb-m2", "family": "qwen", "roles": ["solver"]},
+        ],
+        "pc": [{"id": "pc-m", "family": "gpt-oss", "roles": ["solver"]}],
+    }
+    dir_b = tmp_path / "b"
+    dir_b.mkdir()
+    router_b, _ = _router(dir_b, providers_b, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    primary_b = router_b.route("solver")
+    assert (primary_b.provider_name, primary_b.model, primary_b.family) == (
+        "pa",
+        "pa-m",
+        "gpt-oss",
+    )
+    manager_b = AgentManager(router_b, "exec-anchor-b")
+    for _ in range(3):
+        manager_b.breaker.record_failure("pb-m1", "solver")
+    fb_b = manager_b._fallback_skipping_open(primary_b, RuntimeError("boom"), "solver")
+    assert fb_b is not None
+    assert (fb_b.provider_name, fb_b.model, fb_b.family) == ("pb", "pb-m2", "qwen")

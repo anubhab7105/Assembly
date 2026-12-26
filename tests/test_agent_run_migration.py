@@ -6,9 +6,12 @@ and downgrade cleanup.
 """
 
 import importlib.util
+import io
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import Connection, create_engine, inspect, text
 
 from src.database.base import _ensure_agent_run_columns
 
@@ -16,7 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 VERSIONS = PROJECT_ROOT / "alembic" / "versions"
 
 
-def _load_revision(alias: str, filename: str):
+def _load_revision(alias: str, filename: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(alias, VERSIONS / filename)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -30,7 +33,7 @@ AGENT_RUN_REV = _load_revision(
 )
 
 
-def _run(direction: str, conn) -> None:
+def _run(direction: str, conn: Connection) -> None:
     """Run one revision function with the op proxy bound to conn."""
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
@@ -43,7 +46,7 @@ def _run(direction: str, conn) -> None:
             AGENT_RUN_REV.downgrade()
 
 
-def _agent_run_columns(conn) -> dict[str, dict]:
+def _agent_run_columns(conn: Connection) -> dict[str, Any]:
     return {col["name"]: col for col in inspect(conn).get_columns("agent_runs")}
 
 
@@ -187,3 +190,27 @@ def test_downgrade_drops_columns_and_is_idempotent(tmp_path: Path) -> None:
         for name in ("assigned_model", "assigned_provider", "attempt_outcome"):
             assert name not in cols_after
     engine.dispose()
+
+
+def test_offline_sql_generation() -> None:
+    """Offline --sql mode emits ADD/DROP COLUMN statements without reflection."""
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    buf = io.StringIO()
+    ctx = MigrationContext.configure(
+        dialect_name="sqlite",
+        opts={
+            "as_sql": True,
+            "output_buffer": buf,
+            "literal_binds": True,
+            "render_as_batch": True,
+        },
+    )
+    with Operations.context(ctx):
+        AGENT_RUN_REV.upgrade()
+        AGENT_RUN_REV.downgrade()
+    sql = buf.getvalue()
+    for name in ("assigned_model", "assigned_provider", "attempt_outcome"):
+        assert f"ADD COLUMN {name}" in sql
+        assert f"DROP COLUMN {name}" in sql

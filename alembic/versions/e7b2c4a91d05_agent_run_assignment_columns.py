@@ -14,7 +14,7 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 
-from alembic import op
+from alembic import context, op
 
 # revision identifiers, used by Alembic.
 revision: str = "e7b2c4a91d05"
@@ -29,7 +29,19 @@ _NEW_COLUMNS: tuple[str, ...] = (
 )
 
 
+def _is_offline_mode() -> bool:
+    try:
+        return bool(context.is_offline_mode())
+    except NameError:
+        # Direct unit-test invocation via MigrationContext/Operations without EnvironmentContext.
+        return bool(op.get_context().as_sql)
+
+
 def upgrade() -> None:
+    if _is_offline_mode():
+        for name in _NEW_COLUMNS:
+            op.add_column("agent_runs", sa.Column(name, sa.String(), nullable=True))
+        return
     inspector = sa.inspect(op.get_bind())
     if not inspector.has_table("agent_runs"):
         return
@@ -40,6 +52,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if _is_offline_mode():
+        with op.batch_alter_table("agent_runs", recreate="never") as batch_op:
+            for name in _NEW_COLUMNS:
+                batch_op.drop_column(name)
+        return
     inspector = sa.inspect(op.get_bind())
     if not inspector.has_table("agent_runs"):
         return
