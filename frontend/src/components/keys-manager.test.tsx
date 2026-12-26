@@ -5,7 +5,7 @@ import { ToastProvider } from "./ui/toast";
 import { ApiClient } from "@/lib/api-client";
 import { refreshProviderVerifications } from "@/lib/provider-verification-scheduler";
 import { clearProviderVerifications } from "@/lib/provider-verification-store";
-import { globalVault } from "@/lib/key-vault";
+import { globalVault, LeftoverCopyError, VaultLockedError, WeakPassphraseError } from "@/lib/key-vault";
 
 vi.mock("@/lib/api-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api-client")>();
@@ -42,17 +42,21 @@ vi.mock("@/lib/provider-verification-store", async (importOriginal) => {
   };
 });
 
-vi.mock("@/lib/key-vault", () => ({
+vi.mock("@/lib/key-vault", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/key-vault")>()),
   globalVault: {
     setKey: vi.fn(),
     removeKey: vi.fn(),
     getKey: vi.fn(),
     allKeys: vi.fn().mockResolvedValue({}),
-    initialize: vi.fn().mockResolvedValue({ keys: {}, requiresLegacyUnlock: false }),
-    hasPersisted: vi.fn().mockResolvedValue(false),
-    hasLegacyEncrypted: vi.fn().mockResolvedValue(false),
+    initialize: vi.fn().mockResolvedValue({ keys: {}, status: "passwordless" }),
+    getStatus: vi.fn(),
     isUnlocked: vi.fn().mockReturnValue(false),
-    unlock: vi.fn().mockResolvedValue({}),
+    unlock: vi.fn(),
+    migrateLegacy: vi.fn(),
+    enableProtection: vi.fn(),
+    changePassphrase: vi.fn(),
+    disableProtection: vi.fn(),
     lock: vi.fn(),
     clearAll: vi.fn(),
   },
@@ -94,12 +98,12 @@ const catalogFixture = {
 };
 
 beforeEach(() => {
+  for (const method of Object.values(globalVault)) vi.mocked(method).mockReset();
   vi.mocked(ApiClient.catalog).mockResolvedValue(catalogFixture as never);
   vi.mocked(ApiClient.wakeup).mockResolvedValue(undefined);
   vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
-  vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, requiresLegacyUnlock: false });
-  vi.mocked(globalVault.hasPersisted).mockResolvedValue(false);
-  vi.mocked(globalVault.hasLegacyEncrypted).mockResolvedValue(false);
+  vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "passwordless" });
+  vi.mocked(globalVault.getStatus).mockReturnValue("passwordless");
   vi.mocked(globalVault.allKeys).mockResolvedValue({});
   vi.mocked(globalVault.setKey).mockResolvedValue(undefined);
 });
@@ -131,7 +135,7 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
   it("keeps locally saved provider and search keys available without a lock control", async () => {
     vi.mocked(globalVault.initialize).mockResolvedValue({
       keys: { groq: "gsk-saved-canary", tavily: "tvly-saved-canary" },
-      requiresLegacyUnlock: false,
+      status: "passwordless",
     });
     render(
       <ToastProvider>
@@ -147,16 +151,18 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
 
   it("clears provider verification records when forgetting a locked vault", async () => {
     vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
-    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, requiresLegacyUnlock: true });
-    vi.mocked(globalVault.hasPersisted).mockResolvedValue(true);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "legacy" });
     render(
       <ToastProvider>
         <KeysManager />
       </ToastProvider>,
     );
 
+    fireEvent.click(await screen.findByText("Forgot your passphrase?"));
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "passwordless" });
     fireEvent.click(await screen.findByTestId("forget-keys"));
     await waitFor(() => expect(globalVault.clearAll).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByTestId("unlock-prompt")).toBeNull());
     expect(clearProviderVerifications).toHaveBeenCalledWith(
       expect.arrayContaining(["gemini", "groq", "cerebras", "openrouter", "mistral", "huggingface", "nvidia"]),
     );
@@ -166,7 +172,7 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
     vi.mocked(globalVault.initialize).mockResolvedValue({
       keys: { groq: "gsk-saved-canary" },
-      requiresLegacyUnlock: false,
+      status: "passwordless",
     });
     render(
       <ToastProvider>
@@ -220,5 +226,283 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     )).toBeDefined();
     expect(screen.queryByTestId("memory-only-banner")).toBeNull();
     expect(screen.queryByTestId("unlock-prompt")).toBeNull();
+  });
+});
+
+describe("Passphrase protection in Settings", () => {
+  const type = (testId: string, value: string) =>
+    fireEvent.change(screen.getByTestId(testId), { target: { value } });
+  const isDisabled = (testId: string) =>
+    (screen.getByTestId(testId) as HTMLButtonElement).disabled;
+
+  function renderManager() {
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+  }
+
+  it("says keys are readable text and turns encryption on with a repeated passphrase", async () => {
+    renderManager();
+    expect((await screen.findByTestId("key-protection-state")).textContent).toBe("Off");
+    expect(screen.getByTestId("key-protection").textContent).toContain("saved as readable text");
+    expect(screen.queryByTestId("lock-vault")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("enable-protection"));
+    type("new-passphrase", "seven quiet");
+    type("repeat-passphrase", "seven quiet");
+    expect(isDisabled("key-protection-submit")).toBe(true);
+    expect(document.activeElement).toBe(screen.getByTestId("new-passphrase"));
+    type("new-passphrase", "seven quiet rivers");
+    expect(isDisabled("key-protection-submit")).toBe(true);
+    expect(screen.getByTestId("passphrase-mismatch").textContent).toContain("don't match yet");
+    type("repeat-passphrase", "seven quiet rivers");
+    expect(screen.getByTestId("passphrase-mismatch").textContent).toBe("");
+
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "unlocked" });
+    fireEvent.click(screen.getByTestId("key-protection-submit"));
+    await waitFor(() => expect(screen.getByTestId("key-protection-state").textContent).toBe("On"));
+    expect(globalVault.enableProtection).toHaveBeenCalledWith("seven quiet rivers");
+    expect(screen.queryByTestId("key-protection-form")).toBeNull();
+    expect(screen.getByTestId("persisted-banner").textContent).toContain("encrypted with your passphrase");
+    // Keyboard focus goes back to the card instead of the top of the page.
+    expect(document.activeElement).toBe(screen.getByTestId("lock-vault"));
+  });
+
+  it.each(["passwordless", "unlocked"] as const)("explains what a passphrase doesn't cover while %s", async (status) => {
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status });
+    renderManager();
+    const text = (await screen.findByTestId("key-protection")).textContent;
+    for (const limit of [
+      "a script or extension that can run on this page can read them",
+      "Older readable copies can stay in this browser's files or backups",
+      "replace it at the provider",
+      "a one-way fingerprint of each key aren't encrypted",
+      "A forgotten passphrase can't be recovered",
+    ]) expect(text).toContain(limit);
+  });
+
+  it("drops typed passphrases on cancel and follows a change from another tab", async () => {
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "unlocked" });
+    renderManager();
+    fireEvent.click(await screen.findByTestId("change-passphrase"));
+    type("current-passphrase", "seven quiet rivers");
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(document.activeElement).toBe(screen.getByTestId("lock-vault"));
+    fireEvent.click(screen.getByTestId("change-passphrase"));
+    expect((screen.getByTestId("current-passphrase") as HTMLInputElement).value).toBe("");
+
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "passwordless" });
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.getByTestId("key-protection-state").textContent).toBe("Off"));
+    expect(screen.queryByTestId("key-protection-form")).toBeNull();
+  });
+
+  it("keeps the form open with the reason when a change fails", async () => {
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "unlocked" });
+    vi.mocked(globalVault.getStatus).mockReturnValue("unlocked");
+    vi.mocked(globalVault.disableProtection).mockRejectedValue(new Error("Incorrect passphrase or damaged vault."));
+    renderManager();
+    fireEvent.click(await screen.findByTestId("disable-protection"));
+    expect(screen.getByTestId("key-protection-form").textContent).toContain("readable text again");
+    type("current-passphrase", "wrong one");
+    fireEvent.click(screen.getByTestId("key-protection-submit"));
+
+    expect((await screen.findByTestId("key-protection-error")).textContent).toContain("Incorrect passphrase");
+    expect(screen.getByTestId("key-protection-state").textContent).toBe("On");
+    await waitFor(() => expect(isDisabled("key-protection-submit")).toBe(false));
+    expect(screen.queryByText("Check your saved keys")).toBeNull();
+  });
+
+  it.each([
+    ["an old copy is left", new LeftoverCopyError(), /couldn't be removed from localStorage/],
+    ["another tab was faster", new VaultLockedError("Passphrase protection was turned on in another tab."), /turned on in another tab/],
+  ])("gives the reason after the form closes because %s", async (_case, failure, reason) => {
+    renderManager();
+    fireEvent.click(await screen.findByTestId("enable-protection"));
+    type("new-passphrase", "seven quiet rivers");
+    type("repeat-passphrase", "seven quiet rivers");
+    vi.mocked(globalVault.enableProtection).mockRejectedValue(failure);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "locked" });
+    vi.mocked(globalVault.getStatus).mockReturnValue("locked");
+    fireEvent.click(screen.getByTestId("key-protection-submit"));
+
+    await screen.findByTestId("unlock-prompt");
+    expect(screen.queryByTestId("key-protection-form")).toBeNull();
+    expect(await screen.findByText(reason)).toBeDefined();
+  });
+
+  it("gives the reason after the unlock prompt closes because another tab turned protection off", async () => {
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "locked" });
+    renderManager();
+    await screen.findByTestId("unlock-prompt");
+    vi.mocked(globalVault.unlock).mockRejectedValue(new VaultLockedError("Your saved keys were changed in another tab."));
+    vi.mocked(globalVault.initialize).mockImplementation(async () => {
+      vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+      return { keys: { groq: "gsk-saved-canary" }, status: "passwordless" };
+    });
+    type("unlock-passphrase", "seven quiet rivers");
+    fireEvent.click(screen.getByTestId("unlock-submit"));
+
+    expect(await screen.findByTestId("remove-groq")).toBeDefined();
+    expect(await screen.findByText(/changed in another tab/)).toBeDefined();
+  });
+
+  it("drops a storage error once storage works again", async () => {
+    vi.mocked(globalVault.initialize).mockRejectedValue(new Error("Local browser storage is unavailable."));
+    renderManager();
+    await screen.findByTestId("vault-error");
+
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "passwordless" });
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.queryByTestId("vault-error")).toBeNull());
+    expect(screen.getByTestId("key-protection-state").textContent).toBe("Off");
+
+    vi.mocked(globalVault.initialize).mockRejectedValueOnce(new Error("Local browser storage is unavailable."));
+    fireEvent.click(screen.getByTestId("enable-protection"));
+    type("new-passphrase", "seven quiet rivers");
+    type("repeat-passphrase", "seven quiet rivers");
+    vi.mocked(globalVault.enableProtection).mockRejectedValue(new Error("Couldn't turn it on."));
+    fireEvent.click(screen.getByTestId("key-protection-submit"));
+    await screen.findByTestId("vault-error");
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.queryByTestId("vault-error")).toBeNull());
+  });
+
+  it("changes the passphrase only with the current one", async () => {
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "unlocked" });
+    renderManager();
+    fireEvent.click(await screen.findByTestId("change-passphrase"));
+    type("new-passphrase", "nine loud markets");
+    type("repeat-passphrase", "nine loud markets");
+    expect(isDisabled("key-protection-submit")).toBe(true);
+    type("current-passphrase", "seven quiet rivers");
+    fireEvent.click(screen.getByTestId("key-protection-submit"));
+    await waitFor(() =>
+      expect(globalVault.changePassphrase).toHaveBeenCalledWith("seven quiet rivers", "nine loud markets"),
+    );
+  });
+
+  it("shows only the unlock prompt while locked, then the saved keys", async () => {
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "locked" });
+    renderManager();
+    await screen.findByTestId("unlock-prompt");
+    expect(screen.queryByTestId("universal-save")).toBeNull();
+    expect(screen.queryByTestId("keep-passphrase")).toBeNull();
+
+    vi.mocked(globalVault.unlock).mockRejectedValueOnce(new Error("Incorrect passphrase or damaged vault."));
+    type("unlock-passphrase", "wrong one");
+    fireEvent.click(screen.getByTestId("unlock-submit"));
+    expect((await screen.findByTestId("unlock-error")).textContent).toContain("Incorrect passphrase");
+
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: { groq: "gsk-saved-canary" }, status: "unlocked" });
+    await waitFor(() => expect(isDisabled("unlock-submit")).toBe(false));
+    type("unlock-passphrase", "seven quiet rivers");
+    fireEvent.click(screen.getByTestId("unlock-submit"));
+    expect(await screen.findByTestId("remove-groq")).toBeDefined();
+    expect(screen.queryByTestId("unlock-prompt")).toBeNull();
+  });
+
+  it("locks this tab and clears what was typed, even when storage can't be read again", async () => {
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: { groq: "gsk-saved-canary" }, status: "unlocked" });
+    renderManager();
+    await screen.findByTestId("lock-vault");
+    type("tavily-input", "tvly-typed-canary");
+    fireEvent.change(document.querySelector("#universal-key-input")!, { target: { value: "gsk-typed-canary" } });
+    vi.mocked(globalVault.initialize).mockRejectedValue(new Error("Local browser storage is unavailable."));
+    vi.mocked(globalVault.getStatus).mockReturnValue("locked");
+    fireEvent.click(screen.getByTestId("lock-vault"));
+    await screen.findByTestId("unlock-prompt");
+    expect(globalVault.lock).toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByTestId("unlock-passphrase"));
+
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: { groq: "gsk-saved-canary" }, status: "unlocked" });
+    type("unlock-passphrase", "seven quiet rivers");
+    fireEvent.click(screen.getByTestId("unlock-submit"));
+    expect((await screen.findByTestId("tavily-input") as HTMLInputElement).value).toBe("");
+    expect(document.querySelector<HTMLInputElement>("#universal-key-input")?.value).toBe("");
+  });
+
+  it("keeps the passphrase of an older vault unless the user picks otherwise", async () => {
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "legacy" });
+    renderManager();
+    expect((await screen.findByTestId("keep-passphrase") as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByTestId("unlock-prompt").textContent).toContain("saved as readable text");
+    type("unlock-passphrase", "old correct horse");
+    fireEvent.click(screen.getByTestId("unlock-submit"));
+    await waitFor(() =>
+      expect(globalVault.migrateLegacy).toHaveBeenCalledWith("old correct horse", "old correct horse"),
+    );
+
+    await waitFor(() => expect(isDisabled("unlock-submit")).toBe(false));
+    fireEvent.click(screen.getByTestId("drop-passphrase"));
+    fireEvent.click(screen.getByTestId("unlock-submit"));
+    await waitFor(() => expect(globalVault.migrateLegacy).toHaveBeenLastCalledWith("old correct horse", null));
+  });
+
+  it("asks for a longer passphrase before it keeps a short old one", async () => {
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "legacy" });
+    renderManager();
+    await screen.findByTestId("unlock-prompt");
+    vi.mocked(globalVault.migrateLegacy).mockRejectedValueOnce(new Error("Incorrect legacy passphrase."));
+    type("unlock-passphrase", "ninechar");
+    fireEvent.click(screen.getByTestId("unlock-submit"));
+    expect((await screen.findByTestId("unlock-error")).textContent).toContain("Incorrect");
+    expect(screen.queryByTestId("new-passphrase")).toBeNull();
+
+    vi.mocked(globalVault.migrateLegacy).mockRejectedValueOnce(new WeakPassphraseError());
+    type("unlock-passphrase", "ninechars");
+    await waitFor(() => expect(isDisabled("unlock-submit")).toBe(false));
+    fireEvent.click(screen.getByTestId("unlock-submit"));
+    await screen.findByTestId("new-passphrase");
+    expect(screen.queryByTestId("unlock-error")).toBeNull();
+    expect(isDisabled("unlock-submit")).toBe(true);
+
+    type("new-passphrase", "seven quiet rivers");
+    type("repeat-passphrase", "seven quiet rivers");
+    fireEvent.click(screen.getByTestId("unlock-submit"));
+    await waitFor(() =>
+      expect(globalVault.migrateLegacy).toHaveBeenLastCalledWith("ninechars", "seven quiet rivers"),
+    );
+  });
+
+  it.each([
+    ["saving a search key", "setKey", async () => {
+      type("tavily-input", "tvly-canary");
+      fireEvent.click(screen.getByTestId("tavily-save"));
+    }],
+    ["saving a provider key", "setKey", async () => {
+      fireEvent.change(document.querySelector("#universal-key-input")!, { target: { value: "gsk-new-canary" } });
+      fireEvent.click(screen.getByTestId("universal-save"));
+    }],
+    ["removing a key", "removeKey", async () => {
+      fireEvent.click(screen.getByTestId("remove-groq"));
+      fireEvent.click(await screen.findByTestId("confirm-delete-btn"));
+    }],
+    ["clearing all keys", "clearAll", async () => {
+      vi.stubGlobal("confirm", () => true);
+      fireEvent.click(screen.getByTestId("clear-all-keys"));
+    }],
+  ] as const)("asks for the passphrase when another tab turned protection on before %s", async (_case, method, act) => {
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: { groq: "gsk-saved-canary" }, status: "passwordless" });
+    renderManager();
+    await screen.findByTestId("remove-groq");
+    vi.mocked(globalVault[method]).mockImplementation(async () => {
+      vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+      throw new VaultLockedError("Passphrase protection was turned on in another tab.");
+    });
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "locked" });
+    await act();
+
+    expect(await screen.findByTestId("unlock-prompt")).toBeDefined();
+    expect(screen.getByText("Passphrase protection was turned on in another tab.")).toBeDefined();
+    expect(screen.queryByText(/clear browser\/site data/)).toBeNull();
+    vi.unstubAllGlobals();
   });
 });

@@ -258,23 +258,24 @@ Insight Mode is Optional and not built: there is no extra stream or toggle — t
 **Experimental desktop shell (when web frontend is integrated)**
 ```text
 Planned desktop flow (Tauri shell is experimental and not yet wired to web Settings):
-WebView Settings stores new keys in the embedded WebView browser profile using IndexedDB/localStorage without application-level encryption or a vault password
+WebView Settings stores new keys in the embedded WebView browser profile using IndexedDB/localStorage, by default without application-level encryption or a passphrase
 Preflight, test and run requests send keys from the WebView to the local backend over loopback
 Local backend uses the submitted keys to authenticate with the selected provider
 ```
 
-The experimental Tauri shell is not yet integrated with the web Settings flow, and the current Settings save path does not use the Windows Credential Manager adapter as its primary key store. New browser/WebView key values are not encrypted by Assembly; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. Existing encrypted records can be migrated once with the previous passphrase or forgotten and re-added.
+The experimental Tauri shell is not yet integrated with the web Settings flow, and the current Settings save path does not use the Windows Credential Manager adapter as its primary key store. By default, new browser/WebView key values are not encrypted by Assembly; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. A passphrase added in Settings encrypts them in both stores, and each tab is then unlocked separately until it is locked, refreshed or closed. Encrypted records from older versions can be migrated once with the previous passphrase or forgotten and re-added.
 
 **Hosted website** (`POST /api/run`, SSE, stateless)
 ```text
-Browser profile stores new keys locally in IndexedDB with a localStorage fallback; new records are not encrypted by Assembly
+Browser profile stores new keys locally in IndexedDB with a localStorage fallback; new records are not encrypted by Assembly unless the user adds a passphrase
+/chat and Settings load the saved keys; with a passphrase, the tab asks for it before the keys can be used
 Preflight requests send all saved model-provider keys to the hosted backend over HTTPS, independently of model selection; key-test requests send only the provider key being tested; run requests send all saved model-provider keys; the optional Tavily key is included only when Web Sources is active
 Backend uses the keys transiently for that request/run; the Assembly application does not persist them to its database or disk
 Search-provider logs record query lengths, not the raw query text; application logs avoid raw request bodies and key values are masked
 A disconnect cancels the run; there is no re-attach and no web history on the server
 ```
 
-Browser-stored keys are not encrypted by Assembly or protected by the operating system keychain. Same-origin JavaScript, including injected code in an XSS incident, can read saved keys while the workspace is open. Hosting providers may process network traffic and keep their own operational logs under their policies.
+Browser-stored keys are not protected by the operating system keychain, and by default they are not encrypted by Assembly. Same-origin JavaScript, including injected code in an XSS incident, can read saved keys while the workspace is open, or, with a passphrase, while they are unlocked. Hosting providers may process network traffic and keep their own operational logs under their policies.
 
 ## 10. Worked example (5-minute tier, medium question)
 

@@ -70,9 +70,13 @@ block in your commits so the tree stays clean.
 
 New provider keys are stored locally in the browser profile by
 `src/lib/key-vault.ts`, using IndexedDB with a localStorage fallback. New
-records are not encrypted by Assembly and do not require a passphrase; protect
+records are not encrypted by default and do not require a passphrase; protect
 the browser profile/OS account because same-origin JavaScript can read saved
-keys. Existing encrypted v3/v2 records can be migrated once with the previous
+keys. In Settings the user can add a passphrase
+(`src/components/key-protection.tsx`), which encrypts the keys in both stores.
+Each tab is then unlocked separately until it is locked, refreshed or closed,
+and same-origin JavaScript can still read the keys while they are unlocked.
+Existing encrypted v3/v2 records can be migrated once with the previous
 passphrase or forgotten and re-added. See [`docs/privacy.md`](../docs/privacy.md)
 and the consent copy in `src/lib/privacy-notice.ts`.
 

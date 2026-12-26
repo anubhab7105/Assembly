@@ -8,6 +8,7 @@ const CANARY_GROQ = "gsk-CANARY-PERSIST-GROQ-01";
 const CANARY_GEMINI = "AIza-CANARY-PERSIST-GEMINI-02";
 const CANARY_OPENROUTER = "sk-or-CANARY-PERSIST-OR-03";
 const LEGACY_VAULT_PASSPHRASE = "assembly-e2e-legacy-vault-passphrase-2026";
+const PASSPHRASE = "seven quiet rivers at dawn";
 
 const CATALOG = {
   providers: [
@@ -150,6 +151,37 @@ async function clearProviderVerificationCache(page: Page, providerId: string) {
     })
     db.close()
   }, providerId)
+}
+
+/** Every record IndexedDB and localStorage hold for this site, as text. */
+async function savedText(page: Page) {
+  return page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("keyval-store")
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const store = db.transaction("keyval", "readonly").objectStore("keyval")
+    const read = <T,>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const [names, values] = await Promise.all([read(store.getAllKeys()), read(store.getAll())])
+    db.close()
+    return JSON.stringify([names, values, { ...window.localStorage }])
+  })
+}
+
+async function addPassphrase(page: Page) {
+  await page.getByTestId("enable-protection").click()
+  await page.getByTestId("new-passphrase").fill(PASSPHRASE)
+  await page.getByTestId("repeat-passphrase").fill(PASSPHRASE)
+  await page.getByTestId("key-protection-submit").click()
+}
+
+async function unlock(page: Page, passphrase: string) {
+  await page.getByTestId("unlock-passphrase").fill(passphrase)
+  await page.getByTestId("unlock-submit").click()
 }
 
 test.describe("Keys survive refresh (P0)", () => {
@@ -467,6 +499,7 @@ test.describe("Keys survive refresh (P0)", () => {
     const unlock = page.getByTestId("unlock-prompt")
     await expect(unlock).toBeVisible()
     await blockIndexedDbDelete(page)
+    await unlock.getByText("Forgot your passphrase?").click()
     await page.getByTestId("forget-keys").click()
     await expect(page.getByText("Unable to remove saved keys")).toBeVisible()
     await expect(unlock).toBeVisible()
@@ -520,5 +553,133 @@ test.describe("Keys survive refresh (P0)", () => {
     expect(persisted).toEqual({ groq: CANARY_GROQ })
     const fallback = await page.evaluate(() => window.localStorage.getItem("assembly:keys_local_v4"))
     expect(fallback).toBeNull()
+  })
+})
+
+test.describe("Optional passphrase protection", () => {
+  test.beforeEach(async ({ page }) => {
+    await mockNetwork(page)
+  })
+
+  test("keeps only ciphertext and asks for the passphrase after a refresh", async ({ page }) => {
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await expect(page.getByTestId("key-protection-state")).toHaveText("Off")
+    expect(await savedText(page)).toContain(CANARY_GROQ)
+    await addPassphrase(page)
+    await expect(page.getByTestId("key-protection-state")).toHaveText("On")
+    await saveKey(page, "openrouter", CANARY_OPENROUTER)
+
+    const saved = await savedText(page)
+    expect(saved).toContain("assembly_keys_protected_v5")
+    for (const secret of [CANARY_GROQ, CANARY_OPENROUTER, PASSPHRASE, "assembly_keys_local_v4"]) {
+      expect(saved).not.toContain(secret)
+    }
+
+    await page.reload()
+    await unlock(page, "seven quiet rivers at dusk")
+    await expect(page.getByTestId("unlock-error")).toContainText("Incorrect passphrase")
+    expect(await savedText(page)).toBe(saved)
+    await unlock(page, PASSPHRASE)
+    await expect(page.getByTestId("readiness-chip")).toContainText("2 families ready", { timeout: 10000 })
+
+    await page.getByTestId("lock-vault").click()
+    await expect(page.getByTestId("unlock-prompt")).toBeVisible()
+    await expect(page.getByTestId("provider-card-groq")).toHaveCount(0)
+  })
+
+  test("chat has the saved keys right after a refresh, without a passphrase", async ({ page }) => {
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await saveKey(page, "openrouter", CANARY_OPENROUTER)
+    await page.goto("/chat")
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
+    await expect(page.getByTestId("unlock-prompt")).toHaveCount(0)
+  })
+
+  test("chat unlocks the saved keys itself and keeps the typed question", async ({ page }) => {
+    let sentKeys: unknown = null
+    await page.route("**/api/preflight", async route => {
+      sentKeys = (route.request().postDataJSON() as { provider_keys?: unknown }).provider_keys
+      await route.fulfill({ json: { feasible: false, explanation: "stop here" } })
+    })
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await saveKey(page, "openrouter", CANARY_OPENROUTER)
+    await addPassphrase(page)
+    await expect(page.getByTestId("lock-vault")).toBeVisible()
+
+    await page.goto("/chat")
+    await expect(page.getByTestId("unlock-prompt")).toBeVisible()
+    await expect(page.getByTestId("diversity-chip")).toHaveCount(0)
+    const question = page.locator("#research-question")
+    await question.fill("Does the question survive an unlock?")
+    await unlock(page, PASSPHRASE)
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
+    await expect(question).toHaveValue("Does the question survive an unlock?")
+    await expect(question).toBeFocused()
+
+    await page.getByRole("button", { name: /Start run/i }).click()
+    await expect.poll(() => sentKeys).toEqual({ groq: CANARY_GROQ, openrouter: CANARY_OPENROUTER })
+  })
+
+  test("another open tab can't save readable text once protection is on", async ({ page, context }) => {
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    const other = await context.newPage()
+    await mockNetwork(other)
+    await other.goto("/settings")
+    await expect(other.getByTestId("remove-groq")).toBeVisible({ timeout: 10000 })
+    await addPassphrase(page)
+    await expect(page.getByTestId("lock-vault")).toBeVisible()
+
+    await other.getByTestId("tavily-input").fill("tvly-CANARY-OTHER-TAB")
+    await other.getByTestId("tavily-save").click()
+    await expect(other.getByTestId("unlock-prompt")).toBeVisible()
+    expect(await savedText(page)).not.toMatch(/CANARY|assembly_keys_local_v4/)
+  })
+
+  test("a change that fails halfway leaves the keys as they were", async ({ page }) => {
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    // The encrypted record is already written when the browser refuses to delete the readable one.
+    await blockIndexedDbDelete(page)
+    await addPassphrase(page)
+    await expect(page.getByTestId("key-protection-error")).toContainText("couldn't be turned on")
+    await expect(page.getByTestId("key-protection-state")).toHaveText("Off")
+    const saved = await savedText(page)
+    expect(saved).toContain(CANARY_GROQ)
+    expect(saved).not.toContain("assembly_keys_protected_v5")
+
+    await restoreIndexedDbDelete(page)
+    await page.getByTestId("key-protection-submit").click()
+    await expect(page.getByTestId("key-protection-state")).toHaveText("On")
+    expect(await savedText(page)).not.toContain(CANARY_GROQ)
+  })
+
+  test("an older encrypted vault keeps its passphrase unless the user picks otherwise", async ({ page }) => {
+    await page.goto("/")
+    await seedLegacyEncryptedVault(page)
+    await page.goto("/chat")
+    await expect(page.getByTestId("keep-passphrase")).toBeChecked()
+    await unlock(page, LEGACY_VAULT_PASSPHRASE)
+    await expect(page.getByTestId("diversity-chip")).toContainText("1 families ready", { timeout: 10000 })
+    const saved = await savedText(page)
+    expect(saved).toContain("assembly_keys_protected_v5")
+    expect(saved).not.toMatch(/CANARY|assembly_keys_encrypted_v2|assembly_keys_local_v4/)
+    await page.reload()
+    await expect(page.getByTestId("unlock-prompt")).toContainText("Your saved keys are locked")
+  })
+
+  test("a forgotten passphrase ends with removed keys and protection off", async ({ page }) => {
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await addPassphrase(page)
+    await expect(page.getByTestId("lock-vault")).toBeVisible()
+    await page.reload()
+    await page.getByText("Forgot your passphrase?").click()
+    await page.getByTestId("forget-keys").click()
+    await expect(page.getByTestId("key-protection-state")).toHaveText("Off")
+    expect(await savedText(page)).not.toContain("assembly_keys_protected_v5")
   })
 })
