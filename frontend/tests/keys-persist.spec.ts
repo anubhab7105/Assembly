@@ -623,6 +623,32 @@ test.describe("Optional passphrase protection", () => {
     await expect.poll(() => sentKeys).toEqual({ groq: CANARY_GROQ, openrouter: CANARY_OPENROUTER })
   })
 
+  for (const [path, passphrase] of [["/chat", false], ["/chat", true], ["/models", false]] as const) {
+    test(`${path} checks a saved key that is due${passphrase ? " once it is unlocked" : ""}, without a visit to Settings`, async ({ page }) => {
+      await page.goto("/settings")
+      await saveKey(page, "groq", CANARY_GROQ)
+      if (passphrase) {
+        await addPassphrase(page)
+        await expect(page.getByTestId("lock-vault")).toBeVisible()
+      }
+      // Leave Settings first, because its own checks would fill the cache again.
+      await page.goto("/")
+      await clearProviderVerificationCache(page, "groq")
+      const checks: unknown[] = []
+      page.on("request", request => {
+        if (request.url().endsWith("/api/keys/test")) checks.push(request.postDataJSON())
+      })
+
+      await page.goto(path)
+      if (passphrase) {
+        await expect(page.getByTestId("unlock-prompt")).toBeVisible()
+        expect(checks).toEqual([])
+        await unlock(page, PASSPHRASE)
+      }
+      await expect.poll(() => checks).toEqual([expect.objectContaining({ provider: "groq" })])
+    })
+  }
+
   test("another open tab can't save readable text once protection is on", async ({ page, context }) => {
     await page.goto("/settings")
     await saveKey(page, "groq", CANARY_GROQ)

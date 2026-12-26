@@ -39,6 +39,7 @@ import {
 } from "@/lib/attachments"
 import { VaultUnlock } from "@/components/key-protection"
 import { ModelPicker, type ModelSelection } from "@/components/model-picker"
+import { startProviderVerificationScheduler } from "@/lib/provider-verification-scheduler"
 import { Button } from "@/components/ui/button"
 import { ChatStatusMessage } from "@/components/chat-status-message"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -468,6 +469,7 @@ function ChatWorkspaceContent() {
       }
       setVaultStatus(status)
       setVaultError(null)
+      if (modelProviderIds.length > 0) startProviderVerificationScheduler()
     } catch (error) {
       setVaultError(error instanceof Error ? error.message : "Your saved keys could not be read.")
     }
