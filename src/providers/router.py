@@ -924,6 +924,13 @@ class ModelRouter:
                 "independence cannot be guaranteed. Pin the critic or solver "
                 "to a different model family."
             )
+        # Usable families per unpinned role, so an earlier pick can leave a
+        # later role its only unused family instead of collapsing the spread.
+        role_options = {
+            role: set(self._usable_role_families(role, allowed, today=today))
+            for role in team_roles
+            if role not in pins
+        }
         reserved_critic_families: set[str] = set()
         if has_solver and has_critic:
             if "critic" in pins:
@@ -935,13 +942,19 @@ class ModelRouter:
                     for role in team_roles
                     if role in pins and role != "critic" and pins[role].family
                 }
+                sole_source_families = {
+                    family
+                    for role, options in role_options.items()
+                    if role not in ("solver", "critic") and len(options) == 1
+                    for family in options
+                }
                 solver_count = sum(
                     1 for spec in specs if spec["agent_type"] == "solver"
                 )
                 reserved = self._reserve_critic_family(
                     time_budget_minutes,
                     allowed,
-                    avoid_families=pinned_other_families,
+                    avoid_families=pinned_other_families | sole_source_families,
                     solver_count=solver_count,
                     today=today,
                 )
@@ -979,7 +992,7 @@ class ModelRouter:
                     used_families.append(fam)
         solver_families: list[str] = []
 
-        for index in order:
+        for position, index in enumerate(order):
             agent_type = specs[index]["agent_type"]
             if agent_type == "critic":
                 forbid = set(solver_families)
@@ -1013,11 +1026,17 @@ class ModelRouter:
                     today=today,
                 )
                 prefer_avoid = (
-                    reserved_critic_families
-                    if reserved_critic_families
-                    and agent_type not in ("solver", "critic")
-                    else None
+                    set()
+                    if agent_type in ("solver", "critic")
+                    else set(reserved_critic_families)
                 )
+                later_roles = [specs[i]["agent_type"] for i in order[position + 1 :]]
+                for role in set(later_roles) - {agent_type}:
+                    unused = role_options.get(role, set()) - set(used_families)
+                    if role != "critic":
+                        unused -= reserved_critic_families
+                    if len(unused) <= later_roles.count(role):
+                        prefer_avoid |= unused
                 decision = self._pick(
                     agent_type,
                     candidates,

@@ -1261,3 +1261,54 @@ def test_filtered_router_empty_keys_with_unmatched_selection_stays_empty() -> No
     router = req_ctx_mod._filtered_router({}, {"nonexistent-model-id"}, {})
     assert router.config.providers == {}
     assert router.get_available_providers() == []
+
+
+@pytest.mark.parametrize(
+    ("catalog", "pins", "expected"),
+    [
+        (
+            # Pinned solver: the researcher must leave the critic its only
+            # remaining family.
+            {
+                "groq": ("qwen", ["solver", "critic", "researcher"]),
+                "cerebras": ("mistral", ["researcher"]),
+                "openrouter": ("llama", ["solver", "critic", "researcher"]),
+            },
+            {"solver": "llama-m"},
+            {"solver": "llama", "critic": "qwen", "researcher": "mistral"},
+        ),
+        (
+            # Pinned critic: the solver must leave the researcher its only
+            # remaining family.
+            {
+                "groq": ("gemini", ["solver", "researcher"]),
+                "cerebras": ("mistral", ["solver", "critic"]),
+                "openrouter": ("llama", ["critic", "researcher"]),
+            },
+            {"critic": "llama-m"},
+            {"solver": "mistral", "critic": "llama", "researcher": "gemini"},
+        ),
+    ],
+)
+def test_valid_role_pin_is_not_rejected_for_reduced_diversity(
+    catalog: dict[str, tuple[str, list[str]]],
+    pins: dict[str, str],
+    expected: dict[str, str],
+) -> None:
+    """A pin that still allows a fully diverse team must route, not raise."""
+    ctx = _ctx_with_catalog(
+        {
+            provider: [{"id": f"{family}-m", "family": family, "roles": roles}]
+            for provider, (family, roles) in catalog.items()
+        },
+        provider_keys={
+            "groq": CANARY_PROV,
+            "cerebras": "csk-TEST-KEY-222",
+            "openrouter": "sk-TEST-KEY-333",
+        },
+        pins=pins,
+    )
+    routing = ctx.router.route_team(
+        [{"agent_type": role, "role_description": role} for role in expected]
+    )
+    assert {d.role: d.family for d in routing.decisions} == expected
