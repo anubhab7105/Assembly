@@ -2703,7 +2703,7 @@ async def test_run_one_outer_timeout_records_active_model_failure_without_double
         assert manager._latest_attempt_outcome["agent_01"] == "failed"
         assert manager.breaker.failure_count("m-fail-outer-to", "solver") == 1
         assert manager.breaker.failure_count("m-hang-outer-to", "solver") == 1
-        assert cross_run_health()._failures.get(("m-hang-outer-to", "solver")) == 1
+        assert cross_run_health()._failures.get(("m-hang-outer-to", "solver"), 0) == 0
 
         # Inner TimeoutError (no fallback) must NOT be double-counted by _run_one.
         p_to = _DirectTimeoutProvider(provider_name="pc")
@@ -2802,7 +2802,136 @@ async def test_run_one_outer_timeout_attributes_validation_fallback_model() -> N
         assert manager._latest_attempt_outcome["agent_01"] == "failed"
         assert manager.breaker.failure_count("m-fallback-c", "solver") == 1
         assert manager.breaker.failure_count("m-primary-a", "solver") == 0
-        assert cross_run_health()._failures.get(("m-fallback-c", "solver")) == 1
+        assert cross_run_health()._failures.get(("m-fallback-c", "solver"), 0) == 0
         assert cross_run_health()._failures.get(("m-primary-a", "solver"), 0) == 0
+    finally:
+        cross_run_health().reset()
+
+
+async def test_run_with_retry_excludes_failed_validation_fallback_model() -> None:
+    """When validation fallback C raises a retryable error, _run_with_retry skips C."""
+    from types import SimpleNamespace
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.circuit_breaker import cross_run_health
+    from src.providers.base import ProviderResponse
+    from src.providers.errors import RateLimited
+    from src.providers.mock_provider import MockProvider
+
+    class _InvalidJsonProvider(MockProvider):
+        async def generate(self, *args: Any, **kwargs: Any) -> ProviderResponse:
+            return ProviderResponse(
+                content="not valid json",
+                model="m-primary-a",
+                provider="pa",
+                input_tokens=1,
+                output_tokens=1,
+                total_tokens=2,
+            )
+
+    class _RateLimitedFallbackProvider(MockProvider):
+        def __init__(self, provider_name: str) -> None:
+            super().__init__(provider_name=provider_name)
+            self.calls = 0
+
+        async def generate(self, *args: Any, **kwargs: Any) -> ProviderResponse:
+            self.calls += 1
+            raise RateLimited("pc", "rate limited")
+
+    class _HealthyRetryProvider(MockProvider):
+        async def generate(self, *args: Any, **kwargs: Any) -> ProviderResponse:
+            return ProviderResponse(
+                content=(
+                    '{"position":"ok","reasoning_summary":"good","confidence":0.8,'
+                    '"evidence":[],"supports":[],"disagrees_with":[],'
+                    '"remaining_uncertainty":[]}'
+                ),
+                model="m-retry-d",
+                provider="pd",
+                input_tokens=1,
+                output_tokens=1,
+                total_tokens=2,
+            )
+
+    def _make_decisions() -> tuple[Any, Any, Any, _RateLimitedFallbackProvider]:
+        p_c = _RateLimitedFallbackProvider(provider_name="pc")
+        d_a = SimpleNamespace(
+            provider=_InvalidJsonProvider(provider_name="pa"),
+            provider_name="pa",
+            model="m-primary-a",
+            family="gemini",
+            role="solver",
+            reason="primary",
+        )
+        d_c = SimpleNamespace(
+            provider=p_c,
+            provider_name="pc",
+            model="m-fallback-c",
+            family="llama",
+            role="solver",
+            reason="validation-fallback",
+        )
+        d_d = SimpleNamespace(
+            provider=_HealthyRetryProvider(provider_name="pd"),
+            provider_name="pd",
+            model="m-retry-d",
+            family="qwen",
+            role="solver",
+            reason="retry-fallback",
+        )
+        return d_a, d_c, d_d, p_c
+
+    class _ChainRouter:
+        def __init__(self, candidates: list[Any]) -> None:
+            self._candidates = candidates
+            self.seen_excludes: list[set[tuple[str, str]]] = []
+
+        def fallback_for(
+            self,
+            decision: Any,
+            error: Exception,
+            *,
+            exclude_models: Any = None,
+            **_kwargs: Any,
+        ) -> Any:
+            excluded = set(exclude_models or ())
+            self.seen_excludes.append(excluded)
+            for cand in self._candidates:
+                if (cand.provider_name, cand.model) not in excluded:
+                    return cand
+            return None
+
+    cross_run_health().reset()
+    try:
+        # Case 1: D is available -> C is excluded on retry and D succeeds.
+        d_a, d_c, d_d, p_c = _make_decisions()
+        router = _ChainRouter([d_c, d_d])
+        manager = AgentManager(router, "exec-retry-skip-c")
+        agent = manager._instantiate(
+            {"agent_type": "solver", "role_description": "s"},
+            d_a,
+            agent_id="agent_01",
+        )
+        out = await manager._run_with_retry(agent, "Q?")
+        assert out.model == "m-retry-d"
+        assert out.outcome == "fallback_success"
+        assert p_c.calls == 1
+        assert ("pc", "m-fallback-c") in router.seen_excludes[-1]
+        assert manager.breaker.failure_count("m-fallback-c", "solver") == 1
+        assert manager.breaker.failure_count("m-primary-a", "solver") == 0
+
+        # Case 2: Only A and C exist -> raises RateLimited without re-running C.
+        d_a2, d_c2, _d_d2, p_c2 = _make_decisions()
+        router2 = _ChainRouter([d_c2])
+        manager2 = AgentManager(router2, "exec-retry-no-d")
+        agent2 = manager2._instantiate(
+            {"agent_type": "solver", "role_description": "s"},
+            d_a2,
+            agent_id="agent_01",
+        )
+        with pytest.raises(RateLimited):
+            await manager2._run_with_retry(agent2, "Q?")
+        assert p_c2.calls == 1
+        assert manager2._latest_attempt_outcome["agent_01"] == "failed"
     finally:
         cross_run_health().reset()

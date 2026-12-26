@@ -435,7 +435,6 @@ class AgentManager:
                 )
                 self._latest_attempt_outcome[agent.agent_id] = "failed"
                 self.breaker.record_failure(timed_out_model, active.agent_type)
-                cross_run_health().record_failure(timed_out_model, active.agent_type)
             raise
 
     async def _run_with_retry(
@@ -487,7 +486,28 @@ class AgentManager:
             self.breaker.record_failure(failed_model, agent.agent_type)
             cross_run_health().record_failure(failed_model, agent.agent_type)
             decision = self._decisions.get(agent.agent_id)
-            fallback = self._fallback_skipping_open(decision, e, agent.agent_type)
+            failed_provider = str(getattr(agent, "_last_attempted_provider", "") or "")
+            primary_provider = str(
+                getattr(getattr(agent, "provider", None), "provider_name", "")
+                or getattr(decision, "provider_name", "")
+                or ""
+            )
+            extra_exclude_pairs = (
+                {(failed_provider, failed_model)}
+                if failed_provider
+                and (failed_provider, failed_model) != (primary_provider, agent.model)
+                else None
+            )
+            extra_exclude_names = (
+                {failed_model} if failed_model != agent.model else None
+            )
+            fallback = self._fallback_skipping_open(
+                decision,
+                e,
+                agent.agent_type,
+                exclude_models=extra_exclude_pairs,
+                exclude_model_names=extra_exclude_names,
+            )
             if fallback is None:
                 self._latest_attempt_outcome[agent.agent_id] = "failed"
                 raise
@@ -914,7 +934,13 @@ class AgentManager:
         self._sync_family_exclusions()
 
     def _fallback_skipping_open(
-        self, decision: object | None, error: Exception, role: str
+        self,
+        decision: object | None,
+        error: Exception,
+        role: str,
+        *,
+        exclude_models: set[tuple[str, str]] | None = None,
+        exclude_model_names: set[str] | None = None,
     ) -> object | None:
         """First fallback whose (model, role) is healthy here and recently.
 
@@ -937,6 +963,12 @@ class AgentManager:
         allowed = self._allowed_families
         forbid = self._forbid_families_for(decision, role)
         current = decision
+        excluded_pairs: set[tuple[str, str]] = {
+            (str(p), str(m)) for p, m in (exclude_models or ())
+        }
+        excluded_names: set[str] = {
+            str(m) for m in (exclude_model_names or ()) if str(m)
+        }
         seen: set[tuple[str, str]] = {
             (
                 str(getattr(decision, "provider_name", "")),
@@ -953,7 +985,7 @@ class AgentManager:
                     current,
                     error,
                     forbid,
-                    exclude_models=seen,
+                    exclude_models=seen | excluded_pairs,
                     allowed_families=allowed,
                 )
             except Exception:  # noqa: BLE001 — fall through to the error path
@@ -969,6 +1001,10 @@ class AgentManager:
             seen.add(pair)
             candidate_model = str(getattr(candidate, "model", ""))
             candidate_family = str(getattr(candidate, "family", ""))
+            if pair in excluded_pairs or candidate_model in excluded_names:
+                if not supports_exclude_models:
+                    current = candidate
+                continue
             if forbid and candidate_family in forbid:
                 logger.info(
                     f"AgentMgr │ Skipping {candidate_family} for {role}: "

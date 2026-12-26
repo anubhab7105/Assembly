@@ -469,10 +469,19 @@ def test_answered_families_skips_failed_calls_and_assigned_only_rows() -> None:
     )
     assert _answered_families(res_failed_call) == ["gemini"]
 
-    res_all_failed = SimpleNamespace(
+    res_ok_without_tokens = SimpleNamespace(
         call_log=[
             {"family": "qwen", "total_tokens": 120, "ok": False},
             {"family": "gemini", "total_tokens": 0, "ok": True},
+        ],
+        routing=[{"family": "qwen"}, {"family": "gemini"}],
+    )
+    assert _answered_families(res_ok_without_tokens) == ["gemini"]
+
+    res_all_failed = SimpleNamespace(
+        call_log=[
+            {"family": "qwen", "total_tokens": 120, "ok": False},
+            {"family": "gemini", "total_tokens": 0},
         ],
         routing=[{"family": "qwen"}, {"family": "gemini"}],
     )

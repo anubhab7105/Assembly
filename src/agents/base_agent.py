@@ -320,6 +320,9 @@ class BaseAgent:
         }
         self._on_fallback_selected = on_fallback_selected
         self._last_attempted_model: str = model
+        self._last_attempted_provider: str = str(
+            getattr(provider, "provider_name", "") or ""
+        )
         self.last_output_provenance: dict[str, str] | None = None
         self.last_usage = self._zero_usage()
 
@@ -404,8 +407,9 @@ class BaseAgent:
 
         self.last_usage = self._zero_usage()
         provider_obj, model, family = self.provider, self.model, self.family
-        self._last_attempted_model = model
         provider_name = provider_obj.provider_name
+        self._last_attempted_model = model
+        self._last_attempted_provider = str(provider_name or "")
         started = time.perf_counter()
         try:
             response = await provider_obj.generate(
@@ -531,6 +535,9 @@ class BaseAgent:
         )
         try:
             self._last_attempted_model = fallback.model
+            self._last_attempted_provider = str(
+                getattr(fallback, "provider_name", "") or ""
+            )
             started = time.perf_counter()
             try:
                 response = await fallback.provider.generate(

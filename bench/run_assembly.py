@@ -101,9 +101,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _answered_families(result: object) -> list[str]:
-    """Distinct families with at least one successful LLM call (total > 0).
+    """Distinct families with at least one successful LLM call.
 
-    Reads the orchestrator call log (stage/role/provider/model/counts);
+    Counts entries with ``ok=True`` (or ``total_tokens > 0`` for legacy
+    entries without an ``ok`` flag). Reads the orchestrator call log;
     falls back to routing info when the log is empty (old replays).
     """
     call_log = list(getattr(result, "call_log", None) or [])
@@ -120,7 +121,8 @@ def _answered_families(result: object) -> list[str]:
             total = int(entry.get("total_tokens", 0) or 0)
         except (TypeError, ValueError):
             total = 0
-        if family and family != "unknown" and total > 0:
+        counted = entry.get("ok") is True or ("ok" not in entry and total > 0)
+        if family and family != "unknown" and counted:
             answered.add(family)
     if has_call_entries:
         return sorted(answered)
