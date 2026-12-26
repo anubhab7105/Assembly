@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { globalVault } from "@/lib/key-vault"
+import { globalVault, type VaultStatus } from "@/lib/key-vault"
 import { ApiClient, type Catalog, type UsageEntry, type RunStreamEvent } from "@/lib/api-client"
 import { getDesktopBackendDisplayUrl, isDesktopTauriRuntime } from "@/lib/desktop-auth"
 import {
@@ -37,6 +37,7 @@ import {
   InvalidAttachmentEncodingError,
   readStrictUtf8FileText,
 } from "@/lib/attachments"
+import { VaultUnlock } from "@/components/key-protection"
 import { ModelPicker, type ModelSelection } from "@/components/model-picker"
 import { Button } from "@/components/ui/button"
 import { ChatStatusMessage } from "@/components/chat-status-message"
@@ -215,6 +216,8 @@ function ChatWorkspaceContent() {
   const [catalogTick, setCatalogTick] = useState(0)
   const [showModelSettings, setShowModelSettings] = useState(false)
   const [enabledIds, setEnabledIds] = useState<string[]>([])
+  const [vaultStatus, setVaultStatus] = useState<VaultStatus>("loading")
+  const [vaultError, setVaultError] = useState<string | null>(null)
   const [preflightGate, setPreflightGate] = useState<{ signature: string; gate: DiversityGate } | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [showContextPopover, setShowContextPopover] = useState(false)
@@ -455,24 +458,31 @@ function ChatWorkspaceContent() {
     gate.level !== "BLOCKED"
   const shownGate = preflightGateIsCurrent ? preflightGate.gate : gate
 
-  useEffect(() => {
-    const refreshKeys = () => {
-      globalVault.allKeys().then((k) => {
-        const modelProviderIds = Object.keys(k).filter((id) => id !== "tavily")
-        setEnabledIds(modelProviderIds)
-        if (!k.tavily?.trim()) {
-          setWebSourcesActive(false)
-        }
-      }).catch(() => {})
-    }
-    refreshKeys()
-    window.addEventListener("focus", refreshKeys)
-    document.addEventListener("visibilitychange", refreshKeys)
-    return () => {
-      window.removeEventListener("focus", refreshKeys)
-      document.removeEventListener("visibilitychange", refreshKeys)
+  const refreshKeys = React.useCallback(async () => {
+    try {
+      const { keys, status } = await globalVault.initialize()
+      const modelProviderIds = Object.keys(keys).filter((id) => id !== "tavily")
+      setEnabledIds(modelProviderIds)
+      if (!keys.tavily?.trim()) {
+        setWebSourcesActive(false)
+      }
+      setVaultStatus(status)
+      setVaultError(null)
+    } catch (error) {
+      setVaultError(error instanceof Error ? error.message : "Your saved keys could not be read.")
     }
   }, [])
+
+  useEffect(() => {
+    const refresh = () => void refreshKeys()
+    refresh()
+    window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", refresh)
+    return () => {
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }, [refreshKeys])
 
   useEffect(() => {
     let cancelled = false
@@ -1137,6 +1147,7 @@ function ChatWorkspaceContent() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload)
   }, [loading])
 
+  const vaultLocked = vaultStatus === "locked" || vaultStatus === "legacy"
   const hasSession = sessionTurns.length > 0
   const renderedRuns: ProcessRunEntry[] = sessionTurns.map((turn) => ({
     runId: turn.runId,
@@ -1253,7 +1264,12 @@ function ChatWorkspaceContent() {
                     }
                   } catch {
                     setWebSourcesActive(false)
-                    setStatus(makeChatStatus("Add a Tavily key in Settings to activate web sources.", "error"))
+                    setStatus(makeChatStatus(
+                      vaultLocked
+                        ? "Unlock your saved keys to activate web sources."
+                        : "Add a Tavily key in Settings to activate web sources.",
+                      "error",
+                    ))
                   }
                 }}
               >
@@ -1356,7 +1372,28 @@ function ChatWorkspaceContent() {
       </div>
 
       <div className="assembly-chat-banners-stack space-y-3">
-        {shownGate.level === "BLOCKED" && (
+        {vaultError && (
+          <p role="alert" className="assembly-chat-warning-banner rounded-xl border px-3.5 py-2.5 text-xs font-medium text-warning leading-relaxed">
+            {vaultError}
+          </p>
+        )}
+
+        {vaultLocked && (
+          // The composer is docked while a session is open, so a tall prompt scrolls inside it.
+          <div className={hasSession ? "max-h-[55dvh] overflow-y-auto" : undefined}>
+            <VaultUnlock
+              status={vaultStatus}
+              onChange={async () => {
+                await refreshKeys()
+                if (!globalVault.isUnlocked()) return
+                setStatus(null)
+                textareaRef.current?.focus()
+              }}
+            />
+          </div>
+        )}
+
+        {!vaultLocked && !vaultError && shownGate.level === "BLOCKED" && (
           <div className="assembly-chat-warning-banner rounded-xl border px-3.5 py-2.5">
             {canRetryCachedPreflight ? (
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -1391,7 +1428,7 @@ function ChatWorkspaceContent() {
           </div>
         )}
 
-        {(!hasSession || shownGate.level !== "OK") && (
+        {!vaultLocked && (!hasSession || shownGate.level !== "OK") && (
           <div
             data-testid="diversity-chip"
             className={`assembly-readiness-chip flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
@@ -1639,7 +1676,7 @@ function ChatWorkspaceContent() {
               Auto selection by default. Optional model overrides and role pins.
             </DialogDescription>
           </DialogHeader>
-          <ModelPicker value={selection} onChange={setSelection} keyedProviderIds={enabledIds} />
+          <ModelPicker value={selection} onChange={setSelection} keyedProviderIds={enabledIds} keysLocked={vaultLocked} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowModelSettings(false)}>Done</Button>
           </DialogFooter>
