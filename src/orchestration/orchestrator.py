@@ -1687,15 +1687,14 @@ class Orchestrator:
             synth_routing = getattr(synthesizer, "_routing", None)
             if synth_routing is not None:
                 agent_manager._decisions[synthesizer.agent_id] = synth_routing
+            synth_ok = synthesis_succeeded and _output_succeeded(final_output)
             agent_manager.record_attempt_outcome(
                 synthesizer.agent_id,
-                (final_output.outcome or "primary_success")
-                if synthesis_succeeded and _output_succeeded(final_output)
-                else "failed",
+                (final_output.outcome or "primary_success") if synth_ok else "failed",
             )
 
             # Aggregate token usage from synthesis
-            if synthesis_succeeded and _output_succeeded(final_output):
+            if synth_ok:
                 providers_used = _refresh_providers_used([final_output])
             total_tokens += final_output.tokens_used
             budget.record_tokens(final_output.tokens_used)
@@ -1711,7 +1710,7 @@ class Orchestrator:
                 final_output.reasoning_tokens,
                 final_output.tokens_used,
                 round_number,
-                ok=synthesis_succeeded,
+                ok=synth_ok,
             )
 
             # ════════════════════════════════════════════════════════════

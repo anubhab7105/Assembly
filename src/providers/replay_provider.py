@@ -428,17 +428,25 @@ class RecordingRouter:
                 has_var_kw = any(
                     p.kind == inspect.Parameter.VAR_KEYWORD for p in params
                 )
-                names = {p.name for p in params}
+                kw_names = {
+                    p.name
+                    for p in params
+                    if p.kind
+                    in (
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        inspect.Parameter.KEYWORD_ONLY,
+                    )
+                }
                 if allowed_families is not None and (
-                    has_var_kw or "allowed_families" in names
+                    has_var_kw or "allowed_families" in kw_names
                 ):
                     kwargs["allowed_families"] = allowed_families
                 if forbid_families is not None and (
-                    has_var_kw or "forbid_families" in names
+                    has_var_kw or "forbid_families" in kw_names
                 ):
                     kwargs["forbid_families"] = forbid_families
                 if exclude_models is not None and (
-                    has_var_kw or "exclude_models" in names
+                    has_var_kw or "exclude_models" in kw_names
                 ):
                     kwargs["exclude_models"] = exclude_models
         fallback = inner_fallback(decision, error, **kwargs)

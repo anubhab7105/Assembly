@@ -61,7 +61,16 @@ def _accepts_kwarg(target: Any, name: str) -> bool:
     except (TypeError, ValueError):
         return False
     return any(
-        p.name == name or p.kind == inspect.Parameter.VAR_KEYWORD for p in params
+        (
+            p.name == name
+            and p.kind
+            in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            )
+        )
+        or p.kind == inspect.Parameter.VAR_KEYWORD
+        for p in params
     )
 
 
@@ -71,9 +80,14 @@ def _call_fallback_for(
     error: Exception,
     forbid: set[str],
     exclude_models: set[tuple[str, str]] | None = None,
+    allowed_families: list[str] | None = None,
 ) -> Any:
     """Invoke router.fallback_for, passing optional kwargs when supported."""
     kwargs: dict[str, Any] = {}
+    if allowed_families is not None and _accepts_kwarg(
+        fallback_for, "allowed_families"
+    ):
+        kwargs["allowed_families"] = allowed_families
     if forbid and _accepts_kwarg(fallback_for, "forbid_families"):
         kwargs["forbid_families"] = forbid
     if exclude_models and _accepts_kwarg(fallback_for, "exclude_models"):
@@ -897,7 +911,12 @@ class AgentManager:
         for _ in range(8):
             try:
                 candidate = _call_fallback_for(
-                    router_fallback, current, error, forbid, exclude_models=seen
+                    router_fallback,
+                    current,
+                    error,
+                    forbid,
+                    exclude_models=seen,
+                    allowed_families=allowed,
                 )
             except Exception:  # noqa: BLE001 — fall through to the error path
                 return None

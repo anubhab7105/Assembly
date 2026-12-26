@@ -182,20 +182,33 @@ def _call_fallback_for(
     error: Exception,
     forbid: set[str],
     exclude_models: set[tuple[str, str]] | None = None,
+    allowed_families: list[str] | None = None,
 ) -> Any:
     """Invoke router.fallback_for, passing optional kwargs when supported."""
     kwargs: dict[str, Any] = {}
-    if forbid or exclude_models:
+    if forbid or exclude_models or allowed_families is not None:
         try:
             params = list(inspect.signature(fallback_for).parameters.values())
         except (TypeError, ValueError):
             pass
         else:
             has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
-            names = {p.name for p in params}
-            if forbid and (has_var_kw or "forbid_families" in names):
+            kw_names = {
+                p.name
+                for p in params
+                if p.kind
+                in (
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.KEYWORD_ONLY,
+                )
+            }
+            if allowed_families is not None and (
+                has_var_kw or "allowed_families" in kw_names
+            ):
+                kwargs["allowed_families"] = allowed_families
+            if forbid and (has_var_kw or "forbid_families" in kw_names):
                 kwargs["forbid_families"] = forbid
-            if exclude_models and (has_var_kw or "exclude_models" in names):
+            if exclude_models and (has_var_kw or "exclude_models" in kw_names):
                 kwargs["exclude_models"] = exclude_models
     return fallback_for(current, error, **kwargs)
 
@@ -522,7 +535,12 @@ class BaseAgent:
         for _ in range(8):
             try:
                 candidate = _call_fallback_for(
-                    fallback_for, current, error, forbid, exclude_models=seen
+                    fallback_for,
+                    current,
+                    error,
+                    forbid,
+                    exclude_models=seen,
+                    allowed_families=allowed,
                 )
             except Exception as e:  # noqa: BLE001 — fallback routing must not kill the run
                 logger.warning(

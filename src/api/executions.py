@@ -518,27 +518,27 @@ def _persist_agent_runs(
     for entry in routing or []:
         provenance_source = entry.get("provenance_source")
         attempt_outcome = entry.get("attempt_outcome")
-        if provenance_source == "historical_completed":
-            status = "completed_historical"
-        elif provenance_source == "assigned_only":
-            status = (
-                attempt_outcome
-                if attempt_outcome in ("failed", "not_run")
-                else "not_run"
-            )
-        elif attempt_outcome in ("failed", "not_run"):
-            status = attempt_outcome
-        else:
-            status = "completed"
-        model = entry.get("model", "")
-        provider = entry.get("provider_name", "")
-        assigned_model = entry.get("assigned_model") or model or None
-        assigned_provider = entry.get("assigned_provider_name") or provider or None
         normalized_outcome = (
             attempt_outcome.strip()
             if isinstance(attempt_outcome, str) and attempt_outcome.strip()
             else None
         )
+        if provenance_source == "historical_completed":
+            status = "completed_historical"
+        elif provenance_source == "assigned_only":
+            status = (
+                normalized_outcome
+                if normalized_outcome in ("failed", "not_run")
+                else "not_run"
+            )
+        elif normalized_outcome in ("failed", "not_run"):
+            status = normalized_outcome
+        else:
+            status = "completed"
+        model = str(entry.get("model") or "")
+        provider = str(entry.get("provider_name") or "")
+        assigned_model = entry.get("assigned_model") or model or None
+        assigned_provider = entry.get("assigned_provider_name") or provider or None
         db.add(
             AgentRun(
                 execution_id=execution_id,

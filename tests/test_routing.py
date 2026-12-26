@@ -2117,6 +2117,14 @@ def test_persist_agent_runs_maps_assigned_only_to_not_run() -> None:
                 "attempt_outcome": "failed",
                 "provenance_source": "assigned_only",
             },
+            {
+                "agent_type": "researcher",
+                "role_description": "r1",
+                "model": None,
+                "provider_name": None,
+                "attempt_outcome": "  failed  ",
+                "provenance_source": "assigned_only",
+            },
         ],
     )
     db.commit()
@@ -2128,14 +2136,19 @@ def test_persist_agent_runs_maps_assigned_only_to_not_run() -> None:
     )
     assert [(r.agent_type, r.status) for r in rows] == [
         ("critic", "failed"),
+        ("researcher", "failed"),
         ("solver", "not_run"),
     ]
     assert [
         (r.assigned_provider, r.assigned_model, r.attempt_outcome) for r in rows
     ] == [
         ("p-2", "m-2", "failed"),
+        (None, None, "failed"),
         ("p-1", "m-1", None),
     ]
+    researcher_row = next(r for r in rows if r.agent_type == "researcher")
+    assert researcher_row.model == ""
+    assert researcher_row.provider == ""
     db.close()
 
 
@@ -2353,3 +2366,71 @@ def test_fallback_for_combines_allowed_forbid_and_exclude_across_wrappers(
     assert _router_method_accepts_kwarg(router, "fallback_for", "allowed_families")
     assert _router_method_accepts_kwarg(rec_router, "fallback_for", "allowed_families")
     assert _router_method_accepts_kwarg(pin_router, "fallback_for", "allowed_families")
+
+
+def test_fallback_walkers_forward_allowed_families_past_many_out_of_pin_models(
+    tmp_path: Path,
+) -> None:
+    """With >8 out-of-pin models ahead, both walkers reach the in-pin backup in 1 call."""
+    from src.agents.base_agent import BaseAgent
+
+    providers = {
+        "pa": [{"id": "pa-m", "family": "gpt-oss", "roles": ["solver"]}],
+        "pb": [
+            {"id": f"pb-m-{i}", "family": "qwen", "roles": ["solver"]}
+            for i in range(10)
+        ],
+        "pc": [{"id": "pc-m", "family": "gemini", "roles": ["solver"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    primary = router.route("solver", allowed_families=["gpt-oss", "gemini"])
+    assert (primary.provider_name, primary.model) == ("pa", "pa-m")
+
+    orig_fallback = router.fallback_for
+    calls = 0
+
+    def _spy(
+        decision: Any,
+        error: Exception,
+        allowed_families: list[str] | None = None,
+        *,
+        forbid_families: Any = None,
+        exclude_models: Any = None,
+    ) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig_fallback(
+            decision,
+            error,
+            allowed_families=allowed_families,
+            forbid_families=forbid_families,
+            exclude_models=exclude_models,
+        )
+
+    router.fallback_for = _spy  # type: ignore[method-assign]
+
+    manager = AgentManager(router, "exec-forward-allowed-mgr")
+    manager._allowed_families = ["gpt-oss", "gemini"]
+    fb = manager._fallback_skipping_open(primary, RuntimeError("boom"), "solver")
+    assert fb is not None
+    assert (fb.provider_name, fb.model, fb.family) == ("pc", "pc-m", "gemini")
+    assert calls == 1
+
+    calls = 0
+    agent = BaseAgent(
+        agent_id="agent_01",
+        provider=primary.provider,
+        model=primary.model,
+        router=router,
+        routing=primary,
+        family=primary.family,
+        allowed_families=["gpt-oss", "gemini"],
+    )
+    agent_fb = agent._fallback_decision(RuntimeError("boom"))
+    assert agent_fb is not None
+    assert (agent_fb.provider_name, agent_fb.model, agent_fb.family) == (
+        "pc",
+        "pc-m",
+        "gemini",
+    )
+    assert calls == 1
