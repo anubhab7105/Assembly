@@ -6,24 +6,35 @@ Thanks for considering a contribution. Assembly is experimental, and contributio
 
 1. Read the [README](README.md) and [architecture notes](docs/architecture.md).
 2. Search existing issues and pull requests to avoid duplicating work.
-3. For a new feature, major refactor, provider integration, or architectural change, open an issue first and describe the problem and intended approach.
-4. Never include real API keys, personal data, production logs, or other secrets in a commit, test fixture, issue, screenshot, or pull request. For a suspected vulnerability, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
+3. If you find a legitimate, reproducible bug, regression, documentation gap, or actionable improvement, please report it through GitHub Issues. You are welcome to report an issue even when you do not intend to implement the fix; a clear issue report is a valuable contribution in itself.
+4. For a new feature, major refactor, provider integration, or architectural change, open an issue first and describe the problem and intended approach.
+5. Never include real API keys, personal data, production logs, or other secrets in a commit, test fixture, issue, screenshot, or pull request. For a suspected vulnerability, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
-## Issue Assignment and Claiming
+## Issue Reporting, Verification, Assignment, and Claiming
 
-**You must receive a maintainer assignment before starting work on an existing issue.**
+**Reporting legitimate issues is encouraged. Starting implementation always requires maintainer verification and explicit assignment first.**
 
-For every existing issue you want to implement, follow this process:
+### Reporting an issue
 
-1. Comment on the issue asking a maintainer to assign it to you. Briefly describe what you intend to do and mention any relevant experience or questions.
-2. Wait for a maintainer to approve the work and assign the issue to your GitHub account.
-3. **Start implementation only after GitHub shows the issue assigned to you.** Do not begin coding, writing tests or documentation for the task, create a draft pull request, or submit a pull request before the assignment is confirmed.
+- Use GitHub Issues to report legitimate bugs, regressions, documentation gaps, and actionable improvements. Search existing issues first so that you do not create a duplicate.
+- Include enough context for maintainers to assess the report: what happened, what you expected, steps to reproduce where applicable, and relevant environment details. Remove secrets and personal information from logs, screenshots, and examples.
+- You do not need to be ready to fix an issue to report it. The project values accurate issue reports because they help maintainers understand and prioritize problems.
+- Do not publish suspected security vulnerabilities in a public issue. Follow [SECURITY.md](SECURITY.md) instead.
+- You may say that you would like to work on an issue you create, but creating the issue, proposing a solution, or expressing interest does not reserve the issue or grant permission to implement it.
+
+Maintainers will review new reports to check whether they are legitimate, sufficiently clear, in scope, and not duplicates. They may ask for more information, adjust the scope, defer the work, or close the report. **Only after a maintainer has verified the issue, approved the proposed scope, and explicitly assigned it to your GitHub account may you begin implementation.**
+
+### Requesting assignment and starting work
+
+This process applies to every issue, whether it was created by you or already existed:
+
+1. Comment on the issue asking a maintainer to assign it to you. Briefly describe what you intend to do and mention any relevant experience or questions. If you already stated your intent when creating the issue, you may refer to that request.
+2. Wait for a maintainer to verify the issue, approve the work and assign the issue to your GitHub account.
+3. **Start implementation only after GitHub shows the issue assigned to you by a maintainer.** Do not begin coding, writing tests or documentation for the task, create a draft pull request, or submit a pull request before the assignment is confirmed.
 4. If the issue is already assigned to someone else, or a pull request is already addressing it, do not start parallel work. Ask the maintainer before doing anything that could overlap.
 5. If you cannot continue, tell the maintainer so the assignment can be released for another contributor.
 
-A comment requesting assignment is not itself approval, and an issue labeled **help wanted** or **good first issue** is not permission to begin. Do not treat an unanswered request, a reaction, or an informal acknowledgement as an assignment.
-
-If an issue does not yet exist, open one and wait for a maintainer to approve the scope and assign it before starting implementation. This is especially important for new features, major refactors, provider integrations, and architectural changes.
+Opening an issue, requesting assignment, receiving a reaction or informal acknowledgement, or seeing a **help wanted** or **good first issue** label is not an assignment. Do not self-assign or treat an unanswered request as approval.
 
 Pull requests for issue work started without the required maintainer assignment may be closed without review to prevent duplicated effort and preserve a fair process. Maintainers will review contributions against the same policy; submitting a completed change does not retroactively grant an assignment.
 
