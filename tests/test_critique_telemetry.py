@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.agents.base_agent import FAILED_POSITION, AgentOutput
+import src.api.run as run_mod
 from src.api.events import (
     ConsensusUpdatedPayload,
     CritiqueActivityPayload,
@@ -692,6 +693,86 @@ async def test_cancelled_run_reports_critiques_that_had_finished(
     # Reported before the run ends, so clients still apply it.
     names = [e["event_type"] for e in events]
     assert names.index("execution.cancelled") > names.index("critique.activity") + 1
+
+
+async def test_web_stop_delivers_an_outcome_that_was_not_sent_yet(
+    orchestrator: Orchestrator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A critique ends, and Stop arrives before its event reaches the browser."""
+    one_ended = asyncio.Event()
+
+    async def one_hangs(
+        self: DebateManager, agent: Any, question: str, *args: Any
+    ) -> AgentOutput:
+        if agent.agent_id == "agent_02":
+            await asyncio.sleep(30)
+        one_ended.set()
+        return _output(agent.agent_id)
+
+    monkeypatch.setattr(DebateManager, "_agent_critique", one_hangs)
+    monkeypatch.setattr(
+        "src.orchestration.orchestrator.Orchestrator", lambda: orchestrator
+    )
+    for provider in orchestrator.router._providers.values():
+        for role in ("solver", "critic"):
+            provider._scripts[role] = {
+                **provider._scripts[role],
+                "position": f"{role} view",
+                "confidence": 0.5,
+                "evidence": [],
+                "sources": [],
+                "supports": [],
+                "disagrees_with": [],
+            }
+    entry = run_mod._RunEntry(run_id="run-stop", created_at=run_mod._now(), ip="ip")
+    monkeypatch.setattr(run_mod, "_runs", {"run-stop": entry})
+    monkeypatch.setattr(run_mod, "client_ip", lambda request: "ip")
+    entry.task = asyncio.create_task(
+        run_mod._execute_run(
+            "run-stop",
+            "1635+76=?",
+            5,
+            {},
+            set(),
+            {},
+            [],
+            entry,
+            router_override=orchestrator.router,
+        )
+    )
+    await asyncio.wait_for(one_ended.wait(), timeout=10)
+    # The critique has ended, but the browser has not been told yet.
+    sent: list[dict] = []
+    while not entry.queue.empty():
+        sent.append(entry.queue.get_nowait())
+    assert _data(sent, "critique.activity")[-1]["completed"] == 0
+
+    assert (await run_mod.cancel_run("run-stop", None)).status_code == 202  # type: ignore[arg-type]
+    rest: list[dict] = []
+    while (item := await asyncio.wait_for(entry.queue.get(), timeout=5)) is not None:
+        rest.append(item)
+    final = _data(rest, "critique.activity")[-1]
+    assert (final["attempted"], final["completed"], final["failed"]) == (2, 1, 0)
+    # The stream ends as cancelled, not as a failure.
+    assert rest[-1]["event_type"] == "run.finished"
+    assert rest[-1]["status"] == "cancelled"
+    assert "message" not in rest[-1]
+    await asyncio.sleep(0)
+    assert run_mod._runs == {}
+
+
+async def test_only_the_owner_can_stop_a_web_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = run_mod._RunEntry(run_id="run-own", created_at=run_mod._now(), ip="owner")
+    entry.task = asyncio.create_task(asyncio.sleep(30))
+    monkeypatch.setattr(run_mod, "_runs", {"run-own": entry})
+    monkeypatch.setattr(run_mod, "client_ip", lambda request: "someone else")
+    for run_id in ("run-own", "run-unknown"):
+        response = await run_mod.cancel_run(run_id, None)  # type: ignore[arg-type]
+        assert response.status_code == 404
+    assert not entry.task.cancelling()
+    entry.task.cancel()
 
 
 async def test_blocked_subscriber_cannot_stop_synthesis_after_a_strike_timeout(

@@ -1,3 +1,5 @@
+import http from "node:http"
+import type { AddressInfo } from "node:net"
 import { test, expect } from "@playwright/test"
 
 const CANARY_KEY = "sk-CANARY-123456789-TEST-KEY"
@@ -223,6 +225,72 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
           scrollsSideways: document.documentElement.scrollWidth > window.innerWidth,
         }
       })).toEqual({ answerCutOff: false, composerCoversSidebar: false, scrollsSideways: false })
+    }
+  })
+
+  test("Stop keeps a critique outcome that had not reached the browser yet", async ({ page }) => {
+    // A real server, because page.route cannot hold a stream open.
+    let sendRest: () => void = () => {}
+    const server = http.createServer((req, res) => {
+      const cors = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "*",
+        "Access-Control-Allow-Methods": "POST",
+      }
+      req.resume()
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, cors).end()
+        return
+      }
+      if (req.url?.endsWith("/cancel")) {
+        res.writeHead(202, cors).end("{}")
+        sendRest()
+        return
+      }
+      res.writeHead(200, { ...cors, "Content-Type": "text/event-stream" })
+      const send = (event: object) => res.write(`data: ${JSON.stringify(event)}\n\n`)
+      const counts = { round: 2, kind: "debate", attempted: 2, completed: 0, failed: 0, independent_reruns: 0 }
+      send({ event_type: "run.started", run_id: "run-1" })
+      send({ event_type: "team.ready", data: { roles: [] } })
+      send({ event_type: "critique.activity", data: counts })
+      // One critique ends now, but its event is only sent after Stop.
+      sendRest = () => {
+        send({ event_type: "critique.activity", data: { ...counts, completed: 1 } })
+        send({ event_type: "execution.cancelled", data: { status: "cancelled" } })
+        send({ event_type: "run.finished", run_id: "run-1", status: "cancelled" })
+        res.end()
+      }
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    try {
+      await page.route("**/api/run", (route) => route.continue({ url: `${origin}/api/run` }))
+      await page.route("**/api/run/*/cancel", (route) =>
+        route.continue({ url: origin + new URL(route.request().url()).pathname }),
+      )
+      await page.goto("/settings")
+      await unlockVault(page)
+      for (const provider of ["groq", "openrouter"]) {
+        const card = page.getByTestId(`provider-card-${provider}`)
+        await card.locator('input[type="password"]').fill(CANARY_KEY)
+        await card.getByRole("button", { name: /Test Saved Key|Save & Test/i }).click()
+        await expect(card.getByTestId(`test-result-${provider}`)).toContainText(/valid/i, { timeout: 10000 })
+      }
+      await page.getByRole("link", { name: /Back to investigation/i }).click()
+      await page.locator("#research-question").fill("Stop me in a debate")
+      await page.getByRole("button", { name: /Start run/i }).click()
+
+      const critiques = page.getByTestId("execution-details-sidebar").getByRole("region", { name: "Critiques" })
+      await expect(critiques).toContainText("0 completed · 0 failed · 2 in progress")
+      await page.getByRole("button", { name: "Stop", exact: true }).click()
+      const outcome = "2 attempted · 1 completed · 0 failed · 1 without a recorded outcome"
+      await expect(critiques).toContainText(outcome)
+      await expect(page.getByText("Run cancelled before completing.").first()).toBeVisible()
+      await page.reload()
+      await expect(critiques).toContainText(outcome)
+    } finally {
+      server.closeAllConnections()
+      server.close()
     }
   })
 

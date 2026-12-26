@@ -1591,7 +1591,8 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - `src/orchestration/orchestrator.py`: an adversarial critique that ended just before a cancellation keeps its outcome, which is reported before `execution.cancelled`.
 - `src/api/executions.py`: live events are held while a reconnecting WebSocket replays, then sent in order. A client that stalls during replay is dropped like any other.
 - `src/api/executions.py`: a client that misses an event because the whole delivery ran out of time is closed, so it reconnects and replays.
-- `src/orchestration/debate.py`: critique counts are reported as each critique ends, so a run stopped in the web app keeps the outcomes up to then.
+- `src/orchestration/debate.py`: critique counts are reported as each critique ends, so a client that loses its connection keeps the outcomes up to then.
+- `src/api/run.py`, `frontend/src/lib/live-run.ts`: Stop asks the server to cancel and waits up to 3 seconds for the last events, so an outcome still on its way is kept.
 - `src/api/executions.py`: a dropped client is told to reconnect as soon as it reads again. Before, it could wait up to 40 seconds for the server's keepalive.
 - `frontend/src/lib/run-metrics.ts`, `process-sidebar.tsx`: runs that did not record how their score was calculated say so instead of showing the weighted formula.
 - `frontend/src/lib/storage.ts`: when history reaches its size limit, saving and importing leave out run metrics before refusing an answer. The size is measured once when everything fits.

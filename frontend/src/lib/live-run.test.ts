@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { liveRun, MAX_LIVE_RUN_EVENTS } from "./live-run"
+import { liveRun, MAX_LIVE_RUN_EVENTS, STOP_GRACE_MS } from "./live-run"
 
 describe("liveRun browser lifecycle", () => {
   afterEach(() => {
@@ -36,6 +36,59 @@ describe("liveRun browser lifecycle", () => {
     expect(signal.aborted).toBe(true)
     expect(liveRun.get("local-test")?.status).toBe("cancelled")
     expect(liveRun.cancel("local-test")).toBe(false)
+  })
+
+  describe("stop", () => {
+    const begin = () => {
+      const signal = liveRun.begin("local-test", "Question", 5, [])
+      liveRun.append("local-test", { event_type: "run.started", run_id: "run-1" })
+      return signal
+    }
+
+    it("keeps the stream open for the last events, then ends as cancelled", () => {
+      const signal = begin()
+      const requestCancel = vi.fn(() => Promise.resolve())
+      expect(liveRun.stop("local-test", requestCancel)).toBe(true)
+      expect(requestCancel).toHaveBeenCalledWith("run-1")
+      expect(signal.aborted).toBe(false)
+
+      liveRun.append("local-test", { event_type: "critique.activity", data: { completed: 1 } })
+      liveRun.append("local-test", { event_type: "run.finished", status: "cancelled" })
+      expect(signal.aborted).toBe(false)
+      expect(liveRun.get("local-test")?.status).toBe("cancelled")
+      expect(liveRun.get("local-test")?.events.map((event) => event.event_type)).toContain("critique.activity")
+    })
+
+    it("closes the stream when the server takes too long", () => {
+      vi.useFakeTimers()
+      const signal = begin()
+      liveRun.stop("local-test", () => new Promise(() => {}))
+      vi.advanceTimersByTime(STOP_GRACE_MS - 1)
+      expect(signal.aborted).toBe(false)
+      vi.advanceTimersByTime(1)
+      expect(signal.aborted).toBe(true)
+      expect(liveRun.get("local-test")?.status).toBe("cancelled")
+      vi.useRealTimers()
+    })
+
+    it("closes the stream at once when the server cannot be asked", async () => {
+      const signal = begin()
+      liveRun.stop("local-test", () => Promise.reject(new Error("offline")))
+      await vi.waitFor(() => expect(signal.aborted).toBe(true))
+    })
+
+    it("closes the stream at once on a second press, or before the run has an ID", () => {
+      const pressedTwice = begin()
+      liveRun.stop("local-test", () => new Promise(() => {}))
+      liveRun.stop("local-test", () => new Promise(() => {}))
+      expect(pressedTwice.aborted).toBe(true)
+
+      const notStarted = liveRun.begin("local-test", "Question", 5, [])
+      const requestCancel = vi.fn(() => Promise.resolve())
+      liveRun.stop("local-test", requestCancel)
+      expect(notStarted.aborted).toBe(true)
+      expect(requestCancel).not.toHaveBeenCalled()
+    })
   })
 
   it("retains canonical completion data after ordinary progress reaches its cap", () => {

@@ -871,6 +871,12 @@ Append-only log of significant technical and product decisions.
 - Decision: Send each event to all desktop sockets in parallel, with 2 seconds per socket (`WS_SEND_SECONDS`). A socket that stalls is dropped and closed. The close waits in the background for up to 60 seconds (`WS_CLOSE_SECONDS`), so the client is told to reconnect as soon as it reads again. The orchestrator also limits each whole delivery to 3 seconds (`PROGRESS_SEND_SECONDS`) as a backstop. Critique outcomes are counted before delivery is attempted. The 3-second limit also covers the database writes before sending, so it can expire first; sockets that had not received the event are then dropped and closed as well.
 - Consequences: A stalled socket delays a run once, briefly, and does not affect other clients. Desktop events are stored before they are sent, so a closed client can reconnect and replay them. The hosted stream uses an in-memory queue and is unaffected.
 
+## 2026-12-26 — Issue #182: Stop asks the server before closing the stream
+
+- Context: Stop in the web app closed the SSE stream, which cancels the run. An outcome that was still queued or in transit was lost, so a critique that had just ended was saved without one.
+- Decision: Add `POST /api/run/{run_id}/cancel`. It cancels the run through the existing cleanup path and leaves the stream open. The browser keeps listening until `run.finished`, for at most 3 seconds (`STOP_GRACE_MS`). It closes the stream at once, as before, if the request fails, the run has no ID yet, or Stop is pressed again. The run ID is random and only sent to the client that started the run, and the request must come from the same IP address.
+- Consequences: Web mode stays stateless, and closing the page still cancels the run. A stopped run can take up to 3 seconds to show as cancelled. The experimental desktop shell still closes the stream at once.
+
 ## 2026-12-26 — Issue #182: live events wait for a reconnecting client's replay
 
 - Context: A desktop WebSocket was registered for live events before its replay had finished, so a new event could arrive ahead of older ones. Clients ignore events older than the last one they saw, so those updates were lost. This was already the case before #182.

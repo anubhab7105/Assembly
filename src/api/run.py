@@ -437,6 +437,17 @@ async def _execute_run(
                     "usage": usage,
                 }
             )
+        elif result_status == "cancelled":
+            # Stopped by the user, so there is no failure to explain.
+            await entry.queue.put(
+                {
+                    "event_type": "run.finished",
+                    "run_id": run_id,
+                    "status": result_status,
+                    "usage": usage,
+                    "stage": stage_holder["stage"],
+                }
+            )
         else:
             # The orchestrator settled without an exception but did not
             # complete (e.g. status "failed"): emit safe diagnostics so the
@@ -502,6 +513,22 @@ async def _execute_run(
         provider_keys.clear()
         if search_keys is not None:
             search_keys.clear()
+
+
+@router.post("/{run_id}/cancel")
+async def cancel_run(run_id: str, request: Request) -> JSONResponse:
+    """Cancel a run but leave its stream open, so the last events still arrive.
+
+    Closing the stream also cancels the run, but loses what was not sent yet,
+    such as the outcome of a critique that had just ended. The ID is only known
+    to the client that started the run.
+    """
+    entry = _runs.get(run_id)
+    if entry is None or entry.ip != client_ip(request):
+        return JSONResponse(status_code=404, content={"detail": "Run not found."})
+    if entry.task is not None and not entry.task.done():
+        _finish_stream_entry(entry)
+    return JSONResponse(status_code=202, content={"status": "cancelling"})
 
 
 @router.post("", response_class=StreamingResponse)

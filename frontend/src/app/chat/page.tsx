@@ -204,6 +204,7 @@ function ChatWorkspaceContent() {
   } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const threadEndRef = useRef<HTMLDivElement>(null)
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [status, setStatus] = useState<ChatStatus | null>(null)
   const [selection, setSelection] = useState<ModelSelection>({ selected: [], pins: {} })
@@ -1509,12 +1510,13 @@ function ChatWorkspaceContent() {
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation()
-                                    liveRun.cancel(entry.runId)
+                                    setStoppingRunId(entry.runId)
+                                    liveRun.stop(entry.runId, (runId) => ApiClient.cancelRun(runId))
                                   }}
                                   className="ag-stop-btn"
                                 >
                                   <Square className="size-3" aria-hidden />
-                                  Stop
+                                  {stoppingRunId === entry.runId ? "Stopping…" : "Stop"}
                                 </button>
                               </div>
                             </div>

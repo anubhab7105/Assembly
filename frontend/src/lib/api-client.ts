@@ -278,6 +278,17 @@ export class ApiClient {
     return { status, usage, stage, errorCode, errorClass, message }
   }
 
+  /** Cancel a web run without closing its stream, so its last events still arrive. */
+  static async cancelRun(runId: string): Promise<void> {
+    // The desktop shell only holds a ticket for the stream itself.
+    if (isDesktopTauriRuntime()) throw new Error("Not available in the desktop app.")
+    const response = await fetch(`${env.apiUrl}/api/run/${encodeURIComponent(runId)}/cancel`, {
+      method: "POST",
+      headers: this.headers(),
+    })
+    if (!response.ok) throw new Error(`Cancel failed: ${response.status}`)
+  }
+
   static async cancelExecution(id: string): Promise<{ status: string }> {
     if (isDesktopTauriRuntime()) {
       return desktopBackendRequest<{ status: string }>({

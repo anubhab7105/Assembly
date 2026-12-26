@@ -196,7 +196,7 @@ Critique activity is counted separately from disagreements and rounds. `critique
 - `failed`: reviews that raised an error, timed out, or returned the error placeholder.
 - `independent_reruns`: agents with no peer answer to review, which re-ran alone. These are not critiques.
 
-The event is sent when the calls start, as calls end, and with the final counts; each one replaces the one before. If a run is stopped in between, calls that had already ended keep their outcome and the rest have none. This also holds for Stop in the web app, which closes the stream and so receives nothing sent later. `execution.completed.critique_activity` lists the final counts for every round: `[]` means no critique round ran, and a missing value means it was not recorded. Saved runs without these fields show "Not recorded".
+The event is sent when the calls start, as calls end, and with the final counts; each one replaces the one before. If a run is stopped in between, calls that had already ended keep their outcome and the rest have none. Stop in the web app calls `POST /api/run/{run_id}/cancel` and keeps the stream open for up to 3 seconds, so outcomes that were still on their way also arrive. If the page is closed or the connection drops, only what had already arrived is kept. `execution.completed.critique_activity` lists the final counts for every round: `[]` means no critique round ran, and a missing value means it was not recorded. Saved runs without these fields show "Not recorded".
 
 ### Anti-echo checks
 
