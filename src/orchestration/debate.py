@@ -23,6 +23,10 @@ from src.orchestration.time_controller import TaskTracker
 from src.orchestration.workspace import EventType, WorkspaceEvent, workspace
 
 
+class RoundDeadlineExceeded(TimeoutError):
+    """Assembly's own per-call deadline expired, not a provider timeout."""
+
+
 class DebateManager:
     """
     Manages multi-round agent debates.
@@ -365,12 +369,19 @@ class DebateManager:
                 if context
                 else await agent.critique(question, others, round_number)
             )
-        async with asyncio.timeout(timeout_s):
-            return (
-                await agent.critique(question, others, round_number, context=context)
-                if context
-                else await agent.critique(question, others, round_number)
-            )
+        try:
+            async with asyncio.timeout(timeout_s) as deadline:
+                return (
+                    await agent.critique(
+                        question, others, round_number, context=context
+                    )
+                    if context
+                    else await agent.critique(question, others, round_number)
+                )
+        except TimeoutError as exc:
+            if deadline.expired():
+                raise RoundDeadlineExceeded("debate critique deadline") from exc
+            raise
 
     @staticmethod
     async def _timed_run(
@@ -387,10 +398,15 @@ class DebateManager:
                 if attachment_context
                 else None,
             )
-        async with asyncio.timeout(timeout_s):
-            return await agent.run(
-                question,
-                context={"attachment_context": attachment_context}
-                if attachment_context
-                else None,
-            )
+        try:
+            async with asyncio.timeout(timeout_s) as deadline:
+                return await agent.run(
+                    question,
+                    context={"attachment_context": attachment_context}
+                    if attachment_context
+                    else None,
+                )
+        except TimeoutError as exc:
+            if deadline.expired():
+                raise RoundDeadlineExceeded("debate solo-run deadline") from exc
+            raise

@@ -5,9 +5,15 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
+
+from src.agents.base_agent import AgentOutput, BaseAgent
 from src.agents.solver import SolverAgent
 from src.orchestration.agent_manager import AgentManager
-from src.orchestration.circuit_breaker import cross_run_health
+from src.orchestration.circuit_breaker import CircuitBreaker, cross_run_health
+from src.orchestration.consensus import ConsensusEngine, ConsensusReport
+from src.orchestration.debate import DebateManager
+from src.orchestration.orchestrator import Orchestrator
 from src.providers.base import ChatMessage, ProviderResponse
 from src.providers.router import RoutingDecision
 
@@ -215,3 +221,67 @@ async def test_inner_timeout_on_validation_fallback_still_charges_cross_run_heal
         assert cross_run_health()._failures.get(("m-fallback-c", "solver")) == 1
     finally:
         cross_run_health().reset()
+
+
+@pytest.mark.parametrize("provider_timeout", [False, True])
+async def test_debate_deadline_charges_only_the_per_run_breaker(
+    monkeypatch: pytest.MonkeyPatch,
+    orchestrator: Orchestrator,
+    provider_timeout: bool,
+) -> None:
+    """Assembly's debate deadline is run-local; a provider timeout is not."""
+    real_critique = DebateManager._agent_critique
+    breaker_failures: list[str] = []
+
+    async def _critique(self: BaseAgent, *args: Any, **kwargs: Any) -> AgentOutput:
+        if provider_timeout:
+            raise TimeoutError("provider timeout")
+        await asyncio.sleep(30)
+        raise AssertionError("unreachable")
+
+    async def _short_deadline(
+        self: DebateManager,
+        agent: BaseAgent,
+        question: str,
+        others: list[AgentOutput],
+        round_number: int,
+        timeout_s: float | None = None,
+        attachment_context: str = "",
+    ) -> AgentOutput:
+        return await real_critique(
+            self, agent, question, others, round_number, 0.02, attachment_context
+        )
+
+    def _record(self: CircuitBreaker, model: str, role: str) -> None:
+        breaker_failures.append(model)
+
+    monkeypatch.setattr(BaseAgent, "critique", _critique)
+    monkeypatch.setattr(DebateManager, "_agent_critique", _short_deadline)
+    monkeypatch.setattr(CircuitBreaker, "record_failure", _record)
+    monkeypatch.setattr(
+        ConsensusEngine,
+        "evaluate",
+        lambda *args, **kwargs: ConsensusReport(
+            score=0.3,
+            decision="DEBATE",
+            reason="open disagreement",
+            factors={"agreement": 0.5, "contradiction_ratio": 0.5},
+            open_disagreements=[
+                {"agent_id": "agent_01", "disagrees_with": ["agent_02"]}
+            ],
+            new_info_rate=1.0,
+            agreement_count=0,
+            disagreement_count=1,
+            average_confidence=0.6,
+            round_number=1,
+        ),
+    )
+
+    await orchestrator.execute(
+        execution_id=f"exec-debate-deadline-{provider_timeout}",
+        question="Should we adopt microservices or a modular monolith?",
+        time_budget_minutes=3,
+    )
+
+    assert breaker_failures
+    assert bool(cross_run_health()._failures) is provider_timeout

@@ -46,7 +46,7 @@ from src.orchestration.composer import (
     extract_claim_source_candidates,
 )
 from src.orchestration.consensus import ConsensusEngine, ConsensusReport
-from src.orchestration.debate import DebateManager
+from src.orchestration.debate import DebateManager, RoundDeadlineExceeded
 from src.orchestration.planner import Planner, extract_current_question
 from src.orchestration.time_controller import (
     Deadline,
@@ -1419,6 +1419,7 @@ class Orchestrator:
                     or 0.0
                 )
                 settled_ids: set[str] = set()
+                deadline_ids: set[str] = set()
 
                 def _on_debate_settled(
                     settled_agent: object,
@@ -1428,6 +1429,8 @@ class Orchestrator:
                     if not aid:
                         return
                     settled_ids.add(aid)
+                    if isinstance(settled_outcome, RoundDeadlineExceeded):
+                        deadline_ids.add(aid)
                     role = str(getattr(settled_agent, "agent_type", "") or "")
                     if isinstance(settled_outcome, asyncio.CancelledError):
                         agent_manager._clear_inflight_fallback(role, aid)
@@ -1478,9 +1481,12 @@ class Orchestrator:
                             agent_manager.breaker.record_failure(
                                 failed_model, failed_agent.agent_type
                             )
-                            cross_run_health().record_failure(
-                                failed_model, failed_agent.agent_type
-                            )
+                            # Assembly's own deadline says nothing about the
+                            # provider, so it stays on the per-run breaker.
+                            if o.agent_id not in deadline_ids:
+                                cross_run_health().record_failure(
+                                    failed_model, failed_agent.agent_type
+                                )
                 await emit_breaker_trips()
 
                 # Aggregate token usage from debate round (fresh calls only;
