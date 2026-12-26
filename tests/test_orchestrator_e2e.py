@@ -1,7 +1,7 @@
 """End-to-end orchestrator execution using only MockProvider (zero network)."""
 
 import asyncio
-from typing import Any
+from typing import Any, NoReturn
 
 from src.orchestration.orchestrator import Orchestrator
 from src.orchestration.workspace import EventType, WorkspaceEvent, workspace
@@ -451,3 +451,853 @@ async def test_single_family_outputs_cap_high_confidence_in_answer_and_event(
     assert len(completed) == 1
     assert completed[0]["data"]["confidence_label"] == "medium"
     assert any("confidence reduced from High to Moderate" in w for w in result.warnings)
+
+
+async def test_failed_synthesis_provider_excluded_from_attribution(
+    orchestrator: Orchestrator,
+) -> None:
+    """When synthesis fails on a distinct provider, it must not be credited anywhere."""
+    from types import SimpleNamespace
+
+    from src.providers.mock_provider import MockProvider
+
+    mock_a = MockProvider(provider_name="mock-a")
+    mock_b = MockProvider(provider_name="mock-b")
+    mock_c = MockProvider(provider_name="mock-c")
+    orchestrator.router._providers = {
+        "mock-a": mock_a,
+        "mock-b": mock_b,
+        "mock-c": mock_c,
+    }
+    for prov in (mock_a, mock_b, mock_c):
+        prov._scripts["solver"] = {
+            **prov._scripts["solver"],
+            "position": "2 + 2 = 4",
+            "confidence": 0.9,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+        prov._scripts["critic"] = {
+            **prov._scripts["critic"],
+            "position": "2 + 2 = 4",
+            "confidence": 0.9,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+
+    def _route_team(
+        team_spec: list[dict[str, str]],
+        problem_type: str = "general",
+        complexity: str = "medium",
+        time_budget_minutes: int | None = None,
+        allowed_families: list[str] | None = None,
+    ) -> SimpleNamespace:
+        decisions = [
+            SimpleNamespace(
+                provider=mock_a if idx % 2 == 0 else mock_b,
+                provider_name="mock-a" if idx % 2 == 0 else "mock-b",
+                model="model-a" if idx % 2 == 0 else "model-b",
+                family="gemini" if idx % 2 == 0 else "llama",
+                role=spec.get("agent_type", "solver"),
+                reason="test team assignment",
+            )
+            for idx, spec in enumerate(team_spec)
+        ]
+        return SimpleNamespace(
+            decisions=decisions,
+            degraded=False,
+            warnings=[],
+            families=["gemini", "llama"],
+        )
+
+    async def _fail_synth(*args: Any, **kwargs: Any) -> NoReturn:
+        raise TimeoutError("mock-c timed out")
+
+    orig_route = orchestrator.router.route
+
+    def _route_with_synth_c(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("agent_type") == "synthesizer":
+            return SimpleNamespace(
+                provider=mock_c,
+                provider_name="mock-c",
+                model="model-c",
+                family="qwen",
+                role="synthesizer",
+                reason="test synth on mock-c",
+            )
+        return orig_route(*args, **kwargs)
+
+    orchestrator.router.route_team = _route_team  # type: ignore[method-assign]
+    orchestrator.router.route = _route_with_synth_c  # type: ignore[method-assign]
+    mock_c.generate = _fail_synth  # type: ignore[method-assign]
+
+    events: list[dict] = []
+
+    async def _collect(event: dict) -> None:
+        events.append(event)
+
+    result = await orchestrator.execute(
+        execution_id="test-exec-synth-fail-attribution",
+        question="2+2=?",
+        time_budget_minutes=5,
+        on_progress=_collect,
+    )
+    assert result.status == "completed"
+    assert "mock-c" not in result.providers_used
+    assert set(result.providers_used).issubset({"mock-a", "mock-b"})
+    assert "mock-a" in result.providers_used
+
+    completed = [e for e in events if e["event_type"] == "execution.completed"]
+    assert len(completed) == 1
+    assert completed[0]["data"]["providers_used"] == result.providers_used
+
+    footer = result.answer.rsplit("🤖", 1)[-1]
+    assert "Mock-C" not in footer
+    assert "mock-c" not in footer.lower()
+    for prov in result.providers_used:
+        assert prov.title() in footer
+
+    assert any("synthesis" in w.lower() for w in result.warnings)
+
+
+async def test_successful_synthesis_provider_included_in_attribution(
+    orchestrator: Orchestrator,
+) -> None:
+    """When synthesis succeeds on a distinct provider, it IS credited everywhere."""
+    from types import SimpleNamespace
+
+    from src.providers.mock_provider import MockProvider
+
+    mock_a = MockProvider(provider_name="mock-a")
+    mock_b = MockProvider(provider_name="mock-b")
+    mock_c = MockProvider(provider_name="mock-c")
+    orchestrator.router._providers = {
+        "mock-a": mock_a,
+        "mock-b": mock_b,
+        "mock-c": mock_c,
+    }
+    for prov in (mock_a, mock_b, mock_c):
+        prov._scripts["solver"] = {
+            **prov._scripts["solver"],
+            "position": "2 + 2 = 4",
+            "confidence": 0.9,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+        prov._scripts["critic"] = {
+            **prov._scripts["critic"],
+            "position": "2 + 2 = 4",
+            "confidence": 0.9,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+
+    def _route_team(
+        team_spec: list[dict[str, str]],
+        problem_type: str = "general",
+        complexity: str = "medium",
+        time_budget_minutes: int | None = None,
+        allowed_families: list[str] | None = None,
+    ) -> SimpleNamespace:
+        decisions = [
+            SimpleNamespace(
+                provider=mock_a if idx % 2 == 0 else mock_b,
+                provider_name="mock-a" if idx % 2 == 0 else "mock-b",
+                model="model-a" if idx % 2 == 0 else "model-b",
+                family="gemini" if idx % 2 == 0 else "llama",
+                role=spec.get("agent_type", "solver"),
+                reason="test team assignment",
+            )
+            for idx, spec in enumerate(team_spec)
+        ]
+        return SimpleNamespace(
+            decisions=decisions,
+            degraded=False,
+            warnings=[],
+            families=["gemini", "llama"],
+        )
+
+    orig_route = orchestrator.router.route
+
+    def _route_with_synth_c(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("agent_type") == "synthesizer":
+            return SimpleNamespace(
+                provider=mock_c,
+                provider_name="mock-c",
+                model="model-c",
+                family="qwen",
+                role="synthesizer",
+                reason="test synth on mock-c",
+            )
+        return orig_route(*args, **kwargs)
+
+    orchestrator.router.route_team = _route_team  # type: ignore[method-assign]
+    orchestrator.router.route = _route_with_synth_c  # type: ignore[method-assign]
+
+    events: list[dict] = []
+
+    async def _collect(event: dict) -> None:
+        events.append(event)
+
+    result = await orchestrator.execute(
+        execution_id="test-exec-synth-ok-attribution",
+        question="2+2=?",
+        time_budget_minutes=5,
+        on_progress=_collect,
+    )
+    assert result.status == "completed"
+    assert "mock-c" in result.providers_used
+
+    completed = [e for e in events if e["event_type"] == "execution.completed"]
+    assert len(completed) == 1
+    assert completed[0]["data"]["providers_used"] == result.providers_used
+
+    footer = result.answer.rsplit("🤖", 1)[-1]
+    assert "Mock-C" in footer
+    for prov in result.providers_used:
+        assert prov.title() in footer
+
+
+async def test_failed_and_fallback_synthesis_sync_routing_state(
+    orchestrator: Orchestrator,
+) -> None:
+    """Failed synthesis records failed outcome; in-place fallback syncs routing."""
+    from types import SimpleNamespace
+
+    from src.providers.errors import ProviderDown
+    from src.providers.mock_provider import MockProvider
+
+    mock_a = MockProvider(provider_name="mock-a")
+    mock_b = MockProvider(provider_name="mock-b")
+    mock_c = MockProvider(provider_name="mock-c")
+    mock_d = MockProvider(provider_name="mock-d")
+    orchestrator.router._providers = {
+        "mock-a": mock_a,
+        "mock-b": mock_b,
+        "mock-c": mock_c,
+        "mock-d": mock_d,
+    }
+
+    def _route_team(
+        team_spec: list[dict[str, str]],
+        problem_type: str = "general",
+        complexity: str = "medium",
+        time_budget_minutes: int | None = None,
+        allowed_families: list[str] | None = None,
+    ) -> SimpleNamespace:
+        decisions = [
+            SimpleNamespace(
+                provider=mock_a if idx % 2 == 0 else mock_b,
+                provider_name="mock-a" if idx % 2 == 0 else "mock-b",
+                model="model-a" if idx % 2 == 0 else "model-b",
+                family="gemini" if idx % 2 == 0 else "llama",
+                role=spec.get("agent_type", "solver"),
+                reason="team",
+            )
+            for idx, spec in enumerate(team_spec)
+        ]
+        return SimpleNamespace(
+            decisions=decisions,
+            degraded=False,
+            warnings=[],
+            families=["gemini", "llama"],
+        )
+
+    orig_route = orchestrator.router.route
+
+    def _route_synth(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("agent_type") == "synthesizer":
+            return SimpleNamespace(
+                provider=mock_c,
+                provider_name="mock-c",
+                model="model-c",
+                family="qwen",
+                role="synthesizer",
+                reason="initial synth",
+            )
+        return orig_route(*args, **kwargs)
+
+    async def _fail_down(*args: Any, **kwargs: Any) -> Any:
+        raise ProviderDown("mock-c", "synth down")
+
+    orchestrator.router.route_team = _route_team  # type: ignore[method-assign]
+    orchestrator.router.route = _route_synth  # type: ignore[method-assign]
+    mock_c.generate = _fail_down  # type: ignore[method-assign]
+
+    # Case 1: no fallback -> failed outcome recorded on synthesizer.
+    orchestrator.router.fallback_for = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    failed_res = await orchestrator.execute(
+        execution_id="test-exec-synth-outcome-fail",
+        question="2+2=?",
+        time_budget_minutes=5,
+    )
+    synth_active = next(
+        e for e in failed_res.active_assignments if e["agent_type"] == "synthesizer"
+    )
+    synth_info = next(e for e in failed_res.routing if e["agent_type"] == "synthesizer")
+    assert synth_active["attempt_outcome"] == "failed"
+    assert synth_info["attempt_outcome"] == "failed"
+    assert synth_info["provenance_source"] == "assigned_only"
+
+    # Case 2: in-place fallback -> routing & active_assignments reflect fallback.
+    def _synth_fb(decision: Any, error: Exception, **kwargs: Any) -> Any:
+        if getattr(decision, "role", "") == "synthesizer":
+            return SimpleNamespace(
+                provider=mock_d,
+                provider_name="mock-d",
+                model="model-d",
+                family="mistral",
+                role="synthesizer",
+                reason="fallback synth",
+            )
+        return None
+
+    orchestrator.router.fallback_for = _synth_fb  # type: ignore[method-assign]
+    ok_res = await orchestrator.execute(
+        execution_id="test-exec-synth-outcome-fb",
+        question="2+2=?",
+        time_budget_minutes=5,
+    )
+    synth_active_fb = next(
+        e for e in ok_res.active_assignments if e["agent_type"] == "synthesizer"
+    )
+    synth_info_fb = next(e for e in ok_res.routing if e["agent_type"] == "synthesizer")
+    assert synth_active_fb["provider_name"] == "mock-d"
+    assert synth_active_fb["model"] == "model-d"
+    assert synth_active_fb["family"] == "mistral"
+    assert synth_active_fb["reason"] == "fallback synth"
+    assert synth_active_fb["attempt_outcome"] == "primary_success"
+    assert synth_info_fb["provider_name"] == "mock-d"
+    assert synth_info_fb["family"] == "mistral"
+
+
+async def test_adversarial_round_records_failed_attempt_outcome(
+    orchestrator: Orchestrator,
+) -> None:
+    """_run_adversarial_round marks critic failed on TimeoutError and Exception."""
+    from types import SimpleNamespace
+
+    from unittest.mock import patch
+
+    import pytest
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.budget_controller import BudgetController
+    from src.providers.mock_provider import MockProvider
+
+    p_a = MockProvider(provider_name="mock-a")
+    manager = AgentManager(SimpleNamespace(), "exec-adv-fail")
+    critic = manager._instantiate(
+        {"agent_type": "critic", "role_description": "c"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="mock-a",
+            model="m-a",
+            family="llama",
+            role="critic",
+            reason="primary",
+        ),
+        agent_id="agent_critic",
+    )
+
+    class _Engine:
+        def __init__(self, exc: Exception) -> None:
+            self._exc = exc
+
+        async def adversarial_round(self, *args: Any, **kwargs: Any) -> Any:
+            raise self._exc
+
+    async def _noop_emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    with (
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+            return_value=critic,
+        ),
+        pytest.raises(TimeoutError),
+    ):
+        await orchestrator._run_adversarial_round(
+            _Engine(TimeoutError("adv timeout")),
+            [critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert manager._latest_attempt_outcome["agent_critic"] == "failed"
+
+    manager.record_attempt_outcome("agent_critic", "not_run")
+    with patch(
+        "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+        return_value=critic,
+    ):
+        res = await orchestrator._run_adversarial_round(
+            _Engine(ValueError("adv boom")),
+            [critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert res is None
+    assert manager._latest_attempt_outcome["agent_critic"] == "failed"
+
+
+async def test_adversarial_round_none_does_not_mark_critic_failed(
+    orchestrator: Orchestrator,
+) -> None:
+    """None return from adversarial_round returns None without marking critic failed."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.budget_controller import BudgetController
+    from src.providers.mock_provider import MockProvider
+
+    p_a = MockProvider(provider_name="mock-a")
+    manager = AgentManager(SimpleNamespace(), "exec-adv-none")
+    critic = manager._instantiate(
+        {"agent_type": "critic", "role_description": "c"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="mock-a",
+            model="m-a",
+            family="llama",
+            role="critic",
+            reason="primary",
+        ),
+        agent_id="agent_critic",
+    )
+    manager.record_attempt_outcome("agent_critic", "primary_success")
+
+    class _NoneEngine:
+        async def adversarial_round(self, *args: Any, **kwargs: Any) -> Any:
+            return None
+
+    async def _noop_emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    with patch(
+        "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+        return_value=critic,
+    ):
+        res = await orchestrator._run_adversarial_round(
+            _NoneEngine(),
+            [critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert res is None
+    assert manager._latest_attempt_outcome["agent_critic"] == "primary_success"
+
+
+async def test_failed_and_cancelled_execution_preserve_routing(
+    orchestrator: Orchestrator,
+) -> None:
+    """Failed and cancelled returns still expose routing/active_assignments."""
+    import asyncio
+    from unittest.mock import patch
+
+    with patch(
+        "src.orchestration.agent_manager.AgentManager.run_all_independent",
+        side_effect=RuntimeError("boom after create"),
+    ):
+        failed = await orchestrator.execute(
+            execution_id="test-exec-fail-routing",
+            question="2+2=?",
+            time_budget_minutes=5,
+        )
+    assert failed.status == "failed"
+    assert len(failed.routing) > 0
+    assert len(failed.active_assignments) > 0
+
+    with patch(
+        "src.orchestration.agent_manager.AgentManager.run_all_independent",
+        side_effect=asyncio.CancelledError(),
+    ):
+        cancelled = await orchestrator.execute(
+            execution_id="test-exec-cancel-routing",
+            question="2+2=?",
+            time_budget_minutes=5,
+        )
+    assert cancelled.status == "cancelled"
+    assert len(cancelled.routing) > 0
+    assert len(cancelled.active_assignments) > 0
+
+
+async def test_adversarial_round_failure_clears_inflight_critic_reservation(
+    orchestrator: Orchestrator,
+) -> None:
+    """Timeout, exception, cancel, or None from adversarial_round clears critic reservation."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import pytest
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.budget_controller import BudgetController
+    from src.providers.mock_provider import MockProvider
+
+    p_a = MockProvider(provider_name="mock-a")
+    p_b = MockProvider(provider_name="mock-b")
+    manager = AgentManager(SimpleNamespace(), "exec-adv-inflight-clear")
+    solver = manager._instantiate(
+        {"agent_type": "solver", "role_description": "s"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="mock-a",
+            model="m-a",
+            family="gemini",
+            role="solver",
+            reason="primary",
+        ),
+        agent_id="agent_solver",
+    )
+    critic = manager._instantiate(
+        {"agent_type": "critic", "role_description": "c"},
+        SimpleNamespace(
+            provider=p_b,
+            provider_name="mock-b",
+            model="m-b",
+            family="llama",
+            role="critic",
+            reason="primary",
+        ),
+        agent_id="agent_critic",
+    )
+    manager._sync_family_exclusions()
+
+    async def _noop_emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    class _ReservingEngine:
+        def __init__(self, outcome: BaseException | None) -> None:
+            self._outcome = outcome
+
+        async def adversarial_round(self, *args: Any, **kwargs: Any) -> Any:
+            manager._record_inflight_fallback("critic", "agent_critic", "qwen")
+            assert "qwen" in solver._forbid_families
+            if self._outcome is not None:
+                raise self._outcome
+            return None
+
+    with (
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+            return_value=critic,
+        ),
+        pytest.raises(TimeoutError),
+    ):
+        await orchestrator._run_adversarial_round(
+            _ReservingEngine(TimeoutError("timeout")),
+            [solver, critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert manager._inflight_critic_families == {}
+    assert "qwen" not in solver._forbid_families
+
+    with patch(
+        "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+        return_value=critic,
+    ):
+        res = await orchestrator._run_adversarial_round(
+            _ReservingEngine(ValueError("eval failed")),
+            [solver, critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert res is None
+    assert manager._inflight_critic_families == {}
+    assert "qwen" not in solver._forbid_families
+
+    with (
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+            return_value=critic,
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await orchestrator._run_adversarial_round(
+            _ReservingEngine(asyncio.CancelledError()),
+            [solver, critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert manager._inflight_critic_families == {}
+    assert "qwen" not in solver._forbid_families
+
+    with patch(
+        "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+        return_value=critic,
+    ):
+        res = await orchestrator._run_adversarial_round(
+            _ReservingEngine(None),
+            [solver, critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert res is None
+    assert manager._inflight_critic_families == {}
+    assert "qwen" not in solver._forbid_families
+
+
+async def test_cancelled_direct_rounds_record_not_run_and_preserve_prior_provenance(
+    orchestrator: Orchestrator,
+) -> None:
+    """Cancelled adversarial and debate rounds record not_run without losing earlier provenance."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import pytest
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.budget_controller import BudgetController
+    from src.orchestration.consensus import ConsensusReport
+    from src.providers.mock_provider import MockProvider
+
+    # 1. Adversarial round cancellation after a prior completed contribution.
+    p_a = MockProvider(provider_name="mock-a")
+    manager = AgentManager(SimpleNamespace(), "exec-adv-cancel")
+    critic = manager._instantiate(
+        {"agent_type": "critic", "role_description": "c"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="mock-a",
+            model="m-a",
+            family="llama",
+            role="critic",
+            reason="primary",
+        ),
+        agent_id="agent_critic",
+    )
+    critic.last_output_provenance = {
+        "provider_name": "mock-a",
+        "model": "m-a",
+        "family": "llama",
+        "outcome": "primary_success",
+    }
+    manager.record_attempt_outcome("agent_critic", "primary_success")
+
+    class _CancelEngine:
+        async def adversarial_round(self, *args: Any, **kwargs: Any) -> Any:
+            raise asyncio.CancelledError()
+
+    async def _noop_emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    with (
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+            return_value=critic,
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await orchestrator._run_adversarial_round(
+            _CancelEngine(),
+            [critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+
+    info = manager.get_agent_info()
+    assert len(info) == 1
+    assert info[0]["attempt_outcome"] == "not_run"
+    assert info[0]["provenance_source"] == "historical_completed"
+    assert info[0]["model"] == "m-a"
+    assert info[0]["provider_name"] == "mock-a"
+
+    # 2. Debate round cancellation during execute() after independent solve succeeded.
+    forced_debate = ConsensusReport(
+        score=0.3,
+        decision="DEBATE",
+        reason="open disagreement",
+        factors={"agreement": 0.5, "contradiction_ratio": 0.5},
+        open_disagreements=[{"agent_id": "agent_01", "disagrees_with": ["agent_02"]}],
+        new_info_rate=1.0,
+        agreement_count=0,
+        disagreement_count=1,
+        average_confidence=0.6,
+        round_number=1,
+    )
+    with (
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.evaluate",
+            return_value=forced_debate,
+        ),
+        patch(
+            "src.orchestration.debate.DebateManager.run_debate_round",
+            side_effect=asyncio.CancelledError(),
+        ),
+    ):
+        cancelled = await orchestrator.execute(
+            execution_id="test-exec-debate-cancel",
+            question="Should we adopt microservices or a modular monolith?",
+            time_budget_minutes=5,
+        )
+    assert cancelled.status == "cancelled"
+    assert len(cancelled.routing) > 0
+    for entry in cancelled.routing:
+        assert entry["attempt_outcome"] == "not_run"
+        assert entry["provenance_source"] == "historical_completed"
+        assert entry["model"]
+        assert entry["provider_name"]
+
+
+async def test_partial_debate_cancellation_preserves_completed_agent_outcome(
+    orchestrator: Orchestrator,
+) -> None:
+    """When one debate critique settles before cancel, only pending agents become not_run."""
+    from unittest.mock import patch
+
+    from src.agents.base_agent import AgentOutput
+    from src.orchestration.consensus import ConsensusReport
+    from src.orchestration.debate import DebateManager
+
+    forced_debate = ConsensusReport(
+        score=0.3,
+        decision="DEBATE",
+        reason="open disagreement",
+        factors={"agreement": 0.5, "contradiction_ratio": 0.5},
+        open_disagreements=[{"agent_id": "agent_01", "disagrees_with": ["agent_02"]}],
+        new_info_rate=1.0,
+        agreement_count=0,
+        disagreement_count=1,
+        average_confidence=0.6,
+        round_number=1,
+    )
+    first_settled = asyncio.Event()
+    blocker = asyncio.Event()
+    completed_ids: list[str] = []
+    pending_ids: list[str] = []
+    real_run_debate = DebateManager.run_debate_round
+
+    async def _fake_agent_critique(
+        self: DebateManager,
+        agent: Any,
+        question: str,
+        others: list[AgentOutput],
+        round_number: int,
+        timeout_s: float | None = None,
+        attachment_context: str = "",
+    ) -> AgentOutput:
+        if not completed_ids:
+            completed_ids.append(agent.agent_id)
+            prov_name = agent.provider.provider_name
+            out = AgentOutput(
+                agent_id=agent.agent_id,
+                agent_type=agent.agent_type,
+                position=f"Debate position from {agent.agent_id}",
+                reasoning_summary="Completed before cancel.",
+                confidence=0.8,
+                confidence_raw=0.8,
+                provider=prov_name,
+                model=agent.model,
+                family=agent.family,
+                outcome="primary_success",
+            )
+            agent.last_output_provenance = {
+                "provider_name": prov_name,
+                "model": agent.model,
+                "family": agent.family,
+                "outcome": "primary_success",
+            }
+            return out
+        pending_ids.append(agent.agent_id)
+        await blocker.wait()
+        raise AssertionError("unreachable")
+
+    async def _fake_timed_run(
+        agent: Any,
+        question: str,
+        timeout_s: float | None,
+        attachment_context: str = "",
+    ) -> AgentOutput:
+        pending_ids.append(agent.agent_id)
+        await blocker.wait()
+        raise AssertionError("unreachable")
+
+    async def _wrapping_run_debate(self: DebateManager, *args: Any, **kwargs: Any):
+        orig_cb = kwargs.get("on_agent_settled")
+
+        def _cb(agent: Any, outcome: Any) -> None:
+            if orig_cb is not None:
+                orig_cb(agent, outcome)
+            if agent.agent_id in completed_ids:
+                first_settled.set()
+
+        kwargs["on_agent_settled"] = _cb
+        return await real_run_debate(self, *args, **kwargs)
+
+    with (
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.evaluate",
+            return_value=forced_debate,
+        ),
+        patch.object(DebateManager, "_agent_critique", _fake_agent_critique),
+        patch.object(DebateManager, "_timed_run", staticmethod(_fake_timed_run)),
+        patch.object(DebateManager, "run_debate_round", _wrapping_run_debate),
+    ):
+        task = asyncio.create_task(
+            orchestrator.execute(
+                execution_id="test-exec-debate-partial-cancel",
+                question="Should we adopt microservices or a modular monolith?",
+                time_budget_minutes=5,
+            )
+        )
+        await asyncio.wait_for(first_settled.wait(), timeout=5.0)
+        task.cancel()
+        cancelled = await task
+
+    assert cancelled.status == "cancelled"
+    assert len(completed_ids) == 1
+    assert len(pending_ids) >= 1
+    by_id = {entry["agent_id"]: entry for entry in cancelled.routing}
+    done_entry = by_id[completed_ids[0]]
+    assert done_entry["attempt_outcome"] == "primary_success"
+    assert done_entry["provenance_source"] == "latest_attempt"
+    for pid in pending_ids:
+        pending_entry = by_id[pid]
+        assert pending_entry["attempt_outcome"] == "not_run"
+        assert pending_entry["provenance_source"] == "historical_completed"
+        assert pending_entry["model"]
+        assert pending_entry["provider_name"]

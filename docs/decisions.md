@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-26 — Orchestration follow-up (split from PR #214): fallback independence, provenance, and run-local timeout health scoping
+
+- Context: Under tight multi-family budgets, concurrent validation fallbacks, retries, circuit reroutes, debate rounds, and adversarial strikes could collapse solver/critic family independence or overwrite completed-output provenance. Run-local outer deadlines and `attempt_cap` expiries during validation fallbacks could also poison process-wide `cross_run_health()`.
+- Decision: Track in-flight validation-fallback families before awaiting provider calls and release them on failure/sync; separate active assignments from completed output provenance; filter same-family peer outputs in debate and adversarial rounds; record explicit `not_run` on cancelled direct rounds; and keep outer deadline expiry and `attempt_cap`-interrupted validation fallbacks scoped to the per-run `CircuitBreaker`.
+- Consequences: Independence and attribution hold across fallbacks and reroutes without process-wide false-positive health penalties when Assembly's own deadline interrupts a fallback.
+
 ## 2026-12-23 — Issue #188: Critic-capable family reservation, fallback independence, and pre-routing role pins
 
 - Context: Under tight multi-family free-tier budgets, `ModelRouter.route_team()` could assign solvers to the only critic-capable family before routing the critic, or allow pre-applied role pins to collapse solver/critic independence. Scheduling critics before other non-solver roles could also collapse `[solver, researcher, critic]` from 3 distinct families to 2 when a shared model preceded a critic-only family.
