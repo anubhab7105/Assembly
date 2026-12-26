@@ -807,9 +807,11 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     // state, a late response is ignored, and activity re-checks work
     // again (the deadline cleared the in-flight flag).
     let release: ((value: FreshnessReport) => void) | undefined;
+    let stalledSignal: AbortSignal | undefined;
     vi.mocked(ApiClient.freshness).mockImplementation(
-      () =>
+      (signal?: AbortSignal) =>
         new Promise<FreshnessReport>((resolve) => {
+          stalledSignal = signal;
           release = resolve;
         }),
     );
@@ -836,6 +838,9 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
       screen.getByText("Quota metadata freshness is unavailable right now."),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    // The deadline also cancels the underlying fetch (CodeRabbit review
+    // on db03758): the stalled connection is released, not just ignored.
+    expect(stalledSignal?.aborted).toBe(true);
 
     // A late response is ignored via the retired generation — the
     // unavailable state stands, the stale read never lands.
@@ -855,6 +860,71 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     });
     expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
     expect(screen.getByText("groq")).toBeTruthy();
+  });
+
+  it("aborts the superseded in-flight fetch when a newer load starts", async () => {
+    // CodeRabbit review (db03758) / review 6513200613: retiring the
+    // generation alone leaves the superseded request occupying browser
+    // network resources — a newer load must cancel the previous fetch.
+    let supersededSignal: AbortSignal | undefined;
+    vi.mocked(ApiClient.freshness)
+      .mockImplementationOnce(
+        (signal?: AbortSignal) =>
+          new Promise<FreshnessReport>((_resolve, reject) => {
+            supersededSignal = signal;
+            signal?.addEventListener(
+              "abort",
+              () =>
+                reject(
+                  new DOMException("The operation was aborted.", "AbortError"),
+                ),
+              { once: true },
+            );
+          }),
+      )
+      .mockResolvedValue(fixture);
+
+    render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+    });
+    expect(supersededSignal).toBeTruthy();
+    expect(supersededSignal?.aborted).toBe(false);
+
+    // A verification event starts a newer load: the superseded fetch is
+    // cancelled outright, and the newer snapshot owns the panel.
+    window.dispatchEvent(new Event(PROVIDER_VERIFICATION_EVENT));
+    await act(async () => {});
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+    expect(supersededSignal?.aborted).toBe(true);
+    await waitFor(() => {
+      expect(screen.getByText("groq")).toBeTruthy();
+    });
+  });
+
+  it("aborts the in-flight fetch on unmount", async () => {
+    // Review 6513200613: unmount must release the underlying request,
+    // not just ignore its late response (also covers StrictMode
+    // remounts, where the remount's fetch owns the panel).
+    let unmountSignal: AbortSignal | undefined;
+    vi.mocked(ApiClient.freshness).mockImplementation(
+      (signal?: AbortSignal) =>
+        new Promise<FreshnessReport>(() => {
+          unmountSignal = signal;
+        }),
+    );
+
+    const { unmount } = render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+    });
+    expect(unmountSignal).toBeTruthy();
+    expect(unmountSignal?.aborted).toBe(false);
+
+    act(() => {
+      unmount();
+    });
+    expect(unmountSignal?.aborted).toBe(true);
   });
 
   it("re-checks when the server's calendar crosses past the snapshot's classification date", async () => {

@@ -196,12 +196,22 @@ export class ApiClient {
     return this.request<Catalog>("/api/catalog")
   }
 
-  /** GET /api/providers/freshness — quota-metadata freshness + capabilities. */
-  static freshness(): Promise<FreshnessReport> {
+  /**
+   * GET /api/providers/freshness — quota-metadata freshness + capabilities.
+   * The optional signal cancels the underlying browser fetch. In the desktop
+   * runtime the Tauri IPC request cannot be cancelled mid-flight (Rust owns
+   * the HTTP call), so it is raced with the signal instead: the caller's
+   * promise settles on abort while the late IPC completion is discarded by
+   * the component's request-generation guard.
+   */
+  static freshness(signal?: AbortSignal): Promise<FreshnessReport> {
     if (isDesktopTauriRuntime()) {
-      return desktopBackendRequest<FreshnessReport>({ op: "providers_freshness" })
+      return raceWithAbort(
+        desktopBackendRequest<FreshnessReport>({ op: "providers_freshness" }),
+        signal,
+      )
     }
-    return this.request<FreshnessReport>("/api/providers/freshness")
+    return this.request<FreshnessReport>("/api/providers/freshness", { signal })
   }
 
   static preflight(

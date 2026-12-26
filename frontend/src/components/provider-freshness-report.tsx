@@ -269,31 +269,47 @@ export function ProviderFreshnessReport() {
   // visibilitychange / tick): while a fetch is pending, activity events
   // must not stack a duplicate request on top of it.
   const pending = useRef(false)
+  // Active in-flight request's abort controller: the deadline, a
+  // superseding load, and unmount all cancel the underlying fetch so a
+  // stalled or superseded read stops occupying browser network resources
+  // (CodeRabbit review: the generation guard alone leaves the request
+  // alive).
+  const activeController = useRef<AbortController | null>(null)
 
   const load = useCallback(async () => {
     const request = ++generation.current
     pending.current = true
+    // Supersession cancels the previous in-flight fetch: the generation
+    // guard already ignores its late response, and now the request itself
+    // is released as well.
+    activeController.current?.abort()
+    const controller = new AbortController()
+    activeController.current = controller
     // Stalled-read deadline (CodeRabbit review): a request that never
     // settles (hung connection) would pin `pending` forever and keep
     // the last verdict visible with no path to the retry state. The
-    // deadline retires the request, clears the flag, and degrades the
-    // panel to the unavailable/retry state; a late response is ignored
-    // via the retired generation.
+    // deadline aborts the fetch — freeing the connection — retires the
+    // request, clears the flag, and degrades the panel to the
+    // unavailable/retry state; a late response is ignored via the
+    // retired generation.
     const deadline = window.setTimeout(() => {
       if (request !== generation.current) return
+      controller.abort()
       generation.current += 1
       pending.current = false
       reportRef.current = null
       setFailed(true)
     }, REQUEST_DEADLINE_MS)
     try {
-      const data = await ApiClient.freshness()
+      const data = await ApiClient.freshness(controller.signal)
       if (request !== generation.current) return
       reportRef.current = data
       receivedAt.current = Date.now()
       setReport(data)
       setFailed(false)
     } catch {
+      // An aborted fetch lands here with a retired generation and is
+      // ignored below — only the newest request owns the panel state.
       if (request !== generation.current) return
       // Read-only status panel: a failed fetch degrades to the small
       // unavailable state below (with a manual retry) rather than
@@ -303,6 +319,9 @@ export function ProviderFreshnessReport() {
       setFailed(true)
     } finally {
       window.clearTimeout(deadline)
+      if (activeController.current === controller) {
+        activeController.current = null
+      }
       // Only the newest request owns the flag; a superseded request's
       // finally must not clear it while the newer fetch is still in
       // flight.
@@ -355,9 +374,10 @@ export function ProviderFreshnessReport() {
       window.removeEventListener(PROVIDER_VERIFICATION_EVENT, onVerification)
       window.removeEventListener("focus", onWindowActive)
       document.removeEventListener("visibilitychange", onWindowActive)
-      // Retire the in-flight request on unmount so its late response is
-      // ignored (also covers StrictMode remounts, where the remount's
-      // fetch owns the panel).
+      // Cancel and retire the in-flight request on unmount: the underlying
+      // fetch is released and its late response ignored (also covers
+      // StrictMode remounts, where the remount's fetch owns the panel).
+      activeController.current?.abort()
       generation.current += 1
     }
   }, [load])
