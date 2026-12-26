@@ -91,6 +91,10 @@ def downgrade() -> None:
         bind.exec_driver_sql("PRAGMA foreign_keys=OFF")
     failed = False
     try:
+        # pysqlite commits batch's CREATE TABLE before the copy starts, so an
+        # earlier failed downgrade can leave this copy next to an intact
+        # agent_runs (checked above) and block every retry.
+        op.execute("DROP TABLE IF EXISTS _alembic_tmp_agent_runs")
         with op.batch_alter_table("agent_runs", recreate="auto") as batch_op:
             for name in present:
                 batch_op.drop_column(name)

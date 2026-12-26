@@ -374,6 +374,109 @@ def test_downgrade_preserves_foreign_key_children_on_legacy_sqlite_recreate(
         engine.dispose()
 
 
+@pytest.mark.parametrize("foreign_keys", ["ON", "OFF"])
+@pytest.mark.parametrize("stage", ["copy", "rename"])
+def test_legacy_downgrade_failure_keeps_data_and_can_be_retried(
+    tmp_path: Path, stage: str, foreign_keys: str
+) -> None:
+    """A legacy batch recreate that dies midway loses nothing and does not block retry."""
+    from unittest.mock import patch
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import event
+
+    base_rev = _load_revision("base_rev_fk_retry", "db244319c60b_baseline.py")
+    engine = create_engine(f"sqlite:///{tmp_path}/retry.db")
+
+    @event.listens_for(engine, "connect")
+    def _set_fk(dbapi_conn: Any, _record: Any) -> None:
+        dbapi_conn.execute(f"PRAGMA foreign_keys={foreign_keys}")
+
+    def _downgrade() -> None:
+        with (
+            patch.object(
+                AGENT_RUN_REV, "_supports_native_drop_column", return_value=False
+            ),
+            engine.begin() as conn,
+        ):
+            try:
+                with Operations.context(MigrationContext.configure(conn)):
+                    AGENT_RUN_REV.downgrade()
+            finally:
+                fk_state = conn.exec_driver_sql("PRAGMA foreign_keys").scalar()
+                assert fk_state == (1 if foreign_keys == "ON" else 0)
+
+    def _children(conn: Connection) -> list[tuple[Any, ...]]:
+        return [
+            tuple(r)
+            for r in conn.execute(text("SELECT id, agent_run_id FROM agent_messages"))
+        ]
+
+    with engine.begin() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            base_rev.upgrade()
+            SCOPE.upgrade()
+            AGENT_RUN_REV.upgrade()
+        for statement in (
+            "INSERT INTO users (id, email, name, hashed_password) "
+            "VALUES ('u1', 'u@example.com', 'User', 'hash')",
+            "INSERT INTO conversations (id, user_id, title) VALUES ('c1', 'u1', 'T')",
+            "INSERT INTO executions (id, user_id, conversation_id, question, "
+            "time_budget_minutes, status) "
+            "VALUES ('e1', 'u1', 'c1', 'Q?', 5, 'completed')",
+            "INSERT INTO agent_runs (id, execution_id, agent_type, model, provider, "
+            "assigned_model, assigned_provider, attempt_outcome, status) VALUES "
+            "('r1', 'e1', 'solver', 'm1', 'p1', 'm2', 'p2', 'failed', "
+            "'completed_historical')",
+            "INSERT INTO agent_messages (id, agent_run_id, round_number, "
+            "message_type, content) VALUES ('msg1', 'r1', 0, 'solution', 'hi')",
+        ):
+            conn.execute(text(statement))
+
+    # "copy" fails with the INSERT's transaction already open; "rename" fails
+    # after the original table has been dropped inside that transaction.
+    hook, prefix = {
+        "copy": ("after_cursor_execute", "INSERT INTO _alembic_tmp_agent_runs"),
+        "rename": ("before_cursor_execute", "ALTER TABLE _alembic_tmp_agent_runs"),
+    }[stage]
+    hits: list[str] = []
+
+    def _fail(
+        _conn: Any, _cursor: Any, statement: str, _params: Any, _ctx: Any, _many: Any
+    ) -> None:
+        if " ".join(statement.replace('"', "").split()).startswith(prefix):
+            hits.append(statement)
+            raise RuntimeError("simulated disk failure")
+
+    event.listen(engine, hook, _fail)
+    with pytest.raises(RuntimeError, match="simulated disk failure"):
+        _downgrade()
+    event.remove(engine, hook, _fail)
+    assert len(hits) == 1
+
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT model, assigned_model, assigned_provider, attempt_outcome, "
+                "status FROM agent_runs"
+            )
+        ).one()
+        assert tuple(row) == ("m1", "m2", "p2", "failed", "completed_historical")
+        assert _children(conn) == [("msg1", "r1")]
+
+    _downgrade()
+
+    with engine.connect() as conn:
+        assert not set(AGENT_RUN_REV._NEW_COLUMNS) & set(_agent_run_columns(conn))
+        row = conn.execute(text("SELECT id, model, status FROM agent_runs")).one()
+        assert tuple(row) == ("r1", "m1", "completed_historical")
+        assert _children(conn) == [("msg1", "r1")]
+        assert conn.execute(text("PRAGMA foreign_key_check")).fetchall() == []
+        assert not inspect(conn).has_table("_alembic_tmp_agent_runs")
+    engine.dispose()
+
+
 def test_ensure_agent_run_columns_tolerates_concurrent_duplicate_column_race(
     tmp_path: Path,
 ) -> None:
@@ -629,3 +732,44 @@ def test_success_outcome_keyed_by_agent_id_is_not_attributed(
     db_session.commit()
     row = db_session.query(AgentRun).one()
     assert row.attempt_outcome is None
+
+
+def test_explicit_routing_provenance_wins_over_agent_outcomes(
+    db_session: Session,
+) -> None:
+    """Model names in agent_outcomes only fill gaps in the routing metadata."""
+    from src.api.executions import _persist_agent_runs
+    from src.database.models import AgentRun
+
+    _persist_agent_runs(
+        db_session,
+        "exec-explicit",
+        [
+            {
+                "agent_id": "a1",
+                "agent_type": "solver",
+                "model": "m-old",
+                "provider_name": "p-old",
+                "assigned_model": "m-new",
+                "assigned_provider_name": "p-new",
+                "attempt_outcome": "not_run",
+                "provenance_source": "historical_completed",
+            }
+        ],
+        [
+            {
+                "agent_id": "a1",
+                "role": "solver",
+                "outcome": "primary_success",
+                "model": "m-other",
+                "provider_name": "p-other",
+                "attempt_model": "m-other",
+                "attempt_provider_name": "p-other",
+            }
+        ],
+    )
+    db_session.commit()
+    row = db_session.query(AgentRun).one()
+    assert (row.model, row.provider) == ("m-old", "p-old")
+    assert (row.assigned_model, row.assigned_provider) == ("m-new", "p-new")
+    assert (row.status, row.attempt_outcome) == ("completed_historical", "not_run")
