@@ -2182,6 +2182,9 @@ class Orchestrator:
                     )
         except TimeoutError:
             if agent_manager is not None:
+                agent_manager._clear_inflight_fallback(
+                    critic.agent_type, critic.agent_id
+                )
                 agent_manager.record_attempt_outcome(critic.agent_id, "failed")
             # Let the caller route directly to synthesis; falling back to a
             # normal debate round here could consume the reserved final window.
@@ -2191,6 +2194,9 @@ class Orchestrator:
                 "Orchestrator │ Adversarial round failed (type=%s)", type(e).__name__
             )
             if agent_manager is not None:
+                agent_manager._clear_inflight_fallback(
+                    critic.agent_type, critic.agent_id
+                )
                 agent_manager.record_attempt_outcome(critic.agent_id, "failed")
                 from src.orchestration.agent_manager import RETRYABLE_ERRORS
                 from src.orchestration.circuit_breaker import cross_run_health
@@ -2201,12 +2207,24 @@ class Orchestrator:
                     )
                     cross_run_health().record_failure(critic.model, critic.agent_type)
             return None
+        except BaseException:
+            if agent_manager is not None:
+                agent_manager._clear_inflight_fallback(
+                    critic.agent_type, critic.agent_id
+                )
+            raise
         if adv_result is None:
+            if agent_manager is not None:
+                agent_manager._clear_inflight_fallback(
+                    critic.agent_type, critic.agent_id
+                )
             return None
         new_outputs, report = adv_result
         challenge = next(
             (o for o in new_outputs if o.agent_id == critic.agent_id), None
         )
+        if challenge is None and agent_manager is not None:
+            agent_manager._clear_inflight_fallback(critic.agent_type, critic.agent_id)
         return new_outputs, report, challenge
 
     async def _send_event(

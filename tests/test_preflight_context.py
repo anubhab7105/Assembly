@@ -995,3 +995,269 @@ def test_pin_router_route_for_planning_honors_pin_and_expiry(
         monkeypatch.setattr(router_mod, "date", _CheckDate)
         with pytest.raises(PinViolationError):
             pinned_ctx.router.route_for_planning()
+
+
+def test_researcher_role_pin_does_not_collide_with_reserved_critic_family(
+    tmp_path: Path,
+) -> None:
+    """Reserving a critic family avoids non-critic pinned families when another critic exists."""
+    from unittest.mock import patch
+
+    import src.api.request_context as req_ctx_mod
+    from src.providers.config import load_models_config
+    from src.providers.quota import QuotaLimiter
+    from tests.conftest import make_models_yaml
+
+    path = make_models_yaml(
+        tmp_path,
+        {
+            "gemini": [
+                {
+                    "id": "gemini-m",
+                    "family": "gemini",
+                    "roles": ["solver", "researcher"],
+                }
+            ],
+            "groq": [
+                {
+                    "id": "llama-m",
+                    "family": "llama",
+                    "roles": ["solver", "critic", "researcher"],
+                }
+            ],
+            "cerebras": [
+                {
+                    "id": "qwen-m",
+                    "family": "qwen",
+                    "roles": ["solver", "researcher"],
+                }
+            ],
+            "openrouter": [
+                {
+                    "id": "mistral-m",
+                    "family": "mistral",
+                    "roles": ["solver", "critic", "researcher"],
+                }
+            ],
+        },
+    )
+    isolated_limiter = QuotaLimiter(config=load_models_config(path))
+    keys = {
+        "gemini": CANARY_PROV,
+        "groq": "gsk-TEST-KEY-111",
+        "cerebras": "csk-TEST-KEY-222",
+        "openrouter": "sk-TEST-KEY-333",
+    }
+    team = [
+        {"agent_type": "solver", "role_description": "s1"},
+        {"agent_type": "solver", "role_description": "s2"},
+        {"agent_type": "critic", "role_description": "c"},
+        {"agent_type": "researcher", "role_description": "r"},
+    ]
+
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=path),
+        patch("src.providers.router.get_limiter", return_value=isolated_limiter),
+        patch("src.api.request_context.get_limiter", return_value=isolated_limiter),
+    ):
+        pinned_ctx = req_ctx_mod.build_request_context(
+            keys, None, [], {"researcher": "mistral-m"}, []
+        )
+        routed = pinned_ctx.router.route_team(team)
+
+    assert len(routed.families) == 4
+    by_role = {d.role: d.family for d in routed.decisions}
+    solver_fams = {d.family for d in routed.decisions if d.role == "solver"}
+    assert by_role["researcher"] == "mistral"
+    assert by_role["critic"] == "llama"
+    assert by_role["critic"] not in solver_fams
+    assert solver_fams == {"gemini", "qwen"}
+
+
+def test_researcher_pin_on_critic_only_or_thin_quota_family_avoids_false_pin_violation(
+    tmp_path: Path,
+) -> None:
+    """Critic reservation avoids pinned non-critic families across tiers when solver spread holds."""
+    from unittest.mock import patch
+
+    import src.api.request_context as req_ctx_mod
+    from src.providers.config import load_models_config
+    from src.providers.quota import QuotaLimiter
+    from tests.conftest import make_models_yaml
+
+    keys = {
+        "gemini": CANARY_PROV,
+        "groq": "gsk-TEST-KEY-111",
+        "cerebras": "csk-TEST-KEY-222",
+        "openrouter": "sk-TEST-KEY-333",
+    }
+    team = [
+        {"agent_type": "solver", "role_description": "s1"},
+        {"agent_type": "solver", "role_description": "s2"},
+        {"agent_type": "critic", "role_description": "c"},
+        {"agent_type": "researcher", "role_description": "r"},
+    ]
+
+    # Case 1: mistral is critic-only + researcher; llama is solver + critic + researcher.
+    dir1 = tmp_path / "critic_only"
+    dir1.mkdir()
+    path1 = make_models_yaml(
+        dir1,
+        {
+            "gemini": [
+                {
+                    "id": "gemini-m",
+                    "family": "gemini",
+                    "roles": ["solver", "researcher"],
+                }
+            ],
+            "groq": [
+                {
+                    "id": "llama-m",
+                    "family": "llama",
+                    "roles": ["solver", "critic", "researcher"],
+                }
+            ],
+            "cerebras": [
+                {
+                    "id": "qwen-m",
+                    "family": "qwen",
+                    "roles": ["solver", "researcher"],
+                }
+            ],
+            "openrouter": [
+                {
+                    "id": "mistral-m",
+                    "family": "mistral",
+                    "roles": ["critic", "researcher"],
+                }
+            ],
+        },
+    )
+    lim1 = QuotaLimiter(config=load_models_config(path1))
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=path1),
+        patch("src.providers.router.get_limiter", return_value=lim1),
+        patch("src.api.request_context.get_limiter", return_value=lim1),
+    ):
+        ctx1 = req_ctx_mod.build_request_context(
+            keys, None, [], {"researcher": "mistral-m"}, []
+        )
+        routed1 = ctx1.router.route_team(team)
+    assert len(routed1.families) == 4
+    by_role1 = {d.role: d.family for d in routed1.decisions}
+    solver_fams1 = {d.family for d in routed1.decisions if d.role == "solver"}
+    assert by_role1["researcher"] == "mistral"
+    assert by_role1["critic"] == "llama"
+    assert solver_fams1 == {"gemini", "qwen"}
+
+    # Case 2: mistral is non-affordable solver (rpd=1) + critic + researcher.
+    dir2 = tmp_path / "thin_quota"
+    dir2.mkdir()
+    path2 = make_models_yaml(
+        dir2,
+        {
+            "gemini": [
+                {
+                    "id": "gemini-m",
+                    "family": "gemini",
+                    "roles": ["solver", "researcher"],
+                    "limits": {"rpm": 30, "rpd": 100, "tpm": 100000, "tpd": 1000000},
+                }
+            ],
+            "groq": [
+                {
+                    "id": "llama-m",
+                    "family": "llama",
+                    "roles": ["solver", "critic", "researcher"],
+                    "limits": {"rpm": 30, "rpd": 100, "tpm": 100000, "tpd": 1000000},
+                }
+            ],
+            "cerebras": [
+                {
+                    "id": "qwen-m",
+                    "family": "qwen",
+                    "roles": ["solver", "researcher"],
+                    "limits": {"rpm": 30, "rpd": 100, "tpm": 100000, "tpd": 1000000},
+                }
+            ],
+            "openrouter": [
+                {
+                    "id": "mistral-m",
+                    "family": "mistral",
+                    "roles": ["solver", "critic", "researcher"],
+                    "limits": {"rpm": 30, "rpd": 1, "tpm": 100000, "tpd": 1000000},
+                }
+            ],
+        },
+    )
+    lim2 = QuotaLimiter(config=load_models_config(path2))
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=path2),
+        patch("src.providers.router.get_limiter", return_value=lim2),
+        patch("src.api.request_context.get_limiter", return_value=lim2),
+    ):
+        ctx2 = req_ctx_mod.build_request_context(
+            keys, None, [], {"researcher": "mistral-m"}, []
+        )
+        routed2 = ctx2.router.route_team(team)
+    assert len(routed2.families) == 4
+    by_role2 = {d.role: d.family for d in routed2.decisions}
+    solver_fams2 = {d.family for d in routed2.decisions if d.role == "solver"}
+    assert by_role2["researcher"] == "mistral"
+    assert by_role2["critic"] == "llama"
+    assert solver_fams2 == {"gemini", "qwen"}
+
+    # Case 3: 3-family catalog with 2 solvers and critic-only mistral keeps solver spread
+    # (does not force both solvers onto gemini just to avoid researcher=mistral).
+    dir3 = tmp_path / "three_family"
+    dir3.mkdir()
+    path3 = make_models_yaml(
+        dir3,
+        {
+            "gemini": [
+                {
+                    "id": "gemini-m",
+                    "family": "gemini",
+                    "roles": ["solver", "researcher"],
+                }
+            ],
+            "groq": [
+                {
+                    "id": "llama-m",
+                    "family": "llama",
+                    "roles": ["solver", "critic", "researcher"],
+                }
+            ],
+            "openrouter": [
+                {
+                    "id": "mistral-m",
+                    "family": "mistral",
+                    "roles": ["critic", "researcher"],
+                }
+            ],
+        },
+    )
+    lim3 = QuotaLimiter(config=load_models_config(path3))
+    keys3 = {k: keys[k] for k in ("gemini", "groq", "openrouter")}
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=path3),
+        patch("src.providers.router.get_limiter", return_value=lim3),
+        patch("src.api.request_context.get_limiter", return_value=lim3),
+    ):
+        ctx3 = req_ctx_mod.build_request_context(
+            keys3, None, [], {"researcher": "mistral-m"}, []
+        )
+        routed3 = ctx3.router.route_team(team)
+    solver_fams3 = [d.family for d in routed3.decisions if d.role == "solver"]
+    assert set(solver_fams3) == {"gemini", "llama"}
+    assert len(routed3.families) == 3
+
+
+def test_filtered_router_empty_keys_with_unmatched_selection_stays_empty() -> None:
+    """Unmatched model selection with empty keys still builds an empty router."""
+    import src.api.request_context as req_ctx_mod
+
+    router = req_ctx_mod._filtered_router({}, {"nonexistent-model-id"}, {})
+    assert router.config.providers == {}
+    assert router.get_available_providers() == []

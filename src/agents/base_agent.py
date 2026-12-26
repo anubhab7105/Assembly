@@ -176,8 +176,8 @@ def add_attachment_context(question: str, context: dict[str, Any] | None = None)
     return f"{question}{block}\n"
 
 
-def _accepts_kwarg(target: Any, name: str) -> bool:
-    """True when `target` explicitly accepts keyword argument `name` or **kwargs."""
+def _accepts_kwarg(target: Any, name: str, *, allow_var_keyword: bool = True) -> bool:
+    """True when `target` accepts keyword argument `name` (optionally via **kwargs)."""
     try:
         params = inspect.signature(target).parameters.values()
     except (TypeError, ValueError):
@@ -191,9 +191,44 @@ def _accepts_kwarg(target: Any, name: str) -> bool:
                 inspect.Parameter.KEYWORD_ONLY,
             )
         )
-        or p.kind == inspect.Parameter.VAR_KEYWORD
+        or (allow_var_keyword and p.kind == inspect.Parameter.VAR_KEYWORD)
         for p in params
     )
+
+
+def _router_supports_exclude_models(router: Any, fallback_for: Any) -> bool:
+    """True only when every wrapper forwards and the inner router declares `exclude_models`.
+
+    Wrappers such as RecordingRouter declare `exclude_models` in their signature
+    even when wrapping a legacy 2-arg `fallback_for(decision, error)` and drop
+    unsupported kwargs before delegating. Keeping `current` anchored when the
+    inner router ignores `exclude_models` causes the fallback walker to cycle
+    immediately on the first rejected candidate.
+    """
+    current = router
+    seen_ids: set[int] = set()
+    for hop in range(8):
+        if current is None or id(current) in seen_ids:
+            return False
+        seen_ids.add(id(current))
+        fn = fallback_for if hop == 0 else getattr(current, "fallback_for", None)
+        if not callable(fn):
+            return False
+        obj_dict = getattr(current, "__dict__", None)
+        is_override = isinstance(obj_dict, dict) and "fallback_for" in obj_dict
+        next_inner = None
+        if not is_override and isinstance(obj_dict, dict):
+            if "_inner" in obj_dict:
+                next_inner = obj_dict["_inner"]
+            elif "_w" in obj_dict:
+                next_inner = obj_dict["_w"]
+        if next_inner is not None:
+            if not _accepts_kwarg(fn, "exclude_models", allow_var_keyword=True):
+                return False
+            current = next_inner
+            continue
+        return _accepts_kwarg(fn, "exclude_models", allow_var_keyword=False)
+    return False
 
 
 def _call_fallback_for(
@@ -552,7 +587,7 @@ class BaseAgent:
                 str(getattr(routing, "model", "")),
             )
         }
-        supports_exclude_models = _accepts_kwarg(fallback_for, "exclude_models")
+        supports_exclude_models = _router_supports_exclude_models(router, fallback_for)
         for _ in range(8):
             try:
                 candidate = _call_fallback_for(

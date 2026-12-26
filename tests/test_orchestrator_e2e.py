@@ -940,3 +940,137 @@ async def test_failed_and_cancelled_execution_preserve_routing(
     assert cancelled.status == "cancelled"
     assert len(cancelled.routing) > 0
     assert len(cancelled.active_assignments) > 0
+
+
+async def test_adversarial_round_failure_clears_inflight_critic_reservation(
+    orchestrator: Orchestrator,
+) -> None:
+    """Timeout, exception, cancel, or None from adversarial_round clears critic reservation."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import pytest
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.budget_controller import BudgetController
+    from src.providers.mock_provider import MockProvider
+
+    p_a = MockProvider(provider_name="mock-a")
+    p_b = MockProvider(provider_name="mock-b")
+    manager = AgentManager(SimpleNamespace(), "exec-adv-inflight-clear")
+    solver = manager._instantiate(
+        {"agent_type": "solver", "role_description": "s"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="mock-a",
+            model="m-a",
+            family="gemini",
+            role="solver",
+            reason="primary",
+        ),
+        agent_id="agent_solver",
+    )
+    critic = manager._instantiate(
+        {"agent_type": "critic", "role_description": "c"},
+        SimpleNamespace(
+            provider=p_b,
+            provider_name="mock-b",
+            model="m-b",
+            family="llama",
+            role="critic",
+            reason="primary",
+        ),
+        agent_id="agent_critic",
+    )
+    manager._sync_family_exclusions()
+
+    async def _noop_emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    class _ReservingEngine:
+        def __init__(self, outcome: BaseException | None) -> None:
+            self._outcome = outcome
+
+        async def adversarial_round(self, *args: Any, **kwargs: Any) -> Any:
+            manager._record_inflight_fallback("critic", "agent_critic", "qwen")
+            assert "qwen" in solver._forbid_families
+            if self._outcome is not None:
+                raise self._outcome
+            return None
+
+    with (
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+            return_value=critic,
+        ),
+        pytest.raises(TimeoutError),
+    ):
+        await orchestrator._run_adversarial_round(
+            _ReservingEngine(TimeoutError("timeout")),
+            [solver, critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert manager._inflight_critic_families == {}
+    assert "qwen" not in solver._forbid_families
+
+    with patch(
+        "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+        return_value=critic,
+    ):
+        res = await orchestrator._run_adversarial_round(
+            _ReservingEngine(ValueError("eval failed")),
+            [solver, critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert res is None
+    assert manager._inflight_critic_families == {}
+    assert "qwen" not in solver._forbid_families
+
+    with (
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+            return_value=critic,
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await orchestrator._run_adversarial_round(
+            _ReservingEngine(asyncio.CancelledError()),
+            [solver, critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert manager._inflight_critic_families == {}
+    assert "qwen" not in solver._forbid_families
+
+    with patch(
+        "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+        return_value=critic,
+    ):
+        res = await orchestrator._run_adversarial_round(
+            _ReservingEngine(None),
+            [solver, critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+    assert res is None
+    assert manager._inflight_critic_families == {}
+    assert "qwen" not in solver._forbid_families

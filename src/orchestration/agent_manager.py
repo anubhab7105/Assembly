@@ -10,7 +10,12 @@ import dataclasses
 import inspect
 from typing import Any
 
-from src.agents.base_agent import AgentOutput, BaseAgent, is_successful_output
+from src.agents.base_agent import (
+    AgentOutput,
+    BaseAgent,
+    _router_supports_exclude_models,
+    is_successful_output,
+)
 from src.agents.critic import CriticAgent
 from src.agents.researcher import ResearcherAgent
 from src.agents.solver import SolverAgent
@@ -410,8 +415,23 @@ class AgentManager:
         """
         if timeout_s is None:
             return await self._run_with_retry(agent, question)
-        async with asyncio.timeout(timeout_s):
-            return await self._run_with_retry(agent, question, timeout_s=timeout_s)
+        inner_timeout = False
+        try:
+            async with asyncio.timeout(timeout_s):
+                try:
+                    return await self._run_with_retry(
+                        agent, question, timeout_s=timeout_s
+                    )
+                except TimeoutError:
+                    inner_timeout = True
+                    raise
+        except TimeoutError:
+            if not inner_timeout:
+                active = self.agents.get(agent.agent_id, agent)
+                self._latest_attempt_outcome[agent.agent_id] = "failed"
+                self.breaker.record_failure(active.model, active.agent_type)
+                cross_run_health().record_failure(active.model, active.agent_type)
+            raise
 
     async def _run_with_retry(
         self, agent: BaseAgent, question: str, timeout_s: float | None = None
@@ -910,7 +930,9 @@ class AgentManager:
                 str(getattr(decision, "model", "")),
             )
         }
-        supports_exclude_models = _accepts_kwarg(router_fallback, "exclude_models")
+        supports_exclude_models = _router_supports_exclude_models(
+            self.router, router_fallback
+        )
         for _ in range(8):
             try:
                 candidate = _call_fallback_for(
@@ -992,25 +1014,16 @@ class AgentManager:
             if agent.agent_type == "critic"
             else None
         )
-        if produced is not None and agent.agent_id not in produced:
-            provenance = getattr(agent, "last_output_provenance", None)
-            if isinstance(provenance, dict):
-                prior_outcome = str(provenance.get("outcome") or "").strip()
-                prior_family = str(provenance.get("family") or "").strip()
-                if prior_family and prior_outcome not in ("failed", "not_run"):
+        provenance = getattr(agent, "last_output_provenance", None)
+        if isinstance(provenance, dict):
+            prior_outcome = str(provenance.get("outcome") or "").strip()
+            prior_provider = str(provenance.get("provider_name") or "").strip()
+            prior_model = str(provenance.get("model") or "").strip()
+            prior_family = str(provenance.get("family") or "").strip()
+            if prior_outcome not in ("failed", "not_run"):
+                if produced is not None and prior_family:
                     produced[agent.agent_id] = prior_family
-        if agent.agent_id not in self._completed_output_provenance:
-            provenance = getattr(agent, "last_output_provenance", None)
-            if isinstance(provenance, dict):
-                prior_outcome = str(provenance.get("outcome") or "").strip()
-                prior_provider = str(provenance.get("provider_name") or "").strip()
-                prior_model = str(provenance.get("model") or "").strip()
-                prior_family = str(provenance.get("family") or "").strip()
-                if (
-                    prior_outcome not in ("failed", "not_run")
-                    and prior_provider
-                    and prior_model
-                ):
+                if prior_provider and prior_model:
                     self._completed_output_provenance[agent.agent_id] = {
                         "provider_name": prior_provider,
                         "model": prior_model,

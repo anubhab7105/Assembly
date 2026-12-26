@@ -108,9 +108,11 @@ def _answered_families(result: object) -> list[str]:
     """
     call_log = list(getattr(result, "call_log", None) or [])
     answered: set[str] = set()
+    has_call_entries = False
     for entry in call_log:
         if not isinstance(entry, dict):
             continue
+        has_call_entries = True
         if entry.get("ok") is False:
             continue
         family = str(entry.get("family", "") or "").strip()
@@ -120,7 +122,7 @@ def _answered_families(result: object) -> list[str]:
             total = 0
         if family and family != "unknown" and total > 0:
             answered.add(family)
-    if answered:
+    if has_call_entries:
         return sorted(answered)
     routed: list[str] = []
     for e in getattr(result, "routing", None) or []:

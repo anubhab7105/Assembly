@@ -303,7 +303,7 @@ def _filtered_router(
             base_router = ModelRouter(
                 config=ModelsConfig(providers=filtered_providers), keys=revealed
             )
-    elif not revealed:
+    if base_router is None and not revealed:
         from src.providers.config import ModelsConfig
 
         base_router = ModelRouter(
@@ -466,14 +466,22 @@ def _filtered_router(
             # normal fallback chain silently substitute another model.
             if getattr(decision, "role", "") in self._pins:
                 return None
-            kwargs: dict[str, Any] = {}
-            if allowed_families is not None:
-                kwargs["allowed_families"] = allowed_families
-            if forbid_families is not None:
-                kwargs["forbid_families"] = forbid_families
-            if exclude_models is not None:
-                kwargs["exclude_models"] = exclude_models
-            return self._w.fallback_for(decision, error, **kwargs)
+            from src.agents.base_agent import _call_fallback_for
+
+            forbid = {str(f).strip() for f in (forbid_families or ()) if str(f).strip()}
+            exclude = (
+                {(str(p), str(m)) for p, m in exclude_models}
+                if exclude_models is not None
+                else None
+            )
+            return _call_fallback_for(
+                self._w.fallback_for,
+                decision,
+                error,
+                forbid,
+                exclude_models=exclude,
+                allowed_families=allowed_families,
+            )
 
         def route_team(self, team: list[dict[str, Any]], *a: Any, **k: Any) -> Any:
             today = k.pop("today", None) or date.today()

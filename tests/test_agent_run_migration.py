@@ -214,3 +214,182 @@ def test_offline_sql_generation() -> None:
     for name in ("assigned_model", "assigned_provider", "attempt_outcome"):
         assert f"ADD COLUMN {name}" in sql
         assert f"DROP COLUMN {name}" in sql
+
+
+def test_downgrade_preserves_foreign_key_children_with_pragma_fk_on(
+    tmp_path: Path,
+) -> None:
+    """Downgrade must succeed on SQLite with PRAGMA foreign_keys=ON and agent_messages rows."""
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import event
+
+    base_rev = _load_revision("base_rev_fk", "db244319c60b_baseline.py")
+    engine = create_engine(f"sqlite:///{tmp_path}/fk_down.db")
+
+    @event.listens_for(engine, "connect")
+    def _enable_fk(dbapi_conn: Any, _record: Any) -> None:
+        dbapi_conn.execute("PRAGMA foreign_keys=ON")
+
+    with engine.begin() as conn:
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx):
+            base_rev.upgrade()
+            SCOPE.upgrade()
+            AGENT_RUN_REV.upgrade()
+        conn.execute(
+            text(
+                "INSERT INTO users (id, email, name, hashed_password) "
+                "VALUES ('u1', 'u@example.com', 'User', 'hash')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO conversations (id, user_id, title) "
+                "VALUES ('c1', 'u1', 'Title')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO executions (id, user_id, conversation_id, question, "
+                "time_budget_minutes, status) VALUES ('e1', 'u1', 'c1', 'Q?', 5, 'completed')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO agent_runs (id, execution_id, agent_type, model, provider, "
+                "assigned_model, assigned_provider, attempt_outcome, status) "
+                "VALUES ('r1', 'e1', 'solver', 'm1', 'p1', 'm2', 'p2', 'failed', 'completed_historical')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO agent_messages (id, agent_run_id, round_number, "
+                "message_type, content) VALUES ('msg1', 'r1', 0, 'solution', 'hi')"
+            )
+        )
+
+    with engine.begin() as conn:
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx):
+            AGENT_RUN_REV.downgrade()
+        cols = _agent_run_columns(conn)
+        for name in ("assigned_model", "assigned_provider", "attempt_outcome"):
+            assert name not in cols
+        fk_violations = conn.execute(text("PRAGMA foreign_key_check")).fetchall()
+        assert fk_violations == []
+        msg = conn.execute(
+            text("SELECT id, agent_run_id FROM agent_messages WHERE id = 'msg1'")
+        ).one()
+        assert tuple(msg) == ("msg1", "r1")
+    engine.dispose()
+
+
+def test_ensure_agent_run_columns_tolerates_concurrent_duplicate_column_race(
+    tmp_path: Path,
+) -> None:
+    """Concurrent startup calls racing on ALTER TABLE ADD COLUMN must not crash."""
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import patch
+
+    import pytest
+    from sqlalchemy.exc import OperationalError
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path}/race.db", connect_args={"check_same_thread": False}
+    )
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE agent_runs ("
+                "id VARCHAR NOT NULL PRIMARY KEY, "
+                "execution_id VARCHAR NOT NULL, "
+                "agent_type VARCHAR NOT NULL, "
+                "model VARCHAR NOT NULL, "
+                "provider VARCHAR NOT NULL)"
+            )
+        )
+
+    # Deterministic race simulation: first inspect misses assigned_model,
+    # another actor adds it before ALTER TABLE runs.
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE agent_runs ADD COLUMN assigned_model VARCHAR"))
+
+    real_inspect = inspect
+    calls = {"count": 0}
+
+    class _StaleOnceInspector:
+        def __init__(self, target: Any) -> None:
+            self._real = real_inspect(target)
+
+        def has_table(self, name: str) -> bool:
+            return self._real.has_table(name)
+
+        def get_columns(self, name: str) -> list[dict[str, Any]]:
+            cols = self._real.get_columns(name)
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return [c for c in cols if c["name"] != "assigned_model"]
+            return cols
+
+    with patch("sqlalchemy.inspect", side_effect=lambda eng: _StaleOnceInspector(eng)):
+        _ensure_agent_run_columns(engine)
+
+    with engine.begin() as conn:
+        cols = _agent_run_columns(conn)
+        assert {"assigned_model", "assigned_provider", "attempt_outcome"}.issubset(cols)
+    engine.dispose()
+
+    # Multi-thread concurrent smoke test on a fresh pre-existing table.
+    eng2 = create_engine(
+        f"sqlite:///{tmp_path}/race_threads.db",
+        connect_args={"check_same_thread": False},
+    )
+    with eng2.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE agent_runs ("
+                "id VARCHAR NOT NULL PRIMARY KEY, "
+                "execution_id VARCHAR NOT NULL, "
+                "agent_type VARCHAR NOT NULL, "
+                "model VARCHAR NOT NULL, "
+                "provider VARCHAR NOT NULL)"
+            )
+        )
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(_ensure_agent_run_columns, eng2) for _ in range(4)]
+        for fut in futs:
+            fut.result()
+    with eng2.begin() as conn:
+        assert {"assigned_model", "assigned_provider", "attempt_outcome"}.issubset(
+            _agent_run_columns(conn)
+        )
+    eng2.dispose()
+
+    # Non-race OperationalError (column still absent) must propagate, not be swallowed.
+    eng3 = create_engine(f"sqlite:///{tmp_path}/race_err.db")
+    with eng3.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE agent_runs ("
+                "id VARCHAR NOT NULL PRIMARY KEY, "
+                "execution_id VARCHAR NOT NULL, "
+                "agent_type VARCHAR NOT NULL, "
+                "model VARCHAR NOT NULL, "
+                "provider VARCHAR NOT NULL)"
+            )
+        )
+
+    class _FailingBegin:
+        def __enter__(self) -> Any:
+            raise OperationalError("ALTER TABLE", {}, Exception("disk I/O error"))
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
+    with (
+        patch.object(eng3, "begin", return_value=_FailingBegin()),
+        pytest.raises(OperationalError),
+    ):
+        _ensure_agent_run_columns(eng3)
+    eng3.dispose()

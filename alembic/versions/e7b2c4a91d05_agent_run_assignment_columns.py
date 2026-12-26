@@ -51,6 +51,15 @@ def upgrade() -> None:
             op.add_column("agent_runs", sa.Column(name, sa.String(), nullable=True))
 
 
+def _supports_native_drop_column() -> bool:
+    """True when the bound dialect supports ALTER TABLE ... DROP COLUMN directly."""
+    bind = op.get_bind()
+    if bind.dialect.name != "sqlite":
+        return True
+    version_info = getattr(bind.dialect, "server_version_info", None)
+    return isinstance(version_info, tuple) and version_info >= (3, 35, 0)
+
+
 def downgrade() -> None:
     if _is_offline_mode():
         with op.batch_alter_table("agent_runs", recreate="never") as batch_op:
@@ -64,6 +73,7 @@ def downgrade() -> None:
     present = [name for name in _NEW_COLUMNS if name in existing]
     if not present:
         return
-    with op.batch_alter_table("agent_runs") as batch_op:
+    recreate = "never" if _supports_native_drop_column() else "auto"
+    with op.batch_alter_table("agent_runs", recreate=recreate) as batch_op:
         for name in present:
             batch_op.drop_column(name)

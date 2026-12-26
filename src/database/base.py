@@ -26,17 +26,29 @@ _AGENT_RUN_COLUMN_DDL: dict[str, str] = {
 def _ensure_agent_run_columns(bind_engine: Any) -> None:
     """Add nullable assignment/outcome columns to pre-existing SQLite agent_runs tables."""
     from sqlalchemy import inspect, text
+    from sqlalchemy.exc import OperationalError
 
     inspector = inspect(bind_engine)
     if not inspector.has_table("agent_runs"):
         return
     existing = {col["name"] for col in inspector.get_columns("agent_runs")}
-    missing = [ddl for col, ddl in _AGENT_RUN_COLUMN_DDL.items() if col not in existing]
+    missing = [
+        (col, ddl) for col, ddl in _AGENT_RUN_COLUMN_DDL.items() if col not in existing
+    ]
     if not missing:
         return
-    with bind_engine.begin() as conn:
-        for ddl in missing:
-            conn.execute(text(ddl))
+    for col, ddl in missing:
+        try:
+            with bind_engine.begin() as conn:
+                conn.execute(text(ddl))
+        except OperationalError:
+            # Tolerate a concurrent startup race adding the same column, but
+            # re-raise any genuine DDL failure if the column is still absent.
+            refreshed = {
+                c["name"] for c in inspect(bind_engine).get_columns("agent_runs")
+            }
+            if col not in refreshed:
+                raise
 
 
 def _ensure_engine():  # type: ignore[no-untyped-def]

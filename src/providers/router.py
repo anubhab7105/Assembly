@@ -788,6 +788,8 @@ class ModelRouter:
         time_budget_minutes: int,
         allowed_families: list[str] | None = None,
         *,
+        avoid_families: Collection[str] | None = None,
+        solver_count: int = 1,
         today: date | None = None,
     ) -> str | None:
         """Pick one critic-capable family to hold back from solver assignment.
@@ -795,7 +797,10 @@ class ModelRouter:
         Prefers a critic-only family (costs solvers nothing), then a
         thin-quota/non-affordable critic family when an affordable solver
         family remains, and finally the last catalog-order viable family so
-        earlier catalog families stay available for solvers.
+        earlier catalog families stay available for solvers. When
+        `avoid_families` (e.g. non-critic role pins) is given, avoids those
+        families across tiers whenever an unavoided critic candidate still
+        preserves solver-family spread.
         """
         critic_families = self._usable_role_families(
             "critic", allowed_families, today=today
@@ -808,9 +813,6 @@ class ModelRouter:
         ]
         if not viable:
             return None
-        critic_only = [fam for fam in viable if fam not in solver_families]
-        if critic_only:
-            return critic_only[0]
         affordable_solvers = list(
             dict.fromkeys(
                 c[2]
@@ -819,17 +821,48 @@ class ModelRouter:
                 )
             )
         )
-        leaves_affordable = [
-            fam for fam in viable if any(sf != fam for sf in affordable_solvers)
-        ]
-        if leaves_affordable:
-            non_affordable_solver = [
-                fam for fam in leaves_affordable if fam not in affordable_solvers
+        avoid = {str(f).strip() for f in (avoid_families or ()) if str(f).strip()}
+
+        def _select(candidates: list[str]) -> str:
+            critic_only = [fam for fam in candidates if fam not in solver_families]
+            if critic_only:
+                return critic_only[0]
+            leaves_affordable = [
+                fam for fam in candidates if any(sf != fam for sf in affordable_solvers)
             ]
-            if non_affordable_solver:
-                return non_affordable_solver[-1]
-            return leaves_affordable[-1]
-        return viable[-1]
+            if leaves_affordable:
+                non_affordable_solver = [
+                    fam for fam in leaves_affordable if fam not in affordable_solvers
+                ]
+                if non_affordable_solver:
+                    return non_affordable_solver[-1]
+                return leaves_affordable[-1]
+            return candidates[-1]
+
+        if avoid:
+            unavoided = [fam for fam in viable if fam not in avoid]
+            if unavoided:
+                effective_pool = affordable_solvers or solver_families
+                needed_solvers = min(max(solver_count, 1), len(effective_pool))
+                preserving = [
+                    fam
+                    for fam in unavoided
+                    if sum(1 for sf in effective_pool if sf != fam) >= needed_solvers
+                ]
+                if preserving:
+                    return _select(preserving)
+                max_spread = max(
+                    sum(1 for sf in effective_pool if sf != fam) for fam in viable
+                )
+                same_spread = [
+                    fam
+                    for fam in unavoided
+                    if sum(1 for sf in effective_pool if sf != fam) >= max_spread
+                ]
+                if same_spread:
+                    return _select(same_spread)
+
+        return _select(viable)
 
     def route_team(
         self,
@@ -897,8 +930,20 @@ class ModelRouter:
                 if pins["critic"].family:
                     reserved_critic_families = {pins["critic"].family}
             elif "solver" not in pins:
+                pinned_other_families = {
+                    pins[role].family
+                    for role in team_roles
+                    if role in pins and role != "critic" and pins[role].family
+                }
+                solver_count = sum(
+                    1 for spec in specs if spec["agent_type"] == "solver"
+                )
                 reserved = self._reserve_critic_family(
-                    time_budget_minutes, allowed, today=today
+                    time_budget_minutes,
+                    allowed,
+                    avoid_families=pinned_other_families,
+                    solver_count=solver_count,
+                    today=today,
                 )
                 if reserved:
                     reserved_critic_families = {reserved}

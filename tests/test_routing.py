@@ -2490,3 +2490,243 @@ def test_fallback_skipping_open_keeps_anchor_when_exclude_models_supported(
     fb_b = manager_b._fallback_skipping_open(primary_b, RuntimeError("boom"), "solver")
     assert fb_b is not None
     assert (fb_b.provider_name, fb_b.model, fb_b.family) == ("pb", "pb-m2", "qwen")
+
+
+def test_fallback_walkers_unwrap_recording_router_over_legacy_routers(
+    tmp_path: Path,
+) -> None:
+    """RecordingRouter wrapping a legacy 2-arg or **kwargs router still advances `current`."""
+    from types import SimpleNamespace
+
+    from src.agents.base_agent import BaseAgent
+    from src.providers.mock_provider import MockProvider
+    from src.providers.replay_provider import RecordingRouter
+
+    d_a = SimpleNamespace(
+        provider=MockProvider(provider_name="pa"),
+        provider_name="pa",
+        model="m-a",
+        family="gemini",
+        role="solver",
+        reason="primary",
+    )
+    d_b = SimpleNamespace(
+        provider=MockProvider(provider_name="pb"),
+        provider_name="pb",
+        model="m-b",
+        family="qwen",
+        role="solver",
+        reason="first-fb",
+    )
+    d_c = SimpleNamespace(
+        provider=MockProvider(provider_name="pc"),
+        provider_name="pc",
+        model="m-c",
+        family="llama",
+        role="solver",
+        reason="second-fb",
+    )
+    chain = {"m-a": d_b, "m-b": d_c}
+
+    class _Legacy2ArgRouter:
+        def fallback_for(self, decision: Any, error: Exception) -> Any:
+            return chain.get(decision.model)
+
+    class _LegacyKwargsRouter:
+        def fallback_for(self, decision: Any, error: Exception, **_kwargs: Any) -> Any:
+            return chain.get(decision.model)
+
+    for label, inner in (
+        ("2arg", _Legacy2ArgRouter()),
+        ("kwargs", _LegacyKwargsRouter()),
+    ):
+        rec = RecordingRouter(inner, tmp_path / f"rec-{label}.json")
+
+        # AgentManager: m-b has open circuit breaker -> must walk past m-b to m-c.
+        manager = AgentManager(rec, f"exec-rec-{label}")
+        for _ in range(3):
+            manager.breaker.record_failure("m-b", "solver")
+        picked = manager._fallback_skipping_open(d_a, RuntimeError("boom"), "solver")
+        assert picked is not None
+        assert (picked.provider_name, picked.model, picked.family) == (
+            "pc",
+            "m-c",
+            "llama",
+        )
+
+        # BaseAgent: qwen is forbidden -> must walk past m-b to m-c.
+        agent = BaseAgent(
+            agent_id="agent_01",
+            provider=d_a.provider,
+            model=d_a.model,
+            router=rec,
+            routing=d_a,
+            family=d_a.family,
+            forbid_families={"qwen"},
+        )
+        agent_fb = agent._fallback_decision(RuntimeError("boom"))
+        assert agent_fb is not None
+        assert (agent_fb.provider_name, agent_fb.model, agent_fb.family) == (
+            "pc",
+            "m-c",
+            "llama",
+        )
+
+
+def test_reroute_agent_refreshes_provenance_after_replacement_completes(
+    tmp_path: Path,
+) -> None:
+    """Subsequent reroutes capture newer completed provenance from the outgoing agent."""
+    providers = {
+        "pa": [{"id": "pa-m", "family": "gemini", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-m", "family": "llama", "roles": ["solver", "critic"]}],
+        "pc": [{"id": "pc-m", "family": "qwen", "roles": ["solver", "critic"]}],
+        "pd": [{"id": "pd-m", "family": "mistral", "roles": ["solver", "critic"]}],
+    }
+    router, _ = _router(
+        tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    manager = AgentManager(router, "exec-reroute-refresh")
+    first_dec = router.route("solver", prefer_provider="pa")
+    agent_a = manager._instantiate(
+        {"agent_type": "solver", "role_description": "s"},
+        first_dec,
+        agent_id="agent_01",
+    )
+    agent_a.last_output_provenance = {
+        "provider_name": "pa",
+        "model": "pa-m",
+        "family": "gemini",
+        "outcome": "primary_success",
+    }
+
+    # First reroute: pa/pa-m -> pb/pb-m (records pa/pa-m as historical completed).
+    assert manager.reroute_open_circuit(agent_a) == "pb/pb-m"
+    agent_b = manager.agents["agent_01"]
+    assert manager._produced_solver_families["agent_01"] == "gemini"
+    assert manager._completed_output_provenance["agent_01"]["model"] == "pa-m"
+
+    # Replacement pb/pb-m completes a valid output before a second reroute.
+    agent_b.last_output_provenance = {
+        "provider_name": "pb",
+        "model": "pb-m",
+        "family": "llama",
+        "outcome": "primary_success",
+    }
+    for _ in range(3):
+        manager.breaker.record_failure("pa-m", "solver")
+    assert manager.reroute_open_circuit(agent_b) == "pc/pc-m"
+    agent_c = manager.agents["agent_01"]
+    assert manager._produced_solver_families["agent_01"] == "llama"
+    assert manager._completed_output_provenance["agent_01"]["model"] == "pb-m"
+    info = manager.get_agent_info()[0]
+    assert info["model"] == "pb-m"
+    assert info["assigned_model"] == "pc-m"
+    assert info["provenance_source"] == "historical_completed"
+
+    # Third reroute while pc/pc-m has never run keeps pb/pb-m intact.
+    for _ in range(3):
+        manager.breaker.record_failure("pb-m", "solver")
+    assert manager.reroute_open_circuit(agent_c) == "pd/pd-m"
+    assert manager._produced_solver_families["agent_01"] == "llama"
+    assert manager._completed_output_provenance["agent_01"]["model"] == "pb-m"
+
+
+async def test_run_one_outer_timeout_records_active_model_failure_without_double_counting(
+    tmp_path: Path,
+) -> None:
+    """Outer asyncio.timeout expiry during retry_agent.run records failure on the active model."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.circuit_breaker import cross_run_health
+    from src.providers.errors import ProviderDown
+    from src.providers.mock_provider import MockProvider
+
+    class _HangingProvider(MockProvider):
+        async def generate(self, *args: Any, **kwargs: Any) -> Any:
+            await asyncio.sleep(5.0)
+            raise AssertionError("unreachable")
+
+    class _FailingProvider(MockProvider):
+        async def generate(self, *args: Any, **kwargs: Any) -> Any:
+            raise ProviderDown("pa", "pa down")
+
+    class _DirectTimeoutProvider(MockProvider):
+        async def generate(self, *args: Any, **kwargs: Any) -> Any:
+            raise TimeoutError("direct provider timeout")
+
+    p_fail = _FailingProvider(provider_name="pa")
+    p_hang = _HangingProvider(provider_name="pb")
+    d_a = SimpleNamespace(
+        provider=p_fail,
+        provider_name="pa",
+        model="m-fail-outer-to",
+        family="gemini",
+        role="solver",
+        reason="primary",
+    )
+    d_b = SimpleNamespace(
+        provider=p_hang,
+        provider_name="pb",
+        model="m-hang-outer-to",
+        family="llama",
+        role="solver",
+        reason="fallback",
+    )
+
+    class _TwoStepRouter:
+        def fallback_for(
+            self,
+            decision: Any,
+            error: Exception,
+            *,
+            exclude_models: Any = None,
+            **_kwargs: Any,
+        ) -> Any:
+            if decision.model == "m-fail-outer-to":
+                return d_b
+            return None
+
+    cross_run_health().reset()
+    try:
+        manager = AgentManager(_TwoStepRouter(), "exec-outer-timeout")
+        agent = manager._instantiate(
+            {"agent_type": "solver", "role_description": "s"},
+            d_a,
+            agent_id="agent_01",
+        )
+        with pytest.raises(TimeoutError):
+            await manager._run_one(agent, "Q?", timeout_s=0.05)
+
+        assert manager._latest_attempt_outcome["agent_01"] == "failed"
+        assert manager.breaker.failure_count("m-fail-outer-to", "solver") == 1
+        assert manager.breaker.failure_count("m-hang-outer-to", "solver") == 1
+        assert cross_run_health()._failures.get(("m-hang-outer-to", "solver")) == 1
+
+        # Inner TimeoutError (no fallback) must NOT be double-counted by _run_one.
+        p_to = _DirectTimeoutProvider(provider_name="pc")
+        d_c = SimpleNamespace(
+            provider=p_to,
+            provider_name="pc",
+            model="m-direct-to",
+            family="qwen",
+            role="solver",
+            reason="primary",
+        )
+        manager2 = AgentManager(
+            SimpleNamespace(fallback_for=lambda *a, **k: None), "exec-inner-timeout"
+        )
+        agent2 = manager2._instantiate(
+            {"agent_type": "solver", "role_description": "s"},
+            d_c,
+            agent_id="agent_02",
+        )
+        with pytest.raises(TimeoutError):
+            await manager2._run_one(agent2, "Q?", timeout_s=5.0)
+        assert manager2._latest_attempt_outcome["agent_02"] == "failed"
+        assert manager2.breaker.failure_count("m-direct-to", "solver") == 1
+        assert cross_run_health()._failures.get(("m-direct-to", "solver")) == 1
+    finally:
+        cross_run_health().reset()
