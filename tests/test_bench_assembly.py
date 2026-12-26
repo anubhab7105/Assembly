@@ -558,3 +558,16 @@ def test_missing_pinned_skips_never_run_historical_replacement() -> None:
     assert _missing_pinned_families(failed_replacement, ["qwen"], ["gemini"]) == [
         "qwen"
     ]
+
+
+def test_answered_families_ignores_tokenless_synthesis() -> None:
+    """A timed-out synthesis logged as ok=True must not count as an answer."""
+    result = SimpleNamespace(
+        call_log=[
+            {"stage": "solve", "family": "gemini", "total_tokens": 0, "ok": True},
+            {"stage": "synthesis", "family": "qwen", "total_tokens": 0, "ok": True},
+            {"stage": "synthesis", "family": "llama", "total_tokens": 9, "ok": True},
+        ],
+        routing=[],
+    )
+    assert _answered_families(result) == ["gemini", "llama"]

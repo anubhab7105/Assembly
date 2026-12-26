@@ -11,16 +11,17 @@
 - **Docs (`docs/RESEARCH_CITATION_TESTING.md`, `docs/WORKFLOW.md`, `docs/decisions.md`, `docs/progress.md`)**: Documented Phase 2 guarantees, corroboration rules, and bounded-excerpt scope limitations.
 - **Validation**: `ruff format --check .` and `ruff check .` clean; `scripts/export_event_schema.py --check` up to date; `pytest -m "not live" -q` reported `997 passed, 1 skipped` (4 unrelated pre-existing environment/sandbox failures: `test_exe.py` missing `dist\assembly_backend.exe`, `test_desktop.py` subprocess without inherited `PYTHONPATH`, and `test_key_handling.py` sandbox HTTP policy returning `auth_error` instead of `unreachable`). Live provider run skipped for this phase because no real provider keys are configured in this session; default CI verification uses deterministic mocked fixtures.
 
+## 2026-12-26 — Benchmark follow-up (split from PR #214): fix family accounting in `bench/run_assembly.py`
+
+- **Family reporting (`bench/run_assembly.py`)**: Updated `_answered_families()` to count `ok=True` calls even without token telemetry (retaining `total_tokens > 0` for legacy entries without an `ok` key) and return `[]` for non-empty call logs with only failed entries; updated `_routed_families()` to prefer `active_assignments` and `assigned_family`; and added `_missing_pinned_families()` so never-run collision-rerouted replacements with `historical_completed` rows do not trigger false-positive retries.
+- **Failed synthesis**: a synthesis entry logged with `ok=True` but no tokens is not counted, because a timed-out synthesis is currently logged that way.
+- **Validation**: Added unit tests in `tests/test_bench_assembly.py`.
+
 ## 2026-12-20 - PR #205: sync the current main and recheck public-site metadata
 
 - Merged upstream main, including PR #208's Vite fix. Both frontend dependency files now require Vite `^8.3.7`; the lock resolves Vite `8.3.7`, keeps root PostCSS `8.5.23`, and uses Vite's nested PostCSS `8.5.35`.
 - Local workflow equivalents passed: npm audit gate (zero blocking high/critical), its 12 regressions, six CSP checks, lint, TypeScript, production export, three public-site checks, all 184 configured frontend CI unit tests, and all 32 Playwright cases. The backend dependency audit returned zero findings; Ruff, event schema, SQLite migrations and 940 offline tests passed (three skipped), with 90% coverage and a valid 63-file Cobertura report. The contribution diff passed a secret scan.
 - An extra all-source jsdom Vitest run, broader than the workflow's selected suites, still reports two cases outside this contribution: the reduced-motion file read uses a non-file URL in jsdom, and the diversity-gate text expectation differs from the current wording. Those source files and the Vitest configuration match upstream main. The workflow's storage configuration runs reduced-motion successfully. No real provider call or hosted workflow was started.
-
-## 2026-12-26 — Benchmark follow-up (split from PR #214): fix family accounting in `bench/run_assembly.py`
-
-- **Family reporting (`bench/run_assembly.py`)**: Updated `_answered_families()` to count `ok=True` calls even without token telemetry (retaining `total_tokens > 0` for legacy entries without an `ok` key) and return `[]` for non-empty call logs with only failed entries; updated `_routed_families()` to prefer `active_assignments` and `assigned_family`; and added `_missing_pinned_families()` so never-run collision-rerouted replacements with `historical_completed` rows do not trigger false-positive retries.
-- **Validation**: Added unit tests in `tests/test_bench_assembly.py`.
 
 ## 2026-12-17 — Issue #172: production site metadata and discovery
 

@@ -121,7 +121,11 @@ def _answered_families(result: object) -> list[str]:
             total = int(entry.get("total_tokens", 0) or 0)
         except (TypeError, ValueError):
             total = 0
-        counted = entry.get("ok") is True or ("ok" not in entry and total > 0)
+        # A synthesis that timed out can be logged with the default ok=True and
+        # no tokens, so that stage needs token evidence as well.
+        counted = (
+            entry.get("ok") is True and (total > 0 or entry.get("stage") != "synthesis")
+        ) or ("ok" not in entry and total > 0)
         if family and family != "unknown" and counted:
             answered.add(family)
     if has_call_entries:
