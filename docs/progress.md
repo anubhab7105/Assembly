@@ -17,16 +17,17 @@
 - Local workflow equivalents passed: npm audit gate (zero blocking high/critical), its 12 regressions, six CSP checks, lint, TypeScript, production export, three public-site checks, all 184 configured frontend CI unit tests, and all 32 Playwright cases. The backend dependency audit returned zero findings; Ruff, event schema, SQLite migrations and 940 offline tests passed (three skipped), with 90% coverage and a valid 63-file Cobertura report. The contribution diff passed a secret scan.
 - An extra all-source jsdom Vitest run, broader than the workflow's selected suites, still reports two cases outside this contribution: the reduced-motion file read uses a non-file URL in jsdom, and the diversity-gate text expectation differs from the current wording. Those source files and the Vitest configuration match upstream main. The workflow's storage configuration runs reduced-motion successfully. No real provider call or hosted workflow was started.
 
-## 2026-12-26 — Database follow-up (split from PR #214): persist assigned model, provider, and attempt outcome on AgentRun rows
-
-- **Schema & migration (`alembic/versions/e7b2c4a91d05_agent_run_assignment_columns.py`, `src/database/models.py`, `src/database/schemas.py`, `src/database/base.py`)**: Added nullable `assigned_model`, `assigned_provider`, and `attempt_outcome` columns on `agent_runs` (chained from `c41a9e2f7b3d`), safe SQLite downgrade handling with `PRAGMA foreign_keys=ON` (both SQLite >= 3.35 and legacy batch recreate), and concurrent duplicate-column-safe startup upgrade in `_ensure_agent_run_columns()`.
-- **Persistence (`src/api/executions.py`)**: Updated `_persist_agent_runs()` to normalize `attempt_outcome`, strip `assigned_*` whitespace, coerce `None` model/provider to `""`, and map `historical_completed`, `assigned_only`, `failed`, and `not_run` statuses cleanly.
-- **Validation**: Added migration, downgrade, startup-race, and persistence tests in `tests/test_agent_run_migration.py`.
-
 ## 2026-12-17 — Issue #172: production site metadata and discovery
 
 - The public homepage, six other public pages, sitemap, robots and `llms.txt` now agree on `https://getassembly.vercel.app`. The discovery file directs readers to the repository and local setup guide.
 - Frontend lint, all 70 existing tests, the static build with TypeScript and all three export regression tests passed. Chrome at 375px and 1440px followed the homepage link to the local setup guide and confirmed the repository link. The dependency audit flagged the existing Vite advisory [GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7) on the unchanged lockfile. This change touches only public metadata and documentation.
+
+## 2026-12-26 — Database follow-up (split from PR #214): persist assigned model, provider, and attempt outcome on AgentRun rows
+
+- **Schema & migration (`alembic/versions/e7b2c4a91d05_agent_run_assignment_columns.py`, `src/database/models.py`, `src/database/schemas.py`, `src/database/base.py`)**: Added nullable `assigned_model`, `assigned_provider`, and `attempt_outcome` columns on `agent_runs` (chained from `c41a9e2f7b3d`), safe SQLite downgrade handling with `PRAGMA foreign_keys=ON` (both SQLite >= 3.35 and legacy batch recreate), and concurrent duplicate-column-safe startup upgrade in `_ensure_agent_run_columns()`.
+- **Persistence (`src/api/executions.py`)**: Updated `_persist_agent_runs()` to normalize `attempt_outcome`, strip `assigned_*` whitespace, coerce `None` model/provider to `""`, and map `historical_completed`, `assigned_only`, `failed`, and `not_run` statuses cleanly.
+- **Production outcomes (`src/api/executions.py`)**: `_persist_agent_runs()` also reads `ExecutionResult.agent_outcomes`, so a failed or never-run agent is no longer stored as `completed` when routing does not report an outcome.
+- **Validation**: Added migration, downgrade, startup-race, and persistence tests in `tests/test_agent_run_migration.py`.
 
 ## 2026-12-18 — Issue #180: Treat failed agents as missing contributions and report partial completion
 

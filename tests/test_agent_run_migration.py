@@ -11,7 +11,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import pytest
 from sqlalchemy import Connection, create_engine, inspect, text
+from sqlalchemy.orm import Session
 
 from src.database.base import _ensure_agent_run_columns
 
@@ -573,3 +575,57 @@ def test_ensure_agent_run_columns_upgrades_legacy_sqlite_table() -> None:
     # Idempotent on second call.
     _ensure_agent_run_columns(engine)
     engine.dispose()
+
+
+async def test_failed_partial_execution_persists_real_attempt_outcomes(
+    monkeypatch: pytest.MonkeyPatch, db_session: Session
+) -> None:
+    """A real failed_partial run must not store its failed solver as completed."""
+    from src.api.executions import _persist_agent_runs
+    from src.database.models import AgentRun
+    from src.providers.errors import ProviderError
+    from tests.test_failed_agent_missing_contributions import (
+        _make_agent,
+        _run_orchestrator_scenario,
+    )
+
+    solver = _make_agent(
+        "solver_1", "solver", family="openai", result=ProviderError("openai", "down")
+    )
+    critic = _make_agent("critic_1", "critic", family="anthropic")
+    result, _, _ = await _run_orchestrator_scenario(monkeypatch, [solver, critic])
+    assert result.status == "failed_partial"
+
+    _persist_agent_runs(
+        db_session, "exec-partial", result.routing, result.agent_outcomes
+    )
+    db_session.commit()
+    rows = {row.agent_type: row for row in db_session.query(AgentRun).all()}
+    assert rows["solver"].status == "failed"
+    assert rows["solver"].attempt_outcome == "failed"
+    assert rows["critic"].status == "completed"
+
+
+def test_success_outcome_keyed_by_agent_id_is_not_attributed(
+    db_session: Session,
+) -> None:
+    """agent_outcomes cannot show that the listed replacement model succeeded."""
+    from src.api.executions import _persist_agent_runs
+    from src.database.models import AgentRun
+
+    _persist_agent_runs(
+        db_session,
+        "exec-ambiguous",
+        [
+            {
+                "agent_id": "a1",
+                "agent_type": "solver",
+                "model": "m",
+                "provider_name": "p",
+            }
+        ],
+        [{"agent_id": "a1", "role": "solver", "outcome": "primary_success"}],
+    )
+    db_session.commit()
+    row = db_session.query(AgentRun).one()
+    assert row.attempt_outcome is None

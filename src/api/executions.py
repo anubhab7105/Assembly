@@ -512,15 +512,29 @@ def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
 
 
 def _persist_agent_runs(
-    db: Session, execution_id: str, routing: list[dict[str, Any]]
+    db: Session,
+    execution_id: str,
+    routing: list[dict[str, Any]],
+    agent_outcomes: list[dict[str, Any]] | None = None,
 ) -> None:
     """Store one AgentRun row per agent: model/provider names only, never keys.
 
     "not_run" covers both never-completed and user-cancelled attempts.
+
+    `agent_outcomes` supplies "failed"/"not_run" for routing entries that do not
+    report an attempt outcome. Its success outcomes are ignored: they are keyed
+    by agent id alone, so they cannot prove which assigned model succeeded.
     """
+    unproductive = {
+        str(item.get("agent_id") or ""): item.get("outcome")
+        for item in agent_outcomes or []
+        if item.get("outcome") in ("failed", "not_run")
+    }
     for entry in routing or []:
         provenance_source = entry.get("provenance_source")
-        attempt_outcome = entry.get("attempt_outcome")
+        attempt_outcome = entry.get("attempt_outcome") or unproductive.get(
+            str(entry.get("agent_id") or "")
+        )
         normalized_outcome = (
             attempt_outcome.strip()
             if isinstance(attempt_outcome, str) and attempt_outcome.strip()
@@ -657,7 +671,9 @@ async def _run_execution(
                 execution.debate_rounds = result.debate_rounds
                 execution.total_tokens_used = result.total_tokens
                 execution.completed_at = datetime.now(timezone.utc)
-                _persist_agent_runs(db, execution_id, result.routing)
+                _persist_agent_runs(
+                    db, execution_id, result.routing, result.agent_outcomes
+                )
                 db.commit()
         finally:
             db.close()
