@@ -16,7 +16,6 @@ import { KeyProtection, VaultUnlock } from "@/components/key-protection"
 import {
   globalVault,
   KeyStorageError,
-  LeftoverCopyError,
   UndoFailedError,
   VaultLockedError,
   type VaultStatus,
@@ -248,6 +247,9 @@ export function KeysManager() {
   const [tavilyInput, setTavilyInput] = useState("")
   const [vaultStatus, setVaultStatus] = useState<VaultStatus>("loading")
   const [vaultError, setVaultError] = useState<string | null>(null)
+  const [vaultWarning, setVaultWarning] = useState<string | null>(null)
+  // The locked vault the unlock prompt is about, and whether it replaced another one.
+  const [prompt, setPrompt] = useState<{ vault?: string; replaced: boolean }>({ replaced: false })
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null)
 
   // Universal Smart Bar State
@@ -256,19 +258,34 @@ export function KeysManager() {
   const [isSubmittingUniversal, setIsSubmittingUniversal] = useState(false)
   const [showConfigModal, setShowConfigModal] = useState(false)
 
+  /** A prompt for another vault starts from scratch, so nobody confirms something for the wrong one. */
+  const updatePrompt = React.useCallback(() => {
+    const vault = globalVault.getLockedVault()
+    setPrompt((shown) => shown.vault === vault
+      ? shown
+      : { vault, replaced: shown.vault !== undefined && vault !== undefined })
+  }, [])
+
   /** Shows what is saved right now, including changes made in another tab. */
   const syncVault = React.useCallback(async (providerCatalog: Catalog | null) => {
     try {
-      const { keys, status } = await globalVault.initialize()
+      const { keys, status, warning } = await globalVault.initialize()
       setVaultStatus(status)
+      updatePrompt()
       setVaultError(null)
+      setVaultWarning(warning ?? null)
       setSavedKeys(keys)
-      if (status === "locked" || status === "legacy") setSaveErrors({})
+      if (status === "locked" || status === "legacy") {
+        setSaveErrors({})
+        setPendingDelete(null)
+      }
       void verifyRestoredProviderKeys(keys, providerCatalog)
     } catch (error) {
+      // The user locked the keys while they were being read. The page shows that already.
+      if (error instanceof VaultLockedError) return
       setVaultError(error instanceof Error ? error.message : "Secure browser storage is unavailable.")
     }
-  }, [verifyRestoredProviderKeys])
+  }, [updatePrompt, verifyRestoredProviderKeys])
 
   useEffect(() => {
     async function load() {
@@ -286,27 +303,43 @@ export function KeysManager() {
     load()
   }, [syncVault])
 
+  /** Reads the vault again. The page is only updated if another tab changed something. */
+  const refresh = React.useCallback(async () => {
+    const vault = await globalVault.initialize().catch((error: unknown) => {
+      if (error instanceof KeyStorageError) setVaultError(error.message)
+      return null
+    })
+    if (!vault) return
+    setVaultError(null)
+    setVaultWarning(vault.warning ?? null)
+    if (
+      vault.status === vaultStatus
+      && globalVault.getLockedVault() === prompt.vault
+      && JSON.stringify(vault.keys) === JSON.stringify(savedKeys)
+    ) return
+    setPendingDelete(null)
+    await syncVault(catalog)
+  }, [catalog, prompt.vault, savedKeys, syncVault, vaultStatus])
+
   // Another tab can change the keys or the passphrase while this one is in the background.
   useEffect(() => {
-    const refresh = async () => {
-      const vault = await globalVault.initialize().catch((error: unknown) => {
-        if (error instanceof KeyStorageError) setVaultError(error.message)
-        return null
-      })
-      if (!vault) return
-      setVaultError(null)
-      if (vault.status === vaultStatus && JSON.stringify(vault.keys) === JSON.stringify(savedKeys)) return
-      setPendingDelete(null)
-      await syncVault(catalog)
-    }
     const onFocus = () => void refresh()
     window.addEventListener("focus", onFocus)
     return () => window.removeEventListener("focus", onFocus)
-  }, [catalog, savedKeys, syncVault, vaultStatus])
+  }, [refresh])
 
-  /** Shows why a change failed. A vault that another tab changed has its own reason and is read again. */
+  /** After a change that worked, an older error or warning may no longer apply. */
+  const updateMessages = React.useCallback(async () => {
+    if (!vaultError && !vaultWarning) return
+    const vault = await globalVault.initialize().catch(() => null)
+    if (!vault) return
+    setVaultError(null)
+    setVaultWarning(vault.warning ?? null)
+  }, [vaultError, vaultWarning])
+
+  /** Shows why a change failed and what is really saved. A vault that another tab changed has its own reason. */
   const reportVaultFailure = React.useCallback(async (error: unknown, title: string, description: string) => {
-    const partial = error instanceof LeftoverCopyError || error instanceof UndoFailedError
+    const partial = error instanceof UndoFailedError
     const ownReason = partial || error instanceof VaultLockedError
     toast({
       title: partial ? "Check your saved keys" : title,
@@ -314,15 +347,15 @@ export function KeysManager() {
       variant: "danger",
       duration: ownReason ? 12_000 : undefined,
     })
-    if (partial || !globalVault.isUnlocked()) await syncVault(catalog)
-  }, [catalog, syncVault, toast])
+    await refresh()
+  }, [refresh, toast])
 
   /**
    * The keys can change before this page shows it, for example when another tab
    * was faster or reading them again failed. Nothing may be removed in that case.
    */
   const showsOldVault = async (): Promise<boolean> => {
-    if (globalVault.getStatus() === vaultStatus) return false
+    if (globalVault.getStatus() === vaultStatus && globalVault.getLockedVault() === prompt.vault) return false
     toast({
       title: "Nothing was removed",
       description: "Your saved keys changed before this page was updated. Check them and try again.",
@@ -358,6 +391,7 @@ export function KeysManager() {
     await globalVault.lock()
     resetKeyState()
     setVaultStatus(globalVault.getStatus())
+    updatePrompt()
   }
 
   const handleForget = async () => {
@@ -404,6 +438,7 @@ export function KeysManager() {
       return false
     }
     setSavedKeys((prev) => ({ ...prev, tavily: rawKey }))
+    void updateMessages()
     setTavilyInput("")
     toast({ title: "Search key saved", description: "Tavily key stored with your other keys.", variant: "success" })
     return true
@@ -432,6 +467,7 @@ export function KeysManager() {
       return next
     })
     setSavedKeys((prev) => ({ ...prev, [providerId]: rawKey }))
+    void updateMessages()
     setInputs((prev) => ({ ...prev, [providerId]: "" }))
     setStatuses((prev) => ({ ...prev, [providerId]: "testing" }))
     setVerifications((prev) => {
@@ -541,7 +577,8 @@ export function KeysManager() {
       return next
     })
     toast({ title: "Key removed", description: `${providerId} key removed. Other providers are unchanged.` })
-  }, [toast, nextVerificationGeneration, reportVaultFailure])
+    void updateMessages()
+  }, [toast, nextVerificationGeneration, reportVaultFailure, updateMessages])
 
   useEffect(() => {
     if (!pendingDelete) return
@@ -591,6 +628,7 @@ export function KeysManager() {
       }
     }
     resetKeyState()
+    void updateMessages()
     if (desktopStoreCleared) {
       toast({
         title: "Keys cleared",
@@ -661,6 +699,16 @@ export function KeysManager() {
     [...rolesReady],
   )
 
+  // The unlock prompt had the focus and is gone now.
+  const vaultLocked = vaultStatus === "locked" || vaultStatus === "legacy"
+  const wasLocked = React.useRef(false)
+  useEffect(() => {
+    if (wasLocked.current && !vaultLocked && document.activeElement === document.body) {
+      document.getElementById("universal-key-input")?.focus()
+    }
+    wasLocked.current = vaultLocked
+  }, [vaultLocked])
+
   if (!vaultLoaded) {
     return (
       <div className="w-full space-y-8" aria-busy="true" aria-label="Loading saved keys and providers">
@@ -675,15 +723,24 @@ export function KeysManager() {
     )
   }
 
-  const vaultErrorMessage = vaultError && (
+  const vaultErrorMessage = vaultError ? (
     <p role="alert" data-testid="vault-error" className="text-sm text-red-500">{vaultError}</p>
+  ) : vaultWarning && (
+    <p role="alert" data-testid="vault-warning" className="text-sm text-warning">{vaultWarning}</p>
   )
 
-  if (vaultStatus === "locked" || vaultStatus === "legacy") {
+  if (vaultLocked) {
     return (
       <div className="w-full space-y-6">
         {vaultErrorMessage}
-        <VaultUnlock status={vaultStatus} onChange={() => syncVault(catalog)} onForget={handleForget} autoFocus />
+        <VaultUnlock
+          key={prompt.vault}
+          status={vaultStatus}
+          onChange={() => syncVault(catalog)}
+          onForget={handleForget}
+          replaced={prompt.replaced}
+          autoFocus
+        />
       </div>
     )
   }

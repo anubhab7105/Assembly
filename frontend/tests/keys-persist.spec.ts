@@ -687,6 +687,33 @@ test.describe("Optional passphrase protection", () => {
     expect(await savedText(page)).toContain(CANARY_GROQ)
   })
 
+  test("an open unlock prompt starts again when another tab changed the passphrase", async ({ page, context }) => {
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await addPassphrase(page)
+    await expect(page.getByTestId("lock-vault")).toBeVisible()
+    const other = await context.newPage()
+    await mockNetwork(other)
+    await other.goto("/settings")
+    await other.getByTestId("unlock-passphrase").fill("typed for the old one")
+    await other.getByText("Forgot your passphrase?").click()
+    await expect(other.getByTestId("forget-keys")).toBeVisible()
+
+    await page.getByTestId("change-passphrase").click()
+    await page.getByTestId("current-passphrase").fill(PASSPHRASE)
+    await page.getByTestId("new-passphrase").fill("nine loud markets by noon")
+    await page.getByTestId("repeat-passphrase").fill("nine loud markets by noon")
+    await page.getByTestId("key-protection-submit").click()
+    await expect(page.getByTestId("key-protection-form")).toHaveCount(0)
+
+    await other.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await expect(other.getByTestId("vault-replaced")).toBeVisible()
+    await expect(other.getByTestId("unlock-passphrase")).toHaveValue("")
+    await expect(other.getByTestId("forget-keys")).toBeHidden()
+    await unlock(other, "nine loud markets by noon")
+    await expect(other.getByTestId("remove-groq")).toBeVisible()
+  })
+
   test("a change that fails halfway leaves the keys as they were", async ({ page }) => {
     await page.goto("/settings")
     await saveKey(page, "groq", CANARY_GROQ)

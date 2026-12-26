@@ -117,6 +117,7 @@ export function VaultUnlock({
   status,
   onChange,
   onForget,
+  replaced,
   autoFocus,
 }: {
   status: "locked" | "legacy"
@@ -124,6 +125,8 @@ export function VaultUnlock({
   onChange: () => void | Promise<void>
   /** Removes the saved keys. Without it, the prompt links to Settings. */
   onForget?: () => void | Promise<void>
+  /** Another tab saved the keys again while an earlier prompt was open. */
+  replaced?: boolean
   autoFocus?: boolean
 }) {
   const legacy = status === "legacy"
@@ -133,7 +136,7 @@ export function VaultUnlock({
   // The old passphrase was right, but it is too short to keep.
   const [tooShort, setTooShort] = useState(false)
   const newPassphrase = useNewPassphrase(true)
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<"unlocking" | "removing" | null>(null)
   const [error, setError] = useState<string | null>(null)
   const replacing = legacy && keepPassphrase && tooShort
   const notifyAfterClose = useClosedFormNotice()
@@ -141,7 +144,7 @@ export function VaultUnlock({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
     let problem: string | null = null
-    setBusy(true)
+    setBusy("unlocking")
     setError(null)
     try {
       if (!legacy) await globalVault.unlock(passphrase)
@@ -150,11 +153,18 @@ export function VaultUnlock({
     } catch (failure) {
       if (failure instanceof WeakPassphraseError) setTooShort(true)
       else problem = errorText(failure)
-      setError(problem)
     }
     await onChange()
-    setBusy(false)
-    if (problem && globalVault.isUnlocked()) notifyAfterClose(problem)
+    setBusy(null)
+    if (!problem) return
+    if (globalVault.isUnlocked()) notifyAfterClose(problem)
+    else setError(problem)
+  }
+
+  const forget = async () => {
+    setBusy("removing")
+    await onForget?.()
+    setBusy(null)
   }
 
   return (
@@ -173,6 +183,11 @@ export function VaultUnlock({
             ? "An older version of Assembly encrypted these keys. Enter that passphrase once and choose how to save them from now on."
             : "Enter your passphrase to use them in this tab. They lock again when you refresh or close it."}
         </p>
+        {replaced && (
+          <p role="status" data-testid="vault-replaced" className="text-warning text-xs">
+            Another tab saved these keys again. Enter the passphrase you chose there.
+          </p>
+        )}
       </div>
 
       <PassphraseField
@@ -242,10 +257,10 @@ export function VaultUnlock({
 
       <Button
         type="submit"
-        disabled={busy || !passphrase || (replacing && !newPassphrase.ready)}
+        disabled={busy !== null || !passphrase || (replacing && !newPassphrase.ready)}
         data-testid="unlock-submit"
       >
-        {busy ? "Unlocking…" : "Unlock"}
+        {busy === "unlocking" ? "Unlocking…" : "Unlock"}
       </Button>
 
       {onForget ? (
@@ -259,8 +274,8 @@ export function VaultUnlock({
             type="button"
             variant="destructive"
             size="sm"
-            disabled={busy}
-            onClick={() => void onForget()}
+            disabled={busy !== null}
+            onClick={() => void forget()}
             data-testid="forget-keys"
           >
             Remove saved keys
@@ -337,12 +352,13 @@ function PassphraseForm({
       onClose()
     } catch (failure) {
       problem = errorText(failure)
-      setError(problem)
     }
     await onChange()
     setBusy(false)
+    if (!problem) return
     const open = globalVault.getStatus() === (action === "on" ? "passwordless" : "unlocked")
-    if (problem && !open) notifyAfterClose(problem)
+    if (open) setError(problem)
+    else notifyAfterClose(problem)
   }
 
   return (
@@ -417,8 +433,11 @@ export function KeyProtection({
   const buttons = useRef<HTMLDivElement>(null)
   const formWasOpen = useRef(false)
 
+  // Focus was in the form that is gone now. It stays where it is if the user moved on.
   useEffect(() => {
-    if (form === null && formWasOpen.current) buttons.current?.querySelector("button")?.focus()
+    if (form === null && formWasOpen.current && document.activeElement === document.body) {
+      buttons.current?.querySelector("button")?.focus()
+    }
     formWasOpen.current = form !== null
   }, [form])
 

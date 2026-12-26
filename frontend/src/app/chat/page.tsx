@@ -219,6 +219,7 @@ function ChatWorkspaceContent() {
   const [enabledIds, setEnabledIds] = useState<string[]>([])
   const [vaultStatus, setVaultStatus] = useState<VaultStatus>("loading")
   const [vaultError, setVaultError] = useState<string | null>(null)
+  const [vaultWarning, setVaultWarning] = useState<string | null>(null)
   const [preflightGate, setPreflightGate] = useState<{ signature: string; gate: DiversityGate } | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [showContextPopover, setShowContextPopover] = useState(false)
@@ -461,7 +462,7 @@ function ChatWorkspaceContent() {
 
   const refreshKeys = React.useCallback(async () => {
     try {
-      const { keys, status } = await globalVault.initialize()
+      const { keys, status, warning } = await globalVault.initialize()
       const modelProviderIds = Object.keys(keys).filter((id) => id !== "tavily")
       setEnabledIds(modelProviderIds)
       if (!keys.tavily?.trim()) {
@@ -469,6 +470,7 @@ function ChatWorkspaceContent() {
       }
       setVaultStatus(status)
       setVaultError(null)
+      setVaultWarning(warning ?? null)
       if (modelProviderIds.length > 0) startProviderVerificationScheduler()
     } catch (error) {
       setVaultError(error instanceof Error ? error.message : "Your saved keys could not be read.")
@@ -1374,9 +1376,9 @@ function ChatWorkspaceContent() {
       </div>
 
       <div className="assembly-chat-banners-stack space-y-3">
-        {vaultError && (
+        {(vaultError || vaultWarning) && (
           <p role="alert" className="assembly-chat-warning-banner rounded-xl border px-3.5 py-2.5 text-xs font-medium text-warning leading-relaxed">
-            {vaultError}
+            {vaultError || vaultWarning}
           </p>
         )}
 
