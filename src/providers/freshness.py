@@ -68,6 +68,11 @@ class FreshnessSweep(BaseModel):
     """Result of one freshness pass over the whole catalog."""
 
     checked_at: datetime
+    #: Server calendar date the states were classified against — the
+    #: authoritative comparison date for `today > expires_on`. Exposed so
+    #: clients mirror the backend's classification instead of guessing
+    #: with their own (possibly timezone-skewed) local calendar date.
+    classified_on: date
     providers: list[ProviderFreshness] = Field(default_factory=list)
 
     @property
@@ -219,6 +224,7 @@ def sweep_freshness(
         )
     return FreshnessSweep(
         checked_at=datetime.now(UTC).replace(microsecond=0),
+        classified_on=current,
         providers=providers,
     )
 

@@ -9,7 +9,7 @@ sentinel fake key is asserted absent from every response surface
 
 import asyncio
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -508,6 +508,15 @@ def test_freshness_endpoint_exposes_states_and_capabilities(
     assert body["stale_providers"] == ["openrouter"]
     assert "STALE" in by_id["openrouter"]["issue"]
     assert body["scheduler"]["running"] is False
+    # The response carries the server's own classification date so clients
+    # mirror the backend's `today > expires_on` comparison instead of
+    # their local calendar (timezone-skew safety, review 6505630379).
+    assert date.fromisoformat(body["classified_on"]) <= date.today()
+    # The server's UTC offset lets clients compute the *server's* current
+    # calendar date exactly, so re-checks fire at the server's calendar
+    # boundary rather than an elapsed interval (CodeRabbit review).
+    offset = datetime.now().astimezone().utcoffset()
+    assert body["tz_offset_minutes"] == int(offset.total_seconds() // 60)
     # Key-leak scan: no key material on this surface (none is used).
     assert fake_key not in response.text
 

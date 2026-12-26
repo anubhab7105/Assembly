@@ -37,6 +37,53 @@ export interface Catalog {
   sensitive_signup_fallback?: string
 }
 
+/** Quota-metadata freshness shapes (GET /api/providers/freshness). */
+export interface ProviderVerificationCapabilities {
+  key_validation: boolean
+  model_discovery: boolean
+  quota_evidence: string
+  observable_quota_fields: string[]
+  manual_confirmation?: string | null
+}
+
+export interface FreshnessProvider {
+  provider_id: string
+  enabled: boolean
+  state: string
+  routable: boolean
+  quota_source?: string | null
+  quota_last_verified?: string | null
+  stale_after_days: number
+  expires_on?: string | null
+  issue?: string | null
+  capabilities: ProviderVerificationCapabilities
+}
+
+export interface FreshnessSchedulerStatus {
+  running: boolean
+  refresh_interval_hours: number
+  refresh_jitter: number
+  sweep_count: number
+  last_sweep_at?: string | null
+}
+
+export interface FreshnessReport {
+  checked_at: string
+  /** Server calendar date the states were classified with (ISO date) —
+   * the authoritative comparison date for expiry re-checks, never the
+   * browser's local clock. Optional so older cached snapshots keep
+   * rendering when it is absent. */
+  classified_on?: string | null
+  /** Server UTC offset in minutes at classification time — lets the
+   * panel compute the server's current calendar date exactly so
+   * re-checks fire at the server's calendar boundary. Optional for
+   * older snapshots (the component falls back to an elapsed estimate). */
+  tz_offset_minutes?: number
+  stale_providers: string[]
+  providers: FreshnessProvider[]
+  scheduler: FreshnessSchedulerStatus
+}
+
 export interface KeyMetadataVerification {
   checked_at: string
   provider_enabled: boolean
@@ -147,6 +194,24 @@ export class ApiClient {
       return desktopBackendRequest<Catalog>({ op: "catalog" })
     }
     return this.request<Catalog>("/api/catalog")
+  }
+
+  /**
+   * GET /api/providers/freshness — quota-metadata freshness + capabilities.
+   * The optional signal cancels the underlying browser fetch. In the desktop
+   * runtime the Tauri IPC request cannot be cancelled mid-flight (Rust owns
+   * the HTTP call), so it is raced with the signal instead: the caller's
+   * promise settles on abort while the late IPC completion is discarded by
+   * the component's request-generation guard.
+   */
+  static freshness(signal?: AbortSignal): Promise<FreshnessReport> {
+    if (isDesktopTauriRuntime()) {
+      return raceWithAbort(
+        desktopBackendRequest<FreshnessReport>({ op: "providers_freshness" }),
+        signal,
+      )
+    }
+    return this.request<FreshnessReport>("/api/providers/freshness", { signal })
   }
 
   static preflight(
