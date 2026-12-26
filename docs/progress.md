@@ -1490,6 +1490,13 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Updated `desktop/src/main.ts` to launch via Rust IPC and navigate cleanly to `/frontend/index.html` without `?token=`, removed `window.ASSEMBLY_TOKEN` / `env.desktopToken` from `frontend/src/lib/env.ts`, and added module-scoped `frontend/src/lib/desktop-auth.ts` wired into `api-client.ts` and `use-execution.ts`.
 - Added regression tests across Python (`tests/test_desktop.py`, `tests/test_exe.py`), Rust (`cargo test --lib`), desktop config (`desktop/scripts/desktop-config.test.mjs`), and frontend Vitest (`desktop-auth.test.ts`, `use-execution.test.ts`), and updated `docs/threat-model.md` and `docs/decisions.md`.
 
+
+## 2026-12-17 — Close crawler DNS-rebinding SSRF validation gap (#196)
+
+- Added `_PinnedPublicNetworkBackend`, `_PinnedTunnelHTTPConnection`, `_PinnedConnectConnection`, and `_DeadlineTLSStream` in `src/research/crawler.py` on HTTPX transports (keeping `trust_env=True` for `SSL_CERT_FILE`/`SSL_CERT_DIR` and operator-configured HTTP(S) egress proxies) with staggered connection attempts across validated public IPs pinned by `_validate_public_url()`, shared connect deadlines across `CONNECT` and destination `start_tls` (preserving `read`/`write` timeouts), and fail-closed handling for plain `http://` forward-proxy targets and `SOCKS` proxies.
+- Added offline tests in `tests/test_crawler.py` verifying connection-time IP pinning under simulated DNS rebinding, rejection of unvalidated or non-public pinned/literal IPs, TLS `start_tls` hostname preservation, proxy validated-IP fallback, IPv6 CONNECT authority formatting, cancellation cleanup, stalled CONNECT and destination TLS handshakes bounded by the shared connect deadline, and fail-closed behavior for plain HTTP forward-proxy targets.
+- Updated `docs/threat-model.md` (`E4`, summary, `GAP-8`) and `docs/decisions.md` (including proxy mode limitations and hostname-based proxy policy implications).
+
 ## 2026-12-19 — CodeRabbit round 3: all majors fixed (pair binding, per-step authority, strict bulk clear)
 
 - Fixed every major/minor finding from the CodeRabbit re-review of `b37544d`:
