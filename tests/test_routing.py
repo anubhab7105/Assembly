@@ -4,7 +4,9 @@ Custom catalogs come from tmp models.yaml files with fresh limiters —
 no network, no shared state.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, NoReturn
 
 import pytest
 from sqlalchemy import create_engine
@@ -126,14 +128,204 @@ def test_critic_avoids_solver_families(tmp_path) -> None:
     assert critic.family not in solver_families
 
 
-def test_critic_forced_when_no_spare_family(tmp_path) -> None:
+def test_critic_forced_when_no_spare_family(tmp_path: Path) -> None:
     router, _ = _router(tmp_path, _fam2(), {"pa": "k1", "pb": "k2", "pc": "k3"})
     routing = router.route_team(_team("solver", "solver", "critic"))
     solver_families = {d.family for d in routing.decisions[:2]}
-    assert solver_families == {"gpt-oss", "qwen"}
     critic = routing.decisions[2]
-    assert critic.family in solver_families
-    assert "reviewed" in critic.reason
+    assert critic.family == "qwen"
+    assert critic.family not in solver_families
+    assert solver_families == {"gpt-oss"}
+    assert any("Solver family reused" in w for w in routing.warnings)
+
+
+def test_pick_returns_none_when_all_candidates_forbidden(tmp_path: Path) -> None:
+    router, _ = _router(tmp_path, _fam2(), {"pa": "k1", "pb": "k2", "pc": "k3"})
+    candidates = [
+        ("pa", "pa-fast", "gpt-oss"),
+        ("pc", "pc-flash", "qwen"),
+    ]
+    assert (
+        router._pick("critic", candidates, ["gpt-oss", "qwen"], {"gpt-oss", "qwen"})
+        is None
+    )
+
+
+def test_route_team_reserves_critic_when_metadata_exclusion_leaves_only_one_critic_family(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date, timedelta
+
+    import src.providers.config as config_mod
+    import src.providers.router as router_mod
+    import tests.conftest as conftest_mod
+
+    fixed_today = date(2026, 12, 19)
+
+    class _FrozenDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return fixed_today
+
+    monkeypatch.setattr(conftest_mod, "date", _FrozenDate)
+    monkeypatch.setattr(config_mod, "date", _FrozenDate)
+    monkeypatch.setattr(router_mod, "date", _FrozenDate)
+
+    providers = {
+        "pa": [{"id": "pa-fast", "family": "gpt-oss", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver"]}],
+        "pc": [{"id": "pc-gem", "family": "gemini", "roles": ["solver", "critic"]}],
+    }
+    path = make_models_yaml(tmp_path, providers)
+    raw = path.read_text(encoding="utf-8")
+    # Expire only pc (the third occurrence) so pa and pb remain routable.
+    marker = f"quota_last_verified: '{fixed_today.isoformat()}'"
+    parts = raw.split(marker)
+    assert len(parts) == 4
+    expired = f"quota_last_verified: '{(fixed_today - timedelta(days=15)).isoformat()}'"
+    raw = marker.join(parts[:3]) + expired + parts[3]
+    path.write_text(raw, encoding="utf-8")
+
+    config = load_models_config(path)
+    router = ModelRouter(
+        config=config,
+        keys={"pa": "k1", "pb": "k2", "pc": "k3"},
+        limiter=QuotaLimiter(config=config),
+    )
+    gate = router.diversity_gate()
+    assert gate.level == "WARN"
+    assert gate.families_ready == ["gpt-oss", "qwen"]
+
+    routing = router.route_team(_team("solver", "critic"))
+    assert [d.family for d in routing.decisions] == ["qwen", "gpt-oss"]
+
+
+def test_route_team_blocked_when_only_critic_provider_metadata_expires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date, timedelta
+
+    import src.providers.config as config_mod
+    import src.providers.router as router_mod
+    import tests.conftest as conftest_mod
+
+    fixed_today = date(2026, 12, 19)
+
+    class _FrozenDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return fixed_today
+
+    monkeypatch.setattr(conftest_mod, "date", _FrozenDate)
+    monkeypatch.setattr(config_mod, "date", _FrozenDate)
+    monkeypatch.setattr(router_mod, "date", _FrozenDate)
+
+    providers = {
+        "pa": [{"id": "pa-fast", "family": "gpt-oss", "roles": ["solver"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver"]}],
+        "pc": [{"id": "pc-gem", "family": "gemini", "roles": ["critic"]}],
+    }
+    path = make_models_yaml(tmp_path, providers)
+    raw = path.read_text(encoding="utf-8")
+    marker = f"quota_last_verified: '{fixed_today.isoformat()}'"
+    parts = raw.split(marker)
+    assert len(parts) == 4
+    expired = f"quota_last_verified: '{(fixed_today - timedelta(days=15)).isoformat()}'"
+    raw = marker.join(parts[:3]) + expired + parts[3]
+    path.write_text(raw, encoding="utf-8")
+
+    config = load_models_config(path)
+    router = ModelRouter(
+        config=config,
+        keys={"pa": "k1", "pb": "k2", "pc": "k3"},
+        limiter=QuotaLimiter(config=config),
+    )
+    assert router.diversity_gate().level == "BLOCKED"
+    with pytest.raises(RuntimeError, match="No usable model is available.*critic"):
+        router.route_team(_team("solver", "critic"))
+
+
+def test_route_team_reserves_catalog_first_critic_family_with_three_families(
+    tmp_path: Path,
+) -> None:
+    """OK-level 3-family selection where only catalog-first can critic must succeed."""
+    providers = {
+        "pa": [{"id": "pa-oss", "family": "gpt-oss", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver"]}],
+        "pc": [{"id": "pc-gem", "family": "gemini", "roles": ["solver"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    assert router.diversity_gate().level == "OK"
+
+    single_solver = router.route_team(_team("solver", "critic"))
+    assert [d.family for d in single_solver.decisions] == ["qwen", "gpt-oss"]
+
+    two_solvers = router.route_team(_team("solver", "solver", "critic"))
+    assert [d.family for d in two_solvers.decisions] == ["qwen", "gemini", "gpt-oss"]
+    assert two_solvers.warnings == []
+
+
+def test_route_team_does_not_last_resort_critic_into_solver_family(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router, _ = _router(tmp_path, _fam2(), {"pa": "k1", "pb": "k2", "pc": "k3"})
+    orig_candidates = router._candidates
+
+    def _no_critic_candidates(
+        role: str, *args: Any, **kwargs: Any
+    ) -> list[tuple[str, str, str]]:
+        if role == "critic":
+            return []
+        return orig_candidates(role, *args, **kwargs)
+
+    def _unexpected_last_resort(*args: Any, **kwargs: Any) -> NoReturn:
+        raise AssertionError("_last_resort must not be called for critic with forbid")
+
+    monkeypatch.setattr(router, "_candidates", _no_critic_candidates)
+    monkeypatch.setattr(router, "_last_resort", _unexpected_last_resort)
+
+    with pytest.raises(
+        RuntimeError,
+        match=r"No independent critic model family available.*gpt-oss",
+    ):
+        router.route_team(_team("solver", "critic"))
+
+
+def test_route_team_uses_thin_quota_independent_critic_instead_of_failing(
+    tmp_path: Path,
+) -> None:
+    """A forbidden affordable provider must not hide a usable thin-quota critic."""
+    providers = {
+        "pa": [
+            {
+                "id": "pa-fast",
+                "family": "gpt-oss",
+                "roles": ["solver", "critic"],
+                "limits": {"rpm": 60, "rpd": 1000, "tpm": 10000},
+            }
+        ],
+        "pb": [
+            {
+                "id": "pb-thin",
+                "family": "qwen",
+                "roles": ["solver", "critic"],
+                "limits": {"rpm": 60, "rpd": 1, "tpm": 10000},
+            }
+        ],
+    }
+    router, limiter = _router(tmp_path, providers, {"pa": "k1", "pb": "k2"})
+    assert router._affordable(5) == {"pa": True, "pb": False}
+    routing = router.route_team(_team("solver", "critic"))
+    assert [d.family for d in routing.decisions] == ["gpt-oss", "qwen"]
+    assert routing.decisions[0].provider_name == "pa"
+    assert routing.decisions[1].provider_name == "pb"
+
+    # Once the thin-quota independent critic is exhausted, _candidates excludes
+    # the forbidden solver family and routing fails loudly instead of falling back.
+    limiter.report_429("pb", fingerprint_key("k2"), "pb-thin", retry_after=60.0)
+    assert router._candidates("critic", 5, forbid_families={"gpt-oss"}) == []
+    with pytest.raises(RuntimeError):
+        router.route_team(_team("solver", "critic"))
 
 
 # ── Degraded modes ──────────────────────────────────────────────────
@@ -422,15 +614,26 @@ def test_pins_constrain_team_to_allowed_families(tmp_path) -> None:
     assert {d.family for d in routing.decisions} <= {"gpt-oss", "qwen", "nemotron"}
 
 
-def test_pins_raise_when_critic_infeasible(tmp_path) -> None:
-    """Pins {gpt-oss, qwen}: solver takes gpt-oss, qwen cannot critic."""
+def test_pins_raise_when_critic_infeasible(tmp_path: Path) -> None:
+    """Single-family pins leave no independent critic family."""
     from src.providers.router import PinViolationError
 
     router, _ = _router(tmp_path, _pin_catalog(), _pin_keys())
     with pytest.raises(PinViolationError, match="critic"):
-        router.route_team(
-            _team("solver", "critic"), allowed_families=["gpt-oss", "qwen"]
-        )
+        router.route_team(_team("solver", "critic"), allowed_families=["gpt-oss"])
+    with pytest.raises(PinViolationError, match="critic"):
+        router.route_team(_team("solver", "critic"), allowed_families=["qwen"])
+
+
+def test_pins_reserve_critic_capable_family_for_two_family_set(
+    tmp_path: Path,
+) -> None:
+    """Pins {gpt-oss, qwen}: reserve gpt-oss for critic so qwen solves."""
+    router, _ = _router(tmp_path, _pin_catalog(), _pin_keys())
+    routing = router.route_team(
+        _team("solver", "critic"), allowed_families=["gpt-oss", "qwen"]
+    )
+    assert [d.family for d in routing.decisions] == ["qwen", "gpt-oss"]
 
 
 def test_pins_raise_for_role_without_pinned_model(tmp_path) -> None:
@@ -498,6 +701,46 @@ def test_last_resort_warning_survives_pin_edits(tmp_path) -> None:
     assert any("No usable researcher model" in w for w in routing.warnings)
 
 
+def _last_resort_catalog() -> dict[str, list[dict[str, Any]]]:
+    """No model offers researcher, so routing it always hits the last resort."""
+    return {
+        "pa": [
+            {"id": "pa-one", "family": "gpt-oss", "roles": list(SOLVER_ROLES)},
+            {"id": "pa-two", "family": "qwen", "roles": list(SOLVER_ROLES)},
+        ],
+        "pb": [{"id": "pb-one", "family": "gemini", "roles": list(SOLVER_ROLES)}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("cooling", "expected"),
+    [
+        ([], ("pa", "pa-one")),
+        ([("pa", "pa-one")], ("pa", "pa-two")),
+        ([("pa", "pa-one"), ("pa", "pa-two")], ("pb", "pb-one")),
+        (
+            [("pa", "pa-one"), ("pa", "pa-two"), ("pb", "pb-one")],
+            ("pa", "pa-one"),
+        ),
+    ],
+    ids=["none-cooling", "first-model", "first-provider", "all-cooling"],
+)
+def test_last_resort_prefers_usable_model_and_never_raises_on_cooldown(
+    tmp_path: Path, cooling: list[tuple[str, str]], expected: tuple[str, str]
+) -> None:
+    keys = {"pa": "k1", "pb": "k2"}
+    router, limiter = _router(tmp_path, _last_resort_catalog(), keys)
+    for provider_id, model_id in cooling:
+        limiter.report_429(
+            provider_id, fingerprint_key(keys[provider_id]), model_id, retry_after=60.0
+        )
+
+    decision = router.route("researcher")
+
+    assert (decision.provider_name, decision.model) == expected
+    assert decision.role == "researcher"
+
+
 async def test_fallback_for_prefers_least_loaded_model_bucket(tmp_path) -> None:
     """fallback_for spreads retries onto an idle bucket instead of a busy one."""
     providers = {
@@ -526,3 +769,251 @@ async def test_fallback_for_prefers_least_loaded_model_bucket(tmp_path) -> None:
     assert fallback is not None
     assert fallback.provider_name == "pa"
     assert fallback.model == "pa-idle"
+
+
+# ── Critic fallback independence ────────────────────────────────────
+
+
+def test_critic_fallback_excludes_solver_family_two_families(
+    tmp_path: Path,
+) -> None:
+    """With only gpt-oss (solver) and qwen (critic), critic fallback returns None."""
+    router, _ = _router(tmp_path, _fam2(), {"pa": "k1", "pb": "k2", "pc": "k3"})
+    routing = router.route_team(_team("solver", "critic"))
+    solver, critic = routing.decisions
+    assert solver.family == "gpt-oss"
+    assert critic.family == "qwen"
+    assert critic.forbid_families == ("gpt-oss",)
+    assert router.fallback_for(critic, RateLimited("pc", "slow")) is None
+
+
+def test_critic_fallback_uses_independent_family_and_preserves_forbid(
+    tmp_path: Path,
+) -> None:
+    """With 3+ families, critic fallback avoids solver families and keeps forbid."""
+    providers = {
+        "pa": [{"id": "pa-oss", "family": "gpt-oss", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver", "critic"]}],
+        "pc": [{"id": "pc-gem", "family": "gemini", "roles": ["solver", "critic"]}],
+    }
+    router, limiter = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    routing = router.route_team(_team("solver", "critic"))
+    solver, critic = routing.decisions
+    assert solver.family == "gpt-oss"
+    fallback = router.fallback_for(critic, RateLimited(critic.provider_name, "slow"))
+    assert fallback is not None
+    assert fallback.family not in {solver.family, critic.family}
+    assert fallback.forbid_families == ("gpt-oss",)
+    # Multi-step fallback walk still cannot land on the solver family.
+    second = router.fallback_for(fallback, RateLimited(fallback.provider_name, "slow"))
+    assert second is not None
+    assert second.family == critic.family
+    assert second.family != solver.family
+    assert second.forbid_families == ("gpt-oss",)
+    # Once the other independent critic family is exhausted, fallback returns None.
+    limiter.report_429(
+        fallback.provider_name,
+        fingerprint_key({"pa": "k1", "pb": "k2", "pc": "k3"}[fallback.provider_name]),
+        fallback.model,
+        retry_after=60.0,
+    )
+    assert (
+        router.fallback_for(critic, RateLimited(critic.provider_name, "slow")) is None
+    )
+
+
+def test_critic_fallback_prefers_other_provider_of_independent_family(
+    tmp_path: Path,
+) -> None:
+    """When only the solver family and a second provider of the critic family remain,
+    critic fallback stays on the independent family via the other provider."""
+    providers = {
+        "pa": [{"id": "pa-oss", "family": "gpt-oss", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["solver", "critic"]}],
+        "pc": [{"id": "pc-qwen", "family": "qwen", "roles": ["solver", "critic"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    routing = router.route_team(_team("solver", "critic"))
+    solver, critic = routing.decisions
+    assert solver.family == "gpt-oss"
+    assert critic.family == "qwen"
+    fallback = router.fallback_for(critic, RateLimited(critic.provider_name, "slow"))
+    assert fallback is not None
+    assert fallback.family == "qwen"
+    assert fallback.provider_name != critic.provider_name
+    assert fallback.forbid_families == ("gpt-oss",)
+
+
+def test_fallback_for_honors_explicit_forbid_families_kwarg(tmp_path: Path) -> None:
+    providers = {
+        "pa": [{"id": "pa-oss", "family": "gpt-oss", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-mist", "family": "mistral", "roles": ["solver", "critic"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2"})
+    manual = RoutingDecision(
+        provider=router._providers["pb"],
+        model="pb-mist",
+        provider_name="pb",
+        family="mistral",
+        role="critic",
+        reason="manual",
+    )
+    assert (
+        router.fallback_for(
+            manual, RateLimited("pb", "slow"), forbid_families={"gpt-oss"}
+        )
+        is None
+    )
+
+
+def test_fallback_for_combines_allowed_forbid_and_exclude_across_wrappers(
+    tmp_path: Any,
+) -> None:
+    """fallback_for applies allowed_families, forbid_families, and exclude_models
+    together across ModelRouter, RecordingRouter, and _PinRouter."""
+    from unittest.mock import patch
+
+    from src.api.request_context import _filtered_router
+    from src.providers.config import load_models_config
+    from src.providers.quota import QuotaLimiter
+    from src.providers.replay_provider import RecordingRouter
+    from src.research.claim_verifier import _router_method_accepts_kwarg
+    from tests.conftest import make_models_yaml
+
+    catalog_path = make_models_yaml(tmp_path, _fam4())
+    catalog = load_models_config(catalog_path)
+    router, _ = _router(
+        tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    first = router.route("solver")
+    assert (first.provider_name, first.family) == ("pa", "gpt-oss")
+
+    # _fam4 families: pa=gpt-oss, pb=qwen, pc=gemini, pd=mistral
+    picked = router.fallback_for(
+        first,
+        RuntimeError("boom"),
+        allowed_families=["qwen", "gemini", "mistral"],
+        forbid_families=["qwen"],
+        exclude_models=[("pc", "pc-flash")],
+    )
+    assert picked is not None
+    assert (picked.provider_name, picked.family) == ("pd", "mistral")
+
+    rec_router = RecordingRouter(router)
+    rec_picked = rec_router.fallback_for(
+        first,
+        RuntimeError("boom"),
+        allowed_families=["qwen", "gemini", "mistral"],
+        forbid_families=["qwen"],
+        exclude_models=[("pc", "pc-flash")],
+    )
+    assert rec_picked is not None
+    assert (rec_picked.provider_name, rec_picked.family) == ("pd", "mistral")
+
+    isolated_limiter = QuotaLimiter(config=catalog)
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=catalog_path),
+        patch("src.providers.router.get_limiter", return_value=isolated_limiter),
+        patch("src.api.request_context.get_limiter", return_value=isolated_limiter),
+    ):
+        pin_router = _filtered_router(
+            {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"},
+            set(),
+            {"critic": "pc-flash"},
+        )
+    pin_picked = pin_router.fallback_for(
+        first,
+        RuntimeError("boom"),
+        allowed_families=["qwen", "gemini", "mistral"],
+        forbid_families=["qwen"],
+        exclude_models=[("pc", "pc-flash")],
+    )
+    assert pin_picked is not None
+    assert (pin_picked.provider_name, pin_picked.family) == ("pd", "mistral")
+
+    assert _router_method_accepts_kwarg(router, "fallback_for", "allowed_families")
+    assert _router_method_accepts_kwarg(rec_router, "fallback_for", "allowed_families")
+    assert _router_method_accepts_kwarg(pin_router, "fallback_for", "allowed_families")
+
+
+def test_route_team_preserves_three_families_with_researcher_and_critic_in_any_order(
+    tmp_path: Path,
+) -> None:
+    """[solver, researcher, critic] and [solver, critic, researcher] keep 3 families."""
+    providers = {
+        "pa": [{"id": "pa-llama", "family": "llama", "roles": ["solver"]}],
+        "pb": [{"id": "pb-qwen", "family": "qwen", "roles": ["researcher", "critic"]}],
+        "pc": [{"id": "pc-gem", "family": "gemini", "roles": ["critic"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+
+    for order in (
+        ("solver", "researcher", "critic"),
+        ("solver", "critic", "researcher"),
+    ):
+        routing = router.route_team(_team(*order))
+        by_role = {d.role: d.family for d in routing.decisions}
+        assert by_role == {"solver": "llama", "researcher": "qwen", "critic": "gemini"}
+        assert routing.families == [
+            {"solver": "llama", "researcher": "qwen", "critic": "gemini"}[r]
+            for r in order
+        ]
+        assert routing.warnings == []
+
+
+def test_route_team_researcher_avoids_reserved_critic_family_when_another_unused_family_exists(
+    tmp_path: Path,
+) -> None:
+    """Researcher skips reserved critic family when an unreserved unused family exists."""
+    providers = {
+        "pa": [{"id": "pa-llama", "family": "llama", "roles": ["solver"]}],
+        "pb": [{"id": "pb-gem", "family": "gemini", "roles": ["researcher", "critic"]}],
+        "pc": [{"id": "pc-qwen", "family": "qwen", "roles": ["researcher"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+
+    routing = router.route_team(_team("solver", "researcher", "critic"))
+    by_role = {d.role: d.family for d in routing.decisions}
+    assert by_role == {"solver": "llama", "researcher": "qwen", "critic": "gemini"}
+    assert routing.families == ["llama", "qwen", "gemini"]
+
+
+# ── Sole-source families across roles ───────────────────────────────
+
+ALL_CORE = ("solver", "critic", "researcher")
+
+
+def test_solver_leaves_researcher_its_only_family(tmp_path: Path) -> None:
+    """Catalog-first solver pick must not take the only researcher family."""
+    providers = {
+        "pa": [{"id": "pa-m", "family": "mistral", "roles": list(ALL_CORE)}],
+        "pb": [{"id": "pb-m", "family": "qwen", "roles": ["critic"]}],
+        "pc": [{"id": "pc-m", "family": "gemini", "roles": ["solver"]}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    for order in (
+        ("solver", "researcher", "critic"),
+        ("critic", "researcher", "solver"),
+    ):
+        routing = router.route_team(_team(*order))
+        assert {d.role: d.family for d in routing.decisions} == {
+            "solver": "gemini",
+            "researcher": "mistral",
+            "critic": "qwen",
+        }
+
+
+def test_critic_reservation_leaves_researcher_its_only_family(tmp_path: Path) -> None:
+    """The reserved critic family is not the researcher's only option."""
+    providers = {
+        "pa": [{"id": "pa-m", "family": "mistral", "roles": ["solver", "critic"]}],
+        "pb": [{"id": "pb-m", "family": "qwen", "roles": ["solver"]}],
+        "pc": [{"id": "pc-m", "family": "llama", "roles": list(ALL_CORE)}],
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    routing = router.route_team(_team("solver", "critic", "researcher"))
+    assert {d.role: d.family for d in routing.decisions} == {
+        "solver": "qwen",
+        "critic": "mistral",
+        "researcher": "llama",
+    }

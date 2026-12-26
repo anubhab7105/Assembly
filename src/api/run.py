@@ -604,25 +604,48 @@ async def start_run(req: RunRequest, request: Request):
         )
     allowed, pins = ctx.allowed, ctx.pins
 
+    # Compute the diversity snapshot once so the gate verdict, 400 detail,
+    # and run.started payload cannot diverge.
+    has_diversity_gate = callable(getattr(ctx.router, "diversity_gate", None))
+    run_diversity = diversity_payload(ctx.router, allowed)
+    if has_diversity_gate:
+        raw_count = run_diversity.get("families_count", 0)
+        fam_count = (
+            raw_count
+            if isinstance(raw_count, int) and not isinstance(raw_count, bool)
+            else 0
+        )
+        blocked = (
+            run_diversity.get("level") == "BLOCKED" or fam_count < MINIMUM_FAMILIES
+        )
+    else:
+        blocked = _diversity_is_blocked(ctx.router, allowed)
+
     # No usable model family: refuse before streaming or spending quota.
-    if _diversity_is_blocked(ctx.router, allowed):
+    if blocked:
         if ctx.quota_snapshot_token is not None:
             get_limiter().reset_usage_snapshot(ctx.quota_snapshot_token)
             ctx.quota_snapshot_token = None
         await ctx.aclose()
+        gate_reasons = run_diversity.get("reasons")
+        gate_detail = (
+            str(gate_reasons[0])
+            if isinstance(gate_reasons, list) and gate_reasons and gate_reasons[0]
+            else ""
+        )
+        detail = (
+            "Not enough usable solver/critic model families. Add tested keys with fresh quota configuration "
+            + f"for at least {MINIMUM_FAMILIES} distinct families; three are recommended."
+        )
+        if gate_detail:
+            detail += f" {gate_detail}"
+        if ctx.provider_issues:
+            detail += " Provider readiness: " + "; ".join(ctx.provider_issues[:4])
         return JSONResponse(
             status_code=400,
             content={
                 "code": BLOCKED_CODE,
-                "detail": (
-                    "Not enough usable solver/critic model families. Add tested keys with fresh quota configuration "
-                    + f"for at least {MINIMUM_FAMILIES} distinct families; three are recommended."
-                    + (
-                        (" Provider readiness: " + "; ".join(ctx.provider_issues[:4]))
-                        if ctx.provider_issues
-                        else ""
-                    )
-                ),
+                "detail": detail,
                 "minimum_families": MINIMUM_FAMILIES,
             },
         )
@@ -742,8 +765,7 @@ async def start_run(req: RunRequest, request: Request):
         await ctx.aclose()
         return rejection
 
-    # Family-diversity gate for this run's keys + selection (metadata only).
-    run_diversity = diversity_payload(ctx.router, allowed)
+    # Reuse the diversity snapshot computed above for run.started (metadata only).
 
     await entry.queue.put(
         {
