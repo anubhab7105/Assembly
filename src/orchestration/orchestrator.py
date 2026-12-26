@@ -1579,6 +1579,7 @@ class Orchestrator:
             # there is nothing else left to produce an answer.
             synth_budget = deadline.synthesis_timeout()
             attempt_timeout = max(12.0, min(35.0, synth_budget * 0.6))
+            synthesis_succeeded = False
             try:
                 async with asyncio.timeout(deadline.synthesis_timeout()):
                     final_output = await synthesizer.synthesize(
@@ -1589,6 +1590,7 @@ class Orchestrator:
                         providers_used=providers_used,
                         attempt_timeout_s=attempt_timeout,
                     )
+                synthesis_succeeded = _output_succeeded(final_output)
                 numbered_sources = final_output._numbered_sources
             except (
                 TimeoutError,
@@ -1653,6 +1655,7 @@ class Orchestrator:
                 final_output.reasoning_tokens,
                 final_output.tokens_used,
                 round_number,
+                ok=synthesis_succeeded,
             )
 
             # ════════════════════════════════════════════════════════════

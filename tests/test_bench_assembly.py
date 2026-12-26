@@ -1,10 +1,12 @@
 """Offline tests for bench/run_assembly.py --pin-team helpers (no network)."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from bench import run_assembly
 from bench.run_assembly import (
     PIN_MAX_WAIT_CAP_SECONDS,
     PIN_REQUIRED_ROLES,
@@ -91,12 +93,12 @@ def _role_family_orchestrator(
 @pytest.mark.parametrize(
     ("synthesis_fault", "tokens", "expected"),
     [
-        # Provider omits usage: planner and solver still answered. Synthesis
-        # is left out because its log entry looks the same as a timed-out one.
-        (None, 0, ["planner-family", "solver-family"]),
-        # A timed-out synthesis is logged as ok=True without tokens.
-        ("timeout", 10, ["planner-family", "solver-family"]),
+        # Providers may omit usage: a successful call still counts.
+        (None, 0, ["planner-family", "solver-family", "synthesizer-family"]),
         (None, 10, ["planner-family", "solver-family", "synthesizer-family"]),
+        # A failed synthesis never counts, with (malformed) or without tokens.
+        ("timeout", 10, ["planner-family", "solver-family"]),
+        ("malformed", 10, ["planner-family", "solver-family"]),
     ],
 )
 async def test_answered_families_from_real_run(
@@ -124,6 +126,10 @@ async def test_answered_families_from_real_run(
     assert solve["critic"]["ok"] is False
     synthesis = [e for e in result.call_log if e["stage"] == "synthesis"]
     assert [e["family"] for e in synthesis] == ["synthesizer-family"]
+    assert synthesis[0]["ok"] is (synthesis_fault is None)
+    assert (synthesis[0]["total_tokens"] > 0) is (
+        tokens > 0 and synthesis_fault != "timeout"
+    )
     assert _answered_families(result) == expected
 
 
@@ -146,6 +152,25 @@ async def test_answered_families_empty_when_every_real_call_failed(
     # Routing still lists the assigned families; none of them answered.
     assert _routed_families(result) == ["critic-family", "solver-family"]
     assert _answered_families(result) == []
+
+
+async def test_run_all_saves_no_answering_family_when_every_call_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """grade.py reads method["families"] as the families that answered."""
+    provider = MockProvider(
+        always_fail={"plan": "timeout", "solver": "timeout", "critic": "timeout"}
+    )
+    orchestrator = _role_family_orchestrator([provider], monkeypatch)
+    monkeypatch.setattr(run_assembly, "Orchestrator", lambda: orchestrator)
+    args = parse_args(["--tier", "3", "--limit", "1", "--results-dir", str(tmp_path)])
+    args.verified_only = False
+
+    (record,) = await run_assembly.run_all(args, "failed-only")
+
+    assert record.method["routed_families"] == ["critic-family", "solver-family"]
+    assert record.method["answered_families"] == []
+    assert record.method["families"] == []
 
 
 async def test_answered_families_skip_real_failed_call_that_used_tokens(

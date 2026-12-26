@@ -117,12 +117,7 @@ def _answered_families(result: object) -> list[str]:
             total = int(entry.get("total_tokens", 0) or 0)
         except (TypeError, ValueError):
             total = 0
-        ok = entry.get("ok", total > 0)
-        # The orchestrator logs its synthesis-timeout fallback as ok=True with
-        # no tokens, so that stage needs token evidence as well.
-        if entry.get("stage") == "synthesis" and total <= 0:
-            ok = False
-        if family and family != "unknown" and ok:
+        if family and family != "unknown" and entry.get("ok", total > 0):
             answered.add(family)
     if call_log:
         return sorted(answered)
@@ -536,7 +531,7 @@ async def run_all(args: argparse.Namespace, run_id: str) -> list[BenchResult]:
             "name": "assembly",
             "tier_minutes": args.tier,
             "providers": sorted(set(providers_used)),
-            "families": answered or sorted(set(routed)),
+            "families": answered,
             "answered_families": answered,
             "routed_families": sorted(set(routed)),
             "agent_count": team_size,
