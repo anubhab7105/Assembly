@@ -388,6 +388,13 @@ export function buildBackend({
   }
 
   const { command, argsPrefix } = findPyInstallerCommand(repoRoot);
+  const builtPath = assertInside(
+    path.join(repoRoot, "dist"),
+    getBuiltBackendPath(repoRoot, targetTriple),
+    "PyInstaller backend executable path",
+  );
+  // Remove any previous output so a zero-exit run that skips writing the binary cannot pass validation.
+  fs.rmSync(builtPath, { force: true });
   runChecked(command, [...argsPrefix, "--noconfirm", specPath], { cwd: repoRoot });
   return stageBackend({ repoRoot, targetTriple });
 }
