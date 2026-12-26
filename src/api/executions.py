@@ -45,8 +45,19 @@ router = APIRouter(prefix="/api/executions", tags=["executions"])
 
 _ws_connections: dict[str, list[WebSocket]] = {}
 _ws_seq: dict[int, int] = {}
+# Live events held back per socket until its replay has finished.
+_ws_replaying: dict[int, list[tuple[str, object]]] = {}
 _run_tasks: dict[str, asyncio.Task] = {}
 MAX_WS_CONNECTIONS_PER_EXEC: int = 20
+# Longest wait for one event to reach one socket. Kept below the
+# orchestrator's PROGRESS_SEND_SECONDS, which bounds the whole delivery.
+WS_SEND_SECONDS: float = 2.0
+# Longest wait to tell a stalled client to reconnect. It runs in the background,
+# so it can last until the client reads again. The server's keepalive covers
+# longer stalls: after about 40 seconds it queues a close of its own.
+WS_CLOSE_SECONDS: float = 60.0
+# Strong references: asyncio keeps only weak ones to running tasks.
+_ws_close_tasks: set[asyncio.Task] = set()
 _TERMINAL_EXECUTION_STATUSES = ("completed", "failed", "failed_partial", "cancelled")
 
 _orchestrator = Orchestrator()
@@ -91,11 +102,17 @@ async def close_all_websockets(
         sockets.extend(conns)
     _ws_connections.clear()
     _ws_seq.clear()
+    _ws_replaying.clear()
     for ws in sockets:
         try:
             await ws.close(code=code, reason=reason)
         except Exception:  # noqa: BLE001, S110 — shutdown cleanup must not raise
             pass
+    # Dropped clients are closed by the server's own shutdown; do not outlive it.
+    closing = list(_ws_close_tasks)
+    for task in closing:
+        task.cancel()
+    await asyncio.gather(*closing, return_exceptions=True)
 
 
 def _require_desktop() -> None:
@@ -451,23 +468,33 @@ async def websocket_progress(websocket: WebSocket, execution_id: str):
         _ws_connections[execution_id] = []
     _ws_connections[execution_id].append(websocket)
     _ws_seq[id(websocket)] = after_seq
+    held: list[tuple[str, object]] = []
+    _ws_replaying[id(websocket)] = held
 
     logger.info(f"WS      | Client connected for execution {execution_id[:8]}...")
 
     db = SessionLocal()
     try:
         rows = fetch_events(db, execution_id, after_seq=after_seq)
+    except Exception:
+        # Otherwise live events would be held for it without end.
+        _cleanup_ws(execution_id, websocket)
+        raise
     finally:
         db.close()
     try:
         for row in rows:
-            await websocket.send_text(json.dumps(event_to_wire(row)))
-            _ws_seq[id(websocket)] = max(_ws_seq.get(id(websocket), after_seq), row.seq)
-    except Exception:
-        _cleanup_ws(execution_id, websocket)
-        return
+            message = json.dumps(event_to_wire(row))
+            if not await _deliver_to_ws(execution_id, websocket, message, row.seq):
+                return
+        # Clients ignore an event older than the last one they saw, so events
+        # that arrived during the replay follow it, in order.
+        while held:
+            if not await _deliver_to_ws(execution_id, websocket, *held.pop(0)):
+                return
+        # No await since the last check, so nothing can slip in between.
+        _ws_replaying.pop(id(websocket), None)
 
-    try:
         while True:
             data = await websocket.receive_text()
             if data == "ping":
@@ -494,7 +521,7 @@ async def websocket_progress(websocket: WebSocket, execution_id: str):
 
 
 def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
-    """Unregister one socket and drop its replay watermark."""
+    """Unregister one socket and drop its replay state."""
     conns = _ws_connections.get(execution_id)
     if conns is not None:
         remaining = [ws for ws in conns if ws != websocket]
@@ -503,6 +530,63 @@ def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
         else:
             _ws_connections.pop(execution_id, None)
     _ws_seq.pop(id(websocket), None)
+    _ws_replaying.pop(id(websocket), None)
+
+
+def _drop_stalled_ws(execution_id: str, websocket: WebSocket) -> None:
+    """Unregister a socket that missed an event and close it in the background."""
+    logger.warning(f"WS      | Dropping stalled client of {execution_id[:8]}...")
+    _cleanup_ws(execution_id, websocket)
+    # Closing can stall too, so it must not hold up the run.
+    task = asyncio.create_task(_close_stalled_ws(websocket))
+    _ws_close_tasks.add(task)
+    task.add_done_callback(_ws_close_tasks.discard)
+
+
+async def _close_stalled_ws(websocket: WebSocket) -> None:
+    """Close a stalled socket so its client reconnects and replays from the log."""
+    try:
+        async with asyncio.timeout(WS_CLOSE_SECONDS):
+            await websocket.close(
+                code=status.WS_1013_TRY_AGAIN_LATER, reason="Connection stalled"
+            )
+    except Exception as e:  # noqa: BLE001 — the socket is already unregistered
+        logger.info(f"WS      | Stalled socket did not close (type={type(e).__name__})")
+
+
+async def _send_to_ws(
+    execution_id: str, websocket: WebSocket, message: str, seq: object
+) -> None:
+    """Send one live event, or hold it while the socket is still replaying."""
+    held = _ws_replaying.get(id(websocket))
+    if held is not None:
+        held.append((message, seq))
+        return
+    await _deliver_to_ws(execution_id, websocket, message, seq)
+
+
+async def _deliver_to_ws(
+    execution_id: str, websocket: WebSocket, message: str, seq: object
+) -> bool:
+    """Send one event to one socket; drop the socket if it fails or stalls.
+
+    Returns False when the socket was dropped.
+    """
+    watermark = _ws_seq.get(id(websocket), 0)
+    if isinstance(seq, int) and seq <= watermark:
+        return True
+    try:
+        async with asyncio.timeout(WS_SEND_SECONDS):
+            await websocket.send_text(message)
+    except TimeoutError:
+        _drop_stalled_ws(execution_id, websocket)
+        return False
+    except Exception:  # noqa: BLE001 — a dead socket must not affect the others
+        _cleanup_ws(execution_id, websocket)
+        return False
+    if isinstance(seq, int):
+        _ws_seq[id(websocket)] = max(watermark, seq)
+    return True
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -545,20 +629,24 @@ async def _run_execution(
         _persist_progress_event(execution_id, event)
         connections = list(_ws_connections.get(execution_id, []))
         message = json.dumps(event)
-        dead = []
-        for ws in connections:
-            try:
-                watermark = _ws_seq.get(id(ws), 0)
-                seq = event.get("seq")
-                if isinstance(seq, int) and seq <= watermark:
-                    continue
-                await ws.send_text(message)
-                if isinstance(seq, int):
-                    _ws_seq[id(ws)] = max(watermark, seq)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            _cleanup_ws(execution_id, ws)
+        sends = [
+            asyncio.create_task(
+                _send_to_ws(execution_id, ws, message, event.get("seq"))
+            )
+            for ws in connections
+        ]
+        try:
+            # In parallel, so one slow socket cannot delay or starve the others.
+            await asyncio.gather(*sends)
+        except asyncio.CancelledError:
+            # The orchestrator's limit covers the database writes above as well,
+            # so it can expire before WS_SEND_SECONDS. Clients do not notice a
+            # missed event, but they do replay it after reconnecting. A send
+            # that finished has delivered the event or held it for a replay.
+            for ws, send in zip(connections, sends, strict=True):
+                if send.cancelled():
+                    _drop_stalled_ws(execution_id, ws)
+            raise
 
     try:
         router_override = None

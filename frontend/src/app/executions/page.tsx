@@ -49,7 +49,7 @@ function ExecutionContent() {
   const handleCancel = async () => {
     if (id && confirm("Stop this run? The team will stop and you can start a new investigation.")) {
       if (id.startsWith("local-")) {
-        liveRun.cancel(id)
+        liveRun.stop(id, (runId) => ApiClient.cancelRun(runId))
         return
       }
       try {

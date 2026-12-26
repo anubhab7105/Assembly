@@ -1586,6 +1586,32 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Added `src/lib/github-contributors.test.ts` to `frontend/vitest.storage.config.mts`, so `npm test` and the existing CI step run it. No application code or dependencies changed.
 - Verification: `npm test` → 87 passed; `npx tsc --noEmit` and ESLint on both changed frontend files → clean. The production build, Playwright and backend suites were not run locally because only tests and test configuration changed.
 
+## 2026-12-26 — Issue #182: review follow-up (PR #230)
+
+- `src/orchestration/orchestrator.py`: an adversarial critique that ended just before a cancellation keeps its outcome, which is reported before `execution.cancelled`.
+- `src/api/executions.py`: live events are held while a reconnecting WebSocket replays, then sent in order. A client that stalls during replay is dropped like any other.
+- `src/api/executions.py`: a client that misses an event because the whole delivery ran out of time is closed, so it reconnects and replays.
+- `src/orchestration/debate.py`: critique counts are reported as each critique ends, so a client that loses its connection keeps the outcomes up to then.
+- `src/api/run.py`, `frontend/src/lib/live-run.ts`, `desktop/src-tauri/src/desktop_auth.rs`: Stop asks the server to cancel and waits up to 3 seconds for the last events, so an outcome still on its way is kept. A stream that hangs after the final event is closed by the same deadline, and the run keeps its outcome.
+- `src/orchestration/orchestrator.py`, `src/api/run.py`: logs show only the first 8 characters of a run ID, because the full ID can now cancel a web run. Requests to stop a run are limited to 30 per minute and IP before the run is looked up.
+- `src/api/executions.py`: a dropped client is told to reconnect as soon as it reads again. Before, it could wait up to 40 seconds for the server's keepalive.
+- `frontend/src/lib/run-metrics.ts`, `process-sidebar.tsx`: runs that did not record how their score was calculated say so instead of showing the weighted formula.
+- `frontend/src/lib/storage.ts`: when history reaches its size limit, or the browser's own storage is full, saving and importing leave out run metrics before refusing an answer. The size is measured once when everything fits.
+- `frontend/src/lib/storage.ts`, `frontend/src/app/chat/page.tsx`: saving or clearing no longer falls back to `localStorage` while IndexedDB can still be read, because History and Export would keep showing the older IndexedDB copy. An answer that cannot be saved stays on screen with a message, instead of being shown as a failed run. The message for a failed run says that it was saved only when it was.
+- `frontend/src/lib/storage.ts`, `frontend/src/app/history/page.tsx`: importing a backup no longer replaces a finished run with its unfinished copy or removes its stored metrics, and the history page shows why an import failed.
+- `frontend/src/app/cinematic.css`, `frontend/tests/e2e.spec.ts`: below 1100px the chat keeps its full height above the sidebar. Before, it shrank, so most of the answer was cut off and the composer covered the sidebar. Long URLs in the process trace now wrap.
+- `docs/WORKFLOW.md`, `docs/deploy.md`: per-agent evidence formula; importing a backup also restores deleted runs.
+- `tests/test_critique_telemetry.py`, `tests/test_executions_ws.py`: cover these backend changes, and check that a healthy socket receives an event before a stalled one times out. They wait for explicit signals instead of fixed delays.
+- Verification: backend suite → 1142 passed, 1 skipped, 2 failed (`tests/test_exe.py` needs a packaged executable and fails the same way on `main`); the timing-sensitive telemetry and WebSocket tests also passed 20 times on an overloaded machine. `npm test` → 164 passed; Playwright → 34 passed, with one retry for the landing page test, which is also flaky on `main`. Ruff, ESLint, `tsc`, the event-schema check and the production build → clean. Stop was also checked against a real Uvicorn server with mock models. CI does not build the desktop shell, so the Rust change was compiled separately on a Windows runner: its 15 unit tests passed. Stop inside the real desktop app was not tested, because the web interface is not wired into the shell yet.
+
+## 2026-12-25 — Issue #182: real consensus metrics and critique activity in the sidebar
+
+- `consensus.updated` now carries the consensus engine's factors, weights and score basis. New `critique.activity` events and `execution.completed.critique_activity` count attempted, completed and failed critiques per round. The adversarial strike is counted under its own kind, and solo re-runs are not counted as critiques. The scoring algorithm and weights are unchanged.
+- The process sidebar shows those values instead of estimates, explains each one, adds a Critiques section, and labels the old "Cross-examinations" list "Disagreements". Saved runs keep the new values; older runs show "Not recorded", and a recorded zero stays 0%.
+- A disagreement that returned after being resolved was listed twice in the sidebar. It is now reopened in place.
+- Added backend, frontend state, history, sidebar and browser coverage, all offline. The new state tests and the existing sidebar tests now run in `npm test`. Metric definitions are in `docs/WORKFLOW.md` section 6.
+- Verification: backend suite → 1123 passed, 1 skipped, 2 failed (`tests/test_exe.py` needs a packaged executable and fails the same way on `main`); `npm test` → 109 passed; Playwright → 32 passed on an older installed Chromium build than the pinned one; Ruff, ESLint, `tsc`, the event-schema check and the production build → clean. Three local runs with real Groq and Gemini keys completed without dropped events. Two skipped debate; the third ran three debate rounds with nine critiques.
+
 ## 2026-12-25 — Issue #223: threat model and demo claims match the current code
 
 - `docs/threat-model.md`: S3, I7 and AR-5 now treat the desktop-token stdout/URL exposure as mitigated by #190 and keep the remaining risks: local-administrator or memory-debugging access, and a fixed `DESKTOP_TOKEN` that does not rotate. The `/shutdown` row, the desktop boundary summary, security assumption 4 and the file list still described the behavior before #190, so they now agree with GAP-7. S3 and the desktop boundary summary also mention the single-use tickets.

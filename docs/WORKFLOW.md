@@ -171,6 +171,33 @@ Final answer wording:
 > whose own confidence is below 0.50 stays in Low. See
 > `docs/decisions.md` (2026-12-10).
 
+### Reported metrics
+
+`consensus.updated` carries the engine's own values. The UI shows them as they are and never estimates one from other data. All values are ratios from 0 to 1, shown as percentages.
+
+| Metric (field) | Definition | Denominator |
+|---|---|---|
+| Agreement (`factors.agreement`) | Supporting stances between model families. If no family takes a stance, the largest group sharing one position. | Ordered family pairs that took a stance; otherwise all families |
+| Confidence (`factors.calibrated_confidence`) | Mean calibrated confidence. The High/Medium/Low label is separate and is based mainly on the overall score. | Agents with a valid answer |
+| Evidence quality (`factors.evidence_quality`) | Mean per-agent evidence score, from the number of claims and sources (formula below). It does not show that a source was checked or supports a claim. | Agents with a valid answer |
+| Contradictions (`factors.contradiction_ratio`) | Family pairs in disagreement. Not the share of unresolved disagreement records. | All ordered family pairs |
+| Stability (`factors.stability`) | 1 − new-information rate | Same as new info |
+| New info (`new_info_rate`) | Agents whose position is new or changed since the last evaluation; always 1 at the first evaluation. Not a source count. | Agents whose call succeeded this round |
+
+- `weights` holds the configured weights. `score_basis` is `weighted` for the formula above, or `no_sources` when the final score is the `effective_consensus_score` blend, which leaves evidence out.
+  It is missing for runs recorded before this field existed; the UI then says that it was not recorded.
+- `factors` is `null` when there was no valid answer to score.
+- Evidence score per agent: `min(1, min(1, claims / 3) + min(0.2, 0.05 × (claims linked to a source + attached sources)))`.
+
+Critique activity is counted separately from disagreements and rounds. `critique.activity` reports one round and `kind` (`debate` or `adversarial`):
+
+- `attempted`: agents asked to review at least one other agent's answer. Retries inside one agent call are not counted again.
+- `completed`: reviews that returned a valid answer.
+- `failed`: reviews that raised an error, timed out, or returned the error placeholder.
+- `independent_reruns`: agents with no peer answer to review, which re-ran alone. These are not critiques.
+
+The event is sent when the calls start, as calls end, and with the final counts; each one replaces the one before. If a run is stopped in between, calls that had already ended keep their outcome and the rest have none. Stop calls `POST /api/run/{run_id}/cancel` and keeps the stream open for up to 3 seconds, so outcomes that were still on their way also arrive. If the page is closed or the connection drops, only what had already arrived is kept. `execution.completed.critique_activity` lists the final counts for every round: `[]` means no critique round ran, and a missing value means it was not recorded. Saved runs without these fields show "Not recorded".
+
 ### Anti-echo checks
 
 1. First pass is independent (agents never see each other's answer).
@@ -193,6 +220,7 @@ Final answer wording:
 | All but one family lost | Capacity check | Warn, continue single-family with extra caution, label answer lower confidence |
 | Desktop client disconnects | WebSocket close | Keep running; desktop client re-attaches by execution ID (`after_seq` replay, `src/api/executions.py`) |
 | Web client disconnects | SSE close | Cancel the run (stateless cancel, `src/api/run.py`); use the recorded replay as the demo fallback |
+| User presses Stop on a streamed run | `POST /api/run/{run_id}/cancel` | Cancel the run and keep its stream open for up to 3 seconds, so the last events still arrive (`src/api/run.py`, `frontend/src/lib/live-run.ts`) |
 | Backend process restarts | Process exit/restart | In-flight web SSE runs end because run registry, limiter counters, and concurrency slots are process-local; there is no re-attach/resume, so start a new run. Local desktop/dev in-flight runs cancel; completed history stays in SQLite. |
 | Deadline reached | Timer | Stop new work; synthesize from current positions; state uncertainty |
 
@@ -211,11 +239,12 @@ Assembly supports exactly **one backend worker process** in every mode (local de
 | `round.started` / `round.finished` | round number, goal |
 | `disagreement.opened` / `disagreement.resolved` | short description |
 | `source.found` | discovered source (title, domain, URL) |
-| `consensus.updated` | score, new_info_rate |
+| `consensus.updated` | score, factors, weights, score_basis, new_info_rate, decision, reason, round |
+| `critique.activity` | round, kind, attempted, completed, failed, independent_reruns |
 | `quota.warning` | provider, remaining |
 | `timer.tick` | seconds remaining |
 | `synthesis.started` | none |
-| `execution.completed` | answer, final cited-source list, confidence label, summary stats, `degraded`, `missing_roles`, `warnings` |
+| `execution.completed` | answer, final cited-source list, confidence label, summary stats, `critique_activity`, `degraded`, `missing_roles`, `warnings` |
 | `execution.failed_partial` | `status` (`failed_partial` \| `failed`), `reason`, `missing_roles`, `warnings`, empty `answer` when no solver succeeds |
 
 New Phase 1 runs emit `source.found` on discovery. A discovered source may be absent from the final cited-source list in `execution.completed`. Citation inclusion alone does not establish semantic support for a claim. In Phase 2, post-synthesis claim-support evaluation (`src/research/claim_verifier.py`) checks cited claim-source pairs against bounded sanitized retrieved excerpts (`search_results`) before final composition, populating `verification.sources_verified` with the count of distinct cited sources assessed as `supported`. Unretrieved, unsafe, empty, or failed evaluations remain `not_assessed`, and `source.verified` remains historical-only and unemitted.

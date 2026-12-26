@@ -96,6 +96,9 @@ async def test_orchestrator_exception_before_agents_has_diagnostics(
     # Raw exception messages never reach logs or SSE.
     assert "No usable model family" not in caplog.text
     assert "No usable model family" not in blob
+    # A run ID can cancel its run, so only its start may be logged.
+    assert "run-diag..." in caplog.text
+    assert "run-diag-123abc" not in caplog.text
 
 
 @pytest.mark.asyncio()

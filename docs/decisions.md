@@ -852,3 +852,33 @@ Append-only log of significant technical and product decisions.
 - Context: Assembly is adding a second maintainer with repository-management responsibilities. The public site should recognize this role immediately after the existing Creator & Lead Maintainer credit for Anubhab Das.
 - Decision: Display Piyush Barua as **Maintainer** in the global footer, linking the name to the supplied portfolio at https://portfolio-blue-five-15.vercel.app/. Reuse the existing maintainer-credit styling so the new entry remains visually consistent with the Assembly theme.
 - Consequences: The public site recognizes both project maintainers without changing contributor eligibility or PR-based contribution statistics. The footer credit is a public role attribution; repository access must be granted separately through GitHub permissions.
+
+## 2026-12-25 — Issue #182: report backend consensus metrics and real critique activity
+
+- Context: The process sidebar estimated Confidence, Contradictions and New info from the confidence label, disagreement records and source counts. Its "Cross-examinations" section listed disagreements, so critiques that opened no disagreement were invisible. [Issue #182](https://github.com/anubhab7105/Assembly/issues/182).
+- Decision: Send the consensus engine's factors, weights and score basis in `consensus.updated`. Add a `critique.activity` event for attempted, completed and failed critiques per round, and repeat the final counts in `execution.completed`. Count the adversarial strike as a critique under its own `kind`; do not count solo re-runs. All new fields are optional, and missing values are shown as "Not recorded". Definitions are in `docs/WORKFLOW.md` section 6.
+- Consequences: The UI and the engine now report the same numbers, and saved runs keep them. Runs saved before this change show "Not recorded" for these metrics, where they previously showed estimates. The scoring algorithm, weights and stopping rules are unchanged.
+
+## 2026-12-25 — Issue #182: run metrics are not preserved by older frontends after a rollback
+
+- Context: Older frontends normalize history to the fields they know and rewrite the full list on each save, delete or import. After a rollback they can remove `consensusMetrics` and `critiqueActivity` from saved runs. Every optional history field added so far behaves this way, and the behavior is already in released versions.
+- Decision: Do not support preserving these fields across a rollback. Document the effect and the export/import workaround in `docs/deploy.md` section 6. The rollback-safe alternative considered was a separate IndexedDB entry for metrics, joined by run ID. Older versions would leave it alone, but they would also not clean it up: deleting a run or clearing history there would leave its metrics behind. It would also need its own fallback, size limit, and export, import and deletion handling, for data that is supplementary to the answer.
+- Consequences: Answers and all older fields survive a rollback. Metrics can be lost if a rolled-back frontend writes history, and then show as "Not recorded". A backup exported from the newer version restores them, along with any run deleted since the export. Revisit this if history gains a field that users cannot afford to lose.
+
+## 2026-12-25 — Issue #182: progress delivery is bounded
+
+- Context: The orchestrator waited without a limit for each progress event to reach its subscriber. A stalled desktop WebSocket could hold a run after the adversarial critic had already timed out, and use up the time reserved for synthesis.
+- Decision: Send each event to all desktop sockets in parallel, with 2 seconds per socket (`WS_SEND_SECONDS`). A socket that stalls is dropped and closed. The close waits in the background for up to 60 seconds (`WS_CLOSE_SECONDS`), so the client is told to reconnect as soon as it reads again. The orchestrator also limits each whole delivery to 3 seconds (`PROGRESS_SEND_SECONDS`) as a backstop. Critique outcomes are counted before delivery is attempted. The 3-second limit bounds only the asynchronous sending. It cannot interrupt the synchronous database write before it, so a slow write can hold up the run for longer. The write still counts towards the 3 seconds, so the limit can then expire before every socket has the event; those sockets are dropped and closed as well.
+- Consequences: A stalled socket delays a run once, briefly, and does not affect other clients. Desktop events are stored before they are sent, so a closed client can reconnect and replay them. The hosted stream uses an in-memory queue and is unaffected.
+
+## 2026-12-26 — Issue #182: Stop asks the server before closing the stream
+
+- Context: Stop in the web app closed the SSE stream, which cancels the run. An outcome that was still queued or in transit was lost, so a critique that had just ended was saved without one.
+- Decision: Add `POST /api/run/{run_id}/cancel`. It cancels the run through the existing cleanup path and leaves the stream open. The browser keeps listening until `run.finished`, for at most 3 seconds (`STOP_GRACE_MS`). It closes the stream at once, as before, if the request fails, the run has no ID yet, or Stop is pressed again. A stream that hangs after `run.finished` is closed by the same deadline, and the run keeps its outcome. The run ID is random and only sent to the client that started the run, application logs show only its first 8 characters, and the request must come from the same IP address. Each IP address gets 30 of these requests per minute, counted before the run is looked up, so IDs cannot be guessed freely. The desktop shell sends it as a new allow-listed `DesktopOperation`, like its other JSON calls.
+- Consequences: Web mode stays stateless, and closing the page still cancels the run. A stopped run can take up to 3 seconds to show as cancelled.
+
+## 2026-12-26 — Issue #182: live events wait for a reconnecting client's replay
+
+- Context: A desktop WebSocket was registered for live events before its replay had finished, so a new event could arrive ahead of older ones. Clients ignore events older than the last one they saw, so those updates were lost. This was already the case before #182.
+- Decision: Hold live events for a socket while it is replaying, send them in order after the replay, then switch to live delivery. Replayed events use the same 2-second limit as live ones (`WS_SEND_SECONDS`), so a client that stops reading is closed instead of collecting held events.
+- Consequences: A reconnecting client gets each event once, in order. A slow replay does not delay the run. A client that takes over 2 seconds to accept one replayed event must reconnect.

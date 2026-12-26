@@ -33,7 +33,13 @@ export function failureMessage(args: {
   }
   return (
     `Run ${args.status}${stage}${code}. ` +
-    "Check your provider keys and quota, then run it again. " +
-    "The failed run was saved to history without an answer."
+    "Check your provider keys and quota, then run it again."
   )
+}
+
+/** Add to a failure message whether the run is in the history, once saving has ended. */
+export function withSaveResult(message: string, status: string, saveError: string | null): string {
+  if (saveError) return `${message} ${saveError}`
+  if (status === "cancelled") return message
+  return `${message} The failed run was saved to history without an answer.`
 }
