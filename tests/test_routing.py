@@ -1205,3 +1205,28 @@ def test_researcher_may_use_reserved_family_the_critic_cannot_reach(
         "qwen",
         "mistral",
     ]
+
+
+def test_fail_open_warning_is_logged_once_per_routed_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Look-ahead checks route nothing, so they must not repeat the warning."""
+    import src.providers.router as router_mod
+
+    providers = {
+        provider: [
+            {
+                "id": f"{provider}-m",
+                "family": family,
+                "roles": ["solver", "critic", "researcher"],
+                "limits": THIN_LIMITS,
+            }
+        ]
+        for provider, family in (("pa", "gpt-oss"), ("pb", "qwen"), ("pc", "gemini"))
+    }
+    router, _ = _router(tmp_path, providers, {"pa": "k1", "pb": "k2", "pc": "k3"})
+    messages: list[str] = []
+    monkeypatch.setattr(router_mod.logger, "warning", messages.append)
+    router.route_team(_team("solver", "solver", "researcher", "critic"))
+    fail_open = [m.split("afford ")[1].split()[0] for m in messages if "afford" in m]
+    assert fail_open == ["solver", "solver", "researcher", "critic"]

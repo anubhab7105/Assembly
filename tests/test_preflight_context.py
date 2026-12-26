@@ -897,12 +897,13 @@ def test_pin_route_team_forwards_budget_and_allowed_families() -> None:
         time_budget_minutes=12,
         allowed_families=["llama", "qwen"],
     )
-    assert seen[-1] == (12, ["llama", "qwen"])
+    assert seen and all(call == (12, ["llama", "qwen"]) for call in seen)
     assert {d.family for d in res_kw.decisions}.issubset({"llama", "qwen"})
 
     # Positional call: (problem_type, complexity, time_budget_minutes, allowed_families).
+    seen.clear()
     res_pos = ctx.router.route_team(team, "general", "medium", 7, ["llama", "qwen"])
-    assert seen[-1] == (7, ["llama", "qwen"])
+    assert seen and all(call == (7, ["llama", "qwen"]) for call in seen)
     assert {d.family for d in res_pos.decisions}.issubset({"llama", "qwen"})
 
 
@@ -1624,3 +1625,73 @@ def test_pinned_route_rejects_family_outside_allowed_families() -> None:
         ctx.router.route("solver", allowed_families=["qwen"])
     with pytest.raises(PinViolationError):
         ctx.router.route("solver", *positional, ["qwen"])
+
+
+def test_researcher_pin_check_compares_both_teams_with_ample_quota() -> None:
+    """The unpinned team is also judged as if no provider were nearly spent."""
+    from src.providers.router import PinViolationError
+
+    ctx = _ctx_with_catalog(
+        {
+            "groq": [
+                {
+                    "id": "llama-m",
+                    "family": "llama",
+                    "roles": _CORE_ROLES,
+                    "limits": _THIN_LIMITS,
+                }
+            ],
+            "mistral": [
+                {
+                    "id": "mistral-m",
+                    "family": "mistral",
+                    "roles": ["solver"],
+                    "limits": _THIN_LIMITS,
+                }
+            ],
+            "cerebras": [
+                {"id": "gemini-m", "family": "gemini", "roles": ["researcher"]}
+            ],
+            "openrouter": [{"id": "qwen-m", "family": "qwen", "roles": ["solver"]}],
+        },
+        provider_keys={
+            "groq": CANARY_PROV,
+            "mistral": "mk-TEST-KEY-222",
+            "cerebras": "csk-TEST-KEY-333",
+            "openrouter": "sk-TEST-KEY-444",
+        },
+        pins={"researcher": "llama-m"},
+    )
+    with pytest.raises(PinViolationError, match="reduce the team's final"):
+        ctx.router.route_team(
+            [
+                {"agent_type": role}
+                for role in ("solver", "solver", "solver", "critic", "researcher")
+            ]
+        )
+
+
+def test_pin_for_a_role_outside_the_team_does_not_block_it() -> None:
+    """A planner pin that starts cooling down after planning is irrelevant here."""
+    from src.providers.quota import fingerprint_key
+
+    ctx = _ctx_with_catalog(
+        {
+            "groq": [{"id": "llama-m", "family": "llama", "roles": ["planner"]}],
+            "cerebras": [{"id": "qwen-m", "family": "qwen", "roles": ["solver"]}],
+            "openrouter": [{"id": "gemini-m", "family": "gemini", "roles": ["critic"]}],
+        },
+        provider_keys={
+            "groq": CANARY_PROV,
+            "cerebras": "csk-TEST-KEY-222",
+            "openrouter": "sk-TEST-KEY-333",
+        },
+        pins={"planner": "llama-m"},
+    )
+    ctx.router._w._limiter.report_429(
+        "groq", fingerprint_key(CANARY_PROV), "llama-m", retry_after=600.0
+    )
+    routing = ctx.router.route_team(
+        [{"agent_type": "solver"}, {"agent_type": "critic"}]
+    )
+    assert set(routing.families) == {"qwen", "gemini"}

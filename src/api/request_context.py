@@ -507,6 +507,7 @@ def _filtered_router(
                     allowed_families=allowed_families,
                     forbid_families=critic_families,
                     assume_affordable=assume_affordable,
+                    log_fail_open=False,
                     today=today,
                 )
             }

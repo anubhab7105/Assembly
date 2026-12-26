@@ -937,6 +937,28 @@ def test_family_headroom_missing_role_without_metadata_exclusion(
     assert "critic_disabled" not in hr.warning
 
 
+def test_family_headroom_missing_role_also_reports_the_family_shortfall(
+    tmp_path: Path,
+) -> None:
+    """One solver-only provider needs a critic and a second family."""
+    config = _catalog(
+        tmp_path,
+        {
+            "pa": {
+                "family": "llama",
+                "roles": ["solver"],
+                "quota_source": "https://example.test/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+        },
+    )
+    hr = sweep_freshness(config, today=_TODAY).family_headroom
+    assert hr.level == "BLOCKED"
+    assert hr.missing_roles == ["critic"]
+    assert hr.warning is not None
+    assert "provide at least 2 distinct usable model families" in hr.warning
+
+
 def test_family_headroom_missing_roles_with_partial_metadata_exclusion(
     tmp_path: Path,
 ) -> None:

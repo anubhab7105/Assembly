@@ -603,6 +603,7 @@ class ModelRouter:
         *,
         forbid_families: set[str] | None = None,
         assume_affordable: bool = False,
+        log_fail_open: bool = True,
         today: date | None = None,
     ) -> list[tuple[str, str, str]]:
         """Usable candidates: live, role-matching, unexhausted, affordable.
@@ -614,6 +615,8 @@ class ModelRouter:
         the affordable pool is non-empty, so a forbidden affordable model
         never blocks an independent thin-quota candidate.
         `assume_affordable` treats every usable model as affordable.
+        Callers that only look ahead and route nothing pass
+        `log_fail_open=False`, so the warning is logged once per routed agent.
         """
         current_date = today if today is not None else date.today()
         affordable = self._affordable(time_budget_minutes, today=current_date)
@@ -639,7 +642,7 @@ class ModelRouter:
             fallback = [c for c in fallback if c[2] in allowed_families]
         if forbid_families:
             fallback = [c for c in fallback if c[2] not in forbid_families]
-        if fallback:
+        if fallback and log_fail_open:
             logger.warning(
                 f"Router  │ no provider can afford {role} on this budget; proceeding fail-open"
             )
@@ -829,6 +832,7 @@ class ModelRouter:
                     time_budget_minutes,
                     allowed_families,
                     assume_affordable=assume_affordable,
+                    log_fail_open=False,
                     today=today,
                 )
             )
@@ -840,6 +844,7 @@ class ModelRouter:
                 time_budget_minutes,
                 allowed_families,
                 assume_affordable=assume_affordable,
+                log_fail_open=False,
                 today=today,
             )
         }
@@ -984,6 +989,7 @@ class ModelRouter:
                     allowed,
                     forbid_families=forbid,
                     assume_affordable=assume_affordable,
+                    log_fail_open=False,
                     today=today,
                 )
             }

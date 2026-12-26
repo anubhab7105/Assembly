@@ -701,6 +701,66 @@ def test_api_run_blocked_omits_unkeyed_stale_providers(
     assert fake_key not in res.text
 
 
+@pytest.mark.parametrize(
+    ("verified", "issues", "expected"),
+    [
+        (["solve_a", "solve_b"], [], "critic role(s)"),
+        ([], ["groq: stale quota"], "Provider readiness: groq: stale quota"),
+    ],
+)
+def test_api_run_blocked_detail_explains_the_cause(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_key: str,
+    verified: list[str],
+    issues: list[str],
+    expected: str,
+) -> None:
+    """Two solver-only families are blocked, and rejected keys are explained."""
+    from fastapi.testclient import TestClient
+
+    import src.api.request_context as req_ctx
+    import src.api.run as run_api
+    import src.providers.router as router_mod
+    from src.main import app
+
+    config = _write_metadata_catalog(
+        tmp_path,
+        {
+            "solve_a": {"family": "gpt-oss", "roles": ["solver"]},
+            "solve_b": {"family": "gemma", "roles": ["solver"]},
+        },
+    )
+
+    async def _fake_verify(
+        provider_keys: dict[str, str], selected: list[str]
+    ) -> tuple[dict[str, str], list[str], list[str]]:
+        return (
+            {provider: fake_key for provider in verified},
+            [f"{provider}-m" for provider in verified],
+            issues,
+        )
+
+    monkeypatch.setattr(run_api, "verify_run_provider_keys", _fake_verify)
+    monkeypatch.setattr(req_ctx, "load_models_config", lambda: config)
+    monkeypatch.setattr(router_mod, "load_models_config", lambda: config)
+
+    res = TestClient(app).post(
+        "/api/run",
+        json={
+            "question": "Is 2+2 equal to 4?",
+            "time_budget_minutes": 3,
+            "provider_keys": {"solve_a": fake_key, "solve_b": fake_key},
+            "model_selection": {"selected": [], "pins": {}},
+            "usage_snapshot": [],
+        },
+    )
+    assert res.status_code == 400
+    assert res.json()["code"] == "blocked_no_usable_keys"
+    assert expected in res.json()["detail"]
+    assert fake_key not in res.text
+
+
 def test_api_run_blocked_includes_router_metadata_exclusion_detail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_key: str
 ) -> None:
