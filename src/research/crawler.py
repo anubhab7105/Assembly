@@ -616,12 +616,29 @@ class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
             )
             last_exc: Exception | None = None
 
-            for ip_str in self._targets:
+            total_targets = len(self._targets)
+            for idx, ip_str in enumerate(self._targets):
                 remaining = (
                     None if deadline is None else max(0.0, deadline - time.monotonic())
                 )
                 if remaining is not None and remaining <= 0.0:
                     raise httpcore.ConnectTimeout("Timed out connecting through proxy")
+
+                remaining_attempts = total_targets - idx
+                attempt_budget = (
+                    None
+                    if remaining is None
+                    else (
+                        remaining
+                        if remaining_attempts <= 1
+                        else remaining / remaining_attempts
+                    )
+                )
+                attempt_deadline = (
+                    None
+                    if attempt_budget is None
+                    else time.monotonic() + attempt_budget
+                )
 
                 pinned_authority = _format_authority_host(ip_str)
                 tunnel = self._orig_create_conn(self._remote_origin)
@@ -636,14 +653,17 @@ class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
                         tunnel._connection,
                         pinned_authority,
                         self._remote_origin.port,
-                        deadline=deadline,
+                        deadline=attempt_deadline,
                     )
                 activated = False
                 try:
                     attempt_req = request
-                    if remaining is not None:
+                    if attempt_budget is not None:
                         attempt_ext = dict(request.extensions)
-                        attempt_ext["timeout"] = {**timeouts, "connect": remaining}
+                        attempt_ext["timeout"] = {
+                            **timeouts,
+                            "connect": attempt_budget,
+                        }
                         attempt_req = httpcore.Request(
                             method=request.method,
                             url=request.url,

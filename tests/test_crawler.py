@@ -1244,3 +1244,73 @@ async def test_proxy_destination_tls_obeys_remaining_connect_deadline_and_preser
     assert body == b"ok"
     assert seen_write_timeouts and seen_write_timeouts[0] == 4.0
     assert seen_read_timeouts and seen_read_timeouts[0] == 5.0
+
+
+@pytest.mark.asyncio
+async def test_proxy_tunnel_falls_back_when_first_ip_stalls_within_overall_deadline() -> (
+    None
+):
+    from src.research.crawler import _PinnedTunnelHTTPConnection
+
+    attempted_targets: list[bytes] = []
+    cancelled_first = False
+    closed_tunnels: list[int] = []
+
+    class _FirstStallThenSucceedTunnel:
+        def __init__(self, idx: int) -> None:
+            self._idx = idx
+            self._connection = self
+
+        async def handle_async_request(
+            self, request: httpcore.Request
+        ) -> httpcore.Response:
+            nonlocal cancelled_first
+            attempted_targets.append(request.url.target)
+            if self._idx == 0:
+                connect_timeout = request.extensions.get("timeout", {}).get("connect")
+                assert connect_timeout is not None and connect_timeout < 0.25
+                try:
+                    await asyncio.sleep(connect_timeout)
+                except asyncio.CancelledError:
+                    cancelled_first = True
+                    raise
+                raise httpcore.ConnectTimeout("first validated IP stalled")
+            return httpcore.Response(200, content=b"ok-fallback")
+
+        async def aclose(self) -> None:
+            closed_tunnels.append(self._idx)
+
+    # Use AsyncTunnelHTTPConnection class name so _PinnedTunnelHTTPConnection wraps _connection.
+    class AsyncTunnelHTTPConnection(_FirstStallThenSucceedTunnel):
+        pass
+
+    tunnels_created = 0
+
+    def create_tunnel(_origin: httpcore.Origin) -> httpcore.AsyncConnectionInterface:
+        nonlocal tunnels_created
+        tunnel = AsyncTunnelHTTPConnection(tunnels_created)
+        tunnels_created += 1
+        return tunnel  # type: ignore[return-value]
+
+    conn = _PinnedTunnelHTTPConnection(
+        object(),  # type: ignore[arg-type]
+        create_tunnel,
+        httpcore.Origin(b"https", b"proxy-target.example", 443),
+        ["93.184.216.34", "93.184.216.35"],
+    )
+    started = asyncio.get_running_loop().time()
+    response = await conn.handle_async_request(
+        httpcore.Request(
+            "GET",
+            "https://proxy-target.example/page",
+            headers=[(b"Host", b"proxy-target.example")],
+            extensions={"timeout": {"connect": 0.30, "read": 5.0}},
+        )
+    )
+    elapsed = asyncio.get_running_loop().time() - started
+    await conn.aclose()
+
+    assert response.status == 200
+    assert len(attempted_targets) == 2
+    assert elapsed < 0.30
+    assert closed_tunnels == [0, 1]
