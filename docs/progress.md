@@ -16,8 +16,9 @@
 - **Answered families**: `_answered_families()` now follows the call log's `ok` flag, so successful calls without token telemetry count and failed calls do not. Legacy entries without `ok` still need `total_tokens > 0`. A non-empty call log with no success returns `[]` instead of falling back to routing.
 - **Failed synthesis (`src/orchestration/orchestrator.py`)**: the synthesis fallback was logged as `ok=True`. It is now logged as `ok=False`, so a failed synthesis never counts as answered, with or without tokens.
 - **Saved rows**: `run_all()` no longer writes assigned families into `method["families"]` when every call failed; `bench/grade.py` reads that field as the families that answered.
+- **Pins**: `--pin-team` without `--pin-families` no longer pins the assigned families when nothing answered the first question; the run stays unpinned until a question has an answering family. A pinned question whose calls all failed now sleeps and retries when its errors or warnings carry a quota signal, and the recorded `PinViolation` says that the pinned families did not answer instead of reporting an outside family. Provider rate limits that the orchestrator reports only as a generic failure are still recorded without a retry, as before.
 - **Deferred**: assignment-aware reporting (routed and missing-pinned families after a reroute) waits until #237/#240 lands, because `main` does not produce that metadata yet.
-- **Validation**: Regression tests in `tests/test_bench_assembly.py`, including runs of the real `Orchestrator` with mock providers.
+- **Validation**: Regression tests in `tests/test_bench_assembly.py`, including runs of the real `Orchestrator` with mock providers. `ruff check .` and `ruff format --check .` clean; `pytest -m "not live" -q` reported 1111 passed, 3 skipped. No real-key run was made, because the change is covered offline with mock providers.
 
 ## 2026-12-20 - PR #205: sync the current main and recheck public-site metadata
 

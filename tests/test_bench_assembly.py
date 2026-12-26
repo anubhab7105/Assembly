@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from bench import run_assembly
+from bench.bench_common import BenchResult
 from bench.run_assembly import (
     PIN_MAX_WAIT_CAP_SECONDS,
     PIN_REQUIRED_ROLES,
@@ -21,7 +22,7 @@ from bench.run_assembly import (
     parse_args,
     validate_pins,
 )
-from src.orchestration.orchestrator import Orchestrator
+from src.orchestration.orchestrator import ExecutionResult, Orchestrator
 from src.providers.mock_provider import MockProvider
 from tests.conftest import MockAssignment, MockRouter
 
@@ -171,6 +172,141 @@ async def test_run_all_saves_no_answering_family_when_every_call_failed(
     assert record.method["routed_families"] == ["critic-family", "solver-family"]
     assert record.method["answered_families"] == []
     assert record.method["families"] == []
+
+
+def _run_result(ok_by_family: dict[str, bool], *warnings: str) -> ExecutionResult:
+    """Run result where each routed family made one call with the given outcome."""
+    return ExecutionResult(
+        answer="42" if any(ok_by_family.values()) else "",
+        sources=[],
+        consensus_score=0.0,
+        problem_type="general",
+        complexity="medium",
+        agent_count=len(ok_by_family),
+        debate_rounds=0,
+        total_tokens=0,
+        routing=[{"family": f, "provider_name": "mock"} for f in ok_by_family],
+        call_log=[{"family": f, "ok": ok} for f, ok in ok_by_family.items()],
+        warnings=list(warnings),
+    )
+
+
+async def _run_scripted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    outcomes: list[ExecutionResult | Exception],
+    *flags: str,
+) -> tuple[list[BenchResult], list[list[str] | None], list[float]]:
+    """run_all over scripted outcomes → (records, pins per execute, sleeps)."""
+    pins: list[list[str] | None] = []
+    sleeps: list[float] = []
+    script = iter(outcomes)
+
+    async def _execute(**kwargs: Any) -> ExecutionResult:
+        pins.append(kwargs["allowed_families"])
+        outcome = next(script)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    async def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    router = _stub_router(_full_coverage())
+    stub = SimpleNamespace(router=router, execute=_execute)
+    monkeypatch.setattr(run_assembly, "Orchestrator", lambda: stub)
+    monkeypatch.setattr(run_assembly.asyncio, "sleep", _sleep)
+    args = parse_args(["--results-dir", str(tmp_path), *flags])
+    args.verified_only = False
+    args.sleep_between_seconds = 0
+    return await run_assembly.run_all(args, "scripted"), pins, sleeps
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        _run_result({"gemini": False, "qwen": False}, "quota exhausted"),
+        RuntimeError("provider outage"),
+    ],
+    ids=["every-call-failed", "execute-raised"],
+)
+async def test_auto_pins_wait_for_an_answering_family(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    first: ExecutionResult | Exception,
+) -> None:
+    """Assigned families that never answered must not become the pins."""
+    answered = _run_result({"gemini": False, "qwen": True})
+    records, pins, sleeps = await _run_scripted(
+        monkeypatch,
+        tmp_path,
+        [first, answered, answered],
+        "--pin-team",
+        "--limit",
+        "3",
+    )
+
+    assert pins == [None, None, ["qwen"]]
+    assert "pinned_families" not in records[0].method
+    assert [r.method["pinned_families"] for r in records[1:]] == [["qwen"], ["qwen"]]
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("ok_by_family", "expected"),
+    [
+        (
+            {"gemini": False, "gpt-oss": False},
+            "pinned families ['gemini', 'gpt-oss'] did not answer (quota)",
+        ),
+        (
+            {"gemini": True, "gpt-oss": False},
+            "pinned families ['gpt-oss'] did not answer (quota)",
+        ),
+        (
+            {"gemini": True, "llama": True},
+            "answering families ['gemini', 'llama'] fall outside pins "
+            "['gemini', 'gpt-oss']",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("flags", "retries", "limit_text"),
+    [
+        (("--pin-max-retries", "1"), 1, "max retries (1) hit"),
+        (("--pin-max-wait-seconds", "30"), 0, "quota reset needs 60s"),
+    ],
+    ids=["max-retries", "max-wait"],
+)
+async def test_pin_violation_names_the_actual_cause(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    ok_by_family: dict[str, bool],
+    expected: str,
+    flags: tuple[str, ...],
+    retries: int,
+    limit_text: str,
+) -> None:
+    """A silent pinned family is not reported as an answer outside the pins."""
+    outcome = _run_result(ok_by_family, "quota exhausted")
+    (record,), _, sleeps = await _run_scripted(
+        monkeypatch,
+        tmp_path,
+        [outcome] * (retries + 1),
+        "--pin-families",
+        "gemini,gpt-oss",
+        "--limit",
+        "1",
+        *flags,
+    )
+
+    assert sleeps == [60.0] * retries
+    assert record.method["pin_retries"] == retries
+    assert record.errors[-1]["type"] == "PinViolation"
+    assert record.errors[-1]["message"].startswith(expected)
+    assert limit_text in record.errors[-1]["message"]
+    assert capsys.readouterr().out.count(f"(attempt 1): {expected}") == retries
 
 
 async def test_answered_families_skip_real_failed_call_that_used_tokens(
