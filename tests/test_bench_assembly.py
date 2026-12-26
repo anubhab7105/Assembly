@@ -1,6 +1,7 @@
 """Offline tests for bench/run_assembly.py --pin-team helpers (no network)."""
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -11,7 +12,6 @@ from bench.run_assembly import (
     _check_pin_wait,
     _cooling_providers,
     _has_quota_signal,
-    _missing_pinned_families,
     _pin_role_coverage,
     _pin_wait_line,
     _quota_wait_seconds,
@@ -19,6 +19,9 @@ from bench.run_assembly import (
     parse_args,
     validate_pins,
 )
+from src.orchestration.orchestrator import Orchestrator
+from src.providers.mock_provider import MockProvider
+from tests.conftest import MockAssignment, MockRouter
 
 
 def test_parse_args_pin_team_defaults() -> None:
@@ -53,28 +56,97 @@ def test_answered_families_falls_back_to_routing() -> None:
     assert _answered_families(result) == ["qwen"]
 
 
-def test_routed_families_uses_active_assignments_after_failed_reroute() -> None:
+def test_answered_families_follow_ok_flag() -> None:
+    """ok decides; tokens only count for legacy entries without the flag."""
     result = SimpleNamespace(
-        call_log=[{"family": "gemini", "total_tokens": 120}],
-        routing=[
-            {
-                "family": "gemini",
-                "assigned_family": "qwen",
-                "attempt_outcome": "failed",
-                "provenance_source": "historical_completed",
-            }
+        call_log=[
+            {"family": "qwen", "total_tokens": 120, "ok": False},
+            {"family": "gemini", "total_tokens": 0, "ok": True},
+            {"family": "llama", "total_tokens": 80},
+            {"family": "gpt-oss", "total_tokens": 0},
         ],
-        active_assignments=[{"family": "qwen", "attempt_outcome": "failed"}],
+        routing=[],
     )
-    assert _answered_families(result) == ["gemini"]
-    assert _routed_families(result) == ["qwen"]
+    assert _answered_families(result) == ["gemini", "llama"]
 
-    # Falls back to assigned_family on routing when active_assignments is absent.
-    fallback = SimpleNamespace(
-        call_log=result.call_log,
-        routing=result.routing,
+
+def _role_family_orchestrator(
+    providers: list[MockProvider], monkeypatch: pytest.MonkeyPatch
+) -> Orchestrator:
+    """Real Orchestrator whose mock router gives every role its own family."""
+    router = MockRouter(providers)
+    base_route = router.route
+
+    def _route(agent_type: str, *args: Any, **kwargs: Any) -> MockAssignment:
+        decision = base_route(agent_type, *args, **kwargs)
+        decision.family = f"{agent_type}-family"
+        return decision
+
+    monkeypatch.setattr(router, "route", _route)
+    orchestrator = Orchestrator()
+    orchestrator.router = router  # type: ignore[assignment]
+    return orchestrator
+
+
+@pytest.mark.parametrize(
+    ("synthesis_fault", "tokens", "expected"),
+    [
+        # Provider omits usage: planner and solver still answered. Synthesis
+        # is left out because its log entry looks the same as a timed-out one.
+        (None, 0, ["planner-family", "solver-family"]),
+        # A timed-out synthesis is logged as ok=True without tokens.
+        ("timeout", 10, ["planner-family", "solver-family"]),
+        (None, 10, ["planner-family", "solver-family", "synthesizer-family"]),
+    ],
+)
+async def test_answered_families_from_real_run(
+    monkeypatch: pytest.MonkeyPatch,
+    synthesis_fault: str | None,
+    tokens: int,
+    expected: list[str],
+) -> None:
+    faults = {"critic": "timeout"}
+    if synthesis_fault:
+        faults["synthesize"] = synthesis_fault
+    provider = MockProvider(
+        input_tokens=tokens, output_tokens=tokens, always_fail=faults
     )
-    assert _routed_families(fallback) == ["qwen"]
+    result = await _role_family_orchestrator([provider], monkeypatch).execute(
+        execution_id="test-bench-answered",
+        question="What is the mock answer?",
+        time_budget_minutes=3,
+    )
+
+    assert result.status == "completed"
+    solve = {e["role"]: e for e in result.call_log if e["stage"] == "solve"}
+    assert solve["solver"]["ok"] is True
+    assert solve["solver"]["total_tokens"] == 2 * tokens
+    assert solve["critic"]["ok"] is False
+    synthesis = [e for e in result.call_log if e["stage"] == "synthesis"]
+    assert [e["family"] for e in synthesis] == ["synthesizer-family"]
+    assert synthesis[0]["ok"] is True
+    assert _answered_families(result) == expected
+
+
+async def test_answered_families_empty_when_every_real_call_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The failed planner falls back to the zero-call heuristic (not logged).
+    provider = MockProvider(
+        always_fail={"plan": "timeout", "solver": "timeout", "critic": "timeout"}
+    )
+    result = await _role_family_orchestrator([provider], monkeypatch).execute(
+        execution_id="test-bench-all-failed",
+        question="What is the mock answer?",
+        time_budget_minutes=3,
+    )
+
+    assert result.status == "failed_partial"
+    assert result.call_log
+    assert all(e["ok"] is False for e in result.call_log)
+    # Routing still lists the assigned families; none of them answered.
+    assert _routed_families(result) == ["critic-family", "solver-family"]
+    assert _answered_families(result) == []
 
 
 def test_has_quota_signal() -> None:
@@ -446,128 +518,3 @@ async def test_manager_retry_agent_carries_pins() -> None:
     )
     assert agent._allowed_families == ["mock"]
     assert manager.agents["agent_01"]._allowed_families == ["mock"]
-
-
-def test_routed_families_normalizes_empty_and_whitespace() -> None:
-    result = SimpleNamespace(
-        active_assignments=[
-            {"assigned_family": "", "family": ""},
-            {"assigned_family": "   ", "family": ""},
-            {"assigned_family": "gemini"},
-        ]
-    )
-    assert _routed_families(result) == ["gemini", "unknown"]
-
-
-def test_answered_families_skips_failed_calls_and_assigned_only_rows() -> None:
-    res_failed_call = SimpleNamespace(
-        call_log=[
-            {"family": "qwen", "total_tokens": 120, "ok": False},
-            {"family": "gemini", "total_tokens": 80, "ok": True},
-        ],
-        routing=[{"family": "qwen"}],
-    )
-    assert _answered_families(res_failed_call) == ["gemini"]
-
-    res_ok_without_tokens = SimpleNamespace(
-        call_log=[
-            {"family": "qwen", "total_tokens": 120, "ok": False},
-            {"family": "gemini", "total_tokens": 0, "ok": True},
-        ],
-        routing=[{"family": "qwen"}, {"family": "gemini"}],
-    )
-    assert _answered_families(res_ok_without_tokens) == ["gemini"]
-
-    res_all_failed = SimpleNamespace(
-        call_log=[
-            {"family": "qwen", "total_tokens": 120, "ok": False},
-            {"family": "gemini", "total_tokens": 0},
-        ],
-        routing=[{"family": "qwen"}, {"family": "gemini"}],
-    )
-    assert _answered_families(res_all_failed) == []
-
-    res_fallback = SimpleNamespace(
-        call_log=[],
-        routing=[
-            {
-                "family": "qwen",
-                "attempt_outcome": "failed",
-                "provenance_source": "assigned_only",
-            },
-            {
-                "family": "llama",
-                "attempt_outcome": "not_run",
-                "provenance_source": "assigned_only",
-            },
-            {
-                "family": "gemini",
-                "attempt_outcome": "not_run",
-                "provenance_source": "historical_completed",
-            },
-        ],
-    )
-    assert _answered_families(res_fallback) == ["gemini"]
-
-
-def test_missing_pinned_skips_never_run_historical_replacement() -> None:
-    result = SimpleNamespace(
-        routing=[
-            {
-                "agent_id": "agent_02",
-                "family": "gemini",
-                "assigned_family": "qwen",
-                "attempt_outcome": "not_run",
-                "provenance_source": "historical_completed",
-            },
-            {
-                "agent_id": "agent_03",
-                "family": "llama",
-                "assigned_family": "llama",
-                "attempt_outcome": "not_run",
-                "provenance_source": "assigned_only",
-            },
-        ],
-        active_assignments=[
-            {
-                "agent_id": "agent_02",
-                "family": "qwen",
-                "attempt_outcome": "not_run",
-            },
-            {
-                "agent_id": "agent_03",
-                "family": "llama",
-                "attempt_outcome": "not_run",
-            },
-        ],
-    )
-    assert _missing_pinned_families(
-        result, ["gemini", "qwen", "llama"], ["gemini"]
-    ) == ["llama"]
-
-    failed_replacement = SimpleNamespace(
-        routing=result.routing,
-        active_assignments=[
-            {
-                "agent_id": "agent_02",
-                "family": "qwen",
-                "attempt_outcome": "failed",
-            }
-        ],
-    )
-    assert _missing_pinned_families(failed_replacement, ["qwen"], ["gemini"]) == [
-        "qwen"
-    ]
-
-
-def test_answered_families_ignores_tokenless_synthesis() -> None:
-    """A timed-out synthesis logged as ok=True must not count as an answer."""
-    result = SimpleNamespace(
-        call_log=[
-            {"stage": "solve", "family": "gemini", "total_tokens": 0, "ok": True},
-            {"stage": "synthesis", "family": "qwen", "total_tokens": 0, "ok": True},
-            {"stage": "synthesis", "family": "llama", "total_tokens": 9, "ok": True},
-        ],
-        routing=[],
-    )
-    assert _answered_families(result) == ["gemini", "llama"]

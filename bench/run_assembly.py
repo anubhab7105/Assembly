@@ -103,114 +103,45 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def _answered_families(result: object) -> list[str]:
     """Distinct families with at least one successful LLM call.
 
-    Counts entries with ``ok=True`` (or ``total_tokens > 0`` for legacy
-    entries without an ``ok`` flag). Reads the orchestrator call log;
-    falls back to routing info when the log is empty (old replays).
+    Reads the orchestrator call log: the ``ok`` flag decides, because providers
+    may omit token usage; legacy entries without ``ok`` need total_tokens > 0.
+    Falls back to routing info only when the log is empty (old replays).
     """
     call_log = list(getattr(result, "call_log", None) or [])
     answered: set[str] = set()
-    has_call_entries = False
     for entry in call_log:
         if not isinstance(entry, dict):
-            continue
-        has_call_entries = True
-        if entry.get("ok") is False:
             continue
         family = str(entry.get("family", "") or "").strip()
         try:
             total = int(entry.get("total_tokens", 0) or 0)
         except (TypeError, ValueError):
             total = 0
-        # A synthesis that timed out can be logged with the default ok=True and
+        ok = entry.get("ok", total > 0)
+        # The orchestrator logs its synthesis-timeout fallback as ok=True with
         # no tokens, so that stage needs token evidence as well.
-        counted = (
-            entry.get("ok") is True and (total > 0 or entry.get("stage") != "synthesis")
-        ) or ("ok" not in entry and total > 0)
-        if family and family != "unknown" and counted:
+        if entry.get("stage") == "synthesis" and total <= 0:
+            ok = False
+        if family and family != "unknown" and ok:
             answered.add(family)
-    if has_call_entries:
+    if call_log:
         return sorted(answered)
-    routed: list[str] = []
-    for e in getattr(result, "routing", None) or []:
-        if not isinstance(e, dict):
-            continue
-        prov_source = e.get("provenance_source")
-        outcome = e.get("attempt_outcome")
-        if prov_source == "assigned_only" or (
-            prov_source != "historical_completed" and outcome in ("failed", "not_run")
-        ):
-            continue
-        family = str(e.get("family", "") or "").strip()
-        if family and family != "unknown":
-            routed.append(family)
-    return sorted(set(routed))
-
-
-def _routed_families(result: object) -> list[str]:
-    """Distinct assigned families from active assignments (or routing info)."""
-    entries = (
-        getattr(result, "active_assignments", None)
-        or getattr(result, "routing", None)
-        or []
-    )
     routed = [
-        str(e.get("assigned_family") or e.get("family") or "unknown").strip()
-        or "unknown"
-        for e in entries
-        if isinstance(e, dict)
+        str(e.get("family", "unknown"))
+        for e in (getattr(result, "routing", None) or [])
+        if isinstance(e, dict) and str(e.get("family", "")).strip()
     ]
     return sorted(set(routed))
 
 
-def _missing_pinned_families(
-    result: object | None,
-    pinned: list[str],
-    answered: list[str],
-    routed: list[str] | None = None,
-) -> list[str]:
-    """Pinned families expected to answer but missing from `answered`.
-
-    Skips never-run collision-rerouted replacements when a historical_completed
-    row exists for that agent so they do not trigger false-positive retries.
-    """
-    answered_set = set(answered)
-    pinned_set = set(pinned)
-    if result is None:
-        expected = set(routed or [])
-    else:
-        routing_entries = [
-            e for e in (getattr(result, "routing", None) or []) if isinstance(e, dict)
-        ]
-        historical_ids = {
-            str(e.get("agent_id") or "").strip()
-            for e in routing_entries
-            if e.get("provenance_source") == "historical_completed"
-            and str(e.get("agent_id") or "").strip()
-        }
-        entries = [
-            e
-            for e in (getattr(result, "active_assignments", None) or routing_entries)
-            if isinstance(e, dict)
-        ]
-        if entries:
-            expected = set()
-            for e in entries:
-                agent_id = str(e.get("agent_id") or "").strip()
-                if e.get("attempt_outcome") == "not_run" and (
-                    e.get("provenance_source") == "historical_completed"
-                    or (agent_id and agent_id in historical_ids)
-                ):
-                    continue
-                fam = (
-                    str(
-                        e.get("assigned_family") or e.get("family") or "unknown"
-                    ).strip()
-                    or "unknown"
-                )
-                expected.add(fam)
-        else:
-            expected = set(routed or [])
-    return sorted(fam for fam in expected & pinned_set if fam not in answered_set)
+def _routed_families(result: object) -> list[str]:
+    """Distinct assigned families from routing info (may include failures)."""
+    routed = [
+        str(e.get("family", "unknown"))
+        for e in (getattr(result, "routing", None) or [])
+        if isinstance(e, dict)
+    ]
+    return sorted(set(routed))
 
 
 def _has_quota_signal(errors: list[dict[str, str]]) -> bool:
@@ -437,7 +368,6 @@ async def run_all(args: argparse.Namespace, run_id: str) -> list[BenchResult]:
             answered = []
             debate_rounds = 0
             team_size = 0
-            result = None
             try:
                 execution_id = f"{run_id}-{item.id}"
                 if attempts > 1:
@@ -549,7 +479,9 @@ async def run_all(args: argparse.Namespace, run_id: str) -> list[BenchResult]:
                     print(f"Pinned families (from {item.id}): {', '.join(pinned)}")
                 break
             outside = [fam for fam in answered if fam not in pinned]
-            missing_pinned = _missing_pinned_families(result, pinned, answered, routed)
+            missing_pinned = [
+                fam for fam in set(routed) & set(pinned) if fam not in answered
+            ]
             quota_hit = _has_quota_signal(errors)
             needs_retry = bool(outside) or (bool(missing_pinned) and quota_hit)
             if not needs_retry:

@@ -11,11 +11,12 @@
 - **Docs (`docs/RESEARCH_CITATION_TESTING.md`, `docs/WORKFLOW.md`, `docs/decisions.md`, `docs/progress.md`)**: Documented Phase 2 guarantees, corroboration rules, and bounded-excerpt scope limitations.
 - **Validation**: `ruff format --check .` and `ruff check .` clean; `scripts/export_event_schema.py --check` up to date; `pytest -m "not live" -q` reported `997 passed, 1 skipped` (4 unrelated pre-existing environment/sandbox failures: `test_exe.py` missing `dist\assembly_backend.exe`, `test_desktop.py` subprocess without inherited `PYTHONPATH`, and `test_key_handling.py` sandbox HTTP policy returning `auth_error` instead of `unreachable`). Live provider run skipped for this phase because no real provider keys are configured in this session; default CI verification uses deterministic mocked fixtures.
 
-## 2026-12-26 — Benchmark follow-up (split from PR #214): fix family accounting in `bench/run_assembly.py`
+## 2026-12-26 — Benchmark follow-up (split from PR #214): fix answered-family accounting in `bench/run_assembly.py`
 
-- **Family reporting (`bench/run_assembly.py`)**: Updated `_answered_families()` to count `ok=True` calls even without token telemetry (retaining `total_tokens > 0` for legacy entries without an `ok` key) and return `[]` for non-empty call logs with only failed entries; updated `_routed_families()` to prefer `active_assignments` and `assigned_family`; and added `_missing_pinned_families()` so never-run collision-rerouted replacements with `historical_completed` rows do not trigger false-positive retries.
-- **Failed synthesis**: a synthesis entry logged with `ok=True` but no tokens is not counted, because a timed-out synthesis is currently logged that way.
-- **Validation**: Added unit tests in `tests/test_bench_assembly.py`.
+- **Answered families**: `_answered_families()` now follows the call log's `ok` flag, so successful calls without token telemetry count and failed calls do not. Legacy entries without `ok` still need `total_tokens > 0`. A non-empty call log with no success returns `[]` instead of falling back to routing.
+- **Failed synthesis**: a synthesis entry without tokens is not counted, because the orchestrator logs its synthesis-timeout fallback as `ok=True`.
+- **Deferred**: assignment-aware reporting (routed and missing-pinned families after a reroute) waits until #237/#240 lands, because `main` does not produce that metadata yet.
+- **Validation**: Regression tests in `tests/test_bench_assembly.py`, including runs of the real `Orchestrator` with mock providers.
 
 ## 2026-12-20 - PR #205: sync the current main and recheck public-site metadata
 
