@@ -524,6 +524,16 @@ def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
     _ws_replaying.pop(id(websocket), None)
 
 
+def _drop_stalled_ws(execution_id: str, websocket: WebSocket) -> None:
+    """Unregister a socket that missed an event and close it in the background."""
+    logger.warning(f"WS      | Dropping stalled client of {execution_id[:8]}...")
+    _cleanup_ws(execution_id, websocket)
+    # Closing can stall too, so it must not hold up the run.
+    task = asyncio.create_task(_close_stalled_ws(websocket))
+    _ws_close_tasks.add(task)
+    task.add_done_callback(_ws_close_tasks.discard)
+
+
 async def _close_stalled_ws(websocket: WebSocket) -> None:
     """Close a stalled socket so its client reconnects and replays from the log."""
     try:
@@ -560,12 +570,7 @@ async def _deliver_to_ws(
         async with asyncio.timeout(WS_SEND_SECONDS):
             await websocket.send_text(message)
     except TimeoutError:
-        logger.warning(f"WS      | Dropping stalled client of {execution_id[:8]}...")
-        _cleanup_ws(execution_id, websocket)
-        # Closing can stall too, so it must not hold up the run.
-        task = asyncio.create_task(_close_stalled_ws(websocket))
-        _ws_close_tasks.add(task)
-        task.add_done_callback(_ws_close_tasks.discard)
+        _drop_stalled_ws(execution_id, websocket)
         return False
     except Exception:  # noqa: BLE001 — a dead socket must not affect the others
         _cleanup_ws(execution_id, websocket)
@@ -615,13 +620,26 @@ async def _run_execution(
         _persist_progress_event(execution_id, event)
         connections = list(_ws_connections.get(execution_id, []))
         message = json.dumps(event)
-        # In parallel, so one slow socket cannot delay or starve the others.
-        await asyncio.gather(
-            *(
-                _send_to_ws(execution_id, ws, message, event.get("seq"))
-                for ws in connections
+        seq = event.get("seq")
+        try:
+            # In parallel, so one slow socket cannot delay or starve the others.
+            await asyncio.gather(
+                *(_send_to_ws(execution_id, ws, message, seq) for ws in connections)
             )
-        )
+        except asyncio.CancelledError:
+            # The orchestrator's limit covers the database writes above as well,
+            # so it can expire before WS_SEND_SECONDS. Clients do not notice a
+            # missed event, but they do replay it after reconnecting.
+            for ws in connections:
+                registered = ws in _ws_connections.get(execution_id, [])
+                if (
+                    registered
+                    and id(ws) not in _ws_replaying
+                    and isinstance(seq, int)
+                    and _ws_seq.get(id(ws), 0) < seq
+                ):
+                    _drop_stalled_ws(execution_id, ws)
+            raise
 
     try:
         router_override = None

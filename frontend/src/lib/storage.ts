@@ -653,10 +653,16 @@ class BaseStorage implements StorageService {
     await this.withHistoryLock(async () => {
       const items = (await idbGet<unknown>("history")) ?? []
       const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
-      const next = [normalized, ...existing.filter((h) => h.id !== normalized.id)].slice(0, MAX_HISTORY)
+      const others = existing.filter((h) => h.id !== normalized.id)
       const usage = await this.getUsage()
-      const serializedBytes = calculateBackupSerializedBytes(next, usage)
-      if (serializedBytes > MAX_BACKUP_EXPORT_BYTES) {
+      const fits = (items: HistoryRecord[]) =>
+        calculateBackupSerializedBytes(items, usage) <= MAX_BACKUP_EXPORT_BYTES
+      // Run metrics are supplementary, so they must never cost the user an
+      // answer: leave out this run's first, then those of older runs.
+      let next = [normalized, ...others].slice(0, MAX_HISTORY)
+      if (!fits(next)) next = [withoutRunMetrics(normalized), ...others].slice(0, MAX_HISTORY)
+      if (!fits(next)) next = next.map(withoutRunMetrics)
+      if (!fits(next)) {
         throw new Error(
           `History exceeds maximum backup storage limit of ${MAX_BACKUP_IMPORT_MIB} MiB. Nothing was saved.`
         )
@@ -802,6 +808,13 @@ class BaseStorage implements StorageService {
       await idbSetImportState(nextHistory, nextUsage)
     })
   }
+}
+
+function withoutRunMetrics(record: HistoryRecord): HistoryRecord {
+  const copy = { ...record }
+  delete copy.consensusMetrics
+  delete copy.critiqueActivity
+  return copy
 }
 
 export class BrowserStorage extends BaseStorage { }

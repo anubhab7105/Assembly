@@ -183,6 +183,18 @@ describe("ProcessSidebar", () => {
       expect(screen.getByText("Not recorded for this run.")).toBeDefined()
     })
 
+    it.each([
+      ["no metrics", undefined],
+      [
+        "metrics without a score basis",
+        { factors: null, weights: null, new_info_rate: 0.5, score_basis: null },
+      ],
+    ])("does not guess how the score was calculated for a run with %s", (_label, consensusMetrics) => {
+      renderCompleted({ consensusScore: 0.9, consensusMetrics })
+      const term = screen.getByText("Consensus score", { selector: "dt" })
+      expect(term.nextElementSibling?.textContent).toBe("Not recorded")
+    })
+
     it("shows critiques without disagreements and separates failures and solo re-runs", () => {
       renderCompleted({
         disagreements: [],

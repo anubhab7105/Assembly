@@ -64,7 +64,7 @@ describe("live run metrics", () => {
 
   it("reads an older consensus event without inventing its factors", () => {
     const metrics = play(["consensus.updated", { score: 0.6, new_info_rate: 0 }]).consensusMetrics
-    expect(metrics).toMatchObject({ factors: null, new_info_rate: 0 })
+    expect(metrics).toMatchObject({ factors: null, new_info_rate: 0, score_basis: null })
   })
 
   it("treats the new-information placeholder as missing when nothing was scored", () => {

@@ -97,7 +97,7 @@ Use the Vercel or Render dashboard to promote/redeploy a previous working deploy
 
 - **Kept:** questions, answers, sources, disagreements, the overall consensus score and all other older fields.
 - **Lost:** the metric breakdown and critique counts of runs saved by the newer version. They cannot be recalculated. After upgrading again, those runs show "Not recorded", never an estimate.
-- **To keep them:** export the history before the rollback and import that file after upgrading again. Imported runs replace the stored copies, including these fields. Export from the newer version, because an older one leaves them out.
+- **To keep them:** export the history before the rollback and import that file after upgrading again. Imported runs replace the stored copies, including these fields. Export from the newer version, because an older one leaves them out. The import restores whole runs, not only their metrics: a run deleted after the export comes back with its question and answer. Delete it again if it should stay deleted.
 
 Preserving these fields across a rollback is not supported. See the 2026-12-25 entry on rollback in [decisions.md](decisions.md).
 

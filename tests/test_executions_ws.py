@@ -274,6 +274,44 @@ async def test_stalled_socket_does_not_affect_healthy_ones(
     assert stalled.close_code == status.WS_1013_TRY_AGAIN_LATER
 
 
+async def test_client_is_dropped_when_the_whole_delivery_is_cut_off(
+    ws_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The orchestrator's limit can expire first, e.g. after a slow database write.
+
+    The client missed an event, so it must reconnect and replay.
+    """
+    execution_id = "exec-ws-cut-off"
+    _create_execution_row(ws_env, execution_id)
+    stalled, healthy = _StalledWebSocket(), _FakeWebSocket()
+    exec_mod._ws_connections[execution_id] = [stalled, healthy]  # type: ignore[list-item]
+
+    async def fake_execute(*, on_progress: Any, **kwargs: Any) -> SimpleNamespace:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await on_progress({"event_type": "timer.tick", "seq": 1, "data": {}})
+        assert exec_mod._ws_connections[execution_id] == [healthy]
+        await on_progress({"event_type": "execution.completed", "seq": 2, "data": {}})
+        return _make_result()
+
+    monkeypatch.setattr(exec_mod._orchestrator, "execute", fake_execute)
+    await rl.execution_tracker.acquire("127.0.0.1")
+    await asyncio.wait_for(
+        exec_mod._run_execution(
+            execution_id=execution_id,
+            question="Q?",
+            time_budget_minutes=3,
+            ip="127.0.0.1",
+        ),
+        timeout=5,
+    )
+    await asyncio.gather(*exec_mod._ws_close_tasks)
+    assert stalled.close_code == status.WS_1013_TRY_AGAIN_LATER
+    assert stalled.send_attempts == 1
+    assert [json.loads(m)["seq"] for m in healthy.sent_texts] == [1, 2]
+    assert not healthy.closed
+
+
 class _SlowWebSocket(_FakeWebSocket):
     """A client whose first send waits for ``release``; later ones yield."""
 

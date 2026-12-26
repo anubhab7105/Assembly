@@ -1590,7 +1590,11 @@ Final composition records unassessed claim/source pairs and preserves citation n
 
 - `src/orchestration/orchestrator.py`: an adversarial critique that ended just before a cancellation keeps its outcome, which is reported before `execution.cancelled`.
 - `src/api/executions.py`: live events are held while a reconnecting WebSocket replays, then sent in order. A client that stalls during replay is dropped like any other.
-- `tests/test_critique_telemetry.py`, `tests/test_executions_ws.py`: cover both, and check that a healthy socket receives an event before a stalled one times out.
+- `src/api/executions.py`: a client that misses an event because the whole delivery ran out of time is closed, so it reconnects and replays.
+- `frontend/src/lib/run-metrics.ts`, `process-sidebar.tsx`: runs that did not record how their score was calculated show "Not recorded" instead of the weighted formula.
+- `frontend/src/lib/storage.ts`: when history reaches its size limit, run metrics are left out before an answer is refused.
+- `docs/WORKFLOW.md`, `docs/deploy.md`: per-agent evidence formula; importing a backup also restores deleted runs.
+- `tests/test_critique_telemetry.py`, `tests/test_executions_ws.py`: cover both backend changes above, and check that a healthy socket receives an event before a stalled one times out.
 
 ## 2026-12-25 — Issue #182: real consensus metrics and critique activity in the sidebar
 

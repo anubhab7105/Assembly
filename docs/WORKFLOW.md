@@ -179,13 +179,15 @@ Final answer wording:
 |---|---|---|
 | Agreement (`factors.agreement`) | Supporting stances between model families. If no family takes a stance, the largest group sharing one position. | Ordered family pairs that took a stance; otherwise all families |
 | Confidence (`factors.calibrated_confidence`) | Mean calibrated confidence. The High/Medium/Low label is separate and is based mainly on the overall score. | Agents with a valid answer |
-| Evidence quality (`factors.evidence_quality`) | Mean per-agent evidence score, from the number of claims and attached sources. It does not show that a source was checked or supports a claim. | Agents with a valid answer |
+| Evidence quality (`factors.evidence_quality`) | Mean per-agent evidence score, from the number of claims and sources (formula below). It does not show that a source was checked or supports a claim. | Agents with a valid answer |
 | Contradictions (`factors.contradiction_ratio`) | Family pairs in disagreement. Not the share of unresolved disagreement records. | All ordered family pairs |
 | Stability (`factors.stability`) | 1 − new-information rate | Same as new info |
 | New info (`new_info_rate`) | Agents whose position is new or changed since the last evaluation; always 1 at the first evaluation. Not a source count. | Agents whose call succeeded this round |
 
 - `weights` holds the configured weights. `score_basis` is `weighted` for the formula above, or `no_sources` when the final score is the `effective_consensus_score` blend, which leaves evidence out.
+  It is missing for runs recorded before this field existed; the UI then shows "Not recorded".
 - `factors` is `null` when there was no valid answer to score.
+- Evidence score per agent: `min(1, min(1, claims / 3) + min(0.2, 0.05 × (claims linked to a source + attached sources)))`.
 
 Critique activity is counted separately from disagreements and rounds. `critique.activity` reports one round and `kind` (`debate` or `adversarial`):
 

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { calculateBackupSerializedBytes, MAX_BACKUP_EXPORT_BYTES } from "./history-file-limits"
 import { BrowserStorage, type HistoryRecord, StorageError } from "./storage"
 
 const local = new Map<string, string>()
@@ -520,6 +521,44 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(explicit?.retrievedSources).toEqual([])
     expect(legacy?.retrievedSources).toBeUndefined()
   })
+
+  it("saves the answer without run metrics when only the metrics exceed the size limit", async () => {
+    const metrics = {
+      consensusMetrics: { factors: null, weights: null, new_info_rate: 0.5, score_basis: "weighted" as const },
+      critiqueActivity: [
+        { round: 2, kind: "debate" as const, attempted: 2, completed: 2, failed: 0, independent_reruns: 0 },
+      ],
+    }
+    const saved = Array.from({ length: 72 }, (_, i) => ({
+      ...baseRecord,
+      id: `saved-${i}`,
+      answer: "€".repeat(240_000),
+      ...(i === 0 ? metrics : {}),
+    }))
+    // Fills the limit exactly, so there is no room for the new run's metrics.
+    const fillRemaining = (history: typeof saved) => {
+      const empty = { ...baseRecord, id: "new-run", answer: "" }
+      const free = MAX_BACKUP_EXPORT_BYTES - calculateBackupSerializedBytes([empty, ...history], [])
+      return { ...empty, answer: "€".repeat(Math.floor(free / 3)) + "a".repeat(free % 3) }
+    }
+
+    // Leaving out the new run's metrics is enough: older runs keep theirs.
+    local.set("assembly:history", JSON.stringify(saved))
+    const store = new BrowserStorage()
+    const newRun = fillRemaining(saved)
+    await store.saveHistory({ ...newRun, ...metrics })
+    expect(await store.getHistory("new-run")).toEqual(newRun)
+    expect(await store.getHistory("saved-0")).toMatchObject(metrics)
+
+    // The answer only fits once older metrics go too.
+    local.set("assembly:history", JSON.stringify(saved))
+    const larger = fillRemaining([{ ...baseRecord, id: "saved-0", answer: saved[0].answer }, ...saved.slice(1)])
+    await store.saveHistory({ ...larger, ...metrics })
+    expect(await store.getHistory("new-run")).toEqual(larger)
+    const older = await store.getHistory("saved-0")
+    expect(older?.answer).toBe(saved[0].answer)
+    expect(older).not.toHaveProperty("consensusMetrics")
+  }, 30_000)
 
   it("round-trips run metrics with zeros and keeps older records without them", async () => {
     const metrics = {

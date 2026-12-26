@@ -23,8 +23,11 @@ export interface ConsensusMetrics {
   factors: ConsensusFactors | null
   weights: ConsensusWeights | null
   new_info_rate: number | null
-  /** `no_sources`: the final score left evidence out, so it is not the weighted sum. */
-  score_basis: "weighted" | "no_sources"
+  /**
+   * `no_sources`: the final score left evidence out, so it is not the weighted
+   * sum. Null when the run did not record how its score was calculated.
+   */
+  score_basis: "weighted" | "no_sources" | null
 }
 
 export interface CritiqueActivity {
@@ -72,6 +75,7 @@ function isWeight(value: unknown): value is number {
 /** Read a saved metrics record. Null when nothing was recorded. */
 export function normalizeConsensusMetrics(value: unknown): ConsensusMetrics | null {
   if (!isRecord(value)) return null
+  const basis = value.score_basis
   const factors = pickNumbers(value.factors, FACTOR_KEYS, isRatio)
   const newInfoRate = isRatio(value.new_info_rate) ? value.new_info_rate : null
   if (!factors && newInfoRate === null) return null
@@ -79,7 +83,7 @@ export function normalizeConsensusMetrics(value: unknown): ConsensusMetrics | nu
     factors,
     weights: pickNumbers(value.weights, WEIGHT_KEYS, isWeight),
     new_info_rate: newInfoRate,
-    score_basis: value.score_basis === "no_sources" ? "no_sources" : "weighted",
+    score_basis: basis === "weighted" || basis === "no_sources" ? basis : null,
   }
 }
 
