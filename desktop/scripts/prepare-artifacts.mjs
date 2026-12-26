@@ -10,6 +10,7 @@ export const SUPPORTED_SIDECAR_TARGETS = Object.freeze({
   [WINDOWS_X64_TARGET]: Object.freeze({
     builtBinary: "assembly_backend.exe",
     sidecarBinary: `backend-${WINDOWS_X64_TARGET}.exe`,
+    peMachine: 0x8664,
   }),
 });
 
@@ -114,7 +115,61 @@ export function validateFrontendExport(dirPath, label = "frontend export") {
   return indexPath;
 }
 
-export function validateSidecarBinary(binaryPath, label = "backend sidecar binary") {
+function validatePeHeader(binaryPath, fileSize, expectedMachine, label) {
+  if (fileSize < 0x40) {
+    throw new Error(
+      `Invalid ${label} at "${binaryPath}": file is too small to contain a valid Windows PE header.`,
+    );
+  }
+
+  const fd = fs.openSync(binaryPath, "r");
+  try {
+    const dosHeader = Buffer.alloc(0x40);
+    const dosBytesRead = fs.readSync(fd, dosHeader, 0, 0x40, 0);
+    if (dosBytesRead < 0x40 || dosHeader[0] !== 0x4d || dosHeader[1] !== 0x5a) {
+      throw new Error(
+        `Invalid ${label} at "${binaryPath}": missing MZ signature (not a Windows PE executable).`,
+      );
+    }
+
+    const peOffset = dosHeader.readUInt32LE(0x3c);
+    if (peOffset < 0x40 || peOffset + 6 > fileSize) {
+      throw new Error(
+        `Invalid ${label} at "${binaryPath}": PE header offset (0x${peOffset.toString(16)}) is out of bounds.`,
+      );
+    }
+
+    const peHeader = Buffer.alloc(6);
+    const peBytesRead = fs.readSync(fd, peHeader, 0, 6, peOffset);
+    if (
+      peBytesRead < 6 ||
+      peHeader[0] !== 0x50 ||
+      peHeader[1] !== 0x45 ||
+      peHeader[2] !== 0x00 ||
+      peHeader[3] !== 0x00
+    ) {
+      throw new Error(
+        `Invalid ${label} at "${binaryPath}": missing PE\\0\\0 signature.`,
+      );
+    }
+
+    const machine = peHeader.readUInt16LE(4);
+    if (machine !== expectedMachine) {
+      throw new Error(
+        `Invalid ${label} at "${binaryPath}": unexpected PE machine type 0x${machine.toString(16)} (expected 0x${expectedMachine.toString(16)} for Windows x64).`,
+      );
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function validateSidecarBinary(
+  binaryPath,
+  label = "backend sidecar binary",
+  targetTriple = WINDOWS_X64_TARGET,
+) {
+  const spec = getTargetSpec(targetTriple);
   if (!fs.existsSync(binaryPath)) {
     throw new Error(
       `Missing ${label} at "${binaryPath}". Run "npm run build:backend" in desktop/ with PyInstaller installed.`,
@@ -126,6 +181,9 @@ export function validateSidecarBinary(binaryPath, label = "backend sidecar binar
   }
   if (stat.size === 0) {
     throw new Error(`Invalid ${label} at "${binaryPath}": file is empty (0 bytes).`);
+  }
+  if (spec.peMachine !== undefined) {
+    validatePeHeader(binaryPath, stat.size, spec.peMachine, label);
   }
   return stat.size;
 }
@@ -183,7 +241,11 @@ export function stageBackend({
   targetTriple = WINDOWS_X64_TARGET,
 } = {}) {
   const builtPath = getBuiltBackendPath(repoRoot, targetTriple);
-  const sourceSize = validateSidecarBinary(builtPath, "PyInstaller backend executable");
+  const sourceSize = validateSidecarBinary(
+    builtPath,
+    "PyInstaller backend executable",
+    targetTriple,
+  );
 
   const binariesDir = path.join(repoRoot, "desktop", "src-tauri", "binaries");
   const sidecarPath = assertInside(
@@ -195,7 +257,11 @@ export function stageBackend({
   fs.mkdirSync(binariesDir, { recursive: true });
   fs.copyFileSync(builtPath, sidecarPath);
 
-  const stagedSize = validateSidecarBinary(sidecarPath, "staged backend sidecar");
+  const stagedSize = validateSidecarBinary(
+    sidecarPath,
+    "staged backend sidecar",
+    targetTriple,
+  );
   if (stagedSize !== sourceSize) {
     throw new Error(
       `Staged backend sidecar size mismatch (${stagedSize} bytes vs ${sourceSize} bytes source).`,
@@ -219,7 +285,11 @@ export function verifyArtifacts({
   validateFrontendExport(stagedFrontend, "staged desktop frontend (desktop/public/frontend)");
 
   const sidecarPath = resolveSidecarPath(repoRoot, targetTriple);
-  const sidecarBytes = validateSidecarBinary(sidecarPath, "staged backend sidecar");
+  const sidecarBytes = validateSidecarBinary(
+    sidecarPath,
+    "staged backend sidecar",
+    targetTriple,
+  );
 
   return { stagedFrontend, sidecarPath, sidecarBytes };
 }

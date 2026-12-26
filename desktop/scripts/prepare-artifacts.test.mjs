@@ -27,6 +27,20 @@ function writeFile(filePath, content = "ok") {
   fs.writeFileSync(filePath, content);
 }
 
+function makeFakePe({ machine = 0x8664, eLfanew = 0x80, peSignature = "PE\0\0" } = {}) {
+  const buf = Buffer.alloc(Math.max(eLfanew + 8, 0x90));
+  buf[0] = 0x4d; // 'M'
+  buf[1] = 0x5a; // 'Z'
+  buf.writeUInt32LE(eLfanew, 0x3c);
+  if (peSignature !== null && eLfanew + 4 <= buf.length) {
+    buf.write(peSignature, eLfanew, "latin1");
+  }
+  if (eLfanew + 6 <= buf.length) {
+    buf.writeUInt16LE(machine, eLfanew + 4);
+  }
+  return buf;
+}
+
 function writeValidTauriConfig(repoRoot, overrides = {}) {
   const conf = {
     build: { frontendDist: "../dist", ...overrides.build },
@@ -103,14 +117,15 @@ test("validateFrontendExport rejects missing export, missing index, empty index,
 test("stageBackend places Windows sidecar with Tauri target-triple name", (t) => {
   const repoRoot = makeTempRepo(t);
   const built = path.join(repoRoot, "dist", "assembly_backend.exe");
-  writeFile(built, "MZ-fake-binary-bytes");
+  const fakePe = makeFakePe();
+  writeFile(built, fakePe);
 
   const dest = stageBackend({ repoRoot, targetTriple: WINDOWS_X64_TARGET });
   assert.equal(dest, resolveSidecarPath(repoRoot, WINDOWS_X64_TARGET));
-  assert.equal(fs.readFileSync(dest, "utf8"), "MZ-fake-binary-bytes");
+  assert.deepEqual(fs.readFileSync(dest), fakePe);
 });
 
-test("validateSidecarBinary rejects missing, empty, and directory paths", (t) => {
+test("validateSidecarBinary rejects missing, empty, directory, non-PE, corrupt PE, and non-x64 binaries", (t) => {
   const repoRoot = makeTempRepo(t);
 
   assert.throws(
@@ -125,6 +140,32 @@ test("validateSidecarBinary rejects missing, empty, and directory paths", (t) =>
   const dir = path.join(repoRoot, "dir.exe");
   fs.mkdirSync(dir, { recursive: true });
   assert.throws(() => validateSidecarBinary(dir), /regular file/);
+
+  const tooSmall = path.join(repoRoot, "tiny.exe");
+  writeFile(tooSmall, "MZ");
+  assert.throws(() => validateSidecarBinary(tooSmall), /too small/);
+
+  const notMz = path.join(repoRoot, "not-pe.exe");
+  writeFile(notMz, Buffer.alloc(0x90, 0x41));
+  assert.throws(() => validateSidecarBinary(notMz), /missing MZ signature/);
+
+  const oobOffset = path.join(repoRoot, "oob.exe");
+  const oobBuf = makeFakePe();
+  oobBuf.writeUInt32LE(0xffff, 0x3c);
+  writeFile(oobOffset, oobBuf);
+  assert.throws(() => validateSidecarBinary(oobOffset), /out of bounds/);
+
+  const badPeSig = path.join(repoRoot, "bad-sig.exe");
+  writeFile(badPeSig, makeFakePe({ peSignature: "XX\0\0" }));
+  assert.throws(() => validateSidecarBinary(badPeSig), /missing PE\\0\\0 signature/);
+
+  const x86Pe = path.join(repoRoot, "x86.exe");
+  writeFile(x86Pe, makeFakePe({ machine: 0x014c }));
+  assert.throws(() => validateSidecarBinary(x86Pe), /unexpected PE machine type 0x14c/);
+
+  const arm64Pe = path.join(repoRoot, "arm64.exe");
+  writeFile(arm64Pe, makeFakePe({ machine: 0xaa64 }));
+  assert.throws(() => validateSidecarBinary(arm64Pe), /unexpected PE machine type 0xaa64/);
 });
 
 test("validateTauriConfig rejects invalid frontendDist, externalBin, updater, and target triples", () => {
@@ -162,13 +203,14 @@ test("verifyArtifacts validates config and both staged artifacts together", (t) 
   stageFrontend({ repoRoot });
   assert.throws(() => verifyArtifacts({ repoRoot }), /Missing staged backend sidecar/);
 
-  writeFile(path.join(repoRoot, "dist", "assembly_backend.exe"), "MZ-bytes");
+  const fakePe = makeFakePe();
+  writeFile(path.join(repoRoot, "dist", "assembly_backend.exe"), fakePe);
   stageBackend({ repoRoot });
 
   const result = verifyArtifacts({ repoRoot });
   assert.equal(result.stagedFrontend, getStagedFrontendDir(repoRoot));
   assert.equal(result.sidecarPath, resolveSidecarPath(repoRoot));
-  assert.equal(result.sidecarBytes, 8);
+  assert.equal(result.sidecarBytes, fakePe.length);
 });
 
 test("parseArgs supports --target forms and rejects unknown flags", () => {

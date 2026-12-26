@@ -7,18 +7,20 @@ This document outlines the prerequisites, build instructions, and expected behav
 ## Prerequisites
 
 - **WebView2**: Required for the Tauri frontend to run. Windows 10/11 typically comes with WebView2 pre-installed, but the Tauri MSI installer will automatically bootstrap and install it if it is missing.
-- **Node.js & npm**: Required to build the frontend and Tauri app.
+- **Node.js (`^20.19.0 || >=22.12.0`) & npm**: Required to build the frontend and Tauri app (matches locked Vite 8.3.4).
 - **Rust (Cargo)**: Required to compile the Tauri shell.
-- **Python 3.11+ & PyInstaller**: Required to compile the Python backend sidecar.
+- **Python 3.11+, backend dependencies, & PyInstaller**: Required to compile the Python backend sidecar (`pip install -r requirements.txt pyinstaller` in the same Python environment / `.venv`).
 
 ## Build Commands
 
-Install dependencies once per directory, then run the Tauri build from `desktop/`:
+Install Python, frontend, and desktop dependencies once, then run the Tauri build from `desktop/`:
 
-```bash
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller
 cd frontend
 npm ci --legacy-peer-deps
-cd ../desktop
+cd ..\desktop
 npm ci
 npm run tauri build
 ```
@@ -28,7 +30,7 @@ npm run tauri build
 `desktop/scripts/prepare-artifacts.mjs` handles staging and validation:
 1. `build:backend`: builds `assembly_backend.spec` with PyInstaller into `dist/assembly_backend.exe` and stages it to `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe` (matching `externalBin: ["binaries/backend"]`).
 2. `build:frontend`: runs `npm run build` in `frontend/` and stages the verified Next.js static export (`frontend/out/`, requiring non-empty `index.html` and `_next/` and rejecting raw source / `node_modules/`) to `desktop/public/frontend/`, which Vite copies into `desktop/dist/` (`frontendDist: "../dist"`).
-3. `verify:artifacts`: verifies `tauri.conf.json`, the staged frontend export, and the non-empty sidecar binary before packaging, failing with actionable errors if anything is missing or invalid.
+3. `verify:artifacts`: verifies `tauri.conf.json`, the staged frontend export, and the non-empty x64 PE sidecar binary before packaging, failing with actionable errors if anything is missing or invalid.
 4. `tauri build`: compiles the Rust binary, bundles the sidecar, and produces an MSI installer inside `desktop/src-tauri/target/release/bundle/msi/`.
 
 Both `desktop/public/frontend/` and `desktop/src-tauri/binaries/` are gitignored generated artifacts. Run `npm run test:config` in `desktop/` for offline regression checks of config paths and missing-artifact failures.

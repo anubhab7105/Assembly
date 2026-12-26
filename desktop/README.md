@@ -34,7 +34,7 @@ Use the web frontend plus FastAPI backend described in the
 
 ### Prerequisites (Windows x64 target)
 
-- Node.js 20.9+ and npm (installed in both `frontend/` via `npm ci --legacy-peer-deps` and `desktop/` via `npm ci`)
+- Node.js `^20.19.0 || >=22.12.0` and npm (required by locked Vite 8.3.4; installed in both `frontend/` via `npm ci --legacy-peer-deps` and `desktop/` via `npm ci`)
 - Python 3.11+ with backend dependencies and PyInstaller installed in the same environment (`pip install -r requirements.txt pyinstaller` in `.venv`)
 - Rust (Cargo) toolchain for `npm run tauri build`
 
