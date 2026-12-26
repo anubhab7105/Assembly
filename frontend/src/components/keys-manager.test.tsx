@@ -102,6 +102,8 @@ beforeEach(() => {
   vi.mocked(globalVault.hasLegacyEncrypted).mockResolvedValue(false);
   vi.mocked(globalVault.allKeys).mockResolvedValue({});
   vi.mocked(globalVault.setKey).mockResolvedValue(undefined);
+  vi.mocked(globalVault.clearAll).mockReset();
+  vi.mocked(ApiClient.clearAllKeys).mockReset();
 });
 
 afterEach(() => {
