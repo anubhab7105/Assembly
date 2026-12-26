@@ -49,7 +49,9 @@ class _Provider(MockProvider):
 
 
 class _Router(MockRouter):
-    """One provider per role; solvers fall back to REPLACEMENT."""
+    """One provider per role; `fallback_roles` fall back to REPLACEMENT."""
+
+    fallback_roles: tuple[str, ...] = ("solver",)
 
     def _decide(self, name: str, role: str) -> MockAssignment:
         return MockAssignment(
@@ -67,7 +69,9 @@ class _Router(MockRouter):
     def fallback_for(
         self, decision: MockAssignment, _error: Exception
     ) -> MockAssignment | None:
-        if decision.role != "solver" or decision.provider_name == REPLACEMENT:
+        if decision.role not in self.fallback_roles or (
+            decision.provider_name == REPLACEMENT
+        ):
             return None
         return self._decide(REPLACEMENT, decision.role)
 
@@ -258,3 +262,19 @@ async def test_synthesizer_outcome_is_recorded(
     status, rows = await run.execute()
     assert status == "completed"
     assert rows["synthesizer"] == [expected]
+
+
+async def test_synthesizer_retry_is_not_stored_as_primary_success(
+    run: _Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first synthesis model went down; the fallback wrote the answer."""
+    monkeypatch.setattr(_Router, "fallback_roles", ("solver", "synthesizer"))
+    run.fail(SYNTH, "synthesize")
+
+    status, rows = await run.execute()
+
+    assert status == "completed"
+    assert run.failures == [SYNTH]
+    assert rows["synthesizer"] == [
+        ("completed", REPLACEMENT, REPLACEMENT, "fallback_success")
+    ]
