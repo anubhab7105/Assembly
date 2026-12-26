@@ -774,7 +774,7 @@ async def test_failed_and_fallback_synthesis_sync_routing_state(
     assert synth_active_fb["model"] == "model-d"
     assert synth_active_fb["family"] == "mistral"
     assert synth_active_fb["reason"] == "fallback synth"
-    assert synth_active_fb["attempt_outcome"] == "primary_success"
+    assert synth_active_fb["attempt_outcome"] == "fallback_success"
     assert synth_info_fb["provider_name"] == "mock-d"
     assert synth_info_fb["family"] == "mistral"
 

@@ -235,6 +235,8 @@ Respond with the JSON format specified in your instructions.""",
             self.family = getattr(fallback, "family", "")
 
             result = await self.run(question, context=context, temperature=0.3)
+            # run() stamps primary_success; the first model did fail.
+            result.outcome = "fallback_success"
 
         _accumulate_usage()
         self.last_usage = synth_usage_total
