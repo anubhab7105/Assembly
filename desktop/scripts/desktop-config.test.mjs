@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
+import {
+  DEFAULT_REPO_ROOT,
+  WINDOWS_X64_TARGET,
+  resolveSidecarPath,
+  validateTauriConfig,
+} from "./prepare-artifacts.mjs";
 
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
 const tauriConf = JSON.parse(await read("../src-tauri/tauri.conf.json"));
 const desktopPkg = JSON.parse(await read("../package.json"));
 const cargoToml = await read("../src-tauri/Cargo.toml");
-const indexHtml = await read("../index.html");
+const indexHtml = await read("../splash.html");
 const mainTs = await read("../src/main.ts");
 const stylesCss = await read("../src/styles.css");
 const libRs = await read("../src-tauri/src/lib.rs");
@@ -36,6 +43,7 @@ test("desktop identity uses Assembly branding instead of Tauri defaults", () => 
   const mainWindow = tauriConf.app?.windows?.[0];
   assert.ok(mainWindow, "main window must be configured");
   assert.equal(mainWindow.title, "Assembly");
+  assert.equal(mainWindow.url, "splash.html");
   assert.ok(mainWindow.width >= 900 && mainWindow.height >= 600);
 });
 
@@ -65,10 +73,28 @@ test("desktop splash HTML and script avoid inline styles under style-src 'self'"
 });
 
 test("sidecar packaging matches Windows MSVC target triple and updater stays disabled", () => {
+  validateTauriConfig({ tauriConf, targetTriple: WINDOWS_X64_TARGET });
   assert.deepEqual(tauriConf.bundle?.externalBin, ["binaries/backend"]);
   assert.match(
     desktopPkg.scripts?.["build:backend"] ?? "",
-    /desktop\/src-tauri\/binaries\/backend-x86_64-pc-windows-msvc\.exe/,
+    /scripts\/prepare-artifacts\.mjs build-backend --target x86_64-pc-windows-msvc/,
+  );
+  assert.match(
+    desktopPkg.scripts?.["build:frontend"] ?? "",
+    /scripts\/prepare-artifacts\.mjs build-frontend/,
+  );
+  assert.match(
+    desktopPkg.scripts?.["copy:frontend"] ?? "",
+    /scripts\/prepare-artifacts\.mjs copy-frontend/,
+  );
+  assert.match(
+    desktopPkg.scripts?.["verify:artifacts"] ?? "",
+    /scripts\/prepare-artifacts\.mjs verify --target x86_64-pc-windows-msvc/,
+  );
+  assert.match(desktopPkg.scripts?.prebuild ?? "", /verify:artifacts/);
+  assert.equal(
+    path.relative(DEFAULT_REPO_ROOT, resolveSidecarPath(DEFAULT_REPO_ROOT, WINDOWS_X64_TARGET)).replaceAll("\\", "/"),
+    "desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe",
   );
   assert.equal(tauriConf.bundle?.createUpdaterArtifacts, false);
   assert.doesNotMatch(cargoToml, /tauri-plugin-updater/);
@@ -81,7 +107,7 @@ test("desktop launcher keeps token out of stdout scraping, URLs, and generic IPC
   assert.doesNotMatch(mainTs, /@tauri-apps\/plugin-shell/);
   assert.match(mainTs, /invoke<BackendInfo>\('start_desktop_backend'\)/);
   assert.match(mainTs, /invoke<string>\('get_desktop_backend_logs'\)/);
-  assert.match(mainTs, /window\.location\.href\s*=\s*'\/frontend\/index\.html'/);
+  assert.match(mainTs, /window\.location\.href\s*=\s*'\/'/);
 
   // Rust must never expose a generic raw-token retrieval IPC command.
   assert.doesNotMatch(libRs, /fn\s+get_desktop_token\b/);

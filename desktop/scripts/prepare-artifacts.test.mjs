@@ -1,0 +1,308 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  WINDOWS_X64_TARGET,
+  buildFrontend,
+  getStagedFrontendDir,
+  parseArgs,
+  resolveSidecarPath,
+  stageBackend,
+  stageFrontend,
+  validateFrontendExport,
+  validateSidecarBinary,
+  validateTauriConfig,
+  verifyArtifacts,
+} from "./prepare-artifacts.mjs";
+
+function makeTempRepo(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "assembly-desktop-artifacts-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function writeFile(filePath, content = "ok") {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content);
+}
+
+function makeFakePe({ machine = 0x8664, eLfanew = 0x80, peSignature = "PE\0\0" } = {}) {
+  const buf = Buffer.alloc(Math.max(eLfanew + 8, 0x90));
+  buf[0] = 0x4d; // 'M'
+  buf[1] = 0x5a; // 'Z'
+  buf.writeUInt32LE(eLfanew, 0x3c);
+  if (peSignature !== null && eLfanew + 4 <= buf.length) {
+    buf.write(peSignature, eLfanew, "latin1");
+  }
+  if (eLfanew + 6 <= buf.length) {
+    buf.writeUInt16LE(machine, eLfanew + 4);
+  }
+  return buf;
+}
+
+function writeValidTauriConfig(repoRoot, overrides = {}) {
+  const conf = {
+    build: { frontendDist: "../dist", ...overrides.build },
+    bundle: {
+      externalBin: ["binaries/backend"],
+      createUpdaterArtifacts: false,
+      ...overrides.bundle,
+    },
+  };
+  writeFile(
+    path.join(repoRoot, "desktop", "src-tauri", "tauri.conf.json"),
+    JSON.stringify(conf, null, 2),
+  );
+  return conf;
+}
+
+function writeValidFrontendExport(repoRoot, extraFiles = {}) {
+  const outDir = path.join(repoRoot, "frontend", "out");
+  writeFile(
+    path.join(outDir, "index.html"),
+    '<!doctype html><html><head><script src="/_next/static/chunks/app.js"></script><script id="_R_">globalThis.test=1;</script><script type="application/ld+json">{"@type":"WebSite"}</script></head><body></body></html>',
+  );
+  writeFile(path.join(outDir, "_next", "static", "chunks", "app.js"), "console.log('ok');");
+  for (const [rel, content] of Object.entries(extraFiles)) {
+    writeFile(path.join(outDir, rel), content);
+  }
+  return outDir;
+}
+
+test("stageFrontend copies frontend/out to desktop/public, externalizes inline scripts, and clears stale files", (t) => {
+  const repoRoot = makeTempRepo(t);
+  writeValidFrontendExport(repoRoot, { "chat.html": "<html>chat</html>" });
+  const stalePath = path.join(getStagedFrontendDir(repoRoot), "stale.txt");
+  writeFile(stalePath, "old");
+
+  const dest = stageFrontend({ repoRoot });
+  assert.equal(dest, getStagedFrontendDir(repoRoot));
+  assert.equal(fs.existsSync(stalePath), false);
+  const stagedHtml = fs.readFileSync(path.join(dest, "index.html"), "utf8");
+  const inlineMatch = stagedHtml.match(/<script id="_R_" src="(\/_next\/static\/desktop-inline-[a-f0-9]{16}\.js)"><\/script>/);
+  assert.ok(inlineMatch, "expected rewritten externalized inline script tag");
+  const extractedPath = path.join(dest, inlineMatch[1].replace(/^\/+/, ""));
+  assert.equal(fs.readFileSync(extractedPath, "utf8"), "globalThis.test=1;");
+  assert.match(stagedHtml, /<script type="application\/ld\+json">\{"@type":"WebSite"\}<\/script>/);
+  assert.equal(fs.existsSync(path.join(dest, "chat.html")), true);
+  assert.equal(fs.existsSync(path.join(dest, "_next", "static", "chunks", "app.js")), true);
+});
+
+test("stageFrontend ignores data-src attributes and externalizes scripts with data-src", (t) => {
+  const repoRoot = makeTempRepo(t);
+  writeValidFrontendExport(repoRoot, {
+    "data-attr.html":
+      '<html><head><script data-src="/fake.js">window.__x=1;</script></head><body><img data-src="/missing.png" src="/_next/static/chunks/app.js"></body></html>',
+  });
+  const dest = stageFrontend({ repoRoot });
+  const html = fs.readFileSync(path.join(dest, "data-attr.html"), "utf8");
+  const match = html.match(/src="(\/_next\/static\/desktop-inline-[a-f0-9]{16}\.js)"/);
+  assert.ok(match, "script with only data-src must still be externalized");
+  assert.equal(fs.readFileSync(path.join(dest, match[1].replace(/^\/+/, "")), "utf8"), "window.__x=1;");
+});
+
+test("stageFrontend ignores attribute-like text inside quoted values", (t) => {
+  const repoRoot = makeTempRepo(t);
+  writeValidFrontendExport(repoRoot, {
+    "quoted.html":
+      '<html><head><script data-x=" src=1">window.q1=1;</script><script data-x=" type=\'application/ld+json\'">window.q2=2;</script><script data-x="foo" src="/_next/static/chunks/app.js"></script></head><body><img alt=" src=\'/missing.png\'" src="/_next/static/chunks/app.js"></body></html>',
+  });
+  const dest = stageFrontend({ repoRoot });
+  const html = fs.readFileSync(path.join(dest, "quoted.html"), "utf8");
+  const matches = [...html.matchAll(/<script data-x="[^"]*" src="(\/_next\/static\/desktop-inline-[a-f0-9]{16}\.js)"><\/script>/g)];
+  assert.equal(matches.length, 2, "both inline scripts with quoted fake attrs must be externalized");
+  assert.equal(fs.readFileSync(path.join(dest, matches[0][1].replace(/^\/+/, "")), "utf8"), "window.q1=1;");
+  assert.equal(fs.readFileSync(path.join(dest, matches[1][1].replace(/^\/+/, "")), "utf8"), "window.q2=2;");
+  assert.match(html, /<script data-x="foo" src="\/_next\/static\/chunks\/app\.js"><\/script>/);
+
+  // Reversing the attributes must still catch the missing real src.
+  writeValidFrontendExport(repoRoot, {
+    "quoted-missing.html":
+      '<html><body><img src="/missing.png" alt=" src=\'/_next/static/chunks/app.js\'"></body></html>',
+  });
+  assert.throws(() => stageFrontend({ repoRoot }), /missing\.png/);
+});
+
+test("buildFrontend removes stale staged output before failing", (t) => {
+  const repoRoot = makeTempRepo(t);
+  const stagedIndex = path.join(getStagedFrontendDir(repoRoot), "index.html");
+  writeFile(stagedIndex, "<html>stale</html>");
+
+  assert.throws(() => buildFrontend({ repoRoot }), /Missing frontend dependencies/);
+  assert.equal(fs.existsSync(getStagedFrontendDir(repoRoot)), false);
+});
+
+test("stageFrontend invalidates previous staged output on validation or copy failure", (t) => {
+  const repoRoot = makeTempRepo(t);
+  writeValidFrontendExport(repoRoot);
+  const dest = stageFrontend({ repoRoot });
+  assert.equal(fs.existsSync(path.join(dest, "index.html")), true);
+
+  // Invalid source export must still remove previously staged desktop/public.
+  fs.rmSync(path.join(repoRoot, "frontend", "out"), { recursive: true, force: true });
+  assert.throws(() => stageFrontend({ repoRoot }), /Missing Next\.js static export/);
+  assert.equal(fs.existsSync(dest), false);
+
+  // Post-copy missing asset failure must clean up partial desktop/public output.
+  writeValidFrontendExport(repoRoot, {
+    "broken.html": '<html><head><link rel="stylesheet" href="/_next/static/missing.css"></head></html>',
+  });
+  assert.throws(() => stageFrontend({ repoRoot }), /missing\.css/);
+  assert.equal(fs.existsSync(dest), false);
+});
+
+test("validateFrontendExport rejects missing export, missing index, empty index, raw source, and node_modules", (t) => {
+  const repoRoot = makeTempRepo(t);
+
+  assert.throws(
+    () => validateFrontendExport(path.join(repoRoot, "frontend", "out")),
+    /Missing frontend export/,
+  );
+
+  const missingIndex = path.join(repoRoot, "missing-index");
+  fs.mkdirSync(missingIndex, { recursive: true });
+  assert.throws(() => validateFrontendExport(missingIndex), /missing index\.html/);
+
+  const emptyIndex = path.join(repoRoot, "empty-index");
+  writeFile(path.join(emptyIndex, "index.html"), "");
+  writeFile(path.join(emptyIndex, "_next", "a.js"), "x");
+  assert.throws(() => validateFrontendExport(emptyIndex), /index\.html is empty/);
+
+  const rawSource = path.join(repoRoot, "raw-source");
+  writeFile(path.join(rawSource, "index.html"), "<html></html>");
+  assert.throws(() => validateFrontendExport(rawSource), /missing _next\//);
+
+  const emptyNext = path.join(repoRoot, "empty-next");
+  writeFile(path.join(emptyNext, "index.html"), "<html></html>");
+  fs.mkdirSync(path.join(emptyNext, "_next", "static"), { recursive: true });
+  assert.throws(() => validateFrontendExport(emptyNext), /no generated asset files/);
+
+  const withNodeModules = path.join(repoRoot, "with-nm");
+  writeFile(path.join(withNodeModules, "index.html"), "<html></html>");
+  writeFile(path.join(withNodeModules, "_next", "a.js"), "x");
+  writeFile(path.join(withNodeModules, "node_modules", "pkg", "index.js"), "x");
+  assert.throws(() => validateFrontendExport(withNodeModules), /node_modules/);
+});
+
+test("stageBackend places Windows sidecar with Tauri target-triple name", (t) => {
+  const repoRoot = makeTempRepo(t);
+  const built = path.join(repoRoot, "dist", "assembly_backend.exe");
+  const fakePe = makeFakePe();
+  writeFile(built, fakePe);
+
+  const dest = stageBackend({ repoRoot, targetTriple: WINDOWS_X64_TARGET });
+  assert.equal(dest, resolveSidecarPath(repoRoot, WINDOWS_X64_TARGET));
+  assert.deepEqual(fs.readFileSync(dest), fakePe);
+
+  // Invalid source binary must still remove previously staged sidecar.
+  fs.rmSync(built, { force: true });
+  assert.throws(() => stageBackend({ repoRoot, targetTriple: WINDOWS_X64_TARGET }), /Missing PyInstaller backend executable/);
+  assert.equal(fs.existsSync(dest), false);
+});
+
+test("validateSidecarBinary rejects missing, empty, directory, non-PE, corrupt PE, and non-x64 binaries", (t) => {
+  const repoRoot = makeTempRepo(t);
+
+  assert.throws(
+    () => validateSidecarBinary(path.join(repoRoot, "missing.exe")),
+    /Missing backend sidecar binary/,
+  );
+
+  const empty = path.join(repoRoot, "empty.exe");
+  writeFile(empty, "");
+  assert.throws(() => validateSidecarBinary(empty), /empty \(0 bytes\)/);
+
+  const dir = path.join(repoRoot, "dir.exe");
+  fs.mkdirSync(dir, { recursive: true });
+  assert.throws(() => validateSidecarBinary(dir), /regular file/);
+
+  const tooSmall = path.join(repoRoot, "tiny.exe");
+  writeFile(tooSmall, "MZ");
+  assert.throws(() => validateSidecarBinary(tooSmall), /too small/);
+
+  const notMz = path.join(repoRoot, "not-pe.exe");
+  writeFile(notMz, Buffer.alloc(0x90, 0x41));
+  assert.throws(() => validateSidecarBinary(notMz), /missing MZ signature/);
+
+  const oobOffset = path.join(repoRoot, "oob.exe");
+  const oobBuf = makeFakePe();
+  oobBuf.writeUInt32LE(0xffff, 0x3c);
+  writeFile(oobOffset, oobBuf);
+  assert.throws(() => validateSidecarBinary(oobOffset), /out of bounds/);
+
+  const badPeSig = path.join(repoRoot, "bad-sig.exe");
+  writeFile(badPeSig, makeFakePe({ peSignature: "XX\0\0" }));
+  assert.throws(() => validateSidecarBinary(badPeSig), /missing PE\\0\\0 signature/);
+
+  const x86Pe = path.join(repoRoot, "x86.exe");
+  writeFile(x86Pe, makeFakePe({ machine: 0x014c }));
+  assert.throws(() => validateSidecarBinary(x86Pe), /unexpected PE machine type 0x14c/);
+
+  const arm64Pe = path.join(repoRoot, "arm64.exe");
+  writeFile(arm64Pe, makeFakePe({ machine: 0xaa64 }));
+  assert.throws(() => validateSidecarBinary(arm64Pe), /unexpected PE machine type 0xaa64/);
+});
+
+test("validateTauriConfig rejects invalid frontendDist, externalBin, updater, and target triples", () => {
+  const valid = {
+    build: { frontendDist: "../dist" },
+    bundle: { externalBin: ["binaries/backend"], createUpdaterArtifacts: false },
+  };
+  assert.doesNotThrow(() => validateTauriConfig({ tauriConf: valid }));
+
+  assert.throws(
+    () => validateTauriConfig({ tauriConf: { ...valid, build: { frontendDist: "../frontend/out" } } }),
+    /frontendDist/,
+  );
+  assert.throws(
+    () => validateTauriConfig({ tauriConf: { ...valid, bundle: { ...valid.bundle, externalBin: [] } } }),
+    /externalBin/,
+  );
+  assert.throws(
+    () => validateTauriConfig({ tauriConf: { ...valid, bundle: { ...valid.bundle, createUpdaterArtifacts: true } } }),
+    /createUpdaterArtifacts/,
+  );
+  assert.throws(
+    () => validateTauriConfig({ tauriConf: valid, targetTriple: "unknown-target-triple" }),
+    /Unsupported sidecar target/,
+  );
+});
+
+test("verifyArtifacts validates config and both staged artifacts together", (t) => {
+  const repoRoot = makeTempRepo(t);
+  writeValidTauriConfig(repoRoot);
+
+  assert.throws(() => verifyArtifacts({ repoRoot }), /Missing staged desktop frontend/);
+
+  writeValidFrontendExport(repoRoot);
+  stageFrontend({ repoRoot });
+  assert.throws(() => verifyArtifacts({ repoRoot }), /Missing staged backend sidecar/);
+
+  const fakePe = makeFakePe();
+  writeFile(path.join(repoRoot, "dist", "assembly_backend.exe"), fakePe);
+  stageBackend({ repoRoot });
+
+  const result = verifyArtifacts({ repoRoot });
+  assert.equal(result.stagedFrontend, getStagedFrontendDir(repoRoot));
+  assert.equal(result.sidecarPath, resolveSidecarPath(repoRoot));
+  assert.equal(result.sidecarBytes, fakePe.length);
+});
+
+test("parseArgs supports --target forms and rejects unknown flags", () => {
+  assert.deepEqual(parseArgs(["verify"]), {
+    command: "verify",
+    targetTriple: WINDOWS_X64_TARGET,
+  });
+  assert.deepEqual(parseArgs(["build-backend", "--target", WINDOWS_X64_TARGET]), {
+    command: "build-backend",
+    targetTriple: WINDOWS_X64_TARGET,
+  });
+  assert.deepEqual(parseArgs(["build-backend", `--target=${WINDOWS_X64_TARGET}`]), {
+    command: "build-backend",
+    targetTriple: WINDOWS_X64_TARGET,
+  });
+  assert.throws(() => parseArgs(["build-backend", "--target"]), /Missing value/);
+  assert.throws(() => parseArgs(["build-backend", "--bogus"]), /Unknown argument/);
+});
