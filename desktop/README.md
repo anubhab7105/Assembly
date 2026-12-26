@@ -42,26 +42,32 @@ Use the web frontend plus FastAPI backend described in the
 
 `desktop/scripts/prepare-artifacts.mjs` connects the real build outputs to Tauri and fails loudly when any artifact is missing or invalid:
 
-- **Frontend export:** `frontend/out/` (must contain non-empty `index.html` and non-empty `_next/`, never raw source or `node_modules/`) → staged cleanly to `desktop/public/` (invalidated before validation; partial output removed on failure) with executable inline JS `<script>` tags extracted to deterministic `/_next/static/desktop-inline-<hash>.js` files so Next.js hydrates under `#92`'s `script-src 'self'` CSP, and all root-relative local asset references verified → copied by Vite into `desktop/dist/` (`frontendDist: "../dist"`). The splash screen builds from `desktop/splash.html` (`app.windows[0].url = "splash.html"`) and redirects to `/index.html` once the sidecar reports ready.
+- **Frontend export:** `frontend/out/` (must contain non-empty `index.html` and non-empty `_next/`, never raw source or `node_modules/`) → staged cleanly to `desktop/public/` (invalidated before validation; partial output removed on failure) with executable inline JS `<script>` tags extracted to deterministic `/_next/static/desktop-inline-<hash>.js` files so Next.js hydrates under `#92`'s `script-src 'self'` CSP, and root-relative local HTML asset references (`script[src]`, `link[href]` for stylesheet/preload/icon, and `img[src]`) verified (CSS `url(...)` references are not scanned) → copied by Vite into `desktop/dist/` (`frontendDist: "../dist"`). The splash screen builds from `desktop/splash.html` (`app.windows[0].url = "splash.html"`) and redirects to `/index.html` once the sidecar reports ready.
 - **Backend sidecar:** `dist/assembly_backend.exe` (previous file deleted before rebuilding from `assembly_backend.spec`) → validated as a non-empty Windows x64 PE executable (`Machine === 0x8664`) → staged to `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe` (matching `externalBin: ["binaries/backend"]`).
 
 Both staged directories (`desktop/public/` and `desktop/src-tauri/binaries/`) are gitignored. **Concurrent build or staging commands in the same checkout are unsupported** — run one build at a time.
 
-Run the setup commands below from the **repository root**:
+Run the setup and installer commands below from the **repository root** (PowerShell 5.1 compatible):
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller
-cd frontend && npm ci --legacy-peer-deps
-cd ..\desktop && npm ci
+cd frontend
+npm ci --legacy-peer-deps
+cd ..\desktop
+npm ci
+npm run tauri build
+```
 
+Optional individual commands (run inside `desktop/` — not needed before `npm run tauri build`, which runs them via `prebuild`):
+
+```powershell
 npm run build:frontend    # runs Next.js static export in frontend/ and stages desktop/public/
 npm run copy:frontend     # re-stages an existing frontend/out without rebuilding
 npm run build:backend     # builds assembly_backend.spec via PyInstaller and stages the sidecar
-npm run verify:artifacts  # verifies tauri.conf.json, staged frontend export, and x64 PE sidecar
+npm run verify:artifacts  # verifies tauri.conf.json, staged HTML asset refs, and x64 PE sidecar
 npm run test:config       # runs offline packaging config and artifact validation tests
 npm run build             # prebuild (backend + frontend + verify) then tsc && vite build
-npm run tauri build       # bundles the sidecar and produces the Windows installer
 ```
 
 Only `npm run tauri build` produces an MSI/NSIS package.

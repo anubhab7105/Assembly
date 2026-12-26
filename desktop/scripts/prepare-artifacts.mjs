@@ -219,13 +219,13 @@ export function validateTauriConfig({
 }
 
 const SCRIPT_TAG_RE = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
-const SCRIPT_SRC_RE = /\bsrc\s*=/i;
-const SCRIPT_TYPE_RE = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const SCRIPT_SRC_RE = /(?:^|\s)src\s*=/i;
+const SCRIPT_TYPE_RE = /(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
 const EXECUTABLE_SCRIPT_TYPES = new Set(["", "text/javascript", "application/javascript", "module"]);
 const ASSET_TAG_RE = /<(script|link|img)\b([^>]*)>/gi;
-const ATTR_SRC_RE = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
-const ATTR_HREF_RE = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
-const ATTR_REL_RE = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+const ATTR_SRC_RE = /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+const ATTR_HREF_RE = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+const ATTR_REL_RE = /(?:^|\s)rel\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 const CHECKED_LINK_RELS = new Set(["stylesheet", "preload", "icon", "apple-touch-icon", "shortcut"]);
 
 function isExecutableInlineScript(attrs, body) {
@@ -302,7 +302,14 @@ function validateStagedHtml(stagedDir, label) {
         }
       }
       if (!rawUrl || !rawUrl.startsWith("/") || rawUrl.startsWith("//")) continue;
-      const cleanPath = decodeURIComponent(rawUrl.split(/[?#]/, 1)[0]).replace(/^\/+/, "");
+      let cleanPath;
+      try {
+        cleanPath = decodeURIComponent(rawUrl.split(/[?#]/, 1)[0]).replace(/^\/+/, "");
+      } catch {
+        throw new Error(
+          `Invalid ${label}: malformed asset URL "${rawUrl}" referenced by "${relHtml}".`,
+        );
+      }
       if (!cleanPath) continue;
       const resolved = assertInside(stagedDir, path.join(stagedDir, cleanPath), `Asset "${rawUrl}" in "${relHtml}"`);
       if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {

@@ -6,7 +6,7 @@
   "scripts": {
     "build:frontend": "node scripts/prepare-artifacts.mjs build-frontend",
     "copy:frontend": "node scripts/prepare-artifacts.mjs copy-frontend",
-    "predev": "npm run copy:frontend",
+    "predev": "npm run build:frontend",
     "dev": "vite",
     "build:backend": "node scripts/prepare-artifacts.mjs build-backend --target x86_64-pc-windows-msvc",
     "verify:artifacts": "node scripts/prepare-artifacts.mjs verify --target x86_64-pc-windows-msvc",

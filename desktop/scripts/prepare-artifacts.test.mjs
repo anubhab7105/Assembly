@@ -80,10 +80,26 @@ test("stageFrontend copies frontend/out to desktop/public, externalizes inline s
   assert.equal(dest, getStagedFrontendDir(repoRoot));
   assert.equal(fs.existsSync(stalePath), false);
   const stagedHtml = fs.readFileSync(path.join(dest, "index.html"), "utf8");
-  assert.match(stagedHtml, /<script id="_R_" src="\/_next\/static\/desktop-inline-[a-f0-9]{16}\.js"><\/script>/);
+  const inlineMatch = stagedHtml.match(/<script id="_R_" src="(\/_next\/static\/desktop-inline-[a-f0-9]{16}\.js)"><\/script>/);
+  assert.ok(inlineMatch, "expected rewritten externalized inline script tag");
+  const extractedPath = path.join(dest, inlineMatch[1].replace(/^\/+/, ""));
+  assert.equal(fs.readFileSync(extractedPath, "utf8"), "globalThis.test=1;");
   assert.match(stagedHtml, /<script type="application\/ld\+json">\{"@type":"WebSite"\}<\/script>/);
   assert.equal(fs.existsSync(path.join(dest, "chat.html")), true);
   assert.equal(fs.existsSync(path.join(dest, "_next", "static", "chunks", "app.js")), true);
+});
+
+test("stageFrontend ignores data-src attributes and externalizes scripts with data-src", (t) => {
+  const repoRoot = makeTempRepo(t);
+  writeValidFrontendExport(repoRoot, {
+    "data-attr.html":
+      '<html><head><script data-src="/fake.js">window.__x=1;</script></head><body><img data-src="/missing.png" src="/_next/static/chunks/app.js"></body></html>',
+  });
+  const dest = stageFrontend({ repoRoot });
+  const html = fs.readFileSync(path.join(dest, "data-attr.html"), "utf8");
+  const match = html.match(/src="(\/_next\/static\/desktop-inline-[a-f0-9]{16}\.js)"/);
+  assert.ok(match, "script with only data-src must still be externalized");
+  assert.equal(fs.readFileSync(path.join(dest, match[1].replace(/^\/+/, "")), "utf8"), "window.__x=1;");
 });
 
 test("stageFrontend invalidates previous staged output on validation or copy failure", (t) => {
