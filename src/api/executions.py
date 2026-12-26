@@ -8,6 +8,7 @@ user_id ownership anywhere.
 import asyncio
 import json
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import (
     APIRouter,
@@ -510,17 +511,67 @@ def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
 # ═════════════════════════════════════════════════════════════════════
 
 
-def _persist_agent_runs(db, execution_id: str, routing: list) -> None:
-    """Store one AgentRun row per agent: model/provider names only, never keys."""
+def _persist_agent_runs(
+    db: Session, execution_id: str, routing: list[dict[str, Any]]
+) -> None:
+    """Store one AgentRun row per agent: model/provider names only, never keys.
+
+    "not_run" covers both never-completed and user-cancelled attempts.
+    """
     for entry in routing or []:
+        provenance_source = entry.get("provenance_source")
+        attempt_outcome = entry.get("attempt_outcome")
+        normalized_outcome = (
+            attempt_outcome.strip()
+            if isinstance(attempt_outcome, str) and attempt_outcome.strip()
+            else None
+        )
+        if provenance_source == "historical_completed":
+            status = "completed_historical"
+        elif provenance_source == "assigned_only":
+            status = (
+                normalized_outcome
+                if normalized_outcome in ("failed", "not_run")
+                else "not_run"
+            )
+        elif normalized_outcome in ("failed", "not_run"):
+            status = normalized_outcome
+        else:
+            status = "completed"
+        model = str(entry.get("model") or "")
+        provider = str(entry.get("provider_name") or "")
+        raw_assigned_model = entry.get("assigned_model")
+        assigned_model = (
+            (
+                raw_assigned_model.strip()
+                if isinstance(raw_assigned_model, str) and raw_assigned_model.strip()
+                else None
+            )
+            or model
+            or None
+        )
+        raw_assigned_provider = entry.get("assigned_provider_name")
+        assigned_provider = (
+            (
+                raw_assigned_provider.strip()
+                if isinstance(raw_assigned_provider, str)
+                and raw_assigned_provider.strip()
+                else None
+            )
+            or provider
+            or None
+        )
         db.add(
             AgentRun(
                 execution_id=execution_id,
                 agent_type=entry.get("agent_type", "unknown"),
                 role_description=entry.get("role_description", ""),
-                model=entry.get("model", ""),
-                provider=entry.get("provider_name", ""),
-                status="completed",
+                model=model,
+                provider=provider,
+                assigned_model=assigned_model,
+                assigned_provider=assigned_provider,
+                attempt_outcome=normalized_outcome,
+                status=status,
             )
         )
 
