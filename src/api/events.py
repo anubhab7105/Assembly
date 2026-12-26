@@ -182,9 +182,10 @@ class ConsensusUpdatedPayload(_Strict):
 class CritiqueActivityPayload(_Strict):
     """Agent-to-agent critique calls in one round.
 
-    Sent when the calls start (completed and failed still 0) and again when
-    they end; the later event replaces the earlier one for the same round and
-    kind. ``attempted - completed - failed`` calls have no known outcome.
+    Sent when the calls start (completed and failed still 0), as calls end, and
+    with the final counts; a later event replaces the earlier one for the same
+    round and kind. ``attempted - completed - failed`` calls have no known
+    outcome.
     """
 
     round: int = Field(ge=1)

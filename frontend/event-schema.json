@@ -619,7 +619,7 @@
     },
     "critique.activity": {
       "additionalProperties": false,
-      "description": "Agent-to-agent critique calls in one round.\n\nSent when the calls start (completed and failed still 0) and again when\nthey end; the later event replaces the earlier one for the same round and\nkind. ``attempted - completed - failed`` calls have no known outcome.",
+      "description": "Agent-to-agent critique calls in one round.\n\nSent when the calls start (completed and failed still 0), as calls end, and\nwith the final counts; a later event replaces the earlier one for the same\nround and kind. ``attempted - completed - failed`` calls have no known\noutcome.",
       "properties": {
         "round": {
           "minimum": 1,
@@ -719,7 +719,7 @@
       "$defs": {
         "CritiqueActivityPayload": {
           "additionalProperties": false,
-          "description": "Agent-to-agent critique calls in one round.\n\nSent when the calls start (completed and failed still 0) and again when\nthey end; the later event replaces the earlier one for the same round and\nkind. ``attempted - completed - failed`` calls have no known outcome.",
+          "description": "Agent-to-agent critique calls in one round.\n\nSent when the calls start (completed and failed still 0), as calls end, and\nwith the final counts; a later event replaces the earlier one for the same\nround and kind. ``attempted - completed - failed`` calls have no known\noutcome.",
           "properties": {
             "round": {
               "minimum": 1,

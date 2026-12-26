@@ -52,6 +52,10 @@ MAX_WS_CONNECTIONS_PER_EXEC: int = 20
 # Longest wait for one event to reach one socket. Kept below the
 # orchestrator's PROGRESS_SEND_SECONDS, which bounds the whole delivery.
 WS_SEND_SECONDS: float = 2.0
+# Longest wait to tell a stalled client to reconnect. It runs in the background,
+# so it can last until the client reads again. The server's keepalive covers
+# longer stalls: after about 40 seconds it queues a close of its own.
+WS_CLOSE_SECONDS: float = 60.0
 # Strong references: asyncio keeps only weak ones to running tasks.
 _ws_close_tasks: set[asyncio.Task] = set()
 _TERMINAL_EXECUTION_STATUSES = ("completed", "failed", "failed_partial", "cancelled")
@@ -537,7 +541,7 @@ def _drop_stalled_ws(execution_id: str, websocket: WebSocket) -> None:
 async def _close_stalled_ws(websocket: WebSocket) -> None:
     """Close a stalled socket so its client reconnects and replays from the log."""
     try:
-        async with asyncio.timeout(WS_SEND_SECONDS):
+        async with asyncio.timeout(WS_CLOSE_SECONDS):
             await websocket.close(
                 code=status.WS_1013_TRY_AGAIN_LATER, reason="Connection stalled"
             )

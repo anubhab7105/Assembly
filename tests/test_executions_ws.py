@@ -463,6 +463,29 @@ async def test_failed_replay_lookup_unregisters_the_socket(
     assert exec_mod._ws_replaying == {}
 
 
+async def test_stalled_client_is_told_to_reconnect_once_it_reads_again(
+    ws_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Giving up on the close would leave the client waiting for lost events."""
+    monkeypatch.setattr(exec_mod, "WS_SEND_SECONDS", 0.02)
+    reads_again = asyncio.Event()
+
+    class _ClosesLate(_StalledWebSocket):
+        async def close(
+            self, code: int = status.WS_1000_NORMAL_CLOSURE, reason: str | None = None
+        ) -> None:
+            await reads_again.wait()
+            await super().close(code, reason)
+
+    ws = _ClosesLate()
+    exec_mod._ws_connections["exec-ws-late"] = [ws]  # type: ignore[list-item]
+    await exec_mod._send_to_ws("exec-ws-late", ws, "{}", 1)  # type: ignore[arg-type]
+    await asyncio.sleep(0.1)  # longer than a send may take
+    reads_again.set()
+    await asyncio.gather(*exec_mod._ws_close_tasks)
+    assert ws.close_code == status.WS_1013_TRY_AGAIN_LATER
+
+
 async def test_cancel_during_a_send_still_propagates(
     ws_env: sessionmaker[Session],
 ) -> None:

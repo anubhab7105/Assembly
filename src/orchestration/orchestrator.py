@@ -1442,7 +1442,7 @@ class Orchestrator:
                         round_number=round_number,
                         timeout_s=deadline.timeout_for_call(),
                         attachment_context=attachment_context,
-                        on_critiques_started=partial(
+                        on_critique_activity=partial(
                             emit_critique_activity, round_number, "debate"
                         ),
                         on_agent_failed=record_agent_failure,

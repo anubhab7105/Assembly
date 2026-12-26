@@ -60,6 +60,7 @@ class _Agent:
 
 
 async def _debate(agents: list[_Agent], outputs: list[AgentOutput]) -> list[dict]:
+    """The counts when the round started and when it ended."""
     reports: list[dict] = []
 
     async def record(counts: dict) -> None:
@@ -67,9 +68,9 @@ async def _debate(agents: list[_Agent], outputs: list[AgentOutput]) -> list[dict
 
     manager = DebateManager("exec-critique")
     await manager.run_debate_round(
-        agents, outputs, "Q?", 2, timeout_s=0.2, on_critiques_started=record
+        agents, outputs, "Q?", 2, timeout_s=0.2, on_critique_activity=record
     )
-    return [*reports, manager.last_critique_activity]
+    return [reports[0], manager.last_critique_activity]
 
 
 # ── Debate rounds ──────────────────────────────────────────────────
@@ -94,6 +95,69 @@ async def test_failed_critique_is_not_reported_as_completed(behavior: str) -> No
     _, finished = await _debate(agents, [_output("a"), _output("b")])
     assert finished["attempted"] == 2
     assert (finished["completed"], finished["failed"]) == (1, 1)
+
+
+async def test_each_critique_is_reported_as_it_ends() -> None:
+    """A client that leaves mid-round already has the outcomes up to then."""
+    gates = {name: asyncio.Event() for name in ("a", "b", "c")}
+    reported = asyncio.Event()
+    reports: list[tuple[int, int]] = []
+
+    class _Gated(_Agent):
+        async def critique(
+            self, question: str, others: list, round_number: int
+        ) -> AgentOutput:
+            await gates[self.agent_id].wait()
+            return await super().critique(question, others, round_number)
+
+    async def record(counts: dict) -> None:
+        reports.append((counts["completed"], counts["failed"]))
+        reported.set()
+
+    manager = DebateManager("exec-each")
+    round_task = asyncio.create_task(
+        manager.run_debate_round(
+            [_Gated("a"), _Gated("b", "raise"), _Gated("c")],
+            [_output("a"), _output("b"), _output("c")],
+            "Q?",
+            2,
+            on_critique_activity=record,
+        )
+    )
+    for gate in gates.values():
+        await asyncio.wait_for(reported.wait(), timeout=2)
+        reported.clear()
+        gate.set()
+    await asyncio.wait_for(round_task, timeout=2)
+    # The last outcome is part of the final counts, which the caller reports.
+    assert reports == [(0, 0), (1, 0), (1, 1)]
+    final = manager.last_critique_activity
+    assert (final["completed"], final["failed"]) == (2, 1)
+
+
+async def test_last_critique_is_reported_while_a_solo_rerun_continues() -> None:
+    """Only b has a valid answer: a reviews it, and b re-runs alone."""
+    reports: list[int] = []
+    critique_reported = asyncio.Event()
+
+    class _SlowRerun(_Agent):
+        async def run(self, question: str, context: dict | None = None) -> AgentOutput:
+            await asyncio.wait_for(critique_reported.wait(), timeout=2)
+            return await super().run(question, context)
+
+    async def record(counts: dict) -> None:
+        reports.append(counts["completed"])
+        if counts["completed"]:
+            critique_reported.set()
+
+    await DebateManager("exec-solo").run_debate_round(
+        [_Agent("a"), _SlowRerun("b")],
+        [_output("a", FAILED_POSITION), _output("b")],
+        "Q?",
+        2,
+        on_critique_activity=record,
+    )
+    assert reports == [0, 1]
 
 
 async def test_cancel_while_publishing_keeps_later_failures(
@@ -165,7 +229,7 @@ async def test_cancel_during_the_started_report_stops_the_critiques() -> None:
             [_output("a"), _output("b")],
             "Q?",
             2,
-            on_critiques_started=blocked_send,
+            on_critique_activity=blocked_send,
         )
     )
     await sending.wait()
@@ -581,13 +645,12 @@ async def test_debate_failures_are_recorded_before_their_event_is_sent(
 async def test_cancelled_run_reports_critiques_that_had_finished(
     orchestrator: Orchestrator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    hanging = asyncio.Event()
+    one_finished = asyncio.Event()
 
     async def one_hangs(
         self: DebateManager, agent: Any, question: str, *args: Any
     ) -> AgentOutput:
         if agent.agent_id == "agent_02":
-            hanging.set()
             await asyncio.sleep(30)
         return _output(agent.agent_id)
 
@@ -607,6 +670,8 @@ async def test_cancelled_run_reports_critiques_that_had_finished(
 
     async def on_progress(event: dict) -> None:
         events.append(event)
+        if event["event_type"] == "critique.activity" and event["data"]["completed"]:
+            one_finished.set()
 
     run = asyncio.create_task(
         orchestrator.execute(
@@ -616,9 +681,14 @@ async def test_cancelled_run_reports_critiques_that_had_finished(
             on_progress=on_progress,
         )
     )
-    await _cancel_when_set(run, hanging)
+    # Stop in the web app closes the stream, so nothing sent after the cancel
+    # arrives: the outcome must already have been reported by then.
+    await asyncio.wait_for(one_finished.wait(), timeout=10)
+    sent_before_cancel = _data(events, "critique.activity")
+    await _cancel_when_set(run, one_finished)
     final = _data(events, "critique.activity")[-1]
     assert (final["attempted"], final["completed"], final["failed"]) == (2, 1, 0)
+    assert sent_before_cancel[-1] == final
     # Reported before the run ends, so clients still apply it.
     names = [e["event_type"] for e in events]
     assert names.index("execution.cancelled") > names.index("critique.activity") + 1

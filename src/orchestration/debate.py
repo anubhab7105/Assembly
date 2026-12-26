@@ -61,7 +61,7 @@ class DebateManager:
         timeout_s: float | None = None,
         tracker: TaskTracker | None = None,
         attachment_context: str = "",
-        on_critiques_started: Callable[[dict[str, int]], Awaitable[None]] | None = None,
+        on_critique_activity: Callable[[dict[str, int]], Awaitable[None]] | None = None,
         on_agent_failed: Callable[[BaseAgent], None] | None = None,
     ) -> list[AgentOutput]:
         """
@@ -75,8 +75,9 @@ class DebateManager:
             timeout_s: per-critique wall-clock bound (stragglers become
                 stale carry-forwards instead of hanging the run).
             tracker: task registry for bulk cancel + leak detection.
-            on_critiques_started: receives this round's critique counts
-                once the calls have started. The final counts are left in
+            on_critique_activity: receives this round's critique counts
+                once the calls have started, and again when a call ends while
+                others are still running. The final counts are left in
                 ``last_critique_activity``.
             on_agent_failed: called once for each agent whose call raised,
                 also when the round is cancelled after that failure. Calls
@@ -148,26 +149,48 @@ class DebateManager:
                 )
             )
 
+        def count_outcomes() -> None:
+            """Count the critiques that ended. Cancelled ones have no known outcome."""
+            ended = [
+                task
+                for peers, task in zip(peer_outputs, tasks, strict=True)
+                if peers and task.done() and not task.cancelled()
+            ]
+            activity["completed"] = sum(
+                1
+                for task in ended
+                if task.exception() is None and is_successful_output(task.result())
+            )
+            activity["failed"] = len(ended) - activity["completed"]
+
         # Run all critiques concurrently
         try:
-            if on_critiques_started is not None:
-                await on_critiques_started(dict(activity))
+            if on_critique_activity is not None:
+                reported = dict(activity)
+                await on_critique_activity(reported)
+                # Stop in the web app closes the stream, so a client only keeps
+                # what it was sent before: report each outcome as it is known.
+                running = set(tasks)
+                while running:
+                    _, running = await asyncio.wait(
+                        running, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    count_outcomes()
+                    if running and activity != reported:
+                        reported = dict(activity)
+                        await on_critique_activity(reported)
             results = await asyncio.gather(*tasks, return_exceptions=True)
         except asyncio.CancelledError:
             # gather() cancels its tasks, but a cancellation during the
-            # started report arrives before gather() owns them.
+            # reports above arrives before gather() owns them.
             for task in tasks:
                 task.cancel()
             await own_tracker.drain()
-            for agent, peers, task in zip(agents, peer_outputs, tasks, strict=True):
-                if not task.done() or task.cancelled():
-                    continue  # stopped by this cancellation: no known outcome
-                error = task.exception()
-                if error is not None and on_agent_failed is not None:
-                    on_agent_failed(agent)
-                if peers:
-                    ok = error is None and is_successful_output(task.result())
-                    activity["completed" if ok else "failed"] += 1
+            count_outcomes()
+            if on_agent_failed is not None:
+                for agent, task in zip(agents, tasks, strict=True):
+                    if not task.cancelled() and task.exception() is not None:
+                        on_agent_failed(agent)
             raise
         finally:
             # No orphaned tasks: stragglers are awaited here even when this
