@@ -12,7 +12,12 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from src.agents.base_agent import AgentOutput, BaseAgent, is_successful_output
+from src.agents.base_agent import (
+    FAILED_POSITION,
+    AgentOutput,
+    BaseAgent,
+    is_successful_output,
+)
 from src.core.logging_config import logger
 from src.orchestration.time_controller import TaskTracker
 from src.orchestration.workspace import EventType, WorkspaceEvent, workspace
@@ -63,6 +68,9 @@ class DebateManager:
         attachment_context: str = "",
         on_critique_activity: Callable[[dict[str, int]], Awaitable[None]] | None = None,
         on_agent_failed: Callable[[BaseAgent], None] | None = None,
+        on_agent_settled: (
+            Callable[[BaseAgent, AgentOutput | BaseException], None] | None
+        ) = None,
     ) -> list[AgentOutput]:
         """
         Run one debate round: all agents review each other's work in parallel.
@@ -100,15 +108,37 @@ class DebateManager:
         # Each agent critiques all others IN PARALLEL, compressed to fit
         # THAT agent's own model context (per-recipient budgets).
         # Aligned with ``agents``. No peers means a solo re-run, which is not
-        # an agent-to-agent critique.
-        peer_outputs = [
-            [
+        # an agent-to-agent critique. Critics also skip same-family outputs to
+        # preserve independence.
+        peer_outputs: list[list[AgentOutput]] = []
+        for agent in agents:
+            critic_family = (
+                (getattr(agent, "family", "") or "").strip()
+                if getattr(agent, "agent_type", "") == "critic"
+                else ""
+            )
+            eligible_outputs = [
                 o
                 for o in current_outputs
                 if o.agent_id != agent.agent_id and is_successful_output(o)
             ]
-            for agent in agents
-        ]
+            if critic_family:
+                others_raw = [
+                    o
+                    for o in eligible_outputs
+                    if (getattr(o, "family", "") or "").strip() != critic_family
+                ]
+                if len(others_raw) < len(eligible_outputs):
+                    logger.warning(
+                        "Debate  │ Excluding %d same-family output(s) (%s) "
+                        "from critic %s to preserve independence",
+                        len(eligible_outputs) - len(others_raw),
+                        critic_family,
+                        agent.agent_id,
+                    )
+            else:
+                others_raw = eligible_outputs
+            peer_outputs.append(others_raw)
         attempted = sum(1 for peers in peer_outputs if peers)
         activity = {
             "attempted": attempted,
@@ -143,6 +173,25 @@ class DebateManager:
             else:
                 # No others to critique — re-run independently
                 coro = self._timed_run(agent, question, timeout_s, attachment_context)
+            if on_agent_settled is not None:
+                callback = on_agent_settled
+
+                async def _run_and_notify(
+                    target: BaseAgent = agent,
+                    target_coro: Any = coro,
+                    cb: Callable[[BaseAgent, AgentOutput | BaseException], None] = (
+                        callback
+                    ),
+                ) -> AgentOutput:
+                    try:
+                        res = await target_coro
+                    except BaseException as exc:
+                        cb(target, exc)
+                        raise
+                    cb(target, res)
+                    return res
+
+                coro = _run_and_notify()
             tasks.append(
                 own_tracker.create(
                     coro, name=f"assembly:{self.execution_id}:{agent.agent_id}"
@@ -217,18 +266,38 @@ class DebateManager:
         # Collect valid results
         updated_outputs = []
         for i, result in enumerate(results):
-            if isinstance(result, Exception):
-                logger.error(
-                    "Debate  │ Agent %s failed (type=%s)",
-                    agents[i].agent_id,
-                    type(result).__name__,
-                )
+            if isinstance(result, Exception) or not is_successful_output(result):
+                if isinstance(result, Exception):
+                    logger.error(
+                        "Debate  │ Agent %s failed (type=%s)",
+                        agents[i].agent_id,
+                        type(result).__name__,
+                    )
+                else:
+                    logger.error(
+                        "Debate  │ Agent %s returned unusable output (outcome=%s)",
+                        agents[i].agent_id,
+                        getattr(result, "outcome", "unknown"),
+                    )
                 # Keep the agent's previous output, marked as failed
                 prev = output_map.get(agents[i].agent_id)
                 if prev:
                     # Mark this output as a stale carry-forward (used by consensus fix D)
                     prev.failed_round = round_number
                     updated_outputs.append(prev)
+                else:
+                    updated_outputs.append(
+                        AgentOutput(
+                            agent_id=agents[i].agent_id,
+                            agent_type=agents[i].agent_type,
+                            position=FAILED_POSITION,
+                            reasoning_summary="Agent failed during debate round.",
+                            confidence=0.1,
+                            confidence_raw=0.1,
+                            failed_round=round_number,
+                            outcome="failed",
+                        )
+                    )
             else:
                 updated_outputs.append(result)
                 # Publish to workspace
