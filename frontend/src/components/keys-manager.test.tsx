@@ -214,11 +214,31 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
 
     fireEvent.click(screen.getByTestId("retry-desktop-clear"));
     await waitFor(() => expect(screen.queryByTestId("retry-desktop-clear")).toBeNull());
+    // Even after recovery or reload with an empty browser vault, desktop mode retains Clear OS keys.
+    expect(screen.getByTestId("clear-desktop-keys")).toBeDefined();
     expect(ApiClient.clearAllKeys).toHaveBeenCalledTimes(2);
     expect(confirmSpy).toHaveBeenNthCalledWith(
       2,
       expect.stringMatching(/OS credential store/i),
     );
+  });
+
+  it("exposes Clear OS keys in desktop mode even when the browser vault is empty", async () => {
+    (window as Window & { ASSEMBLY_APP_MODE?: string }).ASSEMBLY_APP_MODE = "desktop";
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, requiresLegacyUnlock: false });
+    vi.mocked(ApiClient.clearAllKeys).mockResolvedValue(undefined);
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("clear-desktop-keys"));
+    await waitFor(() => expect(ApiClient.clearAllKeys).toHaveBeenCalledTimes(1));
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringMatching(/OS credential store/i));
+    expect(globalVault.clearAll).not.toHaveBeenCalled();
   });
 
   it("shows banner, stepper, copy-link, hint, why line and fallback", async () => {

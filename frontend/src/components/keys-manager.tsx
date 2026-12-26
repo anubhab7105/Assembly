@@ -517,6 +517,7 @@ export function KeysManager() {
   }, [pendingDelete, handleRemove])
 
   const handleClearAll = async () => {
+    if (clearingDesktopStore) return
     const isDesktop = env.NEXT_PUBLIC_APP_MODE === "desktop"
     const promptMessage = isDesktop
       ? "Remove all saved keys from this browser and the OS credential store? This cannot be undone."
@@ -583,7 +584,7 @@ export function KeysManager() {
   }
 
   const handleRetryDesktopStoreClear = async () => {
-    if (env.NEXT_PUBLIC_APP_MODE !== "desktop") return
+    if (clearingDesktopStore || env.NEXT_PUBLIC_APP_MODE !== "desktop") return
     if (!confirm("Remove all saved Assembly keys from the OS credential store? This cannot be undone.")) return
     setClearingDesktopStore(true)
     try {
@@ -917,19 +918,27 @@ export function KeysManager() {
               {activeProviderCount + (tavilySaved ? 1 : 0)} Active
             </span>
           </div>
-          {(activeProviderCount > 0 || tavilySaved || (env.NEXT_PUBLIC_APP_MODE === "desktop" && desktopStoreClearPending)) && (
+          {(activeProviderCount > 0 || tavilySaved || env.NEXT_PUBLIC_APP_MODE === "desktop") && (
             <div className="flex items-center gap-2">
-              {env.NEXT_PUBLIC_APP_MODE === "desktop" && desktopStoreClearPending && (
+              {env.NEXT_PUBLIC_APP_MODE === "desktop" && (
                 <Button
                   type="button"
-                  variant="outline"
+                  variant={desktopStoreClearPending ? "outline" : "ghost"}
                   size="sm"
                   onClick={() => void handleRetryDesktopStoreClear()}
                   disabled={clearingDesktopStore}
-                  data-testid="retry-desktop-clear"
-                  className="text-xs h-8 text-amber-400 border-amber-500/40 hover:text-amber-300"
+                  data-testid={desktopStoreClearPending ? "retry-desktop-clear" : "clear-desktop-keys"}
+                  className={
+                    desktopStoreClearPending
+                      ? "text-xs h-8 text-amber-400 border-amber-500/40 hover:text-amber-300"
+                      : "text-xs text-muted-foreground hover:text-red-400 h-8"
+                  }
                 >
-                  {clearingDesktopStore ? "Clearing OS store…" : "Retry OS clear"}
+                  {clearingDesktopStore
+                    ? "Clearing OS store…"
+                    : desktopStoreClearPending
+                      ? "Retry OS clear"
+                      : "Clear OS keys"}
                 </Button>
               )}
               {(activeProviderCount > 0 || tavilySaved) && (
