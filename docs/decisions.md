@@ -2,6 +2,26 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-26 — Issue #186: optional passphrase protection for saved browser keys
+
+- Context: Since PR #156, Settings saves provider and search keys as readable text in the browser profile. [Issue #186](https://github.com/anubhab7105/Assembly/issues/186) asked for that choice to be reviewed. With test keys in Chromium, Firefox and WebKit, a saved key could be recovered from the profile files. Another project served on the same address and port could read it too, because the browser treats both as the same site. The maintainer approved the decision below in the issue.
+- Decision:
+  - Saving without a passphrase stays the default. Settings adds an optional passphrase.
+  - With a passphrase, keys are encrypted with AES-256-GCM. The encryption key is derived from the passphrase with PBKDF2-HMAC-SHA-256 (600,000 iterations, a new 16-byte salt for every passphrase, a new 12-byte IV for every write). A passphrase needs at least 12 characters. It is never saved, and the derived key stays in the tab's memory.
+  - IndexedDB (`assembly_keys_protected_v5`) and the localStorage fallback (`assembly:keys_protected_v5`) then hold ciphertext only. If an encrypted write fails, the user sees an error and nothing changes. Readable text is never saved instead.
+  - Changing the mode is one IndexedDB transaction that writes the new record, reads it back and deletes every other key record. An interrupted change leaves the previous state. localStorage has no transactions, so a failed change puts the old values back. If the browser stops between two steps, both records stay, and the next unlock moves the readable text into the encrypted record.
+  - Every write checks the mode again inside the existing Web Lock. A tab that loaded the keys before another tab changed the mode or the passphrase can't save until it unlocks or reloads them.
+  - Each tab is unlocked separately, until it is locked, refreshed or closed. Changing the passphrase or turning it off needs the current one. Clearing all keys in an unlocked tab keeps protection on.
+  - Keys that are already saved as readable text stay that way until the user adds a passphrase. An encrypted v2 or v3 vault from an older version is unlocked once, with "Keep a passphrase" preselected. An old passphrase shorter than 12 characters has to be replaced to keep one.
+  - `/chat` loads the saved keys itself and shows the unlock prompt, so it no longer needs a visit to Settings after a refresh.
+- Consequences:
+  - Someone who only has the profile files, or another project on the same address and port, gets ciphertext. They can still delete or replace it, guess a weak passphrase offline, or add a readable record of their own. A readable record next to the encrypted one normally comes from a tab that still runs an older version, so its keys are merged in at the next unlock.
+  - A script, extension or malware that can read the page while the keys are unlocked can still read them. Provider names, check results and one-way key fingerprints are not encrypted.
+  - Encrypting the keys doesn't erase older readable copies from the browser's files, backups or snapshots. In testing, a deleted record could still be recovered in all three browsers. Settings tells users to replace a key that may have been exposed.
+  - A forgotten passphrase can't be recovered. The user removes the saved keys, which also turns protection off, and adds new ones.
+  - Options not taken: encrypting with a key the browser stores (the raw key was in the same files), passkeys (Chromium and Firefox refuse them on `127.0.0.1`) and the OS keyring (its endpoint only works in desktop mode, see [#93](https://github.com/anubhab7105/Assembly/issues/93)).
+  - The local workspace sends no Content Security Policy, because only `frontend/vercel.json` sets one. [csp.md](csp.md) describes this. Adding a local policy is left to a separate issue.
+
 ## 2026-12-20 — Issue #181 (Phase 2): bounded claim-support verification over retrieved excerpts
 
 - Context: Phase 1 (PR #202) corrected false verification indicators and introduced the backend `ClaimSourceAssessment` contract defaulting every pair to `not_assessed`, but did not yet evaluate whether retrieved source content supports, contradicts, or fails to settle each claim, nor separate independent-domain corroboration from unassessed domain counts.
