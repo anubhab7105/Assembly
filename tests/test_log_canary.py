@@ -8,11 +8,13 @@ deterministic guarantee comes from capturing those exact payloads, plus
 a best-effort live WebSocket collection.
 """
 
+import asyncio
 import json
 import logging
 import time
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -128,6 +130,38 @@ async def test_canary_absent_in_success_path(orchestrator, monkeypatch, caplog) 
     assert CANARY not in result.answer + json.dumps(result.sources)
     assert CANARY not in "".join(workspace_seen)
     assert any(e["event_type"] == "execution.completed" for e in events)
+
+
+@pytest.mark.parametrize("outcome", ["completed", "cancelled", "failed"])
+async def test_full_run_id_is_never_logged(orchestrator, caplog, outcome) -> None:
+    """The ID of a web run can cancel it, so logs only show its start."""
+    from src.providers.router import ModelRouter
+
+    if outcome == "failed":
+        orchestrator.router = ModelRouter(keys={"groq": CANARY})
+    run_id = "run-0123456789ab"
+    started = asyncio.Event()
+
+    async def on_progress(event: dict[str, Any]) -> None:
+        started.set()
+
+    with caplog.at_level(logging.DEBUG):
+        run = asyncio.create_task(
+            orchestrator.execute(
+                execution_id=run_id,
+                question="What is the mock answer?",
+                time_budget_minutes=3,
+                on_progress=on_progress,
+            )
+        )
+        if outcome == "cancelled":
+            await asyncio.wait_for(started.wait(), timeout=10)
+            run.cancel()
+        result = await run
+
+    assert result.status == outcome
+    assert f"{run_id[:8]}..." in caplog.text
+    assert run_id not in caplog.text
 
 
 async def test_canary_absent_in_failure_path_events(caplog) -> None:

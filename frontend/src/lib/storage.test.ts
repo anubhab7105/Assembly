@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { calculateBackupSerializedBytes, MAX_BACKUP_EXPORT_BYTES } from "./history-file-limits"
 import { BrowserStorage, type HistoryRecord, StorageError } from "./storage"
 
 const local = new Map<string, string>()
@@ -30,6 +31,57 @@ function setLocalStorage(options?: { blocked?: boolean; full?: boolean; failAt?:
     },
     ASSEMBLY_APP_MODE: "web",
   } as unknown as Window)
+}
+
+/** IndexedDB holding ``values``. It rejects deletes, and writes or reads when told to. */
+function setIndexedDB(
+  values: Map<string, unknown>,
+  { rejectsWrite, readable = true }: { rejectsWrite: (value: unknown) => boolean; readable?: boolean },
+) {
+  const transaction = () => {
+    const tx: { error?: Error; oncomplete?: () => void; onabort?: () => void } = {}
+    return Object.assign(tx, {
+      objectStore: () => ({
+        get: (key: string) => {
+          const request: { result?: unknown; error?: Error; onsuccess?: () => void; onerror?: () => void } = {}
+          queueMicrotask(() => {
+            if (readable) {
+              request.result = values.get(key)
+              request.onsuccess?.()
+            } else {
+              request.error = new Error("IndexedDB read failed")
+              request.onerror?.()
+            }
+          })
+          return request
+        },
+        put: (value: unknown, key: string) => {
+          queueMicrotask(() => {
+            if (rejectsWrite(value)) {
+              tx.error = new DOMException("Full", "QuotaExceededError")
+              tx.onabort?.()
+            } else {
+              values.set(key, value)
+              tx.oncomplete?.()
+            }
+          })
+        },
+        delete: () => {
+          queueMicrotask(() => {
+            tx.error = new Error("IndexedDB delete failed")
+            tx.onabort?.()
+          })
+        },
+      }),
+    })
+  }
+  vi.stubGlobal("indexedDB", {
+    open: () => {
+      const request: { result?: unknown; onsuccess?: () => void } = { result: { transaction } }
+      queueMicrotask(() => request.onsuccess?.())
+      return request
+    },
+  })
 }
 
 const baseRecord = {
@@ -519,6 +571,242 @@ describe("BrowserStorage lifecycle contracts", () => {
     const legacy = await store.getHistory("legacy-omitted")
     expect(explicit?.retrievedSources).toEqual([])
     expect(legacy?.retrievedSources).toBeUndefined()
+  })
+
+  it("saves the answer without run metrics when only the metrics exceed the size limit", async () => {
+    const metrics = {
+      consensusMetrics: { factors: null, weights: null, new_info_rate: 0.5, score_basis: "weighted" as const },
+      critiqueActivity: [
+        { round: 2, kind: "debate" as const, attempted: 2, completed: 2, failed: 0, independent_reruns: 0 },
+      ],
+    }
+    const saved = Array.from({ length: 72 }, (_, i) => ({
+      ...baseRecord,
+      id: `saved-${i}`,
+      answer: "€".repeat(240_000),
+      ...(i === 0 ? metrics : {}),
+    }))
+    // Fills the limit exactly, so there is no room for the new run's metrics.
+    const fillRemaining = (history: typeof saved) => {
+      const empty = { ...baseRecord, id: "new-run", answer: "" }
+      const free = MAX_BACKUP_EXPORT_BYTES - calculateBackupSerializedBytes([empty, ...history], [])
+      return { ...empty, answer: "€".repeat(Math.floor(free / 3)) + "a".repeat(free % 3) }
+    }
+
+    // Leaving out the new run's metrics is enough: older runs keep theirs.
+    local.set("assembly:history", JSON.stringify(saved))
+    const store = new BrowserStorage()
+    const newRun = fillRemaining(saved)
+    await store.saveHistory({ ...newRun, ...metrics })
+    expect(await store.getHistory("new-run")).toEqual(newRun)
+    expect(await store.getHistory("saved-0")).toMatchObject(metrics)
+
+    // The answer only fits once older metrics go too.
+    local.set("assembly:history", JSON.stringify(saved))
+    const larger = fillRemaining([{ ...baseRecord, id: "saved-0", answer: saved[0].answer }, ...saved.slice(1)])
+    await store.saveHistory({ ...larger, ...metrics })
+    expect(await store.getHistory("new-run")).toEqual(larger)
+    const older = await store.getHistory("saved-0")
+    expect(older?.answer).toBe(saved[0].answer)
+    expect(older).not.toHaveProperty("consensusMetrics")
+  }, 30_000)
+
+  it("saves and imports without run metrics when browser storage has no room for them", async () => {
+    const metrics = { critiqueActivity: [] }
+    const store = new BrowserStorage()
+    await store.saveHistory({ ...baseRecord, id: "earlier" })
+    const setItem = window.localStorage.setItem
+    // Full, except for records without metrics.
+    window.localStorage.setItem = (key, value) => {
+      if (value.includes("critiqueActivity")) throw new DOMException("Full", "QuotaExceededError")
+      setItem(key, value)
+    }
+    await store.saveHistory({ ...baseRecord, ...metrics })
+    expect(await store.getHistory("run-1")).toEqual(baseRecord)
+
+    const imported = { ...baseRecord, id: "imported" }
+    await store.importJSON(JSON.stringify({ version: 1, history: [{ ...imported, ...metrics }], usage: [] }))
+    expect(await store.getHistory("imported")).toEqual(imported)
+    expect(await store.listHistory()).toHaveLength(3)
+  })
+
+  it("saves a finished answer without its metrics where History and Export read it", async () => {
+    const running = { ...baseRecord, answer: "", status: "running" }
+    const values = new Map<string, unknown>([["history", [running]]])
+    // IndexedDB only has room without metrics; localStorage would take both.
+    setIndexedDB(values, { rejectsWrite: (value) => JSON.stringify(value).includes("critiqueActivity") })
+    const store = new BrowserStorage()
+    await store.saveHistory({ ...baseRecord, critiqueActivity: [] })
+
+    expect(await store.listHistory()).toEqual([baseRecord])
+    expect(JSON.parse(await store.exportJSON()).history).toEqual([baseRecord])
+    expect(local.has("assembly:history")).toBe(false)
+  })
+
+  it("does not report a save or a clear that History and Export cannot see", async () => {
+    const running = { ...baseRecord, answer: "", status: "running" }
+    const values = new Map<string, unknown>([["history", [running]]])
+    setIndexedDB(values, { rejectsWrite: () => true })
+    const store = new BrowserStorage()
+
+    await expect(store.saveHistory(baseRecord)).rejects.toBeInstanceOf(StorageError)
+    await expect(store.clearHistory()).rejects.toBeInstanceOf(StorageError)
+    expect(await store.listHistory()).toEqual([running])
+    expect(local.has("assembly:history")).toBe(false)
+  })
+
+  it("still falls back to localStorage when IndexedDB opens but cannot be read", async () => {
+    setIndexedDB(new Map(), { rejectsWrite: () => true, readable: false })
+    local.set("assembly:history", "[]")
+    local.set("assembly:usage", "[]")
+    const store = new BrowserStorage()
+    await store.saveHistory(baseRecord)
+    expect(await store.listHistory()).toEqual([baseRecord])
+  })
+
+  it("measures the history once when it fits", async () => {
+    const store = new BrowserStorage()
+    const encode = vi.spyOn(TextEncoder.prototype, "encode")
+    await store.saveHistory({ ...baseRecord, critiqueActivity: [] })
+    expect(encode).toHaveBeenCalledTimes(1)
+    encode.mockRestore()
+  })
+
+  it.each(["running", "interrupted"])(
+    "does not replace a finished answer with the %s copy from an older backup",
+    async (status) => {
+      const store = new BrowserStorage()
+      await store.saveHistory({ ...baseRecord, id: "unfinished", answer: "", status })
+      await store.saveHistory({ ...baseRecord, id: "other" })
+      const backup = await store.exportJSON()
+      await store.saveHistory({ ...baseRecord, id: "unfinished", answer: "Finished later." })
+      await store.deleteHistory("other")
+
+      await store.importJSON(backup)
+      expect(await store.getHistory("unfinished")).toMatchObject({
+        answer: "Finished later.",
+        status: "completed",
+      })
+      expect(await store.getHistory("other")).not.toBeNull()
+    },
+  )
+
+  it("does not reopen a run that ended without an answer after the backup was made", async () => {
+    const store = new BrowserStorage()
+    await store.saveHistory({ ...baseRecord, answer: "", status: "running" })
+    const backup = await store.exportJSON()
+    await store.saveHistory({ ...baseRecord, answer: "", status: "failed" })
+
+    await store.importJSON(backup)
+    expect((await store.getHistory("run-1"))?.status).toBe("failed")
+  })
+
+  it("keeps stored run metrics when a backup from an older version has none", async () => {
+    const metrics = {
+      consensusMetrics: { factors: null, weights: null, new_info_rate: 0.5, score_basis: "weighted" as const },
+      critiqueActivity: [],
+    }
+    const store = new BrowserStorage()
+    await store.saveHistory({ ...baseRecord, ...metrics })
+    const olderBackup = (answer: string) =>
+      JSON.stringify({ version: 1, history: [{ ...baseRecord, answer }], usage: [] })
+
+    await store.importJSON(olderBackup(baseRecord.answer))
+    expect(await store.getHistory("run-1")).toEqual({ ...baseRecord, ...metrics })
+
+    // The metrics describe one answer, so they are not attached to another one.
+    await store.importJSON(olderBackup("A different answer."))
+    expect(await store.getHistory("run-1")).toEqual({ ...baseRecord, answer: "A different answer." })
+  })
+
+  it("imports a backup without its run metrics when only the metrics exceed the size limit", async () => {
+    const metrics = { critiqueActivity: [] }
+    const large = (id: string) => ({ ...baseRecord, id, answer: "€".repeat(240_000) })
+    const current = [{ ...large("current"), ...metrics }, ...Array.from({ length: 35 }, (_, i) => large(`current-${i}`))]
+    const older = Array.from({ length: 35 }, (_, i) => large(`backup-${i}`))
+    const last = { ...baseRecord, id: "backup-last", answer: "" }
+    const free = MAX_BACKUP_EXPORT_BYTES - calculateBackupSerializedBytes([...current, ...older, last], [])
+    const filled = { ...last, answer: "€".repeat(Math.floor(free / 3 / 2)) }
+    const filler = { ...last, id: "backup-filler", answer: "" }
+    const rest = MAX_BACKUP_EXPORT_BYTES
+      - calculateBackupSerializedBytes([...current, ...older, filled, filler], [])
+    const history = [...older, filled, { ...filler, answer: "€".repeat(Math.floor(rest / 3)) + "a".repeat(rest % 3) }]
+
+    local.set("assembly:history", JSON.stringify(current))
+    const store = new BrowserStorage()
+    await store.importJSON(JSON.stringify({
+      version: 1,
+      history: history.map((record) => ({ ...record, ...metrics })),
+      usage: [],
+    }))
+    expect(await store.listHistory()).toHaveLength(current.length + history.length)
+    expect(await store.getHistory("backup-last")).toEqual(filled)
+    // The runs that were already saved keep their metrics.
+    expect(await store.getHistory("current")).toMatchObject(metrics)
+
+    // Without room even for the answers, the message says what to do.
+    await expect(store.importJSON(JSON.stringify({ version: 1, history: [large("one-more")], usage: [] })))
+      .rejects.toThrow(/together exceed 50 MiB\. No saved data was changed\. .*delete runs/)
+    expect(await store.getHistory("one-more")).toBeNull()
+    expect(await store.getHistory("current")).toMatchObject(metrics)
+  }, 30_000)
+
+  it("round-trips run metrics with zeros and keeps older records without them", async () => {
+    const metrics = {
+      consensusMetrics: {
+        factors: {
+          agreement: 1,
+          calibrated_confidence: 0.7,
+          evidence_quality: 0,
+          contradiction_ratio: 0,
+          stability: 0,
+        },
+        weights: null,
+        new_info_rate: 0,
+        score_basis: "no_sources" as const,
+      },
+      critiqueActivity: [
+        { round: 2, kind: "debate" as const, attempted: 2, completed: 0, failed: 2, independent_reruns: 0 },
+      ],
+    }
+    const source = new BrowserStorage()
+    await source.saveHistory({ ...baseRecord, id: "with-metrics", ...metrics })
+    await source.saveHistory({ ...baseRecord, id: "no-critiques", critiqueActivity: [] })
+    await source.saveHistory({ ...baseRecord, id: "legacy" })
+    const exported = await source.exportJSON()
+
+    local.clear()
+    const restored = new BrowserStorage()
+    await restored.importJSON(exported)
+
+    expect(await restored.getHistory("with-metrics")).toMatchObject(metrics)
+    expect((await restored.getHistory("no-critiques"))?.critiqueActivity).toEqual([])
+    const legacy = await restored.getHistory("legacy")
+    expect(legacy).not.toHaveProperty("consensusMetrics")
+    expect(legacy).not.toHaveProperty("critiqueActivity")
+  })
+
+  it("restores run metrics from a backup after an older version removed them", async () => {
+    const consensusMetrics = {
+      factors: null,
+      weights: null,
+      new_info_rate: 0.5,
+      score_basis: "weighted" as const,
+    }
+    const store = new BrowserStorage()
+    await store.saveHistory({ ...baseRecord, consensusMetrics, critiqueActivity: [] })
+    const backup = await store.exportJSON()
+
+    // An older version rewrites the record with only the fields it knows.
+    await store.saveHistory(baseRecord)
+    expect(await store.getHistory("run-1")).toEqual(baseRecord)
+
+    await store.importJSON(backup)
+    expect(await store.getHistory("run-1")).toEqual({
+      ...baseRecord,
+      consensusMetrics,
+      critiqueActivity: [],
+    })
   })
 
   it("serializes concurrent saveHistory mutations without dropping updates", async () => {

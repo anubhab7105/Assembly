@@ -3975,9 +3975,11 @@ html.comfort-reduce-3d .cin-watch-float {
   margin-inline: auto;
 }
 
+/* Stacked above the sidebar on narrow screens, so it must not shrink: its
+   content would be cut off and the composer would cover the sidebar. */
 .ag-chat-main {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 0 auto;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
@@ -4373,7 +4375,7 @@ html.comfort-reduce-3d .cin-watch-float {
 
 .ag-meter-row {
   display: grid;
-  grid-template-columns: 92px minmax(0, 1fr) 36px;
+  grid-template-columns: 100px minmax(0, 1fr) minmax(36px, auto);
   align-items: center;
   gap: 8px;
   color: var(--muted-foreground);
@@ -4399,6 +4401,29 @@ html.comfort-reduce-3d .cin-watch-float {
   font-family: var(--font-mono);
   font-size: 0.7rem;
   text-align: right;
+}
+
+.ag-metric-help {
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+}
+
+.ag-metric-help > summary {
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.ag-metric-help dl {
+  margin: 6px 0 0;
+}
+
+.ag-metric-help dt {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.ag-metric-help dd {
+  margin: 0 0 6px;
 }
 
 .ag-section {
@@ -4586,6 +4611,12 @@ html.comfort-reduce-3d .cin-watch-float {
   opacity: 0.7;
 }
 
+/* Long URLs wrap instead of scrolling the log sideways. */
+.ag-trace-row span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .ag-trace-row[data-type="success"] span {
   color: var(--success);
 }
@@ -4639,6 +4670,7 @@ html.comfort-reduce-3d .cin-watch-float {
   }
 
   .ag-chat-main {
+    flex-shrink: 1;
     height: 100%;
     overflow: hidden;
   }

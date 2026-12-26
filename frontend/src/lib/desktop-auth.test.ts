@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { ApiClient } from "./api-client"
 import {
@@ -99,6 +100,20 @@ describe("desktop-auth trust boundary", () => {
     expect("ASSEMBLY_TOKEN" in window).toBe(false)
     expect(localStorage.length).toBe(0)
     expect(sessionStorage.length).toBe(0)
+  })
+
+  it("stops a run through the desktop shell without a direct request", async () => {
+    window.ASSEMBLY_APP_MODE = "desktop"
+    const invokeMock = vi.fn(async () => ({ status: 202, status_text: "Accepted", body: "{}" }))
+    attachTauriInvoke(invokeMock)
+    const fetchSpy = vi.fn()
+    globalThis.fetch = fetchSpy as unknown as typeof fetch
+
+    await ApiClient.cancelRun("run-0123456789ab")
+    expect(invokeMock).toHaveBeenCalledWith("desktop_backend_request", {
+      operation: { op: "run_cancel", run_id: "run-0123456789ab" },
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 
   it("uses single-use scoped run_stream ticket only in header and scrubs errors", async () => {

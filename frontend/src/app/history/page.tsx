@@ -135,10 +135,12 @@ export default function HistoryPage() {
       await storage.importJSON(await file.text())
       await load()
       toast({ title: "Import complete", description: "History and usage were imported.", variant: "success" })
-    } catch {
+    } catch (error) {
       toast({
         title: "Import failed",
-        description: "Check that this is a valid Assembly history export and try again.",
+        description: error instanceof Error
+          ? error.message
+          : "Check that this is a valid Assembly history export and try again.",
         variant: "danger",
       })
     } finally {
@@ -315,7 +317,7 @@ export default function HistoryPage() {
                         </div>
                       </div>
                       <div className="cin-run-card-actions">
-                        {consensus !== null && <span className="cin-agree-pill">{consensus}% agree</span>}
+                        {consensus !== null && <span className="cin-agree-pill">{consensus}% consensus</span>}
                         <span className="cin-open-link" aria-hidden>
                           Open
                           <ArrowRight className="size-4" />

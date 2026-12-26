@@ -11,19 +11,27 @@ import {
   normalizeConfidenceLabel,
   normalizeDisagreement,
   normalizeTeamMembers,
+  openDisagreement,
   resolveDisagreements,
   type ActivityFeedEntry,
   type AgentStatusData,
   type SourceData,
 } from "@/lib/events"
 import { citationMetadata } from "@/lib/events"
+import {
+  consensusMetricsFromEvent,
+  normalizeCritiqueActivityList,
+  upsertCritiqueActivity,
+  type ConsensusMetrics,
+  type CritiqueActivity,
+} from "@/lib/run-metrics"
 import { requiresCapacityConfirmation } from "@/lib/capacity-confirmation"
 import { storage, type HistoryRecord, type HistoryTeamMember } from "@/lib/storage"
 import { liveRun } from "@/lib/live-run"
 import { env } from "@/lib/env"
 import { ServerStatusBanner } from "@/components/server-status-banner"
 import { evaluateGate, gateChipText, type DiversityGate } from "@/lib/diversity-gate"
-import { failureMessage, isPresentableRun } from "@/lib/run-outcome"
+import { failureMessage, isPresentableRun, withSaveResult } from "@/lib/run-outcome"
 import { makeChatStatus, type ChatStatus } from "@/lib/chat-status"
 import {
   InvalidAttachmentEncodingError,
@@ -196,6 +204,7 @@ function ChatWorkspaceContent() {
   } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const threadEndRef = useRef<HTMLDivElement>(null)
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [status, setStatus] = useState<ChatStatus | null>(null)
   const [selection, setSelection] = useState<ModelSelection>({ selected: [], pins: {} })
@@ -618,6 +627,8 @@ function ChatWorkspaceContent() {
 
     let finalAnswer = ""
     let consensus: number | null = null
+    let consensusMetrics: ConsensusMetrics | null = null
+    let critiqueActivity: CritiqueActivity[] | null = null
     let confidence: "High" | "Moderate" | "Low" | null = null
     let agentCount: number | null = null
     let providers: string[] = []
@@ -861,10 +872,16 @@ function ChatWorkspaceContent() {
             }
             pushStreamFeed(`Searching: ${eventRecord.url}`, "info", event.timestamp)
           }
+          if (event.event_type === "consensus.updated") {
+            consensusMetrics = consensusMetricsFromEvent(eventRecord)
+          }
+          if (event.event_type === "critique.activity") {
+            critiqueActivity = upsertCritiqueActivity(critiqueActivity, eventRecord)
+          }
           if (event.event_type === "disagreement.opened" && eventRecord) {
             const item = normalizeDisagreement(eventRecord)
             if (item) {
-              disagreements = [...disagreements, item]
+              disagreements = openDisagreement(disagreements, item)
               pushStreamFeed(`Disagreement logged: ${item.issue}`, "warning", event.timestamp)
             }
           }
@@ -875,6 +892,8 @@ function ChatWorkspaceContent() {
           if (event.event_type === "execution.completed") {
             finalAnswer = eventData?.answer ?? ""
             consensus = eventData?.consensus_score ?? null
+            critiqueActivity =
+              normalizeCritiqueActivityList(eventRecord?.critique_activity) ?? critiqueActivity
             confidence = normalizeConfidenceLabel(eventData?.confidence_label)
             agentCount = eventData?.agent_count ?? null
             providers = eventData?.providers_used ?? []
@@ -944,21 +963,28 @@ function ChatWorkspaceContent() {
             })
           }
           if (event.event_type === "run.finished" && Array.isArray(event.usage)) {
-            void storage.setUsage(event.usage as UsageEntry[])
+            void storage.setUsage(event.usage as UsageEntry[]).catch(() => {})
           }
         },
       )
 
       const result = await runPromise
 
-      const persistFinalRecord = async (record: HistoryRecord) => {
+      // Returns why the run could not be saved, or null once it is saved.
+      const persistFinalRecord = async (record: HistoryRecord): Promise<string | null> => {
         const finalSnapshot = executionStateFromHistory(record)
         setSessionTurns((prev) =>
           prev.map((turn) =>
             turn.runId === runId ? { ...turn, persistedState: finalSnapshot } : turn,
           ),
         )
-        await storage.saveHistory(record)
+        try {
+          await storage.saveHistory(record)
+          return null
+        } catch (error) {
+          // The run itself ended as recorded: keep showing it, and say it was not saved.
+          return error instanceof Error ? error.message : "The run could not be saved on this device."
+        }
       }
 
       if (!isPresentableRun({ status: result.status, finalAnswer })) {
@@ -972,7 +998,7 @@ function ChatWorkspaceContent() {
           elapsedSeconds ?? Math.max(0, Math.round((Date.now() - runStartedAt) / 1000))
         if (failedStatus === "failed") liveRun.failOutcome(runId, outcomeMessage)
         pushStreamFeed(outcomeMessage, "error")
-        await persistFinalRecord({
+        const saveError = await persistFinalRecord({
           id: runId,
           sessionId: activeSessionId,
           question: questionForRun,
@@ -981,6 +1007,8 @@ function ChatWorkspaceContent() {
           created_at: new Date().toISOString(),
           minutes: effectiveTier,
           consensus,
+          consensusMetrics: consensusMetrics ?? undefined,
+          critiqueActivity: critiqueActivity ?? undefined,
           confidence,
           agentCount,
           providers,
@@ -999,13 +1027,13 @@ function ChatWorkspaceContent() {
         })
         liveRun.clear(runId)
         if (isCurrentLaunch()) {
-          setStatus(makeChatStatus(outcomeMessage, "error"))
+          setStatus(makeChatStatus(withSaveResult(outcomeMessage, failedStatus, saveError), "error"))
           setLoading(false)
         }
         return
       }
 
-      await persistFinalRecord({
+      const saveError = await persistFinalRecord({
         id: runId,
         sessionId: activeSessionId,
         question: questionForRun,
@@ -1014,6 +1042,8 @@ function ChatWorkspaceContent() {
         created_at: new Date().toISOString(),
         minutes: effectiveTier,
         consensus,
+        consensusMetrics: consensusMetrics ?? undefined,
+        critiqueActivity: critiqueActivity ?? undefined,
         confidence,
         agentCount,
         providers,
@@ -1033,6 +1063,7 @@ function ChatWorkspaceContent() {
       })
       liveRun.clear(runId)
       if (isCurrentLaunch()) {
+        if (saveError) setStatus(makeChatStatus(saveError, "error"))
         setLoading(false)
       }
     } catch (err) {
@@ -1055,6 +1086,8 @@ function ChatWorkspaceContent() {
             created_at: new Date().toISOString(),
             minutes: actualTier,
             consensus,
+            consensusMetrics: consensusMetrics ?? undefined,
+            critiqueActivity: critiqueActivity ?? undefined,
             confidence,
             agentCount,
             providers,
@@ -1485,12 +1518,13 @@ function ChatWorkspaceContent() {
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation()
-                                    liveRun.cancel(entry.runId)
+                                    setStoppingRunId(entry.runId)
+                                    liveRun.stop(entry.runId, (runId) => ApiClient.cancelRun(runId))
                                   }}
                                   className="ag-stop-btn"
                                 >
                                   <Square className="size-3" aria-hidden />
-                                  Stop
+                                  {stoppingRunId === entry.runId ? "Stopping…" : "Stop"}
                                 </button>
                               </div>
                             </div>

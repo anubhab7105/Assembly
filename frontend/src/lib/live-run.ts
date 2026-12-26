@@ -15,12 +15,15 @@ export interface LiveRunSnapshot {
 
 interface LiveRunRecord extends LiveRunSnapshot {
   controller: AbortController
+  stopping?: boolean
   listeners: Set<() => void>
   seenEvents: Set<string>
 }
 
 const records = new Map<string, LiveRunRecord>()
 export const MAX_LIVE_RUN_EVENTS = 5000
+/** Longest wait for a stopped run's last events before its stream is closed. */
+export const STOP_GRACE_MS = 3000
 
 function notify(record: LiveRunRecord) {
   record.listeners.forEach((listener) => listener())
@@ -102,11 +105,38 @@ export const liveRun = {
     notify(record)
   },
 
+  /**
+   * Stop a run but keep its last events, such as the outcome of a critique that
+   * ended just before. The stream closes at once if the server cannot be asked,
+   * the run has no server ID yet, or Stop is pressed again.
+   */
+  stop(id: string, requestCancel: (runId: string) => Promise<void>) {
+    const record = records.get(id)
+    if (!record) return false
+    const runId = record.events.find((event) => event.event_type === "run.started")?.run_id
+    if (record.terminal || record.stopping || typeof runId !== "string") return liveRun.cancel(id)
+    record.stopping = true
+    const close = () => {
+      if (records.get(id) === record) liveRun.cancel(id)
+    }
+    setTimeout(close, STOP_GRACE_MS)
+    requestCancel(runId).catch(close)
+    return true
+  },
+
+  /**
+   * Close the stream now. The server cancels the run when it notices. A run
+   * that already ended keeps its outcome; only its open stream is closed.
+   */
   cancel(id: string) {
     const record = records.get(id)
-    if (!record || record.terminal) return false
+    if (!record) return false
     record.controller.abort()
-    record.events.push({ event_type: "execution.cancelled", data: {} })
+    if (record.terminal) return false
+    // The server may have reported it already, before a slow end of the stream.
+    if (!record.events.some((event) => event.event_type === "execution.cancelled")) {
+      record.events.push({ event_type: "execution.cancelled", data: {} })
+    }
     record.terminal = true
     record.status = "cancelled"
     record.elapsedSeconds = Math.max(0, Math.round((Date.now() - record.startedAt) / 1000))

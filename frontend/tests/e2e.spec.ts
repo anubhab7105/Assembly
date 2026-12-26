@@ -1,3 +1,5 @@
+import http from "node:http"
+import type { AddressInfo } from "node:net"
 import { test, expect } from "@playwright/test"
 
 const CANARY_KEY = "sk-CANARY-123456789-TEST-KEY"
@@ -40,6 +42,8 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await page.route("**/api/run", async route => {
       const body = [
         `data: ${JSON.stringify({ event_type: "team.ready", execution_id: "run-1", seq: 1, data: { roles: [] }, timestamp: new Date().toISOString() })}`,
+        `data: ${JSON.stringify({ event_type: "critique.activity", execution_id: "run-1", seq: 2, data: { round: 2, kind: "debate", attempted: 2, completed: 1, failed: 1, independent_reruns: 0 }, timestamp: new Date().toISOString() })}`,
+        `data: ${JSON.stringify({ event_type: "consensus.updated", execution_id: "run-1", seq: 2, data: { score: 0.62, new_info_rate: 0, decision: "FINALIZE", reason: "Done", round: 2, score_basis: "weighted", factors: { agreement: 1, calibrated_confidence: 0.71, evidence_quality: 0.42, contradiction_ratio: 0.17, stability: 1 }, weights: { agreement: 0.3, confidence: 0.2, evidence: 0.25, contradiction: 0.15, stability: 0.1 } }, timestamp: new Date().toISOString() })}`,
         `data: ${JSON.stringify({ event_type: "execution.completed", execution_id: "run-1", seq: 2, data: { status: "completed", answer: "Mock answer [1].", sources: [{ title: "Cited fixture", url: "https://example.test/cited" }], confidence_label: "Moderate", consensus_score: 0.9, agent_count: 2, providers_used: ["groq"], tokens_used: 10, debate_rounds: 1, elapsed_seconds: 1 } })}`,
         `data: ${JSON.stringify({ event_type: "run.finished", run_id: "run-1", status: "completed", usage: [{ provider: "run", model: "", count: 1, tokens: 10 }] })}`,
       ].join("\n\n")
@@ -192,6 +196,131 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expect(page.getByText("Confidence: Moderate")).toBeVisible()
     // N-07: frozen post-run summary instead of forming-state.
     await expect(sidebar).toContainText("2 agents served this run.")
+
+    // Backend metrics and critique counts, both live and after reopening the saved run.
+    const expectRecordedMetrics = async () => {
+      const meters = sidebar.locator(".ag-meter-row")
+      await expect(meters.filter({ hasText: "Confidence" }).locator("b")).toHaveText("71%")
+      await expect(meters.filter({ hasText: "Evidence quality" }).locator("b")).toHaveText("42%")
+      await expect(meters.filter({ hasText: "Contradictions" }).locator("b")).toHaveText("17%")
+      await expect(meters.filter({ hasText: "New info" }).locator("b")).toHaveText("0%")
+      await expect(sidebar.getByRole("region", { name: "Critiques" })).toContainText(
+        "2 attempted · 1 completed · 1 failed",
+      )
+    }
+    await expectRecordedMetrics()
+    await page.reload()
+    await expectRecordedMetrics()
+
+    // On narrow screens the sidebar sits below the chat. The answer must stay
+    // readable and the composer must not cover the sidebar.
+    for (const width of [390, 768]) {
+      await page.setViewportSize({ width, height: 844 })
+      await expect.poll(() => page.evaluate(() => {
+        const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect()
+        const thread = document.querySelector(".ag-chat-thread-scroll")!
+        return {
+          answerCutOff: thread.scrollHeight - thread.clientHeight > 1,
+          composerCoversSidebar: box(".ag-composer-footer-wrap").bottom > box(".ag-right-sidebar").top + 1,
+          scrollsSideways: document.documentElement.scrollWidth > window.innerWidth,
+        }
+      })).toEqual({ answerCutOff: false, composerCoversSidebar: false, scrollsSideways: false })
+    }
+  })
+
+  test("Stop keeps a critique outcome that had not reached the browser yet", async ({ page }) => {
+    // A real server, because page.route cannot hold a stream open.
+    let sendRest: () => void = () => {}
+    const server = http.createServer((req, res) => {
+      const cors = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "*",
+        "Access-Control-Allow-Methods": "POST",
+      }
+      req.resume()
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, cors).end()
+        return
+      }
+      if (req.url?.endsWith("/cancel")) {
+        res.writeHead(202, cors).end("{}")
+        sendRest()
+        return
+      }
+      res.writeHead(200, { ...cors, "Content-Type": "text/event-stream" })
+      const send = (event: object) => res.write(`data: ${JSON.stringify(event)}\n\n`)
+      const counts = { round: 2, kind: "debate", attempted: 2, completed: 0, failed: 0, independent_reruns: 0 }
+      send({ event_type: "run.started", run_id: "run-1" })
+      send({ event_type: "team.ready", data: { roles: [] } })
+      send({ event_type: "critique.activity", data: counts })
+      // One critique ends now, but its event is only sent after Stop.
+      sendRest = () => {
+        send({ event_type: "critique.activity", data: { ...counts, completed: 1 } })
+        send({ event_type: "execution.cancelled", data: { status: "cancelled" } })
+        // The stream stays open, so the page has to close it after Stop's deadline.
+        send({ event_type: "run.finished", run_id: "run-1", status: "cancelled" })
+      }
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    try {
+      await page.route("**/api/run", (route) => route.continue({ url: `${origin}/api/run` }))
+      await page.route("**/api/run/*/cancel", (route) =>
+        route.continue({ url: origin + new URL(route.request().url()).pathname }),
+      )
+      await page.goto("/settings")
+      await unlockVault(page)
+      for (const provider of ["groq", "openrouter"]) {
+        const card = page.getByTestId(`provider-card-${provider}`)
+        await card.locator('input[type="password"]').fill(CANARY_KEY)
+        await card.getByRole("button", { name: /Test Saved Key|Save & Test/i }).click()
+        await expect(card.getByTestId(`test-result-${provider}`)).toContainText(/valid/i, { timeout: 10000 })
+      }
+      await page.getByRole("link", { name: /Back to investigation/i }).click()
+      await page.locator("#research-question").fill("Stop me in a debate")
+      await page.getByRole("button", { name: /Start run/i }).click()
+
+      const critiques = page.getByTestId("execution-details-sidebar").getByRole("region", { name: "Critiques" })
+      await expect(critiques).toContainText("0 completed · 0 failed · 2 in progress")
+      await page.getByRole("button", { name: "Stop", exact: true }).click()
+      const outcome = "2 attempted · 1 completed · 0 failed · 1 without a recorded outcome"
+      await expect(critiques).toContainText(outcome)
+      await expect(page.getByText("Run cancelled before completing.").first()).toBeVisible()
+      await page.reload()
+      await expect(critiques).toContainText(outcome)
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  })
+
+  test("an answer that cannot be saved stays on screen and is reported as unsaved", async ({ page }) => {
+    // IndexedDB can be read but has no room for the answer. localStorage has.
+    await page.addInitScript(() => {
+      const put = IDBObjectStore.prototype.put
+      IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+        if (args[1] === "history" && JSON.stringify(args[0]).includes("Mock answer")) {
+          throw new DOMException("Full", "QuotaExceededError")
+        }
+        return put.apply(this, args)
+      }
+    })
+    await page.goto("/settings")
+    await unlockVault(page)
+    for (const provider of ["groq", "openrouter"]) {
+      const card = page.getByTestId(`provider-card-${provider}`)
+      await card.locator('input[type="password"]').fill(CANARY_KEY)
+      await card.getByRole("button", { name: /Test Saved Key|Save & Test/i }).click()
+      await expect(card.getByTestId(`test-result-${provider}`)).toContainText(/valid/i, { timeout: 10000 })
+    }
+    await page.getByRole("link", { name: /Back to investigation/i }).click()
+    await page.locator("#research-question").fill("Is there room for this?")
+    await page.getByRole("button", { name: /Start run/i }).click()
+
+    await expect(page.getByText(/Couldn't save data on this device/)).toBeVisible()
+    await expect(page.getByText(/Mock answer/).first()).toBeVisible()
+    await expect(page.getByText("Confidence: Moderate")).toBeVisible()
+    expect(await page.evaluate(() => localStorage.getItem("assembly:history"))).toBeNull()
   })
 
   test("rechecks availability after a cached quota cooldown block", async ({ page }) => {

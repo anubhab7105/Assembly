@@ -437,6 +437,17 @@ async def _execute_run(
                     "usage": usage,
                 }
             )
+        elif result_status == "cancelled":
+            # Stopped by the user, so there is no failure to explain.
+            await entry.queue.put(
+                {
+                    "event_type": "run.finished",
+                    "run_id": run_id,
+                    "status": result_status,
+                    "usage": usage,
+                    "stage": stage_holder["stage"],
+                }
+            )
         else:
             # The orchestrator settled without an exception but did not
             # complete (e.g. status "failed"): emit safe diagnostics so the
@@ -444,7 +455,7 @@ async def _execute_run(
             stage = stage_holder["stage"]
             code = "execution_failed"
             logger.error(
-                f"Run     │ {run_id} failed stage={stage} code={code} "
+                f"Run     │ {run_id[:8]}... failed stage={stage} code={code} "
                 f"events={stage_holder['events']} status={result_status}"
             )
             await entry.queue.put(
@@ -469,13 +480,13 @@ async def _execute_run(
             }
         )
     except Exception as exc:  # noqa: BLE001 — run must finish as an event, not a crash
-        # Safe diagnostics only: run ID, stage, exception class, sanitized
+        # Safe diagnostics only: start of the run ID, stage, exception class, sanitized
         # code. Never log keys, bodies, auth headers, or the raw message.
         stage = stage_holder["stage"]
         error_class = type(exc).__name__[:64]
         code = _failure_code_for(exc)
         logger.error(
-            f"Run     │ {run_id} failed stage={stage} "
+            f"Run     │ {run_id[:8]}... failed stage={stage} "
             f"error={error_class} code={code} events={stage_holder['events']}"
         )
         await entry.queue.put(
@@ -502,6 +513,28 @@ async def _execute_run(
         provider_keys.clear()
         if search_keys is not None:
             search_keys.clear()
+
+
+@router.post("/{run_id}/cancel")
+async def cancel_run(run_id: str, request: Request) -> JSONResponse:
+    """Cancel a run but leave its stream open, so the last events still arrive.
+
+    Closing the stream also cancels the run, but loses what was not sent yet,
+    such as the outcome of a critique that had just ended. The ID is only known
+    to the client that started the run.
+    """
+    ip = client_ip(request)
+    # Before the lookup, so that a right guess after too many wrong ones fails
+    # too. If this refuses a real Stop, the browser closes the stream instead.
+    await check_rate_limit(
+        f"ip:{ip}", "stop_run", settings.rate_limit_invalid_per_min_per_ip, 60
+    )
+    entry = _runs.get(run_id)
+    if entry is None or entry.ip != ip:
+        return JSONResponse(status_code=404, content={"detail": "Run not found."})
+    if entry.task is not None and not entry.task.done():
+        _finish_stream_entry(entry)
+    return JSONResponse(status_code=202, content={"status": "cancelling"})
 
 
 @router.post("", response_class=StreamingResponse)
