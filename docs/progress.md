@@ -17,6 +17,11 @@
 - Local workflow equivalents passed: npm audit gate (zero blocking high/critical), its 12 regressions, six CSP checks, lint, TypeScript, production export, three public-site checks, all 184 configured frontend CI unit tests, and all 32 Playwright cases. The backend dependency audit returned zero findings; Ruff, event schema, SQLite migrations and 940 offline tests passed (three skipped), with 90% coverage and a valid 63-file Cobertura report. The contribution diff passed a secret scan.
 - An extra all-source jsdom Vitest run, broader than the workflow's selected suites, still reports two cases outside this contribution: the reduced-motion file read uses a non-file URL in jsdom, and the diversity-gate text expectation differs from the current wording. Those source files and the Vitest configuration match upstream main. The workflow's storage configuration runs reduced-motion successfully. No real provider call or hosted workflow was started.
 
+## 2026-12-26 — Benchmark follow-up (split from PR #214): fix family accounting in `bench/run_assembly.py`
+
+- **Family reporting (`bench/run_assembly.py`)**: Updated `_answered_families()` to count `ok=True` calls even without token telemetry (retaining `total_tokens > 0` for legacy entries without an `ok` key) and return `[]` for non-empty call logs with only failed entries; updated `_routed_families()` to prefer `active_assignments` and `assigned_family`; and added `_missing_pinned_families()` so never-run collision-rerouted replacements with `historical_completed` rows do not trigger false-positive retries.
+- **Validation**: Added unit tests in `tests/test_bench_assembly.py`.
+
 ## 2026-12-17 — Issue #172: production site metadata and discovery
 
 - The public homepage, six other public pages, sitemap, robots and `llms.txt` now agree on `https://getassembly.vercel.app`. The discovery file directs readers to the repository and local setup guide.
