@@ -523,63 +523,65 @@ export function KeysManager() {
       ? "Remove all saved keys from this browser and the OS credential store? This cannot be undone."
       : "Remove all saved keys from this browser? This cannot be undone."
     if (!confirm(promptMessage)) return
-    invalidateVerificationGenerations(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
+    setClearingDesktopStore(true)
     try {
-      await globalVault.clearAll()
-    } catch {
-      resetTestingStatuses(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
-      toast({
-        title: "Unable to clear saved keys",
-        description: "Browser storage rejected the deletion, so some keys may still be saved. Try again or clear browser/site data.",
-        variant: "danger",
-      })
-      return
-    }
-    // Browser credentials are cleared in both web and desktop modes. Remove
-    // their verification records regardless of whether the optional desktop
-    // credential store can also be reached.
-    void clearProviderVerifications(TARGET_PROVIDERS.map((provider) => provider.id))
-
-    let desktopStoreCleared = true
-    if (isDesktop) {
-      setClearingDesktopStore(true)
+      invalidateVerificationGenerations(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
       try {
-        await ApiClient.clearAllKeys()
-        setDesktopStoreClearPending(false)
+        await globalVault.clearAll()
       } catch {
-        desktopStoreCleared = false
-        setDesktopStoreClearPending(true)
-        // The OS-backed keys were not confirmed deleted. Keep their state
-        // retryable rather than leaving invalidated checks stuck at testing.
         resetTestingStatuses(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
-      } finally {
-        setClearingDesktopStore(false)
+        toast({
+          title: "Unable to clear saved keys",
+          description: "Browser storage rejected the deletion, so some keys may still be saved. Try again or clear browser/site data.",
+          variant: "danger",
+        })
+        return
       }
-    } else {
-      setDesktopStoreClearPending(false)
-    }
-    setNeedsUnlock(false)
-    setUnlockError(null)
-    setSavedKeys({})
-    setInputs({})
-    setStatuses({})
-    setVerifications({})
-    setTavilyInput("")
-    setUniversalInput("")
-    setPassphrase("")
-    if (desktopStoreCleared) {
-      toast({
-        title: "Keys cleared",
-        description: isDesktop
-          ? "Browser-stored and OS-stored keys were removed."
-          : "Browser-stored keys were removed.",
-      })
-    } else {
-      toast({
-        title: "Browser keys cleared; desktop store not confirmed",
-        description: "Browser-stored keys were removed, but the desktop credential-store request failed. Some OS-stored keys may remain; use Retry OS clear after reconnecting.",
-        variant: "warning",
-      })
+      // Browser credentials are cleared in both web and desktop modes. Remove
+      // their verification records regardless of whether the optional desktop
+      // credential store can also be reached.
+      void clearProviderVerifications(TARGET_PROVIDERS.map((provider) => provider.id))
+
+      let desktopStoreCleared = true
+      if (isDesktop) {
+        try {
+          await ApiClient.clearAllKeys()
+          setDesktopStoreClearPending(false)
+        } catch {
+          desktopStoreCleared = false
+          setDesktopStoreClearPending(true)
+          // The OS-backed keys were not confirmed deleted. Keep their state
+          // retryable rather than leaving invalidated checks stuck at testing.
+          resetTestingStatuses(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
+        }
+      } else {
+        setDesktopStoreClearPending(false)
+      }
+      setNeedsUnlock(false)
+      setUnlockError(null)
+      setSavedKeys({})
+      setInputs({})
+      setStatuses({})
+      setVerifications({})
+      setTavilyInput("")
+      setUniversalInput("")
+      setPassphrase("")
+      if (desktopStoreCleared) {
+        toast({
+          title: "Keys cleared",
+          description: isDesktop
+            ? "Browser-stored and OS-stored keys were removed."
+            : "Browser-stored keys were removed.",
+        })
+      } else {
+        toast({
+          title: "Browser keys cleared; desktop store not confirmed",
+          description: "Browser-stored keys were removed, but the desktop credential-store request failed. Some OS-stored keys may remain; use Retry OS clear after reconnecting.",
+          variant: "warning",
+        })
+      }
+    } finally {
+      setClearingDesktopStore(false)
     }
   }
 
