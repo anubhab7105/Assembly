@@ -46,7 +46,7 @@ from src.orchestration.composer import (
     extract_claim_source_candidates,
 )
 from src.orchestration.consensus import ConsensusEngine, ConsensusReport
-from src.orchestration.debate import DebateManager
+from src.orchestration.debate import DebateManager, RoundDeadlineExceeded
 from src.orchestration.planner import Planner, extract_current_question
 from src.orchestration.time_controller import (
     Deadline,
@@ -141,6 +141,7 @@ class ExecutionResult:
         call_log: list | None = None,
         missing_roles: list[str] | None = None,
         agent_outcomes: list[dict] | None = None,
+        active_assignments: list[dict] | None = None,
     ):
         self.answer = answer
         self.sources = sources
@@ -165,6 +166,9 @@ class ExecutionResult:
         self.call_log = call_log or []
         self.missing_roles = missing_roles or []
         self.agent_outcomes = agent_outcomes or []
+        # Latest active assignment and attempt outcome per agent, kept separate
+        # from completed-output provenance in `routing`.
+        self.active_assignments = active_assignments or []
 
 
 _FAILED_POSITION = FAILED_POSITION
@@ -890,7 +894,27 @@ class Orchestrator:
             # Send agent info to frontend
             agent_info = agent_manager.get_agent_info()
 
-            # Track which providers are being used
+            # Track which providers produced a completed output (fall back to
+            # active assignments only until the first completed output lands).
+            completed_output_providers: set[str] = set()
+
+            def _refresh_providers_used(
+                new_outputs: list[AgentOutput] | None = None,
+            ) -> list[str]:
+                for out in new_outputs or ():
+                    if _output_succeeded(out):
+                        prov = str(getattr(out, "provider", "") or "").strip()
+                        if prov and prov != "unknown":
+                            completed_output_providers.add(prov)
+                if completed_output_providers:
+                    return sorted(completed_output_providers)
+                active_providers = {
+                    a.provider.provider_name
+                    for a in agent_manager.agents.values()
+                    if getattr(getattr(a, "provider", None), "provider_name", "")
+                }
+                return sorted(active_providers)
+
             providers_used = list(
                 {a.get("provider_name", "unknown") for a in agent_info}
             )
@@ -1085,6 +1109,9 @@ class Orchestrator:
                 question + attachment_context,
                 timeout_s=deadline.timeout_for_call(),
             )
+            agent_manager.sync_round_outputs(outputs)
+            agent_manager.reroute_critic_family_collisions(agents)
+            providers_used = _refresh_providers_used(outputs)
 
             # Aggregate token usage from independent solving phase
             for o in outputs:
@@ -1161,6 +1188,7 @@ class Orchestrator:
                     providers_used=providers_used,
                     status="failed_partial",
                     routing=agent_manager.get_agent_info(),
+                    active_assignments=agent_manager.get_active_assignments(),
                     degraded=True,
                     warnings=partial_warnings,
                     call_log=list(call_log),
@@ -1307,6 +1335,8 @@ class Orchestrator:
                     if challenged is not None:
                         outputs, consensus_result, challenge = challenged
                         if challenge is not None:
+                            agent_manager.sync_round_outputs([challenge])
+                            providers_used = _refresh_providers_used([challenge])
                             total_tokens += challenge.tokens_used
                             budget.record_tokens(challenge.tokens_used)
                             _record_call(
@@ -1347,12 +1377,6 @@ class Orchestrator:
                         label = agent_manager.reroute_open_circuit(agent)
                         if label is not None:
                             agents[idx] = agent_manager.agents[agent.agent_id]
-                            providers_used = sorted(
-                                {
-                                    a.provider.provider_name
-                                    for a in agent_manager.agents.values()
-                                }
-                            )
                             await emit_event(
                                 ProgressEventType.AGENT_STATUS,
                                 {
@@ -1371,20 +1395,74 @@ class Orchestrator:
                                 "healthy fallback; keeping original model"
                             )
 
+                collision_reroutes = agent_manager.reroute_critic_family_collisions(
+                    agents
+                )
+                if collision_reroutes:
+                    for agent_id, label in collision_reroutes:
+                        await emit_event(
+                            ProgressEventType.AGENT_STATUS,
+                            {
+                                "role": "critic",
+                                "activity": (
+                                    f"Rerouted {agent_id} (critic) to {label} to "
+                                    "preserve solver-critic family independence."
+                                )[:500],
+                                "state": state_machine.state.value,
+                            },
+                        )
+
                 # Run debate round
                 prev_outputs = list(outputs)
                 prev_contradiction = float(
                     (consensus_result.factors or {}).get("contradiction_ratio", 0.0)
                     or 0.0
                 )
-                outputs = await debate_manager.run_debate_round(
-                    agents=agents,
-                    current_outputs=outputs,
-                    question=question,
-                    round_number=round_number,
-                    timeout_s=deadline.timeout_for_call(),
-                    attachment_context=attachment_context,
-                )
+                settled_ids: set[str] = set()
+                deadline_ids: set[str] = set()
+
+                def _on_debate_settled(
+                    settled_agent: object,
+                    settled_outcome: AgentOutput | BaseException,
+                ) -> None:
+                    aid = str(getattr(settled_agent, "agent_id", "") or "")
+                    if not aid:
+                        return
+                    settled_ids.add(aid)
+                    if isinstance(settled_outcome, RoundDeadlineExceeded):
+                        deadline_ids.add(aid)
+                    role = str(getattr(settled_agent, "agent_type", "") or "")
+                    if isinstance(settled_outcome, asyncio.CancelledError):
+                        agent_manager._clear_inflight_fallback(role, aid)
+                        agent_manager.record_attempt_outcome(aid, "not_run")
+                    elif isinstance(
+                        settled_outcome, BaseException
+                    ) or not is_successful_output(settled_outcome):
+                        agent_manager._clear_inflight_fallback(role, aid)
+                        agent_manager.record_attempt_outcome(aid, "failed")
+                    else:
+                        agent_manager.sync_round_outputs([settled_outcome])
+
+                try:
+                    outputs = await debate_manager.run_debate_round(
+                        agents=agents,
+                        current_outputs=outputs,
+                        question=question,
+                        round_number=round_number,
+                        timeout_s=deadline.timeout_for_call(),
+                        attachment_context=attachment_context,
+                        on_agent_settled=_on_debate_settled,
+                    )
+                except asyncio.CancelledError:
+                    for agent in agents:
+                        if agent.agent_id in settled_ids:
+                            continue
+                        agent_manager._clear_inflight_fallback(
+                            agent.agent_type, agent.agent_id
+                        )
+                        agent_manager.record_attempt_outcome(agent.agent_id, "not_run")
+                    raise
+                agent_manager.sync_round_outputs(outputs)
                 budget.record_debate_round()
 
                 # Debate critiques bypass the manager retry path, so record
@@ -1396,18 +1474,26 @@ class Orchestrator:
                     if o.failed_round == round_number:
                         failed_agent = agents_by_id.get(o.agent_id)
                         if failed_agent is not None:
+                            failed_model = (
+                                getattr(failed_agent, "_last_attempted_model", None)
+                                or failed_agent.model
+                            )
                             agent_manager.breaker.record_failure(
-                                failed_agent.model, failed_agent.agent_type
+                                failed_model, failed_agent.agent_type
                             )
-                            cross_run_health().record_failure(
-                                failed_agent.model, failed_agent.agent_type
-                            )
+                            # Assembly's own deadline says nothing about the
+                            # provider, so it stays on the per-run breaker.
+                            if o.agent_id not in deadline_ids:
+                                cross_run_health().record_failure(
+                                    failed_model, failed_agent.agent_type
+                                )
                 await emit_breaker_trips()
 
                 # Aggregate token usage from debate round (fresh calls only;
                 # carry-forwards with failed_round == round_number reuse stale
                 # output and must not double-count tokens).
                 fresh = [o for o in outputs if o.failed_round != round_number]
+                providers_used = _refresh_providers_used(fresh)
                 round_tokens = sum(o.tokens_used for o in fresh)
                 total_tokens += round_tokens
                 budget.record_tokens(round_tokens)
@@ -1532,6 +1618,7 @@ class Orchestrator:
                     providers_used=providers_used,
                     status="failed_partial",
                     routing=agent_manager.get_agent_info(),
+                    active_assignments=agent_manager.get_active_assignments(),
                     degraded=True,
                     warnings=partial_warnings,
                     call_log=list(call_log),
@@ -1579,6 +1666,7 @@ class Orchestrator:
             # there is nothing else left to produce an answer.
             synth_budget = deadline.synthesis_timeout()
             attempt_timeout = max(12.0, min(35.0, synth_budget * 0.6))
+            synthesis_succeeded = False
             try:
                 async with asyncio.timeout(deadline.synthesis_timeout()):
                     final_output = await synthesizer.synthesize(
@@ -1589,6 +1677,7 @@ class Orchestrator:
                         providers_used=providers_used,
                         attempt_timeout_s=attempt_timeout,
                     )
+                synthesis_succeeded = _output_succeeded(final_output)
                 numbered_sources = final_output._numbered_sources
             except (
                 TimeoutError,
@@ -1638,7 +1727,19 @@ class Orchestrator:
                     "Synthesis timed out; answer reflects the strongest completed team position."
                 )
 
+            synth_routing = getattr(synthesizer, "_routing", None)
+            if synth_routing is not None:
+                agent_manager._decisions[synthesizer.agent_id] = synth_routing
+            agent_manager.record_attempt_outcome(
+                synthesizer.agent_id,
+                (final_output.outcome or "primary_success")
+                if synthesis_succeeded
+                else "failed",
+            )
+
             # Aggregate token usage from synthesis
+            if synthesis_succeeded:
+                providers_used = _refresh_providers_used([final_output])
             total_tokens += final_output.tokens_used
             budget.record_tokens(final_output.tokens_used)
             _record_call(
@@ -1653,6 +1754,7 @@ class Orchestrator:
                 final_output.reasoning_tokens,
                 final_output.tokens_used,
                 round_number,
+                ok=synthesis_succeeded,
             )
 
             # ════════════════════════════════════════════════════════════
@@ -1839,6 +1941,7 @@ class Orchestrator:
                 providers_used=providers_used,
                 status="completed",
                 routing=agent_manager.get_agent_info(),
+                active_assignments=agent_manager.get_active_assignments(),
                 degraded=is_degraded,
                 warnings=list(getattr(agent_manager.last_routing, "warnings", []) or [])
                 + warnings,
@@ -1931,6 +2034,16 @@ class Orchestrator:
                 debate_rounds=0,
                 total_tokens=total_tokens,
                 status="cancelled",
+                routing=(
+                    agent_manager.get_agent_info()
+                    if "agent_manager" in locals()
+                    else []
+                ),
+                active_assignments=(
+                    agent_manager.get_active_assignments()
+                    if "agent_manager" in locals()
+                    else []
+                ),
                 call_log=list(call_log) if "call_log" in locals() else [],
             )
         except Exception as e:  # noqa: BLE001 — execution must fail closed, never crash the worker
@@ -1962,6 +2075,16 @@ class Orchestrator:
                 debate_rounds=0,
                 total_tokens=0,
                 status="failed",
+                routing=(
+                    agent_manager.get_agent_info()
+                    if "agent_manager" in locals()
+                    else []
+                ),
+                active_assignments=(
+                    agent_manager.get_active_assignments()
+                    if "agent_manager" in locals()
+                    else []
+                ),
                 call_log=list(call_log) if "call_log" in locals() else [],
             )
         finally:
@@ -2081,7 +2204,7 @@ class Orchestrator:
         )
         try:
             if timeout_s is None:
-                new_outputs, report = await consensus_engine.adversarial_round(
+                adv_result = await consensus_engine.adversarial_round(
                     critic,
                     question,
                     outputs,
@@ -2092,7 +2215,7 @@ class Orchestrator:
                 )
             else:
                 async with asyncio.timeout(timeout_s):
-                    new_outputs, report = await consensus_engine.adversarial_round(
+                    adv_result = await consensus_engine.adversarial_round(
                         critic,
                         question,
                         outputs,
@@ -2102,6 +2225,11 @@ class Orchestrator:
                         planned_agent_count=len(agents),
                     )
         except TimeoutError:
+            if agent_manager is not None:
+                agent_manager._clear_inflight_fallback(
+                    critic.agent_type, critic.agent_id
+                )
+                agent_manager.record_attempt_outcome(critic.agent_id, "failed")
             # Let the caller route directly to synthesis; falling back to a
             # normal debate round here could consume the reserved final window.
             raise
@@ -2110,18 +2238,41 @@ class Orchestrator:
                 "Orchestrator │ Adversarial round failed (type=%s)", type(e).__name__
             )
             if agent_manager is not None:
+                agent_manager._clear_inflight_fallback(
+                    critic.agent_type, critic.agent_id
+                )
+                agent_manager.record_attempt_outcome(critic.agent_id, "failed")
                 from src.orchestration.agent_manager import RETRYABLE_ERRORS
                 from src.orchestration.circuit_breaker import cross_run_health
 
                 if isinstance(e, RETRYABLE_ERRORS):
-                    agent_manager.breaker.record_failure(
-                        critic.model, critic.agent_type
+                    failed_model = (
+                        getattr(critic, "_last_attempted_model", None) or critic.model
                     )
-                    cross_run_health().record_failure(critic.model, critic.agent_type)
+                    agent_manager.breaker.record_failure(
+                        failed_model, critic.agent_type
+                    )
+                    cross_run_health().record_failure(failed_model, critic.agent_type)
             return None
+        except BaseException:
+            if agent_manager is not None:
+                agent_manager._clear_inflight_fallback(
+                    critic.agent_type, critic.agent_id
+                )
+                agent_manager.record_attempt_outcome(critic.agent_id, "not_run")
+            raise
+        if adv_result is None:
+            if agent_manager is not None:
+                agent_manager._clear_inflight_fallback(
+                    critic.agent_type, critic.agent_id
+                )
+            return None
+        new_outputs, report = adv_result
         challenge = next(
             (o for o in new_outputs if o.agent_id == critic.agent_id), None
         )
+        if challenge is None and agent_manager is not None:
+            agent_manager._clear_inflight_fallback(critic.agent_type, critic.agent_id)
         return new_outputs, report, challenge
 
     async def _send_event(

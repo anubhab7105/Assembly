@@ -20,18 +20,33 @@ from __future__ import annotations
 import asyncio
 import random
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from datetime import UTC, date, datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from src.core.logging_config import logger
 from src.providers.config import (
+    METADATA_FAILURE_STATES,
     QUOTA_METADATA_MAX_AGE_DAYS,
+    STATE_DISABLED,
+    STATE_FRESH,
+    STATE_INCOMPLETE,
+    STATE_INVALID,
+    STATE_MISSING,
+    STATE_STALE,
     ModelsConfig,
     ProviderSpec,
+    classify_provider_limits_state,
+    format_metadata_exclusion_summary,
     load_models_config,
     provider_limits_issue,
+    safe_quota_expiry,
+)
+from src.providers.router import (
+    CORE_DIVERSITY_ROLES,
+    FAMILY_GATE_THRESHOLDS,
+    MIN_FAMILIES_TO_START,
 )
 
 #: Re-check metadata every 24h while the backend is running (scope B.3).
@@ -39,13 +54,22 @@ DEFAULT_REFRESH_INTERVAL_HOURS = 24.0
 #: ±10% jitter on the interval so periodic checks never fire in bursts.
 DEFAULT_REFRESH_JITTER = 0.1
 
-#: Readiness states exposed to the frontend (scope E.2 vocabulary).
-STATE_FRESH = "fresh"
-STATE_STALE = "stale"
-STATE_MISSING = "missing"
-STATE_INVALID = "invalid"
-STATE_INCOMPLETE = "incomplete"
-STATE_DISABLED = "disabled"
+__all__ = [
+    "DEFAULT_REFRESH_INTERVAL_HOURS",
+    "DEFAULT_REFRESH_JITTER",
+    "STATE_DISABLED",
+    "STATE_FRESH",
+    "STATE_INCOMPLETE",
+    "STATE_INVALID",
+    "STATE_MISSING",
+    "STATE_STALE",
+    "FamilyHeadroom",
+    "FreshnessScheduler",
+    "FreshnessSweep",
+    "ProviderFreshness",
+    "ProvidersByState",
+    "sweep_freshness",
+]
 
 
 class ProviderFreshness(BaseModel):
@@ -55,6 +79,7 @@ class ProviderFreshness(BaseModel):
     enabled: bool
     state: str
     routable: bool
+    families: list[str] = Field(default_factory=list)
     quota_source: str | None = None
     quota_last_verified: str | None = None
     stale_after_days: int = QUOTA_METADATA_MAX_AGE_DAYS
@@ -64,11 +89,46 @@ class ProviderFreshness(BaseModel):
     issue: str | None = None
 
 
+class ProvidersByState(BaseModel):
+    """Catalog providers grouped by quota-metadata readiness state."""
+
+    fresh: list[str] = Field(default_factory=list)
+    stale: list[str] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+    invalid: list[str] = Field(default_factory=list)
+    incomplete: list[str] = Field(default_factory=list)
+    disabled: list[str] = Field(default_factory=list)
+
+
+class FamilyHeadroom(BaseModel):
+    """Routable solver/critic model-family headroom across the static catalog."""
+
+    level: Literal["OK", "WARN", "BLOCKED"]
+    families_ready: list[str] = Field(default_factory=list)
+    families_count: int = 0
+    routable_providers_count: int = 0
+    roles_ready: list[str] = Field(default_factory=list)
+    missing_roles: list[str] = Field(default_factory=list)
+    minimum_families: int = MIN_FAMILIES_TO_START
+    recommended_families: int = FAMILY_GATE_THRESHOLDS["ok"]
+    headroom_above_minimum: int = 0
+    low_headroom: bool = False
+    blocked: bool = False
+    warning: str | None = None
+    reasons: list[str] = Field(default_factory=list)
+
+
 class FreshnessSweep(BaseModel):
     """Result of one freshness pass over the whole catalog."""
 
     checked_at: datetime
     providers: list[ProviderFreshness] = Field(default_factory=list)
+    providers_by_state: ProvidersByState = Field(default_factory=ProvidersByState)
+    family_headroom: FamilyHeadroom = Field(
+        default_factory=lambda: FamilyHeadroom(
+            level="BLOCKED", low_headroom=True, blocked=True
+        )
+    )
 
     @property
     def stale_providers(self) -> list[str]:
@@ -80,71 +140,262 @@ class FreshnessSweep(BaseModel):
         ]
 
 
-def _source_is_documented(source: str | None) -> bool:
-    """Mirror the shared policy's quota_source validity check exactly.
-
-    See ``_quota_source_is_documented`` logic in src/providers/config.py:
-    an HTTPS URL or a documented dashboard location. Kept in sync so the
-    freshness classifier and the router/catalog policy can never
-    disagree about *why* a source is rejected.
-    """
-    if source is None:
-        return False
-    stripped = source.strip()
-    return stripped.startswith("https://") or stripped.lower().startswith(
-        ("ai studio:", "dashboard:", "provider console:")
+def _core_families(spec: ProviderSpec) -> list[str]:
+    """Distinct solver/critic model families declared on a provider (catalog order)."""
+    return list(
+        dict.fromkeys(
+            model.family
+            for model in spec.models
+            if CORE_DIVERSITY_ROLES.intersection(model.roles)
+        )
     )
 
 
-def _safe_expiry(verified: date, max_age_days: int) -> date | None:
-    """Expiry date when representable; None for extreme dates.
+def _group_providers_by_state(
+    providers: list[ProviderFreshness],
+) -> ProvidersByState:
+    grouped: dict[str, list[str]] = {
+        STATE_FRESH: [],
+        STATE_STALE: [],
+        STATE_MISSING: [],
+        STATE_INVALID: [],
+        STATE_INCOMPLETE: [],
+        STATE_DISABLED: [],
+    }
+    for entry in providers:
+        bucket = grouped.get(entry.state)
+        if bucket is not None:
+            bucket.append(entry.provider_id)
+    return ProvidersByState(**grouped)
 
-    A schema-valid date such as 9999-12-31 overflows date arithmetic and
-    must not fail the whole sweep/endpoint — the shared policy already
-    classifies such rows as invalid or stale on its own terms.
-    """
-    try:
-        return verified + timedelta(days=max_age_days)
-    except OverflowError:
-        return None
 
-
-def _classify_state(
-    spec: ProviderSpec,
-    issue: str | None,
+def _excluded_for_headroom(
+    config: ModelsConfig,
+    providers: list[ProviderFreshness],
     *,
-    today: date,
-    max_age_days: int,
-) -> str:
-    """Map a provider to one freshness state without duplicating policy.
+    ready_families: set[str],
+    required_roles: set[str] | None = None,
+    need_more_families: bool = False,
+) -> dict[str, list[str]]:
+    """Enabled non-fresh providers relevant to a family-headroom gap."""
+    excluded: dict[str, list[str]] = {}
+    for entry in providers:
+        if not entry.enabled or entry.state not in METADATA_FAILURE_STATES:
+            continue
+        spec = config.providers[entry.provider_id]
+        if required_roles is not None:
+            covers_missing_role = any(
+                required_roles.intersection(model.roles) for model in spec.models
+            )
+            adds_distinct_family = need_more_families and any(
+                CORE_DIVERSITY_ROLES.intersection(model.roles)
+                and model.family not in ready_families
+                for model in spec.models
+            )
+            relevant = covers_missing_role or adds_distinct_family
+        else:
+            relevant = any(
+                CORE_DIVERSITY_ROLES.intersection(model.roles)
+                and model.family not in ready_families
+                for model in spec.models
+            )
+        if relevant:
+            excluded.setdefault(entry.state, []).append(entry.provider_id)
+    return excluded
 
-    The authoritative pass/fail verdict comes from provider_limits_issue;
-    this only labels *why* it failed, in the same order the shared
-    policy evaluates (missing source/date, then invalid source/future
-    date, then staleness, then missing limit values), so the UI can say
-    missing vs invalid vs stale vs incomplete instead of one generic
-    warning. ``incomplete`` is reserved for missing limit values.
-    """
-    if not spec.enabled:
-        return STATE_DISABLED
-    if issue is None:
-        return STATE_FRESH
-    # Mirror the shared policy's missing-branch exactly: a None, empty or
-    # whitespace-only source is MISSING (add quota_source), not INVALID.
-    if (
-        not spec.quota_source
-        or not spec.quota_source.strip()
-        or spec.quota_last_verified is None
-    ):
-        return STATE_MISSING
-    if not _source_is_documented(spec.quota_source):
-        return STATE_INVALID
-    if spec.quota_last_verified > today:
-        return STATE_INVALID
-    expires_on = _safe_expiry(spec.quota_last_verified, max_age_days)
-    if expires_on is not None and today > expires_on:
-        return STATE_STALE
-    return STATE_INCOMPLETE
+
+def _evaluate_family_headroom(
+    config: ModelsConfig,
+    providers: list[ProviderFreshness],
+) -> FamilyHeadroom:
+    """Compute distinct routable solver/critic family headroom using router rules."""
+    families: list[str] = []
+    routable_providers: set[str] = set()
+    roles_ready: set[str] = set()
+    for entry in providers:
+        if not entry.routable:
+            continue
+        spec = config.providers[entry.provider_id]
+        for model in spec.models:
+            core_roles = CORE_DIVERSITY_ROLES.intersection(model.roles)
+            if not core_roles:
+                continue
+            routable_providers.add(entry.provider_id)
+            roles_ready.update(core_roles)
+            if model.family not in families:
+                families.append(model.family)
+
+    ok_at = FAMILY_GATE_THRESHOLDS["ok"]
+    warn_at = FAMILY_GATE_THRESHOLDS["warn"]
+    count = len(families)
+    missing_roles = sorted(CORE_DIVERSITY_ROLES - roles_ready)
+
+    excluded_by_state = _excluded_for_headroom(
+        config,
+        providers,
+        ready_families=set(families),
+        required_roles=set(missing_roles) if missing_roles else None,
+        need_more_families=bool(missing_roles) and count < warn_at,
+    )
+    excluded_summary = format_metadata_exclusion_summary(excluded_by_state)
+    metadata_note = (
+        f" Excluded by quota metadata — {excluded_summary}." if excluded_summary else ""
+    )
+
+    if missing_roles:
+        missing_role_set = set(missing_roles)
+        excluded_roles = {
+            role
+            for pids in excluded_by_state.values()
+            for pid in pids
+            for model in config.providers[pid].models
+            for role in CORE_DIVERSITY_ROLES.intersection(model.roles)
+        }
+        excluded_families = {
+            model.family
+            for pids in excluded_by_state.values()
+            for pid in pids
+            for model in config.providers[pid].models
+            if CORE_DIVERSITY_ROLES.intersection(model.roles)
+        }
+        potential_families = set(families) | excluded_families
+        family_shortfall = len(potential_families) < warn_at
+        covered_missing_roles = missing_role_set & excluded_roles
+        if not covered_missing_roles:
+            if not excluded_summary:
+                if family_shortfall:
+                    remediation = (
+                        "Runs are blocked until enabled catalog models cover them "
+                        f"and provide at least {warn_at} distinct usable model families."
+                    )
+                else:
+                    remediation = (
+                        "Runs are blocked until enabled catalog models cover them."
+                    )
+            elif family_shortfall:
+                remediation = (
+                    "Runs are blocked until enabled catalog models cover them "
+                    f"and at least {warn_at} distinct usable model families are ready."
+                )
+            else:
+                remediation = (
+                    "Runs are blocked until enabled catalog models cover them "
+                    "and verified quota metadata restores another distinct model family."
+                )
+        elif missing_role_set <= excluded_roles:
+            if family_shortfall:
+                remediation = (
+                    "Runs are blocked until verified quota metadata covers them "
+                    "and another distinct model family is enabled "
+                    f"(at least {warn_at} distinct usable model families required)."
+                )
+            else:
+                remediation = (
+                    "Runs are blocked until verified quota metadata covers them."
+                )
+        else:
+            if family_shortfall:
+                remediation = (
+                    "Runs are blocked until enabled catalog models and verified "
+                    "quota metadata cover them and provide at least "
+                    f"{warn_at} distinct usable model families."
+                )
+            else:
+                remediation = (
+                    "Runs are blocked until enabled catalog models and verified "
+                    "quota metadata cover them."
+                )
+        warning = (
+            "No usable model is available for the required "
+            + " and ".join(missing_roles)
+            + f" role(s). {remediation}"
+            + metadata_note
+        )
+        return FamilyHeadroom(
+            level="BLOCKED",
+            families_ready=families,
+            families_count=count,
+            routable_providers_count=len(routable_providers),
+            roles_ready=sorted(roles_ready),
+            missing_roles=missing_roles,
+            minimum_families=warn_at,
+            recommended_families=ok_at,
+            headroom_above_minimum=max(0, count - warn_at),
+            low_headroom=True,
+            blocked=True,
+            warning=warning,
+            reasons=[warning],
+        )
+
+    if count < warn_at:
+        warning = (
+            f"Only {count} distinct solver/critic model "
+            f"{'family is' if count == 1 else 'families are'} ready ({', '.join(families) or 'none'}). "
+            f"Assembly requires at least {warn_at} distinct usable model families to run."
+            + metadata_note
+        )
+        return FamilyHeadroom(
+            level="BLOCKED",
+            families_ready=families,
+            families_count=count,
+            routable_providers_count=len(routable_providers),
+            roles_ready=sorted(roles_ready),
+            missing_roles=[],
+            minimum_families=warn_at,
+            recommended_families=ok_at,
+            headroom_above_minimum=0,
+            low_headroom=True,
+            blocked=True,
+            warning=warning,
+            reasons=[warning],
+        )
+
+    if count == warn_at:
+        warning = (
+            f"Low model-family headroom: only {count} distinct solver/critic model "
+            f"families ready ({', '.join(families)}), leaving no spare family above "
+            f"the minimum of {warn_at} ({ok_at} recommended)." + metadata_note
+        )
+        return FamilyHeadroom(
+            level="WARN",
+            families_ready=families,
+            families_count=count,
+            routable_providers_count=len(routable_providers),
+            roles_ready=sorted(roles_ready),
+            missing_roles=[],
+            minimum_families=warn_at,
+            recommended_families=ok_at,
+            headroom_above_minimum=0,
+            low_headroom=True,
+            blocked=False,
+            warning=warning,
+            reasons=[warning],
+        )
+
+    headroom = count - warn_at
+    reasons = [
+        f"{count} distinct solver/critic model families ready: {', '.join(families)}."
+    ]
+    if headroom == 1:
+        reasons.append(
+            f"Only 1 spare model family remains above the minimum of {warn_at}."
+            + metadata_note
+        )
+    return FamilyHeadroom(
+        level="OK",
+        families_ready=families,
+        families_count=count,
+        routable_providers_count=len(routable_providers),
+        roles_ready=sorted(roles_ready),
+        missing_roles=[],
+        minimum_families=warn_at,
+        recommended_families=ok_at,
+        headroom_above_minimum=headroom,
+        low_headroom=False,
+        blocked=False,
+        warning=None,
+        reasons=reasons,
+    )
 
 
 def sweep_freshness(
@@ -172,6 +423,7 @@ def sweep_freshness(
                     enabled=True,
                     state=STATE_INCOMPLETE,
                     routable=False,
+                    families=[],
                     quota_source=spec.quota_source,
                     quota_last_verified=(
                         spec.quota_last_verified.isoformat()
@@ -194,9 +446,11 @@ def sweep_freshness(
             if spec.enabled
             else None
         )
-        state = _classify_state(spec, issue, today=current, max_age_days=max_age_days)
+        state = classify_provider_limits_state(
+            spec, issue, today=current, max_age_days=max_age_days
+        )
         expires_on = (
-            _safe_expiry(spec.quota_last_verified, max_age_days)
+            safe_quota_expiry(spec.quota_last_verified, max_age_days)
             if spec.quota_last_verified is not None
             else None
         )
@@ -206,6 +460,7 @@ def sweep_freshness(
                 enabled=spec.enabled,
                 state=state,
                 routable=spec.enabled and issue is None,
+                families=_core_families(spec),
                 quota_source=spec.quota_source,
                 quota_last_verified=(
                     spec.quota_last_verified.isoformat()
@@ -220,6 +475,8 @@ def sweep_freshness(
     return FreshnessSweep(
         checked_at=datetime.now(UTC).replace(microsecond=0),
         providers=providers,
+        providers_by_state=_group_providers_by_state(providers),
+        family_headroom=_evaluate_family_headroom(config, providers),
     )
 
 
@@ -282,10 +539,24 @@ class FreshnessScheduler:
                     f"Quota metadata not ready for {entry.provider_id!r} "
                     f"(state: {entry.state}): {entry.issue}"
                 )
+        headroom = sweep.family_headroom
+        if headroom.level == "BLOCKED":
+            logger.error(
+                f"Model-family headroom BLOCKED ({headroom.families_count} ready): "
+                f"{headroom.warning}"
+            )
+        elif headroom.level == "WARN":
+            logger.warning(
+                f"Model-family headroom WARN ({headroom.families_count} ready): "
+                f"{headroom.warning}"
+            )
+        elif headroom.headroom_above_minimum == 1 and len(headroom.reasons) > 1:
+            logger.info(f"Model-family headroom note: {headroom.reasons[1]}")
         logger.info(
             "Quota-metadata freshness sweep complete: "
             f"{len(sweep.providers)} providers, "
-            f"{len(sweep.stale_providers)} not ready for routing"
+            f"{len(sweep.stale_providers)} not ready for routing, "
+            f"family headroom {headroom.level} ({headroom.families_count} ready)"
         )
         return sweep
 

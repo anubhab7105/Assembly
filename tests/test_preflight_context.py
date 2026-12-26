@@ -6,6 +6,7 @@ no response or log.
 """
 
 import logging
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -212,6 +213,228 @@ def test_unpinned_fallback_delegates_to_wrapped_router() -> None:
         decision.model,
     )
     assert "RuntimeError" in fallback.reason
+
+
+def _ctx_with_catalog(catalog: dict, **over: object) -> object:
+    """Build a request context against a custom synthetic catalog."""
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from src.api.request_context import build_request_context
+    from src.providers.config import load_models_config
+    from src.providers.quota import QuotaLimiter
+    from tests.conftest import make_models_yaml
+
+    args: dict = {
+        "provider_keys": {},
+        "search_keys": None,
+        "selected": [],
+        "pins": {},
+        "usage_snapshot": [],
+    }
+    args.update(over)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = make_models_yaml(Path(tmp), catalog)
+        isolated_limiter = QuotaLimiter(config=load_models_config(path))
+        with (
+            patch("src.providers.config.default_catalog_path", return_value=path),
+            patch("src.providers.router.get_limiter", return_value=isolated_limiter),
+            patch("src.api.request_context.get_limiter", return_value=isolated_limiter),
+        ):
+            return build_request_context(
+                args["provider_keys"],
+                args["search_keys"],
+                args["selected"],
+                args["pins"],
+                args["usage_snapshot"],
+            )
+
+
+def test_solver_pin_allows_valid_team_when_catalog_first_is_only_critic() -> None:
+    """Solver pin on non-critic family must participate before team routing."""
+    catalog = {
+        "groq": [
+            {
+                "id": "openai/gpt-oss-20b",
+                "family": "gpt-oss",
+                "roles": ["solver", "critic", "planner"],
+            }
+        ],
+        "openrouter": [
+            {
+                "id": "google/gemma-4-26b-a4b-it:free",
+                "family": "gemma",
+                "roles": ["solver"],
+            }
+        ],
+    }
+    ctx = _ctx_with_catalog(
+        catalog,
+        provider_keys={"groq": CANARY_PROV, "openrouter": "sk-TEST-KEY-456"},
+        pins={"solver": "google/gemma-4-26b-a4b-it:free"},
+    )
+    routing = ctx.router.route_team(
+        [
+            {"agent_type": "solver", "role_description": "Solve"},
+            {"agent_type": "critic", "role_description": "Critique"},
+        ]
+    )
+    assert [(d.role, d.provider_name, d.family) for d in routing.decisions] == [
+        ("solver", "openrouter", "gemma"),
+        ("critic", "groq", "gpt-oss"),
+    ]
+
+
+def test_critic_pin_on_catalog_first_family_steers_solver_away() -> None:
+    """Pinning the catalog-first family to critic routes solvers to other families."""
+    ctx = _ctx(
+        provider_keys={"groq": CANARY_PROV, "openrouter": "sk-TEST-KEY-456"},
+        pins={"critic": "openai/gpt-oss-20b"},
+    )
+    routing = ctx.router.route_team(
+        [
+            {"agent_type": "solver", "role_description": "Solve"},
+            {"agent_type": "critic", "role_description": "Critique"},
+        ]
+    )
+    assert [(d.role, d.provider_name, d.family) for d in routing.decisions] == [
+        ("solver", "openrouter", "gemma"),
+        ("critic", "groq", "gpt-oss"),
+    ]
+
+
+def test_solver_pin_on_only_critic_capable_family_raises_pin_violation() -> None:
+    """Pinning solver to the only critic-capable family fails loudly."""
+    from src.providers.router import PinViolationError
+
+    catalog = {
+        "groq": [
+            {
+                "id": "openai/gpt-oss-20b",
+                "family": "gpt-oss",
+                "roles": ["solver", "critic", "planner"],
+            }
+        ],
+        "openrouter": [
+            {
+                "id": "google/gemma-4-26b-a4b-it:free",
+                "family": "gemma",
+                "roles": ["solver"],
+            }
+        ],
+    }
+    ctx = _ctx_with_catalog(
+        catalog,
+        provider_keys={"groq": CANARY_PROV, "openrouter": "sk-TEST-KEY-456"},
+        pins={"solver": "openai/gpt-oss-20b"},
+    )
+    with pytest.raises(PinViolationError, match="critic in a solver's family"):
+        ctx.router.route_team(
+            [
+                {"agent_type": "solver", "role_description": "Solve"},
+                {"agent_type": "critic", "role_description": "Critique"},
+            ]
+        )
+
+
+def test_conflicting_pins_reducing_diversity_are_rejected() -> None:
+    """Pinning solver and researcher to the same family reduces diversity."""
+    from src.providers.router import PinViolationError
+
+    catalog = {
+        "groq": [
+            {
+                "id": "openai/gpt-oss-20b",
+                "family": "gpt-oss",
+                "roles": ["solver", "researcher", "critic"],
+            }
+        ],
+        "openrouter": [
+            {
+                "id": "google/gemma-4-26b-a4b-it:free",
+                "family": "gemma",
+                "roles": ["solver", "researcher", "critic"],
+            }
+        ],
+        "cerebras": [
+            {
+                "id": "gpt-oss-120b",
+                "family": "qwen",
+                "roles": ["solver", "researcher", "critic"],
+            }
+        ],
+    }
+    ctx = _ctx_with_catalog(
+        catalog,
+        provider_keys={
+            "groq": CANARY_PROV,
+            "openrouter": "sk-TEST-KEY-456",
+            "cerebras": "csk-TEST-KEY-789",
+        },
+        pins={
+            "solver": "openai/gpt-oss-20b",
+            "researcher": "openai/gpt-oss-20b",
+        },
+    )
+    with pytest.raises(
+        PinViolationError, match="reduce the team's final model-family diversity"
+    ):
+        ctx.router.route_team(
+            [
+                {"agent_type": "solver", "role_description": "Solve"},
+                {"agent_type": "researcher", "role_description": "Research"},
+                {"agent_type": "critic", "role_description": "Critique"},
+            ]
+        )
+
+
+def test_pinned_solver_keeps_unpinned_critic_fallback_independent() -> None:
+    """Critic fallback under a pinned solver must never select the solver family."""
+    ctx = _ctx(
+        provider_keys={"groq": CANARY_PROV, "openrouter": "sk-TEST-KEY-456"},
+        pins={"solver": "openai/gpt-oss-20b"},
+    )
+    routing = ctx.router.route_team(
+        [
+            {"agent_type": "solver", "role_description": "Solve"},
+            {"agent_type": "critic", "role_description": "Critique"},
+        ]
+    )
+    solver, critic = routing.decisions
+    assert solver.family == "gpt-oss"
+    assert critic.family == "gemma"
+    assert ctx.router.fallback_for(critic, RuntimeError("boom")) is None
+
+
+def test_pin_decision_rejects_expired_metadata_for_agent_and_team_pins() -> None:
+    """Pins whose provider metadata expires after construction fail loudly."""
+    from datetime import date, timedelta
+
+    from src.providers.config import QUOTA_METADATA_MAX_AGE_DAYS
+    from src.providers.router import PinViolationError
+
+    ctx = _ctx(
+        provider_keys={"groq": CANARY_PROV, "openrouter": "sk-TEST-KEY-456"},
+        pins={"solver": "openai/gpt-oss-20b"},
+    )
+    # Expire groq's metadata after router construction (simulates clock rollover).
+    stale_date = date.today() - timedelta(days=QUOTA_METADATA_MAX_AGE_DAYS + 1)
+    live_router = ctx.router._w
+    live_router.config.providers["groq"] = live_router.config.providers[
+        "groq"
+    ].model_copy(update={"quota_last_verified": stale_date})
+
+    with pytest.raises(PinViolationError, match="unroutable"):
+        ctx.router.route("solver")
+
+    with pytest.raises(PinViolationError, match="unroutable"):
+        ctx.router.route_team(
+            [
+                {"agent_type": "solver", "role_description": "Solve"},
+                {"agent_type": "critic", "role_description": "Critique"},
+            ]
+        )
 
 
 def test_preflight_uses_request_keys(monkeypatch, caplog, tmp_path) -> None:
@@ -484,3 +707,608 @@ async def test_run_verification_reports_missing_keys() -> None:
     assert valid_keys == {}
     assert models == []
     assert issues == ["No API keys were supplied for this run."]
+
+
+def test_researcher_pin_reducing_diversity_with_researcher_only_family_is_rejected() -> (
+    None
+):
+    from src.providers.router import PinViolationError
+
+    catalog = {
+        "groq": [
+            {
+                "id": "llama-solver-researcher",
+                "family": "llama",
+                "roles": ["solver", "researcher"],
+            }
+        ],
+        "cerebras": [
+            {
+                "id": "qwen-critic",
+                "family": "qwen",
+                "roles": ["critic"],
+            }
+        ],
+        "openrouter": [
+            {
+                "id": "mistral-researcher",
+                "family": "mistral",
+                "roles": ["researcher"],
+            }
+        ],
+    }
+    keys = {
+        "groq": CANARY_PROV,
+        "cerebras": "csk-TEST-KEY-123",
+        "openrouter": "sk-TEST-KEY-456",
+    }
+    team = [
+        {"agent_type": "solver", "role_description": "Solve"},
+        {"agent_type": "critic", "role_description": "Critique"},
+        {"agent_type": "researcher", "role_description": "Research"},
+    ]
+
+    unpinned_ctx = _ctx_with_catalog(catalog, provider_keys=keys)
+    baseline = unpinned_ctx.router.route_team(team)
+    assert set(baseline.families) == {"llama", "qwen", "mistral"}
+
+    pinned_ctx = _ctx_with_catalog(
+        catalog,
+        provider_keys=keys,
+        pins={"researcher": "llama-solver-researcher"},
+    )
+    with pytest.raises(
+        PinViolationError, match="reduce the team's final model-family diversity"
+    ):
+        pinned_ctx.router.route_team(team)
+
+
+def test_pin_route_team_uses_single_today_snapshot_across_midnight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date, timedelta
+    from unittest.mock import patch
+
+    import src.api.request_context as req_ctx_mod
+    import src.providers.router as router_mod
+    from src.providers.config import load_models_config, safe_quota_expiry
+    from src.providers.quota import QuotaLimiter
+    from tests.conftest import make_models_yaml
+
+    path = make_models_yaml(
+        tmp_path,
+        {
+            "groq": [
+                {
+                    "id": "llama-solver",
+                    "family": "llama",
+                    "roles": ["solver", "critic"],
+                }
+            ],
+            "cerebras": [
+                {
+                    "id": "qwen-critic",
+                    "family": "qwen",
+                    "roles": ["solver", "critic"],
+                }
+            ],
+        },
+    )
+    isolated_limiter = QuotaLimiter(config=load_models_config(path))
+    keys = {"groq": CANARY_PROV, "cerebras": "csk-TEST-KEY-123"}
+
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=path),
+        patch("src.providers.router.get_limiter", return_value=isolated_limiter),
+        patch("src.api.request_context.get_limiter", return_value=isolated_limiter),
+    ):
+        ctx = req_ctx_mod.build_request_context(
+            keys,
+            None,
+            [],
+            {"critic": "qwen-critic"},
+            [],
+        )
+
+    verified = ctx.router.config.providers["cerebras"].quota_last_verified
+    assert verified is not None
+    boundary = safe_quota_expiry(verified)
+    assert boundary is not None
+    stale_day = boundary + timedelta(days=1)
+
+    calls = {"n": 0}
+
+    class _RolloverDate(date):
+        @classmethod
+        def today(cls) -> date:
+            calls["n"] += 1
+            return boundary if calls["n"] == 1 else stale_day
+
+    monkeypatch.setattr(req_ctx_mod, "date", _RolloverDate)
+    monkeypatch.setattr(router_mod, "date", _RolloverDate)
+
+    routing = ctx.router.route_team(
+        [
+            {"agent_type": "solver", "role_description": "Solve"},
+            {"agent_type": "critic", "role_description": "Critique"},
+        ]
+    )
+    assert calls["n"] == 1
+    assert set(routing.families) == {"llama", "qwen"}
+
+
+def test_pin_route_team_forwards_budget_and_allowed_families() -> None:
+    """_PinRouter.route_team forwards time_budget_minutes & allowed_families."""
+    catalog = {
+        "groq": [
+            {
+                "id": "llama-solver",
+                "family": "llama",
+                "roles": ["solver", "critic"],
+            },
+            {
+                "id": "gemini-solver",
+                "family": "gemini",
+                "roles": ["solver"],
+            },
+        ],
+        "cerebras": [
+            {
+                "id": "qwen-critic",
+                "family": "qwen",
+                "roles": ["critic"],
+            }
+        ],
+    }
+    keys = {"groq": CANARY_PROV, "cerebras": "csk-TEST-KEY-123"}
+    ctx = _ctx_with_catalog(
+        catalog,
+        provider_keys=keys,
+        pins={"solver": "llama-solver"},
+    )
+    seen: list[tuple[int, list[str] | None]] = []
+    orig_candidates = ctx.router._w._candidates
+
+    def _spy_candidates(
+        role: str,
+        time_budget_minutes: int = 5,
+        allowed_families: list[str] | None = None,
+        **kwargs: object,
+    ) -> list[tuple[str, str, str]]:
+        if role == "solver":
+            seen.append((time_budget_minutes, allowed_families))
+        return orig_candidates(
+            role,
+            time_budget_minutes=time_budget_minutes,
+            allowed_families=allowed_families,
+            **kwargs,
+        )
+
+    ctx.router._w._candidates = _spy_candidates  # type: ignore[method-assign]
+    team = [
+        {"agent_type": "solver", "role_description": "Solve 1"},
+        {"agent_type": "solver", "role_description": "Solve 2"},
+        {"agent_type": "critic", "role_description": "Critique"},
+    ]
+
+    # Keyword call: allowed_families excludes gemini, so no false PinViolationError.
+    res_kw = ctx.router.route_team(
+        team,
+        time_budget_minutes=12,
+        allowed_families=["llama", "qwen"],
+    )
+    assert seen[-1] == (12, ["llama", "qwen"])
+    assert {d.family for d in res_kw.decisions}.issubset({"llama", "qwen"})
+
+    # Positional call: (problem_type, complexity, time_budget_minutes, allowed_families).
+    res_pos = ctx.router.route_team(team, "general", "medium", 7, ["llama", "qwen"])
+    assert seen[-1] == (7, ["llama", "qwen"])
+    assert {d.family for d in res_pos.decisions}.issubset({"llama", "qwen"})
+
+
+def test_pin_router_route_for_planning_honors_pin_and_expiry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_PinRouter.route_for_planning honors planner pin, allowed_families, and expiry."""
+    from datetime import date, timedelta
+    from unittest.mock import patch
+
+    import src.api.request_context as req_ctx_mod
+    import src.providers.router as router_mod
+    from src.providers.config import load_models_config, safe_quota_expiry
+    from src.providers.quota import QuotaLimiter
+    from src.providers.router import PinViolationError
+    from tests.conftest import make_models_yaml
+
+    path = make_models_yaml(
+        tmp_path,
+        {
+            "groq": [
+                {
+                    "id": "llama-plan",
+                    "family": "llama",
+                    "roles": ["solver", "critic", "planner"],
+                }
+            ],
+            "cerebras": [
+                {
+                    "id": "qwen-plan",
+                    "family": "qwen",
+                    "roles": ["solver", "critic", "planner"],
+                }
+            ],
+            "openrouter": [
+                {
+                    "id": "mistral-plan",
+                    "family": "mistral",
+                    "roles": ["solver", "critic", "planner"],
+                }
+            ],
+        },
+    )
+    isolated_limiter = QuotaLimiter(config=load_models_config(path))
+    keys = {
+        "groq": CANARY_PROV,
+        "cerebras": "csk-TEST-KEY-123",
+        "openrouter": "sk-TEST-KEY-456",
+    }
+
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=path),
+        patch("src.providers.router.get_limiter", return_value=isolated_limiter),
+        patch("src.api.request_context.get_limiter", return_value=isolated_limiter),
+    ):
+        unpinned_ctx = req_ctx_mod.build_request_context(keys, None, [], {}, [])
+        assert unpinned_ctx.router.route_for_planning().model == "llama-plan"
+
+        pinned_ctx = req_ctx_mod.build_request_context(
+            keys, None, [], {"planner": "mistral-plan"}, []
+        )
+        assert pinned_ctx.router.route_for_planning().model == "mistral-plan"
+        assert (
+            pinned_ctx.router.route_for_planning(allowed_families=["mistral"]).model
+            == "mistral-plan"
+        )
+        with pytest.raises(PinViolationError):
+            pinned_ctx.router.route_for_planning(allowed_families=["llama"])
+
+        # Expire only openrouter while groq & cerebras stay fresh so
+        # _enforce_minimum passes and _pin_decision raises PinViolationError.
+        fresh_verified = date.today()
+        old_verified = fresh_verified - timedelta(days=365)
+        expired_day = safe_quota_expiry(old_verified)
+        assert expired_day is not None
+        pinned_ctx.router.config.providers["groq"].quota_last_verified = fresh_verified
+        pinned_ctx.router.config.providers[
+            "cerebras"
+        ].quota_last_verified = fresh_verified
+        pinned_ctx.router.config.providers[
+            "openrouter"
+        ].quota_last_verified = old_verified
+
+        class _CheckDate(date):
+            @classmethod
+            def today(cls) -> date:
+                return fresh_verified
+
+        monkeypatch.setattr(req_ctx_mod, "date", _CheckDate)
+        monkeypatch.setattr(router_mod, "date", _CheckDate)
+        with pytest.raises(PinViolationError):
+            pinned_ctx.router.route_for_planning()
+
+
+def test_researcher_role_pin_does_not_collide_with_reserved_critic_family(
+    tmp_path: Path,
+) -> None:
+    """Reserving a critic family avoids non-critic pinned families when another critic exists."""
+    from unittest.mock import patch
+
+    import src.api.request_context as req_ctx_mod
+    from src.providers.config import load_models_config
+    from src.providers.quota import QuotaLimiter
+    from tests.conftest import make_models_yaml
+
+    path = make_models_yaml(
+        tmp_path,
+        {
+            "gemini": [
+                {
+                    "id": "gemini-m",
+                    "family": "gemini",
+                    "roles": ["solver", "researcher"],
+                }
+            ],
+            "groq": [
+                {
+                    "id": "llama-m",
+                    "family": "llama",
+                    "roles": ["solver", "critic", "researcher"],
+                }
+            ],
+            "cerebras": [
+                {
+                    "id": "qwen-m",
+                    "family": "qwen",
+                    "roles": ["solver", "researcher"],
+                }
+            ],
+            "openrouter": [
+                {
+                    "id": "mistral-m",
+                    "family": "mistral",
+                    "roles": ["solver", "critic", "researcher"],
+                }
+            ],
+        },
+    )
+    isolated_limiter = QuotaLimiter(config=load_models_config(path))
+    keys = {
+        "gemini": CANARY_PROV,
+        "groq": "gsk-TEST-KEY-111",
+        "cerebras": "csk-TEST-KEY-222",
+        "openrouter": "sk-TEST-KEY-333",
+    }
+    team = [
+        {"agent_type": "solver", "role_description": "s1"},
+        {"agent_type": "solver", "role_description": "s2"},
+        {"agent_type": "critic", "role_description": "c"},
+        {"agent_type": "researcher", "role_description": "r"},
+    ]
+
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=path),
+        patch("src.providers.router.get_limiter", return_value=isolated_limiter),
+        patch("src.api.request_context.get_limiter", return_value=isolated_limiter),
+    ):
+        pinned_ctx = req_ctx_mod.build_request_context(
+            keys, None, [], {"researcher": "mistral-m"}, []
+        )
+        routed = pinned_ctx.router.route_team(team)
+
+    assert len(routed.families) == 4
+    by_role = {d.role: d.family for d in routed.decisions}
+    solver_fams = {d.family for d in routed.decisions if d.role == "solver"}
+    assert by_role["researcher"] == "mistral"
+    assert by_role["critic"] == "llama"
+    assert by_role["critic"] not in solver_fams
+    assert solver_fams == {"gemini", "qwen"}
+
+
+def test_researcher_pin_on_critic_only_or_thin_quota_family_avoids_false_pin_violation(
+    tmp_path: Path,
+) -> None:
+    """Critic reservation avoids pinned non-critic families across tiers when solver spread holds."""
+    from unittest.mock import patch
+
+    import src.api.request_context as req_ctx_mod
+    from src.providers.config import load_models_config
+    from src.providers.quota import QuotaLimiter
+    from tests.conftest import make_models_yaml
+
+    keys = {
+        "gemini": CANARY_PROV,
+        "groq": "gsk-TEST-KEY-111",
+        "cerebras": "csk-TEST-KEY-222",
+        "openrouter": "sk-TEST-KEY-333",
+    }
+    team = [
+        {"agent_type": "solver", "role_description": "s1"},
+        {"agent_type": "solver", "role_description": "s2"},
+        {"agent_type": "critic", "role_description": "c"},
+        {"agent_type": "researcher", "role_description": "r"},
+    ]
+
+    # Case 1: mistral is critic-only + researcher; llama is solver + critic + researcher.
+    dir1 = tmp_path / "critic_only"
+    dir1.mkdir()
+    path1 = make_models_yaml(
+        dir1,
+        {
+            "gemini": [
+                {
+                    "id": "gemini-m",
+                    "family": "gemini",
+                    "roles": ["solver", "researcher"],
+                }
+            ],
+            "groq": [
+                {
+                    "id": "llama-m",
+                    "family": "llama",
+                    "roles": ["solver", "critic", "researcher"],
+                }
+            ],
+            "cerebras": [
+                {
+                    "id": "qwen-m",
+                    "family": "qwen",
+                    "roles": ["solver", "researcher"],
+                }
+            ],
+            "openrouter": [
+                {
+                    "id": "mistral-m",
+                    "family": "mistral",
+                    "roles": ["critic", "researcher"],
+                }
+            ],
+        },
+    )
+    lim1 = QuotaLimiter(config=load_models_config(path1))
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=path1),
+        patch("src.providers.router.get_limiter", return_value=lim1),
+        patch("src.api.request_context.get_limiter", return_value=lim1),
+    ):
+        ctx1 = req_ctx_mod.build_request_context(
+            keys, None, [], {"researcher": "mistral-m"}, []
+        )
+        routed1 = ctx1.router.route_team(team)
+    assert len(routed1.families) == 4
+    by_role1 = {d.role: d.family for d in routed1.decisions}
+    solver_fams1 = {d.family for d in routed1.decisions if d.role == "solver"}
+    assert by_role1["researcher"] == "mistral"
+    assert by_role1["critic"] == "llama"
+    assert solver_fams1 == {"gemini", "qwen"}
+
+    # Case 2: mistral is non-affordable solver (rpd=1) + critic + researcher.
+    dir2 = tmp_path / "thin_quota"
+    dir2.mkdir()
+    path2 = make_models_yaml(
+        dir2,
+        {
+            "gemini": [
+                {
+                    "id": "gemini-m",
+                    "family": "gemini",
+                    "roles": ["solver", "researcher"],
+                    "limits": {"rpm": 30, "rpd": 100, "tpm": 100000, "tpd": 1000000},
+                }
+            ],
+            "groq": [
+                {
+                    "id": "llama-m",
+                    "family": "llama",
+                    "roles": ["solver", "critic", "researcher"],
+                    "limits": {"rpm": 30, "rpd": 100, "tpm": 100000, "tpd": 1000000},
+                }
+            ],
+            "cerebras": [
+                {
+                    "id": "qwen-m",
+                    "family": "qwen",
+                    "roles": ["solver", "researcher"],
+                    "limits": {"rpm": 30, "rpd": 100, "tpm": 100000, "tpd": 1000000},
+                }
+            ],
+            "openrouter": [
+                {
+                    "id": "mistral-m",
+                    "family": "mistral",
+                    "roles": ["solver", "critic", "researcher"],
+                    "limits": {"rpm": 30, "rpd": 1, "tpm": 100000, "tpd": 1000000},
+                }
+            ],
+        },
+    )
+    lim2 = QuotaLimiter(config=load_models_config(path2))
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=path2),
+        patch("src.providers.router.get_limiter", return_value=lim2),
+        patch("src.api.request_context.get_limiter", return_value=lim2),
+    ):
+        ctx2 = req_ctx_mod.build_request_context(
+            keys, None, [], {"researcher": "mistral-m"}, []
+        )
+        routed2 = ctx2.router.route_team(team)
+    assert len(routed2.families) == 4
+    by_role2 = {d.role: d.family for d in routed2.decisions}
+    solver_fams2 = {d.family for d in routed2.decisions if d.role == "solver"}
+    assert by_role2["researcher"] == "mistral"
+    assert by_role2["critic"] == "llama"
+    assert solver_fams2 == {"gemini", "qwen"}
+
+    # Case 3: 3-family catalog with 2 solvers and critic-only mistral keeps solver spread
+    # (does not force both solvers onto gemini just to avoid researcher=mistral).
+    dir3 = tmp_path / "three_family"
+    dir3.mkdir()
+    path3 = make_models_yaml(
+        dir3,
+        {
+            "gemini": [
+                {
+                    "id": "gemini-m",
+                    "family": "gemini",
+                    "roles": ["solver", "researcher"],
+                }
+            ],
+            "groq": [
+                {
+                    "id": "llama-m",
+                    "family": "llama",
+                    "roles": ["solver", "critic", "researcher"],
+                }
+            ],
+            "openrouter": [
+                {
+                    "id": "mistral-m",
+                    "family": "mistral",
+                    "roles": ["critic", "researcher"],
+                }
+            ],
+        },
+    )
+    lim3 = QuotaLimiter(config=load_models_config(path3))
+    keys3 = {k: keys[k] for k in ("gemini", "groq", "openrouter")}
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=path3),
+        patch("src.providers.router.get_limiter", return_value=lim3),
+        patch("src.api.request_context.get_limiter", return_value=lim3),
+    ):
+        ctx3 = req_ctx_mod.build_request_context(
+            keys3, None, [], {"researcher": "mistral-m"}, []
+        )
+        routed3 = ctx3.router.route_team(team)
+    solver_fams3 = [d.family for d in routed3.decisions if d.role == "solver"]
+    assert set(solver_fams3) == {"gemini", "llama"}
+    assert len(routed3.families) == 3
+
+
+def test_filtered_router_empty_keys_with_unmatched_selection_stays_empty() -> None:
+    """Unmatched model selection with empty keys still builds an empty router."""
+    import src.api.request_context as req_ctx_mod
+
+    router = req_ctx_mod._filtered_router({}, {"nonexistent-model-id"}, {})
+    assert router.config.providers == {}
+    assert router.get_available_providers() == []
+
+
+@pytest.mark.parametrize(
+    ("catalog", "pins", "expected"),
+    [
+        (
+            # Pinned solver: the researcher must leave the critic its only
+            # remaining family.
+            {
+                "groq": ("qwen", ["solver", "critic", "researcher"]),
+                "cerebras": ("mistral", ["researcher"]),
+                "openrouter": ("llama", ["solver", "critic", "researcher"]),
+            },
+            {"solver": "llama-m"},
+            {"solver": "llama", "critic": "qwen", "researcher": "mistral"},
+        ),
+        (
+            # Pinned critic: the solver must leave the researcher its only
+            # remaining family.
+            {
+                "groq": ("gemini", ["solver", "researcher"]),
+                "cerebras": ("mistral", ["solver", "critic"]),
+                "openrouter": ("llama", ["critic", "researcher"]),
+            },
+            {"critic": "llama-m"},
+            {"solver": "mistral", "critic": "llama", "researcher": "gemini"},
+        ),
+    ],
+)
+def test_valid_role_pin_is_not_rejected_for_reduced_diversity(
+    catalog: dict[str, tuple[str, list[str]]],
+    pins: dict[str, str],
+    expected: dict[str, str],
+) -> None:
+    """A pin that still allows a fully diverse team must route, not raise."""
+    ctx = _ctx_with_catalog(
+        {
+            provider: [{"id": f"{family}-m", "family": family, "roles": roles}]
+            for provider, (family, roles) in catalog.items()
+        },
+        provider_keys={
+            "groq": CANARY_PROV,
+            "cerebras": "csk-TEST-KEY-222",
+            "openrouter": "sk-TEST-KEY-333",
+        },
+        pins=pins,
+    )
+    routing = ctx.router.route_team(
+        [{"agent_type": role, "role_description": role} for role in expected]
+    )
+    assert {d.role: d.family for d in routing.decisions} == expected

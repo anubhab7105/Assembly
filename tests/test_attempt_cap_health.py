@@ -1,0 +1,287 @@
+"""Regression tests for run-local attempt_cap timeout health scoping."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from src.agents.base_agent import AgentOutput, BaseAgent
+from src.agents.solver import SolverAgent
+from src.orchestration.agent_manager import AgentManager
+from src.orchestration.circuit_breaker import CircuitBreaker, cross_run_health
+from src.orchestration.consensus import ConsensusEngine, ConsensusReport
+from src.orchestration.debate import DebateManager
+from src.orchestration.orchestrator import Orchestrator
+from src.providers.base import ChatMessage, ProviderResponse
+from src.providers.router import RoutingDecision
+
+
+class _BadValidationProvider:
+    provider_name = "pa"
+
+    async def generate(
+        self,
+        messages: list[ChatMessage],
+        model: str,
+        temperature: float = 0.2,
+        max_tokens: int = 2048,
+        **kwargs: Any,
+    ) -> ProviderResponse:
+        return ProviderResponse(
+            content="not valid json",
+            model=model,
+            provider=self.provider_name,
+            total_tokens=10,
+        )
+
+
+class _HangingFallbackProvider:
+    provider_name = "pc"
+
+    def __init__(self, *, inner_timeout: bool = False) -> None:
+        self._inner_timeout = inner_timeout
+
+    async def generate(
+        self,
+        messages: list[ChatMessage],
+        model: str,
+        temperature: float = 0.2,
+        max_tokens: int = 2048,
+        **kwargs: Any,
+    ) -> ProviderResponse:
+        if self._inner_timeout:
+            raise TimeoutError("provider timeout")
+        await asyncio.sleep(5.0)
+        return ProviderResponse(
+            content='{"position":"late","reasoning_summary":"late","confidence":0.5,"evidence":[],"supports":[],"disagrees_with":[]}',
+            model=model,
+            provider=self.provider_name,
+            total_tokens=10,
+        )
+
+
+class _GoodReplacementProvider:
+    provider_name = "pd"
+
+    async def generate(
+        self,
+        messages: list[ChatMessage],
+        model: str,
+        temperature: float = 0.2,
+        max_tokens: int = 2048,
+        **kwargs: Any,
+    ) -> ProviderResponse:
+        return ProviderResponse(
+            content=(
+                '{"position":"ok","reasoning_summary":"done",'
+                '"confidence":0.8,"evidence":[],"supports":[],"disagrees_with":[]}'
+            ),
+            model=model,
+            provider=self.provider_name,
+            total_tokens=20,
+        )
+
+
+class _TwoStepFallbackRouter:
+    def __init__(
+        self, fallback_c: RoutingDecision, replacement_d: RoutingDecision
+    ) -> None:
+        self._fallback_c = fallback_c
+        self._replacement_d = replacement_d
+
+    def fallback_for(
+        self,
+        decision: RoutingDecision,
+        error: Exception,
+        allowed_families: list[str] | None = None,
+        *,
+        forbid_families: Any = None,
+        exclude_models: set[tuple[str, str]] | None = None,
+    ) -> RoutingDecision | None:
+        excluded = set(exclude_models or ())
+        if ("pc", "m-fallback-c") not in excluded:
+            return self._fallback_c
+        if ("pd", "m-replacement-d") not in excluded:
+            return self._replacement_d
+        return None
+
+
+async def test_attempt_cap_interrupting_validation_fallback_does_not_charge_cross_run_health(
+    monkeypatch: Any,
+) -> None:
+    """When attempt_cap expires after BaseAgent moves to fallback C, only the
+    per-run breaker records C; cross_run_health() must stay untouched."""
+    primary_a = RoutingDecision(
+        provider=_BadValidationProvider(),  # type: ignore[arg-type]
+        model="m-primary-a",
+        provider_name="pa",
+        family="llama",
+        role="solver",
+        reason="primary",
+    )
+    fallback_c = RoutingDecision(
+        provider=_HangingFallbackProvider(inner_timeout=False),  # type: ignore[arg-type]
+        model="m-fallback-c",
+        provider_name="pc",
+        family="qwen",
+        role="solver",
+        reason="validation fallback",
+    )
+    replacement_d = RoutingDecision(
+        provider=_GoodReplacementProvider(),  # type: ignore[arg-type]
+        model="m-replacement-d",
+        provider_name="pd",
+        family="gemini",
+        role="solver",
+        reason="retry replacement",
+    )
+    router = _TwoStepFallbackRouter(fallback_c, replacement_d)
+    agent = SolverAgent(
+        agent_id="solver_1",
+        provider=primary_a.provider,
+        model=primary_a.model,
+        role_description="solve",
+        router=router,  # type: ignore[arg-type]
+        routing=primary_a,
+        family=primary_a.family,
+    )
+    manager = AgentManager(router=router, execution_id="exec-cap")  # type: ignore[arg-type]
+    manager.agents[agent.agent_id] = agent
+    manager._decisions[agent.agent_id] = primary_a
+
+    real_timeout = asyncio.timeout
+
+    def _short_cap(delay: float | None) -> Any:
+        # Shrink only attempt_cap (<=18.0s); keep outer timeout_s=30.0s intact.
+        if delay is not None and delay < 25.0:
+            return real_timeout(0.05)
+        return real_timeout(delay)
+
+    monkeypatch.setattr(asyncio, "timeout", _short_cap)
+    cross_run_health().reset()
+    try:
+        out = await manager._run_with_retry(agent, "question", timeout_s=30.0)
+        assert out.position == "ok"
+        assert manager.breaker.failure_count("m-fallback-c", "solver") == 1
+        assert cross_run_health()._failures.get(("m-fallback-c", "solver"), 0) == 0
+    finally:
+        cross_run_health().reset()
+
+
+async def test_inner_timeout_on_validation_fallback_still_charges_cross_run_health() -> (
+    None
+):
+    """A genuine inner TimeoutError raised by fallback C charges both breaker
+    and cross_run_health()."""
+    primary_a = RoutingDecision(
+        provider=_BadValidationProvider(),  # type: ignore[arg-type]
+        model="m-primary-a",
+        provider_name="pa",
+        family="llama",
+        role="solver",
+        reason="primary",
+    )
+    fallback_c = RoutingDecision(
+        provider=_HangingFallbackProvider(inner_timeout=True),  # type: ignore[arg-type]
+        model="m-fallback-c",
+        provider_name="pc",
+        family="qwen",
+        role="solver",
+        reason="validation fallback",
+    )
+    replacement_d = RoutingDecision(
+        provider=_GoodReplacementProvider(),  # type: ignore[arg-type]
+        model="m-replacement-d",
+        provider_name="pd",
+        family="gemini",
+        role="solver",
+        reason="retry replacement",
+    )
+    router = _TwoStepFallbackRouter(fallback_c, replacement_d)
+    agent = SolverAgent(
+        agent_id="solver_1",
+        provider=primary_a.provider,
+        model=primary_a.model,
+        role_description="solve",
+        router=router,  # type: ignore[arg-type]
+        routing=primary_a,
+        family=primary_a.family,
+    )
+    manager = AgentManager(router=router, execution_id="exec-inner-to")  # type: ignore[arg-type]
+    manager.agents[agent.agent_id] = agent
+    manager._decisions[agent.agent_id] = primary_a
+
+    cross_run_health().reset()
+    try:
+        out = await manager._run_with_retry(agent, "question", timeout_s=30.0)
+        assert out.position == "ok"
+        assert manager.breaker.failure_count("m-fallback-c", "solver") == 1
+        assert cross_run_health()._failures.get(("m-fallback-c", "solver")) == 1
+    finally:
+        cross_run_health().reset()
+
+
+@pytest.mark.parametrize("provider_timeout", [False, True])
+async def test_debate_deadline_charges_only_the_per_run_breaker(
+    monkeypatch: pytest.MonkeyPatch,
+    orchestrator: Orchestrator,
+    provider_timeout: bool,
+) -> None:
+    """Assembly's debate deadline is run-local; a provider timeout is not."""
+    real_critique = DebateManager._agent_critique
+    breaker_failures: list[str] = []
+
+    async def _critique(self: BaseAgent, *args: Any, **kwargs: Any) -> AgentOutput:
+        if provider_timeout:
+            raise TimeoutError("provider timeout")
+        await asyncio.sleep(30)
+        raise AssertionError("unreachable")
+
+    async def _short_deadline(
+        self: DebateManager,
+        agent: BaseAgent,
+        question: str,
+        others: list[AgentOutput],
+        round_number: int,
+        timeout_s: float | None = None,
+        attachment_context: str = "",
+    ) -> AgentOutput:
+        return await real_critique(
+            self, agent, question, others, round_number, 0.02, attachment_context
+        )
+
+    def _record(self: CircuitBreaker, model: str, role: str) -> None:
+        breaker_failures.append(model)
+
+    monkeypatch.setattr(BaseAgent, "critique", _critique)
+    monkeypatch.setattr(DebateManager, "_agent_critique", _short_deadline)
+    monkeypatch.setattr(CircuitBreaker, "record_failure", _record)
+    monkeypatch.setattr(
+        ConsensusEngine,
+        "evaluate",
+        lambda *args, **kwargs: ConsensusReport(
+            score=0.3,
+            decision="DEBATE",
+            reason="open disagreement",
+            factors={"agreement": 0.5, "contradiction_ratio": 0.5},
+            open_disagreements=[
+                {"agent_id": "agent_01", "disagrees_with": ["agent_02"]}
+            ],
+            new_info_rate=1.0,
+            agreement_count=0,
+            disagreement_count=1,
+            average_confidence=0.6,
+            round_number=1,
+        ),
+    )
+
+    await orchestrator.execute(
+        execution_id=f"exec-debate-deadline-{provider_timeout}",
+        question="Should we adopt microservices or a modular monolith?",
+        time_budget_minutes=3,
+    )
+
+    assert breaker_failures
+    assert bool(cross_run_health()._failures) is provider_timeout
