@@ -495,7 +495,10 @@ export function buildFrontend({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
     );
   }
 
-  runChecked(process.execPath, [npmCli, "run", "build"], { cwd: frontendDir });
+  runChecked(process.execPath, [npmCli, "run", "build"], {
+    cwd: frontendDir,
+    env: { ...process.env, NEXT_PUBLIC_ASSEMBLY_LOCAL: "true" },
+  });
   return stageFrontend({ repoRoot });
 }
 
