@@ -25,8 +25,10 @@ duplicated.
   passphrase (`frontend/src/lib/key-vault.ts`). Existing passphrase-encrypted
   v3/v2 records retain a one-time migration path with the previous passphrase (or
   can be forgotten and re-added); browser-profile/OS-account access and
-  same-origin JavaScript remain active exposure boundaries. Separate policy
-  reassessment is tracked in [#186](https://github.com/anubhab7105/Assembly/issues/186).
+  same-origin JavaScript remain active exposure boundaries. The 2026-12-26
+  decision for [#186](https://github.com/anubhab7105/Assembly/issues/186) keeps
+  readable text as the default and adds an optional passphrase in Settings that
+  encrypts saved keys (see [decisions.md](decisions.md)).
 - **`docs/Assembly — Product Requirements Document v1.0.md`** — added a
   superseded banner pointing at `docs/PRD.md` v1.4 (2026-11-28). (The old note here said
   "Superseded by PRD v1.1", which is also out of date.)

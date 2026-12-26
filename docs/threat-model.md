@@ -1,7 +1,7 @@
 ﻿# Assembly — STRIDE Threat Model
 
 **Date:** 2026-12-06
-**Revision:** 2.1 — documents passwordless local key storage (2026-12-06)
+**Revision:** 2.1 — documents passwordless local key storage (2026-12-06). Updated on 2026-12-26 for the optional key passphrase and the local workspace without a CSP (#186)
 **Scope:** Hosted web mode (Next.js frontend + stateless FastAPI backend) and local desktop/development mode (Tauri shell + Python sidecar or local backend)
 **Current product decision:** D8 — no accounts, no login, and no server-side web storage. See [PRD](PRD.md) §6 and §8.4 and [architecture](architecture.md).
 
@@ -14,7 +14,7 @@ This document describes the architecture that exists in the repository. It does 
 ### In scope
 
 - Anonymous browser requests to the hosted FastAPI backend.
-- Browser-held history, settings, usage counters, and locally stored provider-key records (not application-encrypted).
+- Browser-held history, settings, usage counters, and locally stored provider-key records (not application-encrypted unless the user adds a passphrase).
 - The local desktop/development backend, its SQLite history, and its local token (per-launch by default).
 - The local-only execution WebSocket at `/api/executions/ws/{execution_id}`.
 - Prompt-injection and SSRF exposure in the research path.
@@ -43,7 +43,7 @@ This document describes the architecture that exists in the repository. It does 
 
 | Asset | Description | Sensitivity |
 |---|---|---|
-| **User AI provider keys** | New keys are stored without application-level encryption in the browser/WebView profile using IndexedDB with a localStorage fallback. Same-origin JavaScript or anyone with access to the browser profile/OS account may be able to read them. Web requests follow the configured API URL (`NEXT_PUBLIC_API_URL` or `window.ASSEMBLY_API_URL`); remote API URLs must use HTTPS, but the frontend does not enforce the scheme. The default local workflow sends them to the local backend over loopback HTTP. Existing passphrase-encrypted records can be migrated once with the previous passphrase. | **Critical** |
+| **User AI provider keys** | By default, new keys are stored without application-level encryption in the browser/WebView profile using IndexedDB with a localStorage fallback. Same-origin JavaScript or anyone with access to the browser profile/OS account may be able to read them. With the optional passphrase, both stores hold the keys only as ciphertext, and an unlocked tab holds the decrypted keys in memory. Web requests follow the configured API URL (`NEXT_PUBLIC_API_URL` or `window.ASSEMBLY_API_URL`); remote API URLs must use HTTPS, but the frontend does not enforce the scheme. The default local workflow sends them to the local backend over loopback HTTP. Passphrase-encrypted v3/v2 records from older versions can be migrated once with the previous passphrase. | **Critical** |
 | **Search provider keys** | Optional Tavily key stored in the same local browser profile. A run request sends all saved model-provider keys. When Web Sources is active, it also sends the saved Tavily key, even if the planner later does not search; when Web Sources is off, the frontend omits `search_keys`. Preflight does not send search keys. | **High** |
 | **Questions, prompts, attachments, agent outputs, and final answers** | Held in backend memory for the active web run only and streamed to the browser over SSE. Desktop/dev persist execution and event history in local SQLite. | **High** |
 | **Browser history and settings** | Client-owned IndexedDB records with a localStorage fallback (`frontend/src/lib/storage.ts`). History is not application-level encrypted; same-origin JavaScript can read it. Clearing browser/site data can erase it. | **High** |
@@ -110,7 +110,7 @@ The hosted web backend is not on this path. Desktop/dev requests go directly fro
 | Boundary | Description and controls |
 |---|---|
 | **TB1 — Internet to hosted FastAPI** | TLS is terminated at the hosting platform for HTTPS API URLs. Browser requests follow the configured API URL, and the frontend does not enforce HTTPS for remote URLs; remote use must be configured with HTTPS. Production CORS allow-list; Origin check for `/api/run` and `/api/executions/ws` when an Origin header is present; per-IP rate limits; body-size limits. **No user authentication and no per-user authorization.** |
-| **TB2 — Browser to client storage** | Same-origin browser APIs. Provider keys, history, settings and usage are not encrypted by Assembly. Same-origin JavaScript, including injected code in an XSS incident, can read saved keys and browser data while the workspace is open. |
+| **TB2 — Browser to client storage** | Same-origin browser APIs. History, settings and usage are not encrypted by Assembly. Provider keys are not encrypted by default; they are ciphertext when the user adds a passphrase. Same-origin JavaScript, including injected code in an XSS incident, can read browser data while the workspace is open, and saved keys while they are readable text or unlocked. |
 | **TB3 — Assembly backend to external APIs** | HTTPS in hosted deployments and normally in desktop/dev. Provider keys travel in headers or request bodies, never in the provider URL. Assembly cannot control provider logging, retention, or training. |
 | **TB4 — Desktop Rust host / WebView to sidecar** | Loopback `127.0.0.1` with a random port. The master per-launch desktop token lives exclusively in Tauri Rust state and the Python sidecar (provisioned once via `--token-stdin`, never printed to stdout/stderr or embedded in URLs, and never exposed to JS via `window` or a generic token IPC command). Allow-listed JSON API operations execute from Rust over `127.0.0.1` with `X-Assembly-Token`; `POST /api/run` SSE and `WS /api/executions/ws/{id}` use single-use, 30s-TTL, scope-bound tickets minted by Rust via `POST /api/desktop/tickets` (master-token-only). Constant-time checks fail closed on empty/revoked tokens, and `/shutdown` plus lifespan teardown revoke the master token and all tickets. Development HTTP has no token; the dev WebSocket has no token only with `APP_MODE=dev` + `APP_ENV=development`, an exact non-wildcard frontend Origin, and a loopback-bound listener. |
 | **TB5 — Sidecar to local SQLite** | Local file under the user's application-data directory. OS file ACLs only; Assembly does not encrypt the database. |
@@ -149,7 +149,8 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | Malicious cross-origin web page | Browser requests to the public API and local desktop WebSocket; relies on CORS/Origin behavior and, for desktop, absence of the local token. |
 | Network attacker | Request/response interception, credential capture, TLS stripping outside the hosting platform. |
 | Malicious web content or search result | Prompt injection, citation poisoning, crawler SSRF, resource exhaustion during research. |
-| Same-origin script injection / XSS | Reads browser history, settings, and saved provider keys while the workspace is open; can issue requests as the user's browser. |
+| Same-origin script injection / XSS | Reads browser history, settings, and saved provider keys (readable text or unlocked) while the workspace is open; can issue requests as the user's browser. |
+| Another project served on the same address and port | Has the same browser origin as the local workspace, so it can read, change or delete what the workspace saved in IndexedDB and localStorage. |
 | Local unprivileged process | Calls the desktop sidecar, reads process output or local files, attempts token replay. |
 | Local administrator / forensic access | Reads local SQLite, logs, browser profile, and the desktop token. |
 | Compromised provider or hosting platform | Sees prompts, answers, keys, and metadata within its own service; outside Assembly's control. |
@@ -194,7 +195,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 |---|---|---|---|
 | I1 | Provider key appears in application logs | Both | `KeyMaskingFilter` on the Assembly, root, and selected third-party loggers; `SecretStr`; request handlers log metadata only; canary-key tests. Masking is pattern-based and not a guarantee for arbitrary encodings. |
 | I2 | Provider key appears in API responses or execution events | Both | `_FORBIDDEN_KEYS` event sanitization; generic 422 validation responses; run failure messages are low-cardinality codes; keys are not returned by status endpoints. |
-| I3 | Same-origin script reads decrypted provider keys | Web/desktop WebView | New keys are not encrypted by Assembly at rest. Same-origin JavaScript, including injected code in an XSS incident, or anyone with access to the browser profile/OS account may read them. This deliberately removes the passphrase requirement; existing encrypted v3/v2 records require a one-time previous-passphrase migration or must be forgotten and re-added. |
+| I3 | Same-origin script reads decrypted provider keys | Web/desktop WebView | By default, new keys are not encrypted by Assembly at rest. Same-origin JavaScript, including injected code in an XSS incident, or anyone with access to the browser profile/OS account may read them. Not requiring a passphrase is deliberate ([decision log](decisions.md), 2026-12-26). With the optional passphrase, both stores hold the keys only as ciphertext (AES-256-GCM, encryption key derived with PBKDF2-HMAC-SHA-256, 600,000 iterations). A script, extension or malware that can read the page while the keys are unlocked can still read them. Provider names, check results and one-way key fingerprints are not encrypted, a weak passphrase can be guessed offline, and older readable copies can remain in the browser's files, backups or snapshots, so a key that may have been exposed should be replaced at the provider. Existing encrypted v3/v2 records require a one-time previous-passphrase migration or must be forgotten and re-added. |
 | I4 | Browser history, settings, and usage are readable by same-origin script | Web/desktop WebView | History/settings/usage are stored in IndexedDB with a localStorage fallback and are not application-level encrypted. XSS or malicious same-origin code can read them. Clearing site data can remove them. |
 | I5 | Hosting or provider operational logs retain request data | Web | Assembly application logs are metadata-focused and do not intentionally log raw bodies or keys. Hosting/proxy logs and provider logs are outside Assembly's control and may retain IP addresses, timing, URLs, or request metadata under their policies. |
 | I6 | Stack traces or configuration values leak in errors | Both | Global exception handler returns a generic 500; validation returns a generic 422; production disables `/docs`, `/redoc`, and `/openapi.json`. Logs receive exception type and sanitized code, not raw messages. |
@@ -202,6 +203,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | I8 | Local SQLite readable by another local user or administrator | Desktop | Local file permissions only; no encryption at rest. Single-user desktop assumption. |
 | I9 | Provider receives prompts, answers, attachments, and keys | Both | Necessary for provider calls. Provider terms, retention, and training policies apply. Assembly cannot prevent provider-side handling and does not claim to. |
 | I10 | JWT token in a WebSocket query string | Web | **Obsolete.** No JWT or web execution WebSocket exists. The local desktop WebSocket authenticates with a first-message payload; old GAP-2 is historical. |
+| I11 | Another project on the same address and port reads browser storage | Local workspace | The browser treats projects served from the same scheme, address and port as one origin. The launcher uses `http://127.0.0.1:3000` by default, so a project served there at another time and opened in the same browser profile can read the workspace's history, settings and keys saved as readable text. With the optional passphrase, the keys it finds there are ciphertext. It can still delete or replace that ciphertext, or guess a weak passphrase offline. History and settings stay readable. |
 
 ### 5.5 Denial of service
 
@@ -238,7 +240,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | Abuse control | Per-IP request limits, per-IP concurrency, per-process global concurrency, body caps, attachment-validation gate, origin checks, CORS allow-list. |
 | Desktop boundary | Per-launch token generated by the Tauri shell, passed to the sidecar over private stdin, and required on non-health local HTTP and in the first WebSocket message. `POST /api/run` and the WebSocket also accept a single-use ticket issued with that token. Empty or revoked tokens fail closed. A standalone sidecar uses `secrets.token_hex(32)` or a fixed `DESKTOP_TOKEN` override. Loopback listener. Not web authentication. |
 | Dev WebSocket | No token only in local dev; exact configured Origin; loopback; web mode closes. |
-| Browser key storage | Plain local browser-profile key values in IndexedDB/localStorage; no application-level encryption; browser-profile and same-origin/XSS exposure. |
+| Browser key storage | By default, plain local browser-profile key values in IndexedDB/localStorage; no application-level encryption; browser-profile and same-origin/XSS exposure. With the optional passphrase, AES-256-GCM ciphertext in both stores, unlocked per tab; a failed encrypted write shows an error and saves no readable text; same-origin/XSS exposure remains while the keys are unlocked. |
 | Browser history | IndexedDB with localStorage fallback; client-owned; not encrypted; can be cleared. |
 | Desktop storage | Local SQLite only; no user table; no key columns; no at-rest encryption. |
 | Key handling | `SecretStr`, key-masking log filter, event sanitization, generic 422/500 responses, ephemeral per-request key handling in web mode. |
@@ -255,7 +257,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 2. `CORS_ALLOW_LIST` is configured in production and matches the deployed frontend origins.
 3. The hosting platform terminates TLS for HTTPS requests, protects its own logs, and applies its network controls. The frontend does not enforce HTTPS for the configured remote API URL, so operators must use an HTTPS URL. Assembly does not control those logs.
 4. Desktop mode is single-user. The local token stops other local programs from casually calling the sidecar; it does not defend against a local administrator or a process that can read the memory of the shell or the sidecar.
-5. The browser/WebView is trusted to enforce same-origin policy. XSS in the frontend is a serious boundary failure: it can read saved provider keys and browser history whenever the workspace is open.
+5. The browser/WebView is trusted to enforce same-origin policy. That policy does not separate the local workspace from another project served on the same address and port (I11). XSS in the frontend is a serious boundary failure: it can read browser history whenever the workspace is open, and saved provider keys whenever they are readable text or unlocked.
 6. Provider free tiers may retain or train on submitted data; users are told this and should not submit sensitive material without reviewing provider terms.
 7. The desktop Tauri shell is experimental. The threat model describes backend behaviour that exists in the repository; it is not a release certification of the installer or full UI.
 8. Rate limits are in-process and best-effort. They are not a security boundary against a distributed attacker. The supported topology is one backend worker process; startup fails closed if more than one worker is configured.
@@ -268,7 +270,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 |---|---|---|
 | GAP-1 | No web user identity and no per-user server authorization | D8 by design. Abuse control is per-IP only; IP rotation, NAT, and shared networks weaken it. There is no server-side attribution or per-user quota. |
 | GAP-2 | In-memory limits and run state are per process | `src/core/rate_limit.py`, `src/api/run.py`; state is intentionally process-local. The supported single-worker topology is enforced at startup and in deployment configs; limits and `_runs` are not persisted across restarts. |
-| GAP-3 | Browser key storage is not encrypted at rest by Assembly | `frontend/src/lib/key-vault.ts`. Same-origin/XSS code or anyone with access to the browser profile/OS account can read locally stored keys. Existing encrypted records need a one-time passphrase migration or must be re-added. |
+| GAP-3 | Browser key storage is not encrypted at rest by default | `frontend/src/lib/key-vault.ts`. Same-origin/XSS code, another project on the same address and port (I11), or anyone with access to the browser profile/OS account can read keys saved without a passphrase. The optional passphrase encrypts them in both stores, with the limits listed in I3. Encrypted records from older versions need a one-time passphrase migration or must be re-added. |
 | GAP-4 | Prompt-injection detection is a tripwire | `src/research/sanitize.py`. Paraphrased, obfuscated, or non-English instructions can evade patterns; the model can still be manipulated. |
 | GAP-5 | Browser history and settings are not encrypted | `frontend/src/lib/storage.ts`. They are readable by same-origin JavaScript and can be lost when site data is cleared. |
 | GAP-6 | Desktop SQLite is not encrypted at rest | `src/core/config.py`, `src/database/models.py`. OS ACLs are the only barrier; a local administrator can read or modify history. |
@@ -278,6 +280,7 @@ Origin handling is a browser-origin check, not authentication. A non-browser cli
 | GAP-10 | Provider-side handling is outside Assembly's control | Provider free tiers may retain or train on inputs; hosting/proxy logs may retain metadata. Assembly cannot guarantee deletion or confidentiality at those layers. |
 | GAP-11 | No certificate pinning or application-level message signing | TLS is platform-provided only for HTTPS endpoints; the frontend does not enforce HTTPS for remote API URLs. There is no separate integrity layer over HTTP/SSE. |
 | GAP-12 | Dev mode has no authentication | It is intended for loopback single-user use. `src/main.py` binds `127.0.0.1` in dev, but there is no startup refusal for a dev+production or proxied-dev misconfiguration. |
+| GAP-13 | The local workspace sends no Content-Security-Policy | `scripts/dev_web.py` runs `next dev`, and only Vercel applies `frontend/vercel.json`, so local pages carry no CSP and no X-Frame-Options. A script that runs on a local page can load remote code, use `eval` and send readable or unlocked keys to any host. The hosted policy makes this harder but does not prevent it: inline scripts run, and image requests to any `https` host go out. A local policy is left to a separate issue. See [CSP](csp.md). |
 
 Historical GAP-1 through GAP-4 and GAP-9 from revision 1.0 referred to deleted JWT/auth modules. They are not current controls; see section 9.
 
@@ -318,7 +321,7 @@ The historical audit remains available at [docs/audit.md](audit.md) behind its p
 | AR-3 | Prompt injection through novel paraphrases | Tripwire patterns plus delimiter/instruction layers; model behavior is not fully controllable. |
 | AR-4 | Desktop SQLite readable by a local administrator | OS ACLs only; single-user desktop assumption; no at-rest encryption. |
 | AR-5 | Desktop token readable by a local administrator or a memory-debugging process | #190 removed the earlier stdout/URL exposure (GAP-7), but the token still lives in the memory of the shell and the sidecar. Loopback-only, per launch by default but possibly a fixed override; not web authentication; local compromise is outside the desktop boundary. |
-| AR-6 | Narrow CSP on FastAPI responses | FastAPI serves JSON/SSE and sets framing/object/base restrictions; the static frontend host owns HTML CSP. |
+| AR-6 | Narrow CSP on FastAPI responses | FastAPI serves JSON/SSE and sets framing/object/base restrictions; the static frontend host owns HTML CSP. The local workspace has no such host, so its pages have no CSP (GAP-13). |
 | AR-7 | `opener:default` in the Tauri capability | Needed to open result links in the default browser; user-gated and limited to opening. |
 | AR-8 | No at-rest encryption for desktop SQLite | Conversation text is local; keys are not stored there; OS ACL is the only barrier. |
 | AR-9 | Browser history is lost when site data is cleared | D8 makes the browser the owner; Export/Import JSON is the backup path. |

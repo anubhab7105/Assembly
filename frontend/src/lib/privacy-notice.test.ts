@@ -21,16 +21,33 @@ describe("privacy-notice", () => {
     expect(needsAck(buildAck())).toBe(false);
   });
 
-  it("discloses local unencrypted key storage and its limitations", () => {
+  it("discloses that saved keys are readable text by default and who can read them", () => {
     const notice = WEB_PRIVACY_PARAGRAPHS.join(" ");
-    expect(PRIVACY_NOTICE_VERSION).toBe(10);
+    expect(PRIVACY_NOTICE_VERSION).toBe(11);
     expect(notice).toContain("stored locally in this browser profile");
-    expect(notice).toContain("New keys are not encrypted by Assembly");
+    expect(notice).toContain("By default, new keys are saved as readable text. They are not encrypted by Assembly");
     expect(notice).toContain("do not require a separate vault passphrase");
     expect(notice).toContain("same-origin JavaScript");
+    expect(notice).toContain("another project served on the same address and port");
     expect(notice).toContain("one-time unlock with the previous passphrase");
     expect(notice).toContain("A failed cleanup after migration can leave a copy of the old encrypted ciphertext");
     expect(notice).toContain("Key removal clears remaining legacy encrypted records before committing the deletion");
+  });
+
+  it.each([
+    ["web", WEB_PRIVACY_PARAGRAPHS],
+    ["desktop", DESKTOP_PRIVACY_PARAGRAPHS],
+  ])("describes the optional passphrase and its limits in the %s notice", (_mode, paragraphs) => {
+    const notice = paragraphs.join(" ");
+    expect(notice).toContain("You can add a passphrase in Settings to encrypt saved keys");
+    expect(notice).toContain("hold the keys only as ciphertext");
+    expect(notice).toContain("unlocked separately until you lock, refresh or close it");
+    expect(notice).toContain("Assembly never saves the passphrase and cannot recover it");
+    expect(notice).toContain("A script, extension or malware that can read the page while your keys are unlocked can still read them");
+    expect(notice).toContain("Provider names, check results and one-way key fingerprints are not encrypted");
+    expect(notice).toContain("A weak passphrase can be guessed");
+    expect(notice).toContain("Older readable copies can remain");
+    expect(notice).toContain("if a key may have been exposed, replace it at the provider");
   });
 
   it("describes real request destinations, key scopes, and conditional research", () => {
@@ -63,6 +80,7 @@ describe("privacy-notice", () => {
     const notice = DESKTOP_PRIVACY_PARAGRAPHS.join(" ");
     expect(notice).toContain("experimental and is not a released or independently supported product");
     expect(notice).toContain("not OS-protected");
+    expect(notice).toContain("By default, they are saved as readable text and are not encrypted by Assembly");
     expect(notice).toContain("not encrypted at rest by Assembly");
     expect(notice).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo");
   });
@@ -105,6 +123,9 @@ describe("privacy-notice", () => {
     }
     const publicPolicy = fs.readFileSync(path.resolve(__dirname, "../app/privacy/page.tsx"), "utf-8");
     expect(publicPolicy).toContain("not encrypted by Assembly");
+    expect(publicPolicy).toContain("By default, Assembly does not encrypt these new records");
+    expect(publicPolicy).toContain("You can add a passphrase in Settings to encrypt saved keys");
+    expect(publicPolicy).toContain("while your keys are unlocked can still read them");
     expect(publicPolicy).toContain("same-origin JavaScript");
     expect(publicPolicy).toContain("does not enforce the URL scheme");
     expect(publicPolicy).toContain("old encrypted ciphertext in browser storage");
