@@ -146,6 +146,7 @@ class AgentManager:
         # completed-output provenance. "not_run" covers both never-completed and
         # user-cancelled (asyncio.CancelledError) attempts.
         self._latest_attempt_outcome: dict[str, str] = {}
+        self._explicit_not_run: set[str] = set()
 
     def create_agent(
         self,
@@ -228,6 +229,7 @@ class AgentManager:
         self.agents[agent_id] = agent
         self._decisions[agent_id] = decision
         self._latest_attempt_outcome[agent_id] = "not_run"
+        self._explicit_not_run.discard(agent_id)
         logger.info(
             f"AgentMgr │ Created {agent_id}: {spec['agent_type']} → "
             f"{decision.provider_name}/{decision.model}"
@@ -1084,11 +1086,15 @@ class AgentManager:
     def record_attempt_outcome(self, agent_id: str, outcome: str) -> None:
         """Record the latest attempt outcome for an agent."""
         self._latest_attempt_outcome[agent_id] = outcome
+        if outcome == "not_run":
+            self._explicit_not_run.add(agent_id)
+        else:
+            self._explicit_not_run.discard(agent_id)
 
     def _attempt_outcome_for(self, agent: BaseAgent) -> str:
         """Return latest attempt outcome for an agent."""
         outcome = self._latest_attempt_outcome.get(agent.agent_id, "not_run")
-        if outcome == "not_run":
+        if outcome == "not_run" and agent.agent_id not in self._explicit_not_run:
             provenance = getattr(agent, "last_output_provenance", None)
             if isinstance(provenance, dict):
                 prov_outcome = str(provenance.get("outcome") or "").strip()

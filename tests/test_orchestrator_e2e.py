@@ -1074,3 +1074,110 @@ async def test_adversarial_round_failure_clears_inflight_critic_reservation(
     assert res is None
     assert manager._inflight_critic_families == {}
     assert "qwen" not in solver._forbid_families
+
+
+async def test_cancelled_direct_rounds_record_not_run_and_preserve_prior_provenance(
+    orchestrator: Orchestrator,
+) -> None:
+    """Cancelled adversarial and debate rounds record not_run without losing earlier provenance."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import pytest
+
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.budget_controller import BudgetController
+    from src.orchestration.consensus import ConsensusReport
+    from src.providers.mock_provider import MockProvider
+
+    # 1. Adversarial round cancellation after a prior completed contribution.
+    p_a = MockProvider(provider_name="mock-a")
+    manager = AgentManager(SimpleNamespace(), "exec-adv-cancel")
+    critic = manager._instantiate(
+        {"agent_type": "critic", "role_description": "c"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="mock-a",
+            model="m-a",
+            family="llama",
+            role="critic",
+            reason="primary",
+        ),
+        agent_id="agent_critic",
+    )
+    critic.last_output_provenance = {
+        "provider_name": "mock-a",
+        "model": "m-a",
+        "family": "llama",
+        "outcome": "primary_success",
+    }
+    manager.record_attempt_outcome("agent_critic", "primary_success")
+
+    class _CancelEngine:
+        async def adversarial_round(self, *args: Any, **kwargs: Any) -> Any:
+            raise asyncio.CancelledError()
+
+    async def _noop_emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    with (
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+            return_value=critic,
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await orchestrator._run_adversarial_round(
+            _CancelEngine(),
+            [critic],
+            "Q?",
+            [],
+            5,
+            BudgetController(5),
+            _noop_emit,
+            agent_manager=manager,
+        )
+
+    info = manager.get_agent_info()
+    assert len(info) == 1
+    assert info[0]["attempt_outcome"] == "not_run"
+    assert info[0]["provenance_source"] == "historical_completed"
+    assert info[0]["model"] == "m-a"
+    assert info[0]["provider_name"] == "mock-a"
+
+    # 2. Debate round cancellation during execute() after independent solve succeeded.
+    forced_debate = ConsensusReport(
+        score=0.3,
+        decision="DEBATE",
+        reason="open disagreement",
+        factors={"agreement": 0.5, "contradiction_ratio": 0.5},
+        open_disagreements=[{"agent_id": "agent_01", "disagrees_with": ["agent_02"]}],
+        new_info_rate=1.0,
+        agreement_count=0,
+        disagreement_count=1,
+        average_confidence=0.6,
+        round_number=1,
+    )
+    with (
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.evaluate",
+            return_value=forced_debate,
+        ),
+        patch(
+            "src.orchestration.debate.DebateManager.run_debate_round",
+            side_effect=asyncio.CancelledError(),
+        ),
+    ):
+        cancelled = await orchestrator.execute(
+            execution_id="test-exec-debate-cancel",
+            question="Should we adopt microservices or a modular monolith?",
+            time_budget_minutes=5,
+        )
+    assert cancelled.status == "cancelled"
+    assert len(cancelled.routing) > 0
+    for entry in cancelled.routing:
+        assert entry["attempt_outcome"] == "not_run"
+        assert entry["provenance_source"] == "historical_completed"
+        assert entry["model"]
+        assert entry["provider_name"]

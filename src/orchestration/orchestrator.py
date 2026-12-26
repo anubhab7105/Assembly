@@ -1418,14 +1418,22 @@ class Orchestrator:
                     (consensus_result.factors or {}).get("contradiction_ratio", 0.0)
                     or 0.0
                 )
-                outputs = await debate_manager.run_debate_round(
-                    agents=agents,
-                    current_outputs=outputs,
-                    question=question,
-                    round_number=round_number,
-                    timeout_s=deadline.timeout_for_call(),
-                    attachment_context=attachment_context,
-                )
+                try:
+                    outputs = await debate_manager.run_debate_round(
+                        agents=agents,
+                        current_outputs=outputs,
+                        question=question,
+                        round_number=round_number,
+                        timeout_s=deadline.timeout_for_call(),
+                        attachment_context=attachment_context,
+                    )
+                except asyncio.CancelledError:
+                    for agent in agents:
+                        agent_manager._clear_inflight_fallback(
+                            agent.agent_type, agent.agent_id
+                        )
+                        agent_manager.record_attempt_outcome(agent.agent_id, "not_run")
+                    raise
                 agent_manager.sync_round_outputs(outputs)
                 budget.record_debate_round()
 
@@ -2212,6 +2220,7 @@ class Orchestrator:
                 agent_manager._clear_inflight_fallback(
                     critic.agent_type, critic.agent_id
                 )
+                agent_manager.record_attempt_outcome(critic.agent_id, "not_run")
             raise
         if adv_result is None:
             if agent_manager is not None:
