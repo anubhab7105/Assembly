@@ -63,11 +63,15 @@ describe("liveRun browser lifecycle", () => {
       vi.useFakeTimers()
       const signal = begin()
       liveRun.stop("local-test", () => new Promise(() => {}))
+      liveRun.append("local-test", { event_type: "execution.cancelled", data: {} })
       vi.advanceTimersByTime(STOP_GRACE_MS - 1)
       expect(signal.aborted).toBe(false)
       vi.advanceTimersByTime(1)
       expect(signal.aborted).toBe(true)
       expect(liveRun.get("local-test")?.status).toBe("cancelled")
+      expect(liveRun.get("local-test")?.events.map((event) => event.event_type)).toEqual([
+        "run.started", "execution.cancelled",
+      ])
       vi.useRealTimers()
     })
 

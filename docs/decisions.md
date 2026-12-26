@@ -874,8 +874,8 @@ Append-only log of significant technical and product decisions.
 ## 2026-12-26 — Issue #182: Stop asks the server before closing the stream
 
 - Context: Stop in the web app closed the SSE stream, which cancels the run. An outcome that was still queued or in transit was lost, so a critique that had just ended was saved without one.
-- Decision: Add `POST /api/run/{run_id}/cancel`. It cancels the run through the existing cleanup path and leaves the stream open. The browser keeps listening until `run.finished`, for at most 3 seconds (`STOP_GRACE_MS`). It closes the stream at once, as before, if the request fails, the run has no ID yet, or Stop is pressed again. The run ID is random and only sent to the client that started the run, and the request must come from the same IP address.
-- Consequences: Web mode stays stateless, and closing the page still cancels the run. A stopped run can take up to 3 seconds to show as cancelled. The experimental desktop shell still closes the stream at once.
+- Decision: Add `POST /api/run/{run_id}/cancel`. It cancels the run through the existing cleanup path and leaves the stream open. The browser keeps listening until `run.finished`, for at most 3 seconds (`STOP_GRACE_MS`). It closes the stream at once, as before, if the request fails, the run has no ID yet, or Stop is pressed again. The run ID is random and only sent to the client that started the run, and the request must come from the same IP address. Requests for an unknown run count as invalid requests, so IDs cannot be guessed freely. The desktop shell sends it as a new allow-listed `DesktopOperation`, like its other JSON calls.
+- Consequences: Web mode stays stateless, and closing the page still cancels the run. A stopped run can take up to 3 seconds to show as cancelled.
 
 ## 2026-12-26 — Issue #182: live events wait for a reconnecting client's replay
 

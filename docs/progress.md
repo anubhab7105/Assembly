@@ -1592,14 +1592,15 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - `src/api/executions.py`: live events are held while a reconnecting WebSocket replays, then sent in order. A client that stalls during replay is dropped like any other.
 - `src/api/executions.py`: a client that misses an event because the whole delivery ran out of time is closed, so it reconnects and replays.
 - `src/orchestration/debate.py`: critique counts are reported as each critique ends, so a client that loses its connection keeps the outcomes up to then.
-- `src/api/run.py`, `frontend/src/lib/live-run.ts`: Stop asks the server to cancel and waits up to 3 seconds for the last events, so an outcome still on its way is kept.
+- `src/api/run.py`, `frontend/src/lib/live-run.ts`, `desktop/src-tauri/src/desktop_auth.rs`: Stop asks the server to cancel and waits up to 3 seconds for the last events, so an outcome still on its way is kept.
 - `src/api/executions.py`: a dropped client is told to reconnect as soon as it reads again. Before, it could wait up to 40 seconds for the server's keepalive.
 - `frontend/src/lib/run-metrics.ts`, `process-sidebar.tsx`: runs that did not record how their score was calculated say so instead of showing the weighted formula.
-- `frontend/src/lib/storage.ts`: when history reaches its size limit, saving and importing leave out run metrics before refusing an answer. The size is measured once when everything fits.
+- `frontend/src/lib/storage.ts`: when history reaches its size limit, or the browser's own storage is full, saving and importing leave out run metrics before refusing an answer. The size is measured once when everything fits.
 - `frontend/src/lib/storage.ts`, `frontend/src/app/history/page.tsx`: importing a backup no longer replaces a finished run with its unfinished copy or removes its stored metrics, and the history page shows why an import failed.
 - `frontend/src/app/cinematic.css`, `frontend/tests/e2e.spec.ts`: below 1100px the chat keeps its full height above the sidebar. Before, it shrank, so most of the answer was cut off and the composer covered the sidebar. Long URLs in the process trace now wrap.
 - `docs/WORKFLOW.md`, `docs/deploy.md`: per-agent evidence formula; importing a backup also restores deleted runs.
-- `tests/test_critique_telemetry.py`, `tests/test_executions_ws.py`: cover both backend changes above, and check that a healthy socket receives an event before a stalled one times out.
+- `tests/test_critique_telemetry.py`, `tests/test_executions_ws.py`: cover these backend changes, and check that a healthy socket receives an event before a stalled one times out.
+- Verification: backend suite → 1138 passed, 1 skipped, 2 failed (`tests/test_exe.py` needs a packaged executable and fails the same way on `main`); the timing-sensitive telemetry and WebSocket tests also passed 20 times on an overloaded machine. `npm test` → 141 passed; Playwright → 33 passed, with one retry for the landing page test, which is also flaky on `main`. Ruff, ESLint, `tsc`, the event-schema check and the production build → clean. Stop was also checked against a real Uvicorn server with mock models. The Rust change was not compiled: no toolchain was available and CI does not build the shell.
 
 ## 2026-12-25 — Issue #182: real consensus metrics and critique activity in the sidebar
 

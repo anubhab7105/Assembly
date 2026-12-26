@@ -486,6 +486,25 @@ async def test_stalled_client_is_told_to_reconnect_once_it_reads_again(
     assert ws.close_code == status.WS_1013_TRY_AGAIN_LATER
 
 
+async def test_shutdown_does_not_wait_for_a_stalled_close(
+    ws_env: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(exec_mod, "WS_SEND_SECONDS", 0.02)
+
+    class _NeverCloses(_StalledWebSocket):
+        async def close(
+            self, code: int = status.WS_1000_NORMAL_CLOSURE, reason: str | None = None
+        ) -> None:
+            await asyncio.sleep(30)
+
+    ws = _NeverCloses()
+    exec_mod._ws_connections["exec-ws-shutdown"] = [ws]  # type: ignore[list-item]
+    await exec_mod._send_to_ws("exec-ws-shutdown", ws, "{}", 1)  # type: ignore[arg-type]
+    (closing,) = exec_mod._ws_close_tasks
+    await asyncio.wait_for(exec_mod.close_all_websockets(), timeout=2)
+    assert closing.cancelled()
+
+
 async def test_cancel_during_a_send_still_propagates(
     ws_env: sessionmaker[Session],
 ) -> None:

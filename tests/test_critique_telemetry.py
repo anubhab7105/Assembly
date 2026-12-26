@@ -699,17 +699,26 @@ async def test_web_stop_delivers_an_outcome_that_was_not_sent_yet(
     orchestrator: Orchestrator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A critique ends, and Stop arrives before its event reaches the browser."""
-    one_ended = asyncio.Event()
+    entry = run_mod._RunEntry(run_id="run-stop", created_at=run_mod._now(), ip="ip")
+    monkeypatch.setattr(run_mod, "_runs", {"run-stop": entry})
+    monkeypatch.setattr(run_mod, "client_ip", lambda request: "ip")
+    sent_before_stop: list[dict] = []
+    stop_status: list[int] = []
 
-    async def one_hangs(
+    async def stop_as_one_ends(
         self: DebateManager, agent: Any, question: str, *args: Any
     ) -> AgentOutput:
         if agent.agent_id == "agent_02":
             await asyncio.sleep(30)
-        one_ended.set()
+        # Nothing below yields, so the run cannot report this outcome before
+        # Stop arrives, however fast or slow the machine is.
+        while not entry.queue.empty():
+            sent_before_stop.append(entry.queue.get_nowait())
+        response = await run_mod.cancel_run("run-stop", None)  # type: ignore[arg-type]
+        stop_status.append(response.status_code)
         return _output(agent.agent_id)
 
-    monkeypatch.setattr(DebateManager, "_agent_critique", one_hangs)
+    monkeypatch.setattr(DebateManager, "_agent_critique", stop_as_one_ends)
     monkeypatch.setattr(
         "src.orchestration.orchestrator.Orchestrator", lambda: orchestrator
     )
@@ -724,9 +733,6 @@ async def test_web_stop_delivers_an_outcome_that_was_not_sent_yet(
                 "supports": [],
                 "disagrees_with": [],
             }
-    entry = run_mod._RunEntry(run_id="run-stop", created_at=run_mod._now(), ip="ip")
-    monkeypatch.setattr(run_mod, "_runs", {"run-stop": entry})
-    monkeypatch.setattr(run_mod, "client_ip", lambda request: "ip")
     entry.task = asyncio.create_task(
         run_mod._execute_run(
             "run-stop",
@@ -740,17 +746,12 @@ async def test_web_stop_delivers_an_outcome_that_was_not_sent_yet(
             router_override=orchestrator.router,
         )
     )
-    await asyncio.wait_for(one_ended.wait(), timeout=10)
-    # The critique has ended, but the browser has not been told yet.
-    sent: list[dict] = []
-    while not entry.queue.empty():
-        sent.append(entry.queue.get_nowait())
-    assert _data(sent, "critique.activity")[-1]["completed"] == 0
-
-    assert (await run_mod.cancel_run("run-stop", None)).status_code == 202  # type: ignore[arg-type]
+    await asyncio.wait_for(entry.task, timeout=10)
     rest: list[dict] = []
-    while (item := await asyncio.wait_for(entry.queue.get(), timeout=5)) is not None:
+    while (item := entry.queue.get_nowait()) is not None:
         rest.append(item)
+    assert stop_status == [202]
+    assert _data(sent_before_stop, "critique.activity")[-1]["completed"] == 0
     final = _data(rest, "critique.activity")[-1]
     assert (final["attempted"], final["completed"], final["failed"]) == (2, 1, 0)
     # The stream ends as cancelled, not as a failure.
@@ -768,10 +769,18 @@ async def test_only_the_owner_can_stop_a_web_run(
     entry.task = asyncio.create_task(asyncio.sleep(30))
     monkeypatch.setattr(run_mod, "_runs", {"run-own": entry})
     monkeypatch.setattr(run_mod, "client_ip", lambda request: "someone else")
+    counted: list[str] = []
+
+    async def count(ip: str) -> None:
+        counted.append(ip)
+
+    monkeypatch.setattr(run_mod, "count_invalid_request", count)
     for run_id in ("run-own", "run-unknown"):
         response = await run_mod.cancel_run(run_id, None)  # type: ignore[arg-type]
         assert response.status_code == 404
     assert not entry.task.cancelling()
+    # Guessing run IDs uses up the same budget as other invalid requests.
+    assert counted == ["someone else", "someone else"]
     entry.task.cancel()
 
 

@@ -524,8 +524,14 @@ async def cancel_run(run_id: str, request: Request) -> JSONResponse:
     to the client that started the run.
     """
     entry = _runs.get(run_id)
-    if entry is None or entry.ip != client_ip(request):
-        return JSONResponse(status_code=404, content={"detail": "Run not found."})
+    ip = client_ip(request)
+    if entry is None or entry.ip != ip:
+        limited = await _count_invalid_or_429(ip)
+        return (
+            limited
+            if limited is not None
+            else JSONResponse(status_code=404, content={"detail": "Run not found."})
+        )
     if entry.task is not None and not entry.task.done():
         _finish_stream_entry(entry)
     return JSONResponse(status_code=202, content={"status": "cancelling"})

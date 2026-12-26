@@ -560,6 +560,25 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(older).not.toHaveProperty("consensusMetrics")
   }, 30_000)
 
+  it("saves and imports without run metrics when browser storage has no room for them", async () => {
+    const metrics = { critiqueActivity: [] }
+    const store = new BrowserStorage()
+    await store.saveHistory({ ...baseRecord, id: "earlier" })
+    const setItem = window.localStorage.setItem
+    // Full, except for records without metrics.
+    window.localStorage.setItem = (key, value) => {
+      if (value.includes("critiqueActivity")) throw new DOMException("Full", "QuotaExceededError")
+      setItem(key, value)
+    }
+    await store.saveHistory({ ...baseRecord, ...metrics })
+    expect(await store.getHistory("run-1")).toEqual(baseRecord)
+
+    const imported = { ...baseRecord, id: "imported" }
+    await store.importJSON(JSON.stringify({ version: 1, history: [{ ...imported, ...metrics }], usage: [] }))
+    expect(await store.getHistory("imported")).toEqual(imported)
+    expect(await store.listHistory()).toHaveLength(3)
+  })
+
   it("measures the history once when it fits", async () => {
     const store = new BrowserStorage()
     const encode = vi.spyOn(TextEncoder.prototype, "encode")

@@ -665,7 +665,7 @@ class BaseStorage implements StorageService {
           `History exceeds maximum backup storage limit of ${MAX_BACKUP_IMPORT_MIB} MiB. Nothing was saved.`
         )
       }
-      await idbSet("history", next)
+      await writeWithRoom(next, (history) => idbSet("history", history))
     })
     notifyHistoryChange()
   }
@@ -810,8 +810,25 @@ class BaseStorage implements StorageService {
       }
 
       // Preserve unrelated local history and settings.
-      await idbSetImportState(nextHistory, nextUsage)
+      await writeWithRoom(nextHistory, (items) => idbSetImportState(items, nextUsage))
     })
+  }
+}
+
+function hasRunMetrics(record: HistoryRecord): boolean {
+  return Boolean(record.consensusMetrics || record.critiqueActivity)
+}
+
+/** Write the history. If that fails, for example because storage is full, try once without run metrics. */
+async function writeWithRoom(
+  history: HistoryRecord[],
+  write: (history: HistoryRecord[]) => Promise<void>,
+): Promise<void> {
+  try {
+    await write(history)
+  } catch (error) {
+    if (!history.some(hasRunMetrics)) throw error
+    await write(history.map(withoutRunMetrics))
   }
 }
 
@@ -833,12 +850,11 @@ function fitToSizeLimit(
   usage: UsageRecord[],
   incoming: ReadonlySet<string>,
 ): HistoryRecord[] | null {
-  const hasMetrics = (item: HistoryRecord) => Boolean(item.consensusMetrics || item.critiqueActivity)
   const candidates = [items]
-  if (items.some((item) => incoming.has(item.id) && hasMetrics(item))) {
+  if (items.some((item) => incoming.has(item.id) && hasRunMetrics(item))) {
     candidates.push(items.map((item) => (incoming.has(item.id) ? withoutRunMetrics(item) : item)))
   }
-  if (items.some((item) => !incoming.has(item.id) && hasMetrics(item))) {
+  if (items.some((item) => !incoming.has(item.id) && hasRunMetrics(item))) {
     candidates.push(items.map(withoutRunMetrics))
   }
   // Measuring serializes the whole history, so stop at the first that fits.

@@ -129,7 +129,10 @@ export const liveRun = {
     const record = records.get(id)
     if (!record || record.terminal) return false
     record.controller.abort()
-    record.events.push({ event_type: "execution.cancelled", data: {} })
+    // The server may have reported it already, before a slow end of the stream.
+    if (!record.events.some((event) => event.event_type === "execution.cancelled")) {
+      record.events.push({ event_type: "execution.cancelled", data: {} })
+    }
     record.terminal = true
     record.status = "cancelled"
     record.elapsedSeconds = Math.max(0, Math.round((Date.now() - record.startedAt) / 1000))

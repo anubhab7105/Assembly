@@ -196,7 +196,7 @@ Critique activity is counted separately from disagreements and rounds. `critique
 - `failed`: reviews that raised an error, timed out, or returned the error placeholder.
 - `independent_reruns`: agents with no peer answer to review, which re-ran alone. These are not critiques.
 
-The event is sent when the calls start, as calls end, and with the final counts; each one replaces the one before. If a run is stopped in between, calls that had already ended keep their outcome and the rest have none. Stop in the web app calls `POST /api/run/{run_id}/cancel` and keeps the stream open for up to 3 seconds, so outcomes that were still on their way also arrive. If the page is closed or the connection drops, only what had already arrived is kept. `execution.completed.critique_activity` lists the final counts for every round: `[]` means no critique round ran, and a missing value means it was not recorded. Saved runs without these fields show "Not recorded".
+The event is sent when the calls start, as calls end, and with the final counts; each one replaces the one before. If a run is stopped in between, calls that had already ended keep their outcome and the rest have none. Stop calls `POST /api/run/{run_id}/cancel` and keeps the stream open for up to 3 seconds, so outcomes that were still on their way also arrive. If the page is closed or the connection drops, only what had already arrived is kept. `execution.completed.critique_activity` lists the final counts for every round: `[]` means no critique round ran, and a missing value means it was not recorded. Saved runs without these fields show "Not recorded".
 
 ### Anti-echo checks
 
@@ -220,6 +220,7 @@ The event is sent when the calls start, as calls end, and with the final counts;
 | All but one family lost | Capacity check | Warn, continue single-family with extra caution, label answer lower confidence |
 | Desktop client disconnects | WebSocket close | Keep running; desktop client re-attaches by execution ID (`after_seq` replay, `src/api/executions.py`) |
 | Web client disconnects | SSE close | Cancel the run (stateless cancel, `src/api/run.py`); use the recorded replay as the demo fallback |
+| User presses Stop on a streamed run | `POST /api/run/{run_id}/cancel` | Cancel the run and keep its stream open for up to 3 seconds, so the last events still arrive (`src/api/run.py`, `frontend/src/lib/live-run.ts`) |
 | Backend process restarts | Process exit/restart | In-flight web SSE runs end because run registry, limiter counters, and concurrency slots are process-local; there is no re-attach/resume, so start a new run. Local desktop/dev in-flight runs cancel; completed history stays in SQLite. |
 | Deadline reached | Timer | Stop new work; synthesize from current positions; state uncertainty |
 

@@ -108,6 +108,11 @@ async def close_all_websockets(
             await ws.close(code=code, reason=reason)
         except Exception:  # noqa: BLE001, S110 — shutdown cleanup must not raise
             pass
+    # Dropped clients are closed by the server's own shutdown; do not outlive it.
+    closing = list(_ws_close_tasks)
+    for task in closing:
+        task.cancel()
+    await asyncio.gather(*closing, return_exceptions=True)
 
 
 def _require_desktop() -> None:

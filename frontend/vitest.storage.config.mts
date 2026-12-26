@@ -15,6 +15,7 @@ export default defineConfig({
       "src/lib/github-contributors.test.ts",
       "src/lib/run-metrics.test.ts",
       "src/lib/live-run.test.ts",
+      "src/lib/desktop-auth.test.ts",
       "src/components/process-sidebar.test.tsx",
       "src/app/executions/external-links.test.tsx",
       "src/app/reduced-motion.test.ts",
