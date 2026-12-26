@@ -523,15 +523,15 @@ async def cancel_run(run_id: str, request: Request) -> JSONResponse:
     such as the outcome of a critique that had just ended. The ID is only known
     to the client that started the run.
     """
-    entry = _runs.get(run_id)
     ip = client_ip(request)
+    # Before the lookup, so that a right guess after too many wrong ones fails
+    # too. If this refuses a real Stop, the browser closes the stream instead.
+    await check_rate_limit(
+        f"ip:{ip}", "stop_run", settings.rate_limit_invalid_per_min_per_ip, 60
+    )
+    entry = _runs.get(run_id)
     if entry is None or entry.ip != ip:
-        limited = await _count_invalid_or_429(ip)
-        return (
-            limited
-            if limited is not None
-            else JSONResponse(status_code=404, content={"detail": "Run not found."})
-        )
+        return JSONResponse(status_code=404, content={"detail": "Run not found."})
     if entry.task is not None and not entry.task.done():
         _finish_stream_entry(entry)
     return JSONResponse(status_code=202, content={"status": "cancelling"})

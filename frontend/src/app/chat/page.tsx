@@ -31,7 +31,7 @@ import { liveRun } from "@/lib/live-run"
 import { env } from "@/lib/env"
 import { ServerStatusBanner } from "@/components/server-status-banner"
 import { evaluateGate, gateChipText, type DiversityGate } from "@/lib/diversity-gate"
-import { failureMessage, isPresentableRun } from "@/lib/run-outcome"
+import { failureMessage, isPresentableRun, withSaveResult } from "@/lib/run-outcome"
 import { makeChatStatus, type ChatStatus } from "@/lib/chat-status"
 import {
   InvalidAttachmentEncodingError,
@@ -1027,7 +1027,7 @@ function ChatWorkspaceContent() {
         })
         liveRun.clear(runId)
         if (isCurrentLaunch()) {
-          setStatus(makeChatStatus([outcomeMessage, saveError].filter(Boolean).join(" "), "error"))
+          setStatus(makeChatStatus(withSaveResult(outcomeMessage, failedStatus, saveError), "error"))
           setLoading(false)
         }
         return

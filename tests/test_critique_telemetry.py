@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
 from src.agents.base_agent import FAILED_POSITION, AgentOutput
@@ -792,18 +793,27 @@ async def test_only_the_owner_can_stop_a_web_run(
     entry.task = asyncio.create_task(asyncio.sleep(30))
     monkeypatch.setattr(run_mod, "_runs", {"run-own": entry})
     monkeypatch.setattr(run_mod, "client_ip", lambda request: "someone else")
-    counted: list[str] = []
-
-    async def count(ip: str) -> None:
-        counted.append(ip)
-
-    monkeypatch.setattr(run_mod, "count_invalid_request", count)
     for run_id in ("run-own", "run-unknown"):
         response = await run_mod.cancel_run(run_id, None)  # type: ignore[arg-type]
         assert response.status_code == 404
     assert not entry.task.cancelling()
-    # Guessing run IDs uses up the same budget as other invalid requests.
-    assert counted == ["someone else", "someone else"]
+    entry.task.cancel()
+
+
+async def test_guessing_run_ids_is_limited_even_when_a_guess_is_right(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = run_mod._RunEntry(run_id="run-own", created_at=run_mod._now(), ip="shared")
+    entry.task = asyncio.create_task(asyncio.sleep(30))
+    monkeypatch.setattr(run_mod, "_runs", {"run-own": entry})
+    monkeypatch.setattr(run_mod, "client_ip", lambda request: "shared")
+    for guess in range(run_mod.settings.rate_limit_invalid_per_min_per_ip):
+        response = await run_mod.cancel_run(f"run-{guess}", None)  # type: ignore[arg-type]
+        assert response.status_code == 404
+    with pytest.raises(HTTPException) as refused:
+        await run_mod.cancel_run("run-own", None)  # type: ignore[arg-type]
+    assert refused.value.status_code == 429
+    assert not entry.task.cancelling()
     entry.task.cancel()
 
 
