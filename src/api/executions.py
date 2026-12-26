@@ -8,6 +8,7 @@ user_id ownership anywhere.
 import asyncio
 import json
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import (
     APIRouter,
@@ -510,17 +511,117 @@ def _cleanup_ws(execution_id: str, websocket: WebSocket) -> None:
 # ═════════════════════════════════════════════════════════════════════
 
 
-def _persist_agent_runs(db, execution_id: str, routing: list) -> None:
-    """Store one AgentRun row per agent: model/provider names only, never keys."""
-    for entry in routing or []:
+def _with_outcome_evidence(
+    entry: dict[str, Any], evidence: dict[str, Any]
+) -> dict[str, Any]:
+    """Fill a routing entry's missing provenance from its agent_outcomes item.
+
+    Explicit routing metadata always wins. A success is attributed only when
+    the item names the model that produced it: the agent id alone survives
+    retries and reroutes, so it proves nothing about the listed model.
+    """
+    if entry.get("attempt_outcome"):
+        return entry
+    merged = dict(entry)
+    outcome = evidence.get("outcome")
+    if outcome in ("failed", "not_run"):
+        merged["attempt_outcome"] = outcome
+    if entry.get("provenance_source") or entry.get("assigned_model"):
+        return merged
+
+    assigned = (entry.get("model"), entry.get("provider_name"))
+    if evidence.get("attempt_model") and evidence.get("attempt_provider_name"):
+        assigned = (evidence["attempt_model"], evidence["attempt_provider_name"])
+    contributor = assigned
+    if evidence.get("model") and evidence.get("provider_name"):
+        contributor = (evidence["model"], evidence["provider_name"])
+        merged["attempt_outcome"] = outcome
+        if evidence.get("latest_attempt_failed"):
+            merged["attempt_outcome"] = "failed"
+            merged["provenance_source"] = "historical_completed"
+    merged["model"], merged["provider_name"] = contributor
+    merged["assigned_model"], merged["assigned_provider_name"] = assigned
+    return merged
+
+
+def _persist_agent_runs(
+    db: Session,
+    execution_id: str,
+    routing: list[dict[str, Any]],
+    agent_outcomes: list[dict[str, Any]] | None = None,
+) -> None:
+    """Store one AgentRun row per agent: model/provider names only, never keys.
+
+    "not_run" covers agents that never completed an attempt. A cancelled
+    execution reports no routing, so it stores no agent rows.
+
+    `model`/`provider` name the model whose output was used, `assigned_*` the
+    one that made (or was due to make) the latest attempt, and
+    `attempt_outcome` how that attempt ended. `agent_outcomes` supplies them
+    for routing entries without explicit provenance.
+    """
+    evidence_by_id = {
+        str(item["agent_id"]): item
+        for item in agent_outcomes or []
+        if item.get("agent_id")
+    }
+    for raw_entry in routing or []:
+        entry = _with_outcome_evidence(
+            raw_entry, evidence_by_id.get(str(raw_entry.get("agent_id") or ""), {})
+        )
+        provenance_source = entry.get("provenance_source")
+        attempt_outcome = entry.get("attempt_outcome")
+        normalized_outcome = (
+            attempt_outcome.strip()
+            if isinstance(attempt_outcome, str) and attempt_outcome.strip()
+            else None
+        )
+        if provenance_source == "historical_completed":
+            status = "completed_historical"
+        elif provenance_source == "assigned_only":
+            status = (
+                normalized_outcome
+                if normalized_outcome in ("failed", "not_run")
+                else "not_run"
+            )
+        elif normalized_outcome in ("failed", "not_run"):
+            status = normalized_outcome
+        else:
+            status = "completed"
+        model = str(entry.get("model") or "")
+        provider = str(entry.get("provider_name") or "")
+        raw_assigned_model = entry.get("assigned_model")
+        assigned_model = (
+            (
+                raw_assigned_model.strip()
+                if isinstance(raw_assigned_model, str) and raw_assigned_model.strip()
+                else None
+            )
+            or model
+            or None
+        )
+        raw_assigned_provider = entry.get("assigned_provider_name")
+        assigned_provider = (
+            (
+                raw_assigned_provider.strip()
+                if isinstance(raw_assigned_provider, str)
+                and raw_assigned_provider.strip()
+                else None
+            )
+            or provider
+            or None
+        )
         db.add(
             AgentRun(
                 execution_id=execution_id,
                 agent_type=entry.get("agent_type", "unknown"),
                 role_description=entry.get("role_description", ""),
-                model=entry.get("model", ""),
-                provider=entry.get("provider_name", ""),
-                status="completed",
+                model=model,
+                provider=provider,
+                assigned_model=assigned_model,
+                assigned_provider=assigned_provider,
+                attempt_outcome=normalized_outcome,
+                status=status,
             )
         )
 
@@ -606,7 +707,9 @@ async def _run_execution(
                 execution.debate_rounds = result.debate_rounds
                 execution.total_tokens_used = result.total_tokens
                 execution.completed_at = datetime.now(timezone.utc)
-                _persist_agent_runs(db, execution_id, result.routing)
+                _persist_agent_runs(
+                    db, execution_id, result.routing, result.agent_outcomes
+                )
                 db.commit()
         finally:
             db.close()

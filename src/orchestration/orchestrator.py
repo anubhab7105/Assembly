@@ -175,6 +175,31 @@ def _output_succeeded(output: AgentOutput) -> bool:
     return is_successful_output(output)
 
 
+def _outcome_provenance(agent: object, out: AgentOutput | None) -> dict:
+    """Names of the models behind one outcome (never keys), as far as provable.
+
+    model/provider_name produced the usable output. attempt_model/
+    attempt_provider_name made the latest attempt; they are left out when a
+    manager retry may have replaced `agent`, because routing then knows better.
+    latest_attempt_failed marks an earlier output carried past a failed attempt.
+    """
+    names: dict = {}
+    if out is None:
+        return names
+    if _output_succeeded(out) and out.model and out.provider:
+        names["model"] = out.model
+        names["provider_name"] = out.provider
+    carried = out.failed_round is not None
+    if carried:
+        names["latest_attempt_failed"] = True
+    if carried or out.outcome == "primary_success":
+        names["attempt_model"] = getattr(agent, "model", "")
+        names["attempt_provider_name"] = getattr(
+            getattr(agent, "provider", None), "provider_name", ""
+        )
+    return names
+
+
 def _summarize_team_outcomes(
     agents: list, outputs: list[AgentOutput]
 ) -> tuple[list[AgentOutput], list[str], list[dict], bool]:
@@ -215,7 +240,10 @@ def _summarize_team_outcomes(
             outcome = "failed"
         else:
             outcome = "not_run"
-        agent_outcomes.append({"agent_id": aid, "role": role, "outcome": outcome})
+        names = _outcome_provenance(agent, out)
+        agent_outcomes.append(
+            {"agent_id": aid, "role": role, "outcome": outcome, **names}
+        )
 
     missing_roles = [role for role in planned_roles if role not in succeeded_roles]
 
@@ -1297,6 +1325,14 @@ class Orchestrator:
                             attachment_context=attachment_context,
                         )
                     except TimeoutError:
+                        # The strike was the critic's latest attempt: its
+                        # earlier output is now a carried-forward one.
+                        struck = ConsensusEngine.select_adversarial_critic(
+                            [a for a in agents if a.agent_type == "critic"], outputs
+                        )
+                        for o in outputs:
+                            if struck is not None and o.agent_id == struck.agent_id:
+                                o.failed_round = round_number
                         logger.warning(
                             "Exec    │ Adversarial challenge timed out; "
                             "proceeding to synthesis"
@@ -1845,7 +1881,19 @@ class Orchestrator:
                 verification=composed.verification.to_dict(),
                 call_log=list(call_log),
                 missing_roles=missing_roles,
-                agent_outcomes=agent_outcomes,
+                agent_outcomes=[
+                    *agent_outcomes,
+                    {
+                        "agent_id": synthesizer.agent_id,
+                        "role": "synthesizer",
+                        # run() always stamps an outcome; the stand-in built
+                        # after a failed synthesis has none.
+                        "outcome": final_output.outcome or "failed",
+                        **_outcome_provenance(
+                            synthesizer, final_output if final_output.outcome else None
+                        ),
+                    },
+                ],
             )
 
             state_machine.transition(ExecState.COMPLETED)
