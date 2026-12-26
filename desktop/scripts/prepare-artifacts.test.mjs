@@ -195,6 +195,11 @@ test("stageBackend places Windows sidecar with Tauri target-triple name", (t) =>
   const dest = stageBackend({ repoRoot, targetTriple: WINDOWS_X64_TARGET });
   assert.equal(dest, resolveSidecarPath(repoRoot, WINDOWS_X64_TARGET));
   assert.deepEqual(fs.readFileSync(dest), fakePe);
+
+  // Invalid source binary must still remove previously staged sidecar.
+  fs.rmSync(built, { force: true });
+  assert.throws(() => stageBackend({ repoRoot, targetTriple: WINDOWS_X64_TARGET }), /Missing PyInstaller backend executable/);
+  assert.equal(fs.existsSync(dest), false);
 });
 
 test("validateSidecarBinary rejects missing, empty, directory, non-PE, corrupt PE, and non-x64 binaries", (t) => {

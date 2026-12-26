@@ -387,6 +387,15 @@ export function stageBackend({
   repoRoot = DEFAULT_REPO_ROOT,
   targetTriple = WINDOWS_X64_TARGET,
 } = {}) {
+  const binariesDir = path.join(repoRoot, "desktop", "src-tauri", "binaries");
+  const sidecarPath = assertInside(
+    binariesDir,
+    resolveSidecarPath(repoRoot, targetTriple),
+    "Staged backend sidecar path",
+  );
+  // Invalidate any previous staged binary before validating so a failed run never leaves stale artifacts behind.
+  fs.rmSync(sidecarPath, { force: true });
+
   const builtPath = getBuiltBackendPath(repoRoot, targetTriple);
   const sourceSize = validateSidecarBinary(
     builtPath,
@@ -394,25 +403,23 @@ export function stageBackend({
     targetTriple,
   );
 
-  const binariesDir = path.join(repoRoot, "desktop", "src-tauri", "binaries");
-  const sidecarPath = assertInside(
-    binariesDir,
-    resolveSidecarPath(repoRoot, targetTriple),
-    "Staged backend sidecar path",
-  );
-
   fs.mkdirSync(binariesDir, { recursive: true });
-  fs.copyFileSync(builtPath, sidecarPath);
+  try {
+    fs.copyFileSync(builtPath, sidecarPath);
 
-  const stagedSize = validateSidecarBinary(
-    sidecarPath,
-    "staged backend sidecar",
-    targetTriple,
-  );
-  if (stagedSize !== sourceSize) {
-    throw new Error(
-      `Staged backend sidecar size mismatch (${stagedSize} bytes vs ${sourceSize} bytes source).`,
+    const stagedSize = validateSidecarBinary(
+      sidecarPath,
+      "staged backend sidecar",
+      targetTriple,
     );
+    if (stagedSize !== sourceSize) {
+      throw new Error(
+        `Staged backend sidecar size mismatch (${stagedSize} bytes vs ${sourceSize} bytes source).`,
+      );
+    }
+  } catch (error) {
+    fs.rmSync(sidecarPath, { force: true });
+    throw error;
   }
   return sidecarPath;
 }
@@ -550,7 +557,14 @@ export function buildBackend({
     getBuiltBackendPath(repoRoot, targetTriple),
     "PyInstaller backend executable path",
   );
-  // Remove any previous output so a zero-exit run that skips writing the binary cannot pass validation.
+  const binariesDir = path.join(repoRoot, "desktop", "src-tauri", "binaries");
+  const sidecarPath = assertInside(
+    binariesDir,
+    resolveSidecarPath(repoRoot, targetTriple),
+    "Staged backend sidecar path",
+  );
+  // Remove previous built and staged outputs so a failed or skipped run cannot leave stale binaries behind.
+  fs.rmSync(sidecarPath, { force: true });
   fs.rmSync(builtPath, { force: true });
   runChecked(command, [...argsPrefix, "--noconfirm", specPath], { cwd: repoRoot });
   return stageBackend({ repoRoot, targetTriple });

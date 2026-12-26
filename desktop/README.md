@@ -2,8 +2,8 @@
 
 > **Status: experimental — not independently supported.**
 >
-> The desktop shell under `desktop/` is an unfinished scaffold. The Next.js
-> frontend is not wired into it, and sidecar, keyring, and IPC work is incomplete.
+> The desktop shell under `desktop/` stages and opens the Next.js frontend
+> export, while sidecar, keyring, and IPC work remains incomplete.
 > Do not treat this as a working standalone product until the Windows release gate
 > in [#19](https://github.com/anubhab7105/Assembly/issues/19) is met.
 
@@ -13,8 +13,8 @@ Use the web frontend plus FastAPI backend described in the
 ## What exists today
 
 - Tauri 2 shell (`src-tauri/`) with a bundled Python sidecar build step.
-- A placeholder `index.html` / `src/main.ts` that starts the sidecar and shows a
-  loader. It is not the Assembly UI.
+- A splash launcher (`splash.html` / `src/main.ts`) that starts the sidecar,
+  shows a loader, and redirects to the staged Next.js frontend at `/`.
 - `src-tauri/capabilities/default.json` grants `core:default` and scoped
   `opener:allow-open-url` (`https://*`, `http://*`); the full sidecar/keyring
   IPC flows needed for a complete app are tracked separately under
