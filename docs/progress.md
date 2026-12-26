@@ -14,7 +14,7 @@
 ## 2026-12-26 — Benchmark follow-up (split from PR #214): fix answered-family accounting in `bench/run_assembly.py`
 
 - **Answered families**: `_answered_families()` now follows the call log's `ok` flag, so successful calls without token telemetry count and failed calls do not. Legacy entries without `ok` still need `total_tokens > 0`. A non-empty call log with no success returns `[]` instead of falling back to routing.
-- **Failed synthesis**: a synthesis entry without tokens is not counted, because the orchestrator logs its synthesis-timeout fallback as `ok=True`.
+- **Failed synthesis**: a synthesis entry without tokens is not counted, because the orchestrator logs its synthesis-timeout fallback as `ok=True`. This is a limited guard: a synthesis that failed after using tokens is still counted (as on `main`), and a successful one without token usage is not.
 - **Deferred**: assignment-aware reporting (routed and missing-pinned families after a reroute) waits until #237/#240 lands, because `main` does not produce that metadata yet.
 - **Validation**: Regression tests in `tests/test_bench_assembly.py`, including runs of the real `Orchestrator` with mock providers.
 

@@ -149,6 +149,66 @@ async def test_answered_families_empty_when_every_real_call_failed(
     assert _answered_families(result) == []
 
 
+async def test_answered_families_skip_real_failed_call_that_used_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rejected claim check spends tokens but is logged with ok=False."""
+    source = {
+        "title": "Doc",
+        "url": "https://good.test/doc",
+        "snippet": "Water boils at 100C.",
+    }
+
+    async def _search(router: Any, *_: Any, **__: Any) -> list[dict[str, str]]:
+        router._last_used = ["mock"]
+        return [dict(source)]
+
+    async def _crawl(results: list[dict[str, str]], **_: Any) -> list[dict[str, str]]:
+        return list(results)
+
+    monkeypatch.setattr("src.research.router.SearchRouter.search", _search)
+    monkeypatch.setattr("src.orchestration.orchestrator.crawl_search_results", _crawl)
+    reply = {
+        "position": "Water boils at 100C [1].",
+        "confidence": 0.9,
+        "sources": [source],
+        "evidence": [{"claim": "Water boils at 100C.", "source_id": "[1]"}],
+    }
+    plan = {
+        "problem_type": "general",
+        "complexity": "medium",
+        "needs_research": True,
+        "team": [
+            {"agent_type": "solver", "role_description": "S"},
+            {"agent_type": "researcher", "role_description": "R"},
+        ],
+        "reasoning": "x",
+    }
+    provider = MockProvider(
+        scripts={
+            "plan": plan,
+            "solver": reply,
+            "researcher": reply,
+            "synthesize": reply,
+        },
+        always_fail={"critic": "timeout", "verify_claims": "malformed"},
+        input_tokens=10,
+        output_tokens=10,
+    )
+    result = await _role_family_orchestrator([provider], monkeypatch).execute(
+        execution_id="test-bench-failed-with-tokens",
+        question="At what temperature does water boil?",
+        time_budget_minutes=3,
+    )
+
+    # The claim check runs on the critic's model, which never answered.
+    critic_calls = [e for e in result.call_log if e["family"] == "critic-family"]
+    assert any(e["total_tokens"] > 0 for e in critic_calls)
+    assert all(e["ok"] is False for e in critic_calls)
+    assert "solver-family" in _answered_families(result)
+    assert "critic-family" not in _answered_families(result)
+
+
 def test_has_quota_signal() -> None:
     assert _has_quota_signal([{"type": "RateLimited", "message": "x"}]) is True
     assert _has_quota_signal([{"type": "Warning", "message": "quota spent"}]) is True
