@@ -192,6 +192,20 @@ async def test_replay_returns_records_in_order() -> None:
     assert len(provider.calls) == 2
 
 
+async def test_replay_names_the_routed_model_and_provider() -> None:
+    """A record made by another provider never yields a mixed pair."""
+    import collections
+
+    provider = ReplayProvider(
+        collections.deque([_record(content="first")]),
+        provider_name="mock-b",
+        delay_scale=0.0,
+    )
+    response = await provider.generate(_messages(), model="mock-b-model")
+    assert "first" in response.content
+    assert (response.provider, response.model) == ("mock-b", "mock-b-model")
+
+
 async def test_replay_exhaustion_fails_loudly() -> None:
     import collections
 

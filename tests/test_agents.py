@@ -8,6 +8,8 @@ independent-solve isolation, and per-call provenance recording.
 """
 
 import json
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -20,6 +22,7 @@ from src.agents.synthesizer import SynthesizerAgent
 from src.orchestration.agent_manager import AgentManager
 from src.orchestration.consensus import ConsensusEngine
 from src.providers.base import ProviderResponse
+from src.providers.errors import ProviderDown
 from src.providers.mock_provider import MockProvider
 
 
@@ -501,6 +504,86 @@ async def test_synthesizer_collects_sources_and_footer() -> None:
     assert "FINAL MOCK ANSWER" in result.position
     assert "assembled by 1 AI agents" in result.position
     assert result.tokens_used == 30
+
+
+@pytest.mark.parametrize(("has_fallback", "expected"), [(True, 17), (False, 10)])
+async def test_failed_synthesis_reports_the_tokens_of_every_attempt(
+    has_fallback: bool, expected: int
+) -> None:
+    """Each attempt's tokens count once, also when no attempt succeeds."""
+
+    class _Down(MockProvider):
+        def __init__(self, name: str, tokens: int) -> None:
+            super().__init__(provider_name=name)
+            self.tokens = tokens
+
+        async def generate(self, *_: Any, **__: Any) -> ProviderResponse:
+            error = ProviderDown(self.provider_name, "down")
+            error.total_tokens = self.tokens  # type: ignore[attr-defined]
+            raise error
+
+    fallback = SimpleNamespace(
+        provider=_Down("b", 7), model="m2", provider_name="b", family="f2"
+    )
+    agent = SynthesizerAgent(
+        agent_id="agent_09",
+        provider=_Down("a", 10),
+        model="m1",
+        router=SimpleNamespace(
+            fallback_for=lambda *_: fallback if has_fallback else None
+        ),
+        routing=SimpleNamespace(provider_name="a", model="m1", family="f1"),
+    )
+    with pytest.raises(ProviderDown):
+        await agent.synthesize(
+            question="Q?",
+            agent_outputs=[],
+            consensus_score=0.5,
+            debate_rounds=0,
+            providers_used=[],
+        )
+    assert agent.last_usage["total_tokens"] == expected
+
+
+async def test_synthesis_on_the_fallback_model_reports_both_attempts() -> None:
+    """The first model's junk reply cost tokens before its retry went down."""
+
+    class _JunkThenDown(MockProvider):
+        asked = False
+
+        async def generate(self, *_: Any, **__: Any) -> ProviderResponse:
+            if self.asked:
+                raise ProviderDown(self.provider_name, "down")
+            self.asked = True
+            return ProviderResponse(
+                content="junk",
+                model="m1",
+                provider="a",
+                input_tokens=600,
+                output_tokens=400,
+                total_tokens=1000,
+            )
+
+    fallback = SimpleNamespace(
+        provider=MockProvider(), model="m2", provider_name="b", family="f2"
+    )
+    agent = SynthesizerAgent(
+        agent_id="agent_09",
+        provider=_JunkThenDown(provider_name="a"),
+        model="m1",
+        router=SimpleNamespace(fallback_for=lambda *_: fallback),
+        routing=SimpleNamespace(provider_name="a", model="m1", family="f1"),
+    )
+    result = await agent.synthesize(
+        question="Q?",
+        agent_outputs=[],
+        consensus_score=0.5,
+        debate_rounds=0,
+        providers_used=[],
+    )
+    assert result.outcome == "fallback_success"
+    assert result.tokens_used == agent.last_usage["total_tokens"] == 1030
+    assert result.input_tokens + result.output_tokens == 1030
 
 
 # ── Key-leak scan (AGENTS.md section 5) ──────────────────────────────

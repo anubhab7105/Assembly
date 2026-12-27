@@ -319,7 +319,12 @@ class ReplayProvider(AIProvider):
         error = record.get("error")
         if error is not None:
             raise_recorded_error(self._provider_name, error)
-        return response_from_record(record)
+        response = response_from_record(record)
+        if model:
+            # The shared queue may hand this provider another one's record.
+            # Name the routed pair, so provider and model never get mixed.
+            response.provider, response.model = self._provider_name, model
+        return response
 
     def is_available(self) -> bool:
         return True
