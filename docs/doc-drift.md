@@ -79,9 +79,10 @@ duplicated.
 - *(Historical — superseded by PR #156, aligned in #199)* On 2026-12-01, key
   vault copy described the earlier AES-256-GCM / PBKDF2-HMAC-SHA-256 (600,000
   iterations) passphrase create/unlock/lock flow. Under PR #156, newly saved
-  keys are stored in IndexedDB with a `localStorage` fallback without
-  application-level encryption or a passphrase, and passphrase prompts apply
-  only to one-time migration of legacy v3/v2 encrypted records.
+  keys were stored in IndexedDB with a `localStorage` fallback without
+  application-level encryption or a passphrase, and passphrase prompts applied
+  only to one-time migration of legacy v3/v2 encrypted records. #186 later
+  added an optional passphrase.
 
 ## Resolved — passwordless key-storage alignment (2026-12-17, #199)
 
@@ -94,8 +95,8 @@ duplicated.
   the passwordless IndexedDB/`localStorage` storage and legacy v3/v2 migration
   behavior introduced in PR #156, while clarifying that the experimental Tauri
   shell does not yet integrate the web Settings flow or use Windows Credential
-  Manager as its primary Settings store. Open policy reassessment in #186
-  remains separate.
+  Manager as its primary Settings store. The policy reassessment in #186 was
+  separate. Its decision is in [decisions.md](decisions.md), 2026-12-26.
 - Corrected request-path disclosures: preflight/run send all saved model keys,
   key tests send the tested key, and Tavily is attached only when Web Sources
   is active. Full investigation questions may be sent to active search
