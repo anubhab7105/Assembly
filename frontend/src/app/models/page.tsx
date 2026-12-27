@@ -7,7 +7,7 @@ import {
   recordProviderVerification,
   startProviderVerificationScheduler,
 } from "@/lib/provider-verification-scheduler"
-import { globalVault, type VaultStatus } from "@/lib/key-vault"
+import { globalVault, watchSavedKeys, type VaultStatus } from "@/lib/key-vault"
 import { useToast } from "@/components/ui/toast"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
@@ -34,7 +34,7 @@ const PROVIDER_LABEL: Record<string, string> = {
 
 /** Why a key can't be saved yet, by the state of the saved keys. */
 const SETTINGS_STEP: Partial<Record<VaultStatus, string>> = {
-  loading: "Open Settings to initialize local key storage before saving provider keys.",
+  loading: "Your saved keys couldn't be read, so this key wasn't saved. Open Settings to see why.",
   locked: "Your saved keys are locked. Unlock them in Settings before saving new provider keys.",
   legacy: "Open Settings to migrate or forget your existing encrypted keys before saving new provider keys.",
 }
@@ -65,8 +65,8 @@ export default function ModelsPage() {
   const [message, setMessage] = useState<string | null>(null)
   const [messageTone, setMessageTone] = useState<"success" | "warning" | "danger">("success")
 
-  const syncVault = useCallback(async (): Promise<VaultStatus> => {
-    const vault = await globalVault.initialize().catch(() => null)
+  const syncVault = useCallback(async (options?: { move: boolean }): Promise<VaultStatus> => {
+    const vault = await globalVault.initialize(options).catch(() => null)
     const status = vault?.status ?? "loading"
     setSavedKeys(vault?.keys ?? {})
     setVaultStatus(status)
@@ -90,6 +90,8 @@ export default function ModelsPage() {
       active = false
     }
   }, [load])
+
+  useEffect(() => watchSavedKeys(() => void syncVault({ move: false })), [syncVault])
 
   const providers = catalog?.providers.filter((item) => item.enabled) ?? []
   const connected = providers.filter((item) => !!savedKeys[item.id]).length
