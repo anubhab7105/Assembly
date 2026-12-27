@@ -18,6 +18,7 @@ import {
 import type { ExecutionState } from "@/hooks/use-execution"
 import { ExternalLink } from "@/components/external-link"
 import { sourceAnchorId } from "@/components/final-answer"
+import { summarizeEvidenceState, type ClaimAssessmentData } from "@/lib/events"
 import type { ConsensusMetrics, CritiqueActivity } from "@/lib/run-metrics"
 
 export interface ProcessRunEntry {
@@ -131,6 +132,19 @@ function ProcessRunBlock({
   const citedUrls = new Set(state.sources.map((source) => source.url))
   const retrievedOnly = allRetrievedSources.filter((source) => !citedUrls.has(source.url))
   const resolvedDisagreements = state.disagreements.filter((item) => item.resolved).length
+  const evidenceSummary = summarizeEvidenceState(
+    state.summary?.verification,
+    state.claimAssessments,
+    state.sources.length,
+  )
+  const assessmentsByCitation = new Map<number, ClaimAssessmentData[]>()
+  for (const item of state.claimAssessments ?? []) {
+    if (typeof item.citation_number === "number" && item.citation_number >= 1) {
+      const existing = assessmentsByCitation.get(item.citation_number) ?? []
+      existing.push(item)
+      assessmentsByCitation.set(item.citation_number, existing)
+    }
+  }
 
   // Backend values only. Anything missing stays null rather than being estimated.
   const metrics = state.consensusMetrics ?? null
@@ -228,9 +242,25 @@ function ProcessRunBlock({
                 Confidence <b>{state.confidence}</b>
               </span>
             )}
-            <span className="ag-meta-pill">
+            <span
+              className="ag-meta-pill"
+              data-testid="source-verification-pill"
+              title={evidenceSummary.detail}
+            >
               Source verification{" "}
-              <b>Not assessed</b>
+              <b
+                className={
+                  evidenceSummary.tone === "contradicted"
+                    ? "text-danger"
+                    : evidenceSummary.tone === "supported"
+                      ? "text-success"
+                      : evidenceSummary.tone === "insufficient"
+                        ? "text-warning"
+                        : undefined
+                }
+              >
+                {evidenceSummary.shortLabel}
+              </b>
             </span>
             {state.summary?.tokens !== null && state.summary?.tokens !== undefined && (
               <span className="ag-meta-pill">
@@ -340,30 +370,72 @@ function ProcessRunBlock({
                 {retrievedOnly.length > 0 ? ` · ${retrievedOnly.length} searched` : ""}
               </small>
             </div>
+            {state.sources.length > 0 && evidenceSummary.tone !== "none" && (
+              <p className="ag-empty-note" data-testid="source-verification-detail">
+                {evidenceSummary.detail}
+              </p>
+            )}
             {state.sources.length === 0 && retrievedOnly.length === 0 ? (
               <p className="ag-empty-note">
                 {active ? "Checking sources…" : "No external sources were retrieved."}
               </p>
             ) : (
               <div className="ag-source-list">
-                {state.sources.map((source, sIdx) => (
-                  <div
-                    key={source.id || `cited-${sIdx}`}
-                    id={sourceAnchorId(sIdx + 1, entry.runId)}
-                    className="ag-source-row"
-                  >
-                    <LinkIcon className="size-3.5 shrink-0" aria-hidden />
-                    <div className="min-w-0 flex-1">
-                      <ExternalLink
-                        href={source.url}
-                        className="ag-source-link"
-                      >
-                        [{sIdx + 1}] {source.title || hostFor(source.url)}
-                      </ExternalLink>
-                      <span className="ag-source-url">{source.url}</span>
+                {state.sources.map((source, sIdx) => {
+                  const sourceAssessments = assessmentsByCitation.get(sIdx + 1) ?? []
+                  const hasContradiction = sourceAssessments.some((a) => a.status === "contradicted")
+                  const hasSupported = sourceAssessments.some((a) => a.status === "supported")
+                  const hasCorroborated = sourceAssessments.some(
+                    (a) => a.status === "supported" && a.corroborated,
+                  )
+                  const hasInsufficient = sourceAssessments.some(
+                    (a) => a.status === "insufficient_evidence",
+                  )
+                  const statusBadge = hasContradiction
+                    ? { label: "Contradicted", className: "text-danger" }
+                    : hasSupported
+                      ? {
+                          label: hasCorroborated ? "Supported · Corroborated" : "Supported",
+                          className: "text-success",
+                        }
+                      : hasInsufficient
+                        ? { label: "Insufficient evidence", className: "text-warning" }
+                        : sourceAssessments.length > 0
+                          ? { label: "Not assessed", className: "text-muted-foreground" }
+                          : null
+                  const primaryReason =
+                    sourceAssessments.find((a) => a.status === "contradicted" && a.reason)?.reason ??
+                    sourceAssessments.find((a) => a.reason)?.reason ??
+                    ""
+                  return (
+                    <div
+                      key={source.id || `cited-${sIdx}`}
+                      id={sourceAnchorId(sIdx + 1, entry.runId)}
+                      className="ag-source-row"
+                    >
+                      <LinkIcon className="size-3.5 shrink-0" aria-hidden />
+                      <div className="min-w-0 flex-1">
+                        <ExternalLink
+                          href={source.url}
+                          className="ag-source-link"
+                        >
+                          [{sIdx + 1}] {source.title || hostFor(source.url)}
+                        </ExternalLink>
+                        <span className="ag-source-url">{source.url}</span>
+                        {statusBadge && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className={`font-semibold ${statusBadge.className}`}>
+                              {statusBadge.label}
+                            </span>
+                            {primaryReason && (
+                              <span className="text-muted-foreground">— {primaryReason}</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
 
                 {retrievedOnly.length > 0 && (
                   <div className="ag-retrieved-group">
