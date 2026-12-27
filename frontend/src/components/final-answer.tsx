@@ -420,7 +420,11 @@ export function FinalAnswer({ state, runId, onCitationClick }: FinalAnswerProps)
           </div>
           {claimAssessments.length > 0 && (
             <div className="col-span-full border-t border-white/10 pt-3" data-testid="claim-assessments-list">
-              <p className="mb-2">Claim Checks ({claimAssessments.length})</p>
+              <p className="mb-2">
+                {evidenceSummary.totalAssessments > claimAssessments.length
+                  ? `Claim Checks (showing ${claimAssessments.length} of ${evidenceSummary.totalAssessments})`
+                  : `Claim Checks (${claimAssessments.length})`}
+              </p>
               <ul className="space-y-1.5 text-xs">
                 {claimAssessments.map((item, idx) => (
                   <li key={`${item.claim_id}-${item.source_id}-${idx}`} className="flex flex-wrap items-baseline gap-1.5">

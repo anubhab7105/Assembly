@@ -368,15 +368,22 @@ export function normalizeVerificationSummary(value: unknown): VerificationSummar
   return hasAny ? normalized : undefined
 }
 
+const CLAIM_STATUS_PRIORITY: Record<ClaimAssessmentStatus, number> = {
+  contradicted: 0,
+  supported: 1,
+  insufficient_evidence: 2,
+  not_assessed: 3,
+}
+
 /** Sanitize and bound claim-source assessments from live events or stored history. */
 export function normalizeClaimAssessments(
   value: unknown,
   maxItems = 100,
 ): ClaimAssessmentData[] | undefined {
   if (!Array.isArray(value)) return undefined
-  const out: ClaimAssessmentData[] = []
-  for (const item of value) {
-    if (out.length >= maxItems) break
+  const parsed: Array<{ item: ClaimAssessmentData; index: number }> = []
+  for (let index = 0; index < value.length; index += 1) {
+    const item = value[index]
     if (!item || typeof item !== "object" || Array.isArray(item)) continue
     const rec = item as Record<string, unknown>
     const claimId = typeof rec.claim_id === "string" ? rec.claim_id.trim().slice(0, 64) : ""
@@ -393,17 +400,32 @@ export function normalizeClaimAssessments(
       rec.citation_number >= 1
         ? rec.citation_number
         : null
-    out.push({
-      claim_id: claimId,
-      claim,
-      source_id: sourceId,
-      citation_number: citationNumber,
-      status,
-      reason,
-      corroborated: rec.corroborated === true,
+    parsed.push({
+      index,
+      item: {
+        claim_id: claimId,
+        claim,
+        source_id: sourceId,
+        citation_number: citationNumber,
+        status,
+        reason,
+        corroborated: rec.corroborated === true,
+      },
     })
   }
-  return out
+  if (parsed.length <= maxItems) {
+    return parsed.map((entry) => entry.item)
+  }
+  // Retain evaluated outcomes (contradicted > supported > insufficient_evidence)
+  // ahead of unassessed rows when bounding, then restore original order.
+  return parsed
+    .sort((a, b) => {
+      const diff = CLAIM_STATUS_PRIORITY[a.item.status] - CLAIM_STATUS_PRIORITY[b.item.status]
+      return diff !== 0 ? diff : a.index - b.index
+    })
+    .slice(0, maxItems)
+    .sort((a, b) => a.index - b.index)
+    .map((entry) => entry.item)
 }
 
 export type EvidenceSummaryTone =
@@ -450,8 +472,14 @@ export function summarizeEvidenceState(
     assessments.filter((a) => a.status === "contradicted").map((a) => a.source_id),
   ).size
 
+  const hasPhase3Outcomes =
+    assessments.length > 0 ||
+    typeof verification?.claims_supported === "number" ||
+    typeof verification?.claims_contradicted === "number" ||
+    typeof verification?.claims_insufficient === "number" ||
+    typeof verification?.claims_not_assessed === "number"
   const sourcesSupported =
-    typeof verification?.sources_verified === "number"
+    hasPhase3Outcomes && typeof verification?.sources_verified === "number"
       ? verification.sources_verified
       : supportedFromAssessments
   const sourcesContradicted =

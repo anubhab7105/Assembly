@@ -428,4 +428,43 @@ describe("FinalAnswer Markdown sanitization", () => {
     expect(screen.queryByTestId("claim-assessments-list")).toBeNull()
   })
 
+  it("discloses omitted claim assessments when aggregate total exceeds displayed rows", () => {
+    const state = makeState("Moderate")
+    state.sources = [{ id: "s1", url: "https://alpha.example/a", title: "Alpha Source" }]
+    state.summary = {
+      agentCount: 2,
+      providers: null,
+      debateRounds: 1,
+      tokens: null,
+      elapsedSeconds: 5,
+      modelFamilies: null,
+      familyCount: 2,
+      resolvedDisagreementCount: 0,
+      verification: {
+        sources_cited: 1,
+        sources_verified: 0,
+        sources_contradicted: 1,
+        claims_contradicted: 1,
+        claims_not_assessed: 2,
+      },
+    }
+    state.claimAssessments = [
+      {
+        claim_id: "claim-1",
+        claim: "Contradicted claim",
+        source_id: "pool-1",
+        citation_number: 1,
+        status: "contradicted",
+        reason: "Contradicted by source.",
+        corroborated: false,
+      },
+    ]
+
+    render(<FinalAnswer state={state} />)
+    fireEvent.click(screen.getByTestId("confidence-label"))
+    expect(screen.getByTestId("claim-assessments-list").textContent).toContain(
+      "Claim Checks (showing 1 of 3)",
+    )
+  })
+
 })

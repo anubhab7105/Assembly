@@ -383,30 +383,38 @@ function ProcessRunBlock({
               <div className="ag-source-list">
                 {state.sources.map((source, sIdx) => {
                   const sourceAssessments = assessmentsByCitation.get(sIdx + 1) ?? []
-                  const hasContradiction = sourceAssessments.some((a) => a.status === "contradicted")
-                  const hasSupported = sourceAssessments.some((a) => a.status === "supported")
-                  const hasCorroborated = sourceAssessments.some(
-                    (a) => a.status === "supported" && a.corroborated,
-                  )
-                  const hasInsufficient = sourceAssessments.some(
+                  const contradictedItems = sourceAssessments.filter((a) => a.status === "contradicted")
+                  const supportedItems = sourceAssessments.filter((a) => a.status === "supported")
+                  const insufficientItems = sourceAssessments.filter(
                     (a) => a.status === "insufficient_evidence",
                   )
-                  const statusBadge = hasContradiction
-                    ? { label: "Contradicted", className: "text-danger" }
-                    : hasSupported
-                      ? {
-                          label: hasCorroborated ? "Supported · Corroborated" : "Supported",
-                          className: "text-success",
-                        }
-                      : hasInsufficient
-                        ? { label: "Insufficient evidence", className: "text-warning" }
-                        : sourceAssessments.length > 0
-                          ? { label: "Not assessed", className: "text-muted-foreground" }
-                          : null
-                  const primaryReason =
-                    sourceAssessments.find((a) => a.status === "contradicted" && a.reason)?.reason ??
-                    sourceAssessments.find((a) => a.reason)?.reason ??
-                    ""
+                  const hasCorroborated = supportedItems.some((a) => a.corroborated)
+                  const pickWithReason = (items: ClaimAssessmentData[]): ClaimAssessmentData | undefined =>
+                    items.find((a) => Boolean(a.reason)) ?? items[0]
+                  const statusBadge =
+                    contradictedItems.length > 0
+                      ? { label: "Contradicted", className: "text-danger" }
+                      : supportedItems.length > 0
+                        ? {
+                            label: hasCorroborated ? "Supported · Corroborated" : "Supported",
+                            className: "text-success",
+                          }
+                        : insufficientItems.length > 0
+                          ? { label: "Insufficient evidence", className: "text-warning" }
+                          : sourceAssessments.length > 0
+                            ? { label: "Not assessed", className: "text-muted-foreground" }
+                            : null
+                  const primaryAssessment =
+                    contradictedItems.length > 0
+                      ? pickWithReason(contradictedItems)
+                      : supportedItems.length > 0
+                        ? (hasCorroborated
+                            ? pickWithReason(supportedItems.filter((a) => a.corroborated))
+                            : undefined) ?? pickWithReason(supportedItems)
+                        : insufficientItems.length > 0
+                          ? pickWithReason(insufficientItems)
+                          : pickWithReason(sourceAssessments)
+                  const primaryReason = primaryAssessment?.reason ?? ""
                   return (
                     <div
                       key={source.id || `cited-${sIdx}`}

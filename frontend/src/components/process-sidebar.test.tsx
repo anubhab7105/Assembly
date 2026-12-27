@@ -411,5 +411,52 @@ describe("ProcessSidebar", () => {
       expect(screen.getByTestId("source-verification-pill").textContent).toContain("Insufficient evidence")
       expect(screen.getByText(/Excerpt does not mention the claim\./)).toBeDefined()
     })
+
+    it("matches the displayed reason to the assessment status that determines the source badge", () => {
+      renderRun({
+        sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+        summary: {
+          agentCount: 2,
+          providers: null,
+          debateRounds: 1,
+          tokens: null,
+          elapsedSeconds: 4,
+          modelFamilies: null,
+          familyCount: 2,
+          resolvedDisagreementCount: 0,
+          verification: {
+            sources_cited: 1,
+            sources_verified: 1,
+            claims_supported: 1,
+            claims_insufficient: 1,
+            claims_corroborated: 0,
+          },
+        },
+        claimAssessments: [
+          {
+            claim_id: "claim-1",
+            claim: "Unbacked detail",
+            source_id: "pool-1",
+            citation_number: 1,
+            status: "insufficient_evidence",
+            reason: "Excerpt does not mention the secondary detail.",
+            corroborated: false,
+          },
+          {
+            claim_id: "claim-2",
+            claim: "Core claim",
+            source_id: "pool-1",
+            citation_number: 1,
+            status: "supported",
+            reason: "Alpha directly confirms the core claim.",
+            corroborated: false,
+          },
+        ],
+      })
+
+      expect(screen.getByText("Supported")).toBeDefined()
+      expect(screen.getByText(/Alpha directly confirms the core claim\./)).toBeDefined()
+      expect(screen.queryByText(/Excerpt does not mention the secondary detail\./)).toBeNull()
+    })
   })
 })

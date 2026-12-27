@@ -3,7 +3,12 @@ import { renderHook, act, waitFor } from "@testing-library/react"
 import { useExecution, buildLiveRunExecutionState, executionStateFromHistory } from "./use-execution"
 import { env } from "@/lib/env"
 import { liveRun } from "@/lib/live-run"
-import { summarizeEvidenceState, type ActivityFeedEntry, type ProgressEvent } from "@/lib/events"
+import {
+  normalizeClaimAssessments,
+  summarizeEvidenceState,
+  type ActivityFeedEntry,
+  type ProgressEvent,
+} from "@/lib/events"
 
 // Mock WebSocket
 class MockWebSocket {
@@ -1393,7 +1398,8 @@ describe("useExecution hook", () => {
     expect(singleSourceSummary.detail).toContain("single source")
     expect(singleSourceSummary.detail).not.toContain("100%")
 
-    // Legacy history without Phase 3 fields resolves cleanly to Not assessed.
+    // Legacy history without Phase 3 fields resolves cleanly to Not assessed,
+    // even when a pre-Phase-1 record had a non-zero sources_verified count.
     const legacy = executionStateFromHistory({
       id: "hist_legacy",
       question: "Legacy Q",
@@ -1402,7 +1408,7 @@ describe("useExecution hook", () => {
       created_at: new Date().toISOString(),
       minutes: 5,
       sources: [{ title: "Old Doc", url: "https://old.example/doc" }],
-      verification: { agents: 3, sources_verified: 0 },
+      verification: { agents: 3, sources_verified: 1 },
     })
     expect(legacy.claimAssessments).toEqual([])
     const legacySummary = summarizeEvidenceState(
@@ -1412,6 +1418,40 @@ describe("useExecution hook", () => {
     )
     expect(legacySummary.tone).toBe("not_assessed")
     expect(legacySummary.shortLabel).toBe("Not assessed")
+  })
+
+  it("retains evaluated outcomes ahead of unassessed rows when bounding claim assessments", () => {
+    const raw = [
+      {
+        claim_id: "claim-1",
+        claim: "Supported claim",
+        source_id: "pool-1",
+        citation_number: 1,
+        status: "supported",
+        reason: "Confirmed.",
+      },
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        claim_id: `claim-unassessed-${idx + 1}`,
+        claim: `Unassessed ${idx + 1}`,
+        source_id: "pool-1",
+        citation_number: 1,
+        status: "not_assessed",
+        reason: "Not assessed.",
+      })),
+      {
+        claim_id: "claim-99",
+        claim: "Contradicted claim",
+        source_id: "pool-1",
+        citation_number: 1,
+        status: "contradicted",
+        reason: "Directly contradicts.",
+      },
+    ]
+
+    const bounded = normalizeClaimAssessments(raw, 5)
+    expect(bounded).toHaveLength(5)
+    expect(bounded?.some((item) => item.claim_id === "claim-1" && item.status === "supported")).toBe(true)
+    expect(bounded?.some((item) => item.claim_id === "claim-99" && item.status === "contradicted")).toBe(true)
   })
 
 })
