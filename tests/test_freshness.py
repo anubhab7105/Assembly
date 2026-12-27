@@ -12,6 +12,7 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
@@ -541,6 +542,37 @@ def test_next_server_midnight_is_first_instant_of_next_local_day() -> None:
     assert boundary.astimezone().date() == target
     assert (boundary - timedelta(seconds=1)).astimezone().date() < target
     assert boundary.microsecond == 0
+
+
+def test_next_server_midnight_resolves_dst_transition_at_local_midnight() -> None:
+    """_next_server_midnight applies the *target date's* zone rules around a
+    DST transition at local midnight (maintainer-requested regression test,
+    review discussion_r5065879889), instead of the fixed offset captured at
+    request time — the machine's local zone has no DST, so the zone is
+    injected as America/Santiago, whose 2026 transitions both sit at local
+    24:00.
+
+    * Fall-back (DST ends, classified 2026-04-04): 24:00 on April 4 local
+      jumps back to 23:00 standard time, so the server's calendar first
+      reaches April 5 at 04:00Z. The buggy fixed-offset resolution —
+      April 4's -03 applied to April 5's midnight — would place the
+      boundary an hour early at 03:00Z, while local time is still April 4.
+    * Spring-forward (DST starts, classified 2026-09-05): local midnight
+      on September 6 does not exist (24:00 jumps to 01:00), so September 6
+      begins at the transition instant, 04:00Z — not at a nonexistent
+      00:00 wall time.
+    """
+    tz = ZoneInfo("America/Santiago")
+
+    fall_back = freshness_api._next_server_midnight(date(2026, 4, 4), tz)
+    assert fall_back == datetime(2026, 4, 5, 4, 0, tzinfo=UTC)
+    assert (fall_back - timedelta(seconds=1)).astimezone(tz).date() == date(2026, 4, 4)
+
+    spring_forward = freshness_api._next_server_midnight(date(2026, 9, 5), tz)
+    assert spring_forward == datetime(2026, 9, 6, 4, 0, tzinfo=UTC)
+    assert (spring_forward - timedelta(seconds=1)).astimezone(tz).date() == date(
+        2026, 9, 5
+    )
 
 
 def test_freshness_boundary_follows_classification_date(

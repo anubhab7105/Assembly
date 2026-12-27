@@ -1760,3 +1760,12 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Verification: backend `pytest tests/test_freshness.py` → 45 passed; `ruff check` + `ruff format --check` clean on `src/api/freshness.py` + `tests/test_freshness.py`; vitest (`provider-freshness-report` + `keys-manager`) → 32 passed; `npx tsc --noEmit` exit 0; `npm run lint` exit 0.
 
 
+
+
+## 2026-12-27 — PR #220 review round: maintainer requested-changes on 24d1ee6 (DST-zone regression test)
+
+- **Injectable zone for a deterministic DST regression test (maintainer, discussion_r5065879889):** `_next_server_midnight(after, tz=None)` now accepts an optional tzinfo — `astimezone(None)` is the platform lookup, so the endpoint's behavior is unchanged (it still resolves with the server's OS zone); an injected `ZoneInfo` lets the tests pin a DST-transitioning zone instead of relying on the build machine's no-DST local zone, which the maintainer explicitly required ("with a regression test covering a DST-transitioning zone").
+- **America/Santiago 2026 regression test:** both Santiago transitions sit at local 24:00, verified against the machine's zoneinfo before hardcoding. Fall-back (classified 2026-04-04): 24:00 local jumps back to 23:00 standard, so April 5 first begins at **04:00Z** — the buggy fixed-offset resolution (April 4's −03 applied to April 5's midnight) would place the boundary an hour early at 03:00Z while local time is still April 4. Spring-forward (classified 2026-09-05): local midnight does not exist (24:00 jumps to 01:00), so September 6 begins at the transition instant **04:00Z**. Both boundaries assert the second-before is still the classified day.
+- **Regression proof:** with `src/api/freshness.py` stashed, the new test fails on pre-fix code (`TypeError: takes 1 positional argument but 2 were given` — the pre-fix helper could not resolve a DST zone at all); with the fix, 46 passed. Frontend untouched this round (no behavioral change: `tz=None` reproduces the previous OS-zone lookup exactly).
+- Verification: `pytest tests/test_freshness.py` → 46 passed; `ruff check` + `ruff format --check` clean on `src/api/freshness.py` + `tests/test_freshness.py`. The two maintainer findings themselves (boundary derived from `classified_on`, target-instant zone rules) were addressed in the previous commit and are already covered by `test_freshness_boundary_follows_classification_date` and `test_next_server_midnight_is_first_instant_of_next_local_day`.
+
