@@ -636,8 +636,8 @@ class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
                 )
                 attempt_deadline = (
                     None
-                    if attempt_budget is None
-                    else time.monotonic() + attempt_budget
+                    if attempt_budget is None or deadline is None
+                    else min(deadline, time.monotonic() + attempt_budget)
                 )
 
                 pinned_authority = _format_authority_host(ip_str)
@@ -679,6 +679,7 @@ class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
                     httpcore.ProxyError,
                     httpcore.ConnectError,
                     httpcore.ConnectTimeout,
+                    httpcore.RemoteProtocolError,
                     OSError,
                 ) as exc:
                     last_exc = exc

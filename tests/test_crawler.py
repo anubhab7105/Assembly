@@ -1314,3 +1314,119 @@ async def test_proxy_tunnel_falls_back_when_first_ip_stalls_within_overall_deadl
     assert len(attempted_targets) == 2
     assert elapsed < 0.30
     assert closed_tunnels == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_proxy_stalled_connect_cancels_first_attempt_and_falls_back() -> None:
+    from src.research.crawler import _PinnedTunnelHTTPConnection
+
+    first_connect_cancelled = False
+    closed_tunnels: list[int] = []
+    connect_targets: list[bytes] = []
+
+    class _WrappedConnectInner(httpcore.AsyncConnectionInterface):
+        def __init__(self, idx: int) -> None:
+            self._idx = idx
+
+        async def handle_async_request(
+            self, request: httpcore.Request
+        ) -> httpcore.Response:
+            nonlocal first_connect_cancelled
+            assert request.method == b"CONNECT"
+            connect_targets.append(request.url.target)
+            if self._idx == 0:
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    first_connect_cancelled = True
+                    raise
+            return httpcore.Response(200, content=b"")
+
+        async def aclose(self) -> None:
+            return None
+
+        def can_handle_request(self, origin: httpcore.Origin) -> bool:
+            return True
+
+        def is_available(self) -> bool:
+            return True
+
+        def has_expired(self) -> bool:
+            return False
+
+        def is_idle(self) -> bool:
+            return True
+
+        def is_closed(self) -> bool:
+            return False
+
+        def info(self) -> str:
+            return "WRAPPED CONNECT"
+
+    class AsyncTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
+        def __init__(self, idx: int) -> None:
+            self._idx = idx
+            self._connection = _WrappedConnectInner(idx)
+
+        async def handle_async_request(
+            self, request: httpcore.Request
+        ) -> httpcore.Response:
+            connect_req = httpcore.Request(
+                "CONNECT",
+                "https://proxy.example:8080",
+                headers=[(b"Host", b"proxy-target.example:443")],
+                extensions=request.extensions,
+            )
+            connect_resp = await self._connection.handle_async_request(connect_req)
+            assert connect_resp.status == 200
+            return httpcore.Response(200, content=b"ok-after-connect-fallback")
+
+        async def aclose(self) -> None:
+            closed_tunnels.append(self._idx)
+
+        def can_handle_request(self, origin: httpcore.Origin) -> bool:
+            return True
+
+        def is_available(self) -> bool:
+            return True
+
+        def has_expired(self) -> bool:
+            return False
+
+        def is_idle(self) -> bool:
+            return True
+
+        def is_closed(self) -> bool:
+            return False
+
+        def info(self) -> str:
+            return "TUNNEL"
+
+    idx_counter = 0
+
+    def create_tunnel(_origin: httpcore.Origin) -> httpcore.AsyncConnectionInterface:
+        nonlocal idx_counter
+        t = AsyncTunnelHTTPConnection(idx_counter)
+        idx_counter += 1
+        return t
+
+    conn = _PinnedTunnelHTTPConnection(
+        object(),  # type: ignore[arg-type]
+        create_tunnel,
+        httpcore.Origin(b"https", b"proxy-target.example", 443),
+        ["93.184.216.34", "93.184.216.35"],
+    )
+    response = await conn.handle_async_request(
+        httpcore.Request(
+            "GET",
+            "https://proxy-target.example/page",
+            headers=[(b"Host", b"proxy-target.example")],
+            extensions={"timeout": {"connect": 0.16, "read": 5.0}},
+        )
+    )
+    await conn.aclose()
+
+    assert response.status == 200
+    assert first_connect_cancelled is True
+    assert connect_targets == [b"93.184.216.34:443", b"93.184.216.35:443"]
+    assert closed_tunnels == [0, 1]
