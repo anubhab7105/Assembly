@@ -186,6 +186,33 @@ describe("provider verification refresh scheduler", () => {
     expect(ApiClient.testKey).not.toHaveBeenCalled();
   });
 
+  it("says that checks are unavailable when the saved keys can't be read", async () => {
+    vi.mocked(globalVault.isSaved).mockRejectedValue(new Error("storage blocked"));
+
+    const summary = await refreshProviderVerifications();
+
+    expect(summary).toEqual({ checked: 0, reused: 0, failed: 0, unavailable: true });
+    expect(ApiClient.testKey).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["drops it when another tab saved a new key", async () => false, ["testing"]],
+    ["shows it when the saved keys can't be read", async () => { throw new Error("storage blocked"); }, ["testing", "invalid"]],
+  ])("does not save a late result but %s", async (_case, isSavedAfterwards, shown) => {
+    vi.mocked(globalVault.isSaved).mockResolvedValueOnce(true).mockImplementationOnce(isSavedAfterwards);
+    vi.mocked(ApiClient.testKey).mockResolvedValue({ status: "invalid" });
+    const statuses: string[] = [];
+    const onUpdate = (event: Event) => statuses.push((event as CustomEvent<{ status: string }>).detail.status);
+    window.addEventListener(PROVIDER_VERIFICATION_EVENT, onUpdate);
+
+    const summary = await refreshProviderVerifications({ providerId: "groq" });
+    window.removeEventListener(PROVIDER_VERIFICATION_EVENT, onUpdate);
+
+    expect(statuses).toEqual(shown);
+    expect(summary).toMatchObject({ checked: 1, failed: shown.length - 1 });
+    expect(saveProviderVerification).not.toHaveBeenCalled();
+  });
+
   it("starts a tab-lifetime periodic scheduler and refreshes after startup", async () => {
     const intervalSpy = vi.spyOn(window, "setInterval");
     const updates: Event[] = [];

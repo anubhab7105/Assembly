@@ -199,7 +199,7 @@ export function KeysManager() {
       })
       toast({
         title: "Provider check unavailable",
-        description: "The provider catalog could not be loaded. Your saved keys are unchanged; retry the check when the server is available.",
+        description: "The provider catalog or your saved keys could not be read. Your saved keys are unchanged; retry the check later.",
         variant: "warning",
       })
     }
@@ -657,7 +657,7 @@ export function KeysManager() {
       if (summary.unavailable) {
         toast({
           title: "Provider refresh unavailable",
-          description: "The provider catalog could not be loaded. Saved keys are unchanged; try again when the server is available.",
+          description: "The provider catalog or your saved keys could not be read. Saved keys are unchanged; try again later.",
           variant: "warning",
         })
         return

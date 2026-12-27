@@ -64,8 +64,13 @@ export async function recordProviderVerification(
   if (!await keyIsCurrent()) return false;
   const keyFingerprint = await getProviderKeyFingerprint(providerId, key);
   if (!keyFingerprint || !await keyIsCurrent()) return false;
+  // Each provider has one saved result. A late one must not replace the result for a
+  // key that another tab has saved in the meantime. If storage can't be read, the
+  // result is only shown.
+  const saved = await globalVault.isSaved(providerId, key).catch(() => null);
+  if (saved === false) return false;
 
-  await saveProviderVerification(providerId, key, result.status, result.verification);
+  if (saved) await saveProviderVerification(providerId, key, result.status, result.verification);
   // Recheck after the asynchronous write: a replacement or Forget may have
   // happened while storage was persisting the result.
   if (!await keyIsCurrent()) return false;
@@ -178,8 +183,9 @@ async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshS
 
       // Recheck immediately before dispatch so queued work does not send a key
       // after the vault locks, the tab hides, or any tab changes the saved credential.
-      if (!await globalVault.isSaved(provider.id, key)) return;
-      if (!await isCurrentUnlockedKey(provider.id, key)) return;
+      const saved = await globalVault.isSaved(provider.id, key).catch(() => null);
+      if (saved === null) summary.unavailable = true;
+      if (!saved || !await isCurrentUnlockedKey(provider.id, key)) return;
       publish({ providerId: provider.id, keyFingerprint, status: "testing" });
       let result: Awaited<ReturnType<typeof ApiClient.testKey>>;
       try {
