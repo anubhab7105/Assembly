@@ -6,10 +6,7 @@ Keys stay in memory only and are never logged (names alone are ever logged).
 """
 
 import asyncio
-from collections.abc import Collection
 from dataclasses import dataclass, field
-from datetime import date
-from typing import Any
 
 from src.core.keystore import wrap_keys
 from src.core.logging_config import logger
@@ -283,7 +280,7 @@ def _filtered_router(
     requested role. Invalid pins raise PinViolationError rather than silently
     falling back to a different model.
     """
-    from src.providers.router import ModelRouter, PinViolationError, TeamRouting
+    from src.providers.router import ModelRouter, PinViolationError
 
     keys = wrap_keys(provider_keys or {})
     revealed = {
@@ -303,12 +300,6 @@ def _filtered_router(
             base_router = ModelRouter(
                 config=ModelsConfig(providers=filtered_providers), keys=revealed
             )
-    if base_router is None and not revealed:
-        from src.providers.config import ModelsConfig
-
-        base_router = ModelRouter(
-            config=ModelsConfig.model_construct(providers={}), keys={}
-        )
     if base_router is None:
         base_router = ModelRouter(keys=revealed)
 
@@ -380,13 +371,13 @@ def _filtered_router(
             self._pins = resolved
             self.config = wrapped.config
 
-        def __getattr__(self, name: str) -> Any:  # delegate everything else
+        def __getattr__(self, name: str):  # delegate everything else
             return getattr(self._w, name)
 
-        def _pin_decision(self, role: str, *, today: date | None = None) -> Any:
+        def _apply_pin(self, decision, role: str):
             pin = self._pins.get(role)
             if pin is None:
-                return None
+                return decision
             provider_id, model = pin
             provider = self._w._providers.get(provider_id)
             if provider is None:
@@ -394,21 +385,13 @@ def _filtered_router(
                     f"Pinned provider for {role!r} is no longer available. "
                     "Check its API key and retry."
                 )
-            spec = self._w.config.providers.get(provider_id)
-            if spec is None or not self._w._provider_is_routable(
-                provider_id, spec, today=today
-            ):
-                raise PinViolationError(
-                    f"Pinned provider for {role!r} is currently unroutable "
-                    "(disabled, missing models, or stale/expired quota metadata). "
-                    "Update its configuration and retry."
-                )
             if not self._w._usable_model(provider_id, model.id):
                 raise PinViolationError(
                     f"Pinned model for {role!r} is unavailable due to quota or cooldown. "
                     "Choose another available model or retry after the quota resets."
                 )
-            # Build a fresh decision with the validated adapter and metadata.
+            # Update the complete assignment, including the adapter. Build a
+            # fresh decision to avoid exposing a half-mutated assignment.
             from src.providers.router import RoutingDecision
 
             return RoutingDecision(
@@ -420,154 +403,35 @@ def _filtered_router(
                 reason=f"pinned model {provider_id}/{model.id} for {role}",
             )
 
-        def route(self, agent_type: str, *a: Any, **k: Any) -> Any:
-            from src.providers.router import (
-                normalize_allowed_families,
-                pin_error_for_role,
-            )
+        def route(self, agent_type: str, *a, **k):  # type: ignore[no-untyped-def]
+            decision = self._w.route(agent_type, *a, **k)
+            return self._apply_pin(decision, agent_type)
 
-            if agent_type in self._pins:
-                pinned = self._pin_decision(agent_type)
-                raw_allowed = k.get("allowed_families")
-                if raw_allowed is None and len(a) > 4:
-                    raw_allowed = a[4]
-                allowed_fams = normalize_allowed_families(raw_allowed)
-                if allowed_fams is not None and pinned.family not in allowed_fams:
-                    raise pin_error_for_role(agent_type, allowed_fams)
-                return pinned
-            return self._w.route(agent_type, *a, **k)
-
-        def route_for_planning(self, allowed_families: list[str] | None = None) -> Any:
-            from src.providers.router import (
-                normalize_allowed_families,
-                pin_error_for_role,
-            )
-
-            if "planner" in self._pins:
-                today = date.today()
-                self._w._enforce_minimum(today=today)
-                pinned = self._pin_decision("planner", today=today)
-                allowed_fams = normalize_allowed_families(allowed_families)
-                if allowed_fams is not None and pinned.family not in allowed_fams:
-                    raise pin_error_for_role("planner", allowed_fams)
-                return pinned
-            return self._w.route_for_planning(allowed_families=allowed_families)
-
-        def fallback_for(
-            self,
-            decision: Any,
-            error: Exception,
-            allowed_families: list[str] | None = None,
-            *,
-            forbid_families: Collection[str] | None = None,
-            exclude_models: Collection[tuple[str, str]] | None = None,
-        ) -> Any:
+        def fallback_for(self, decision, error, *args, **kwargs):  # type: ignore[no-untyped-def]
             # A role pin is strict across retries too. Never let the router's
             # normal fallback chain silently substitute another model.
             if getattr(decision, "role", "") in self._pins:
                 return None
-            return self._w.fallback_for(
-                decision,
-                error,
-                allowed_families,
-                forbid_families=forbid_families,
-                exclude_models=exclude_models,
-            )
+            return self._w.fallback_for(decision, error, *args, **kwargs)
 
-        def _spread_violation(
-            self,
-            team: list[dict[str, Any]],
-            a: tuple[Any, ...],
-            k: dict[str, Any],
-            routing: TeamRouting,
-            resolved_pins: dict[str, Any],
-            *,
-            assume_affordable: bool = False,
-            today: date,
-        ) -> str | None:
-            """Why the pins cost the team distinct families, or None if they do not."""
-            from src.providers.router import normalize_allowed_families
+        def route_team(self, team: list, *a, **k):  # type: ignore[no-untyped-def]
+            from src.providers.router import TeamRouting
 
-            time_budget_minutes = k.get("time_budget_minutes")
-            if time_budget_minutes is None:
-                time_budget_minutes = a[2] if len(a) > 2 else 5
-            raw_allowed = k.get("allowed_families")
-            if raw_allowed is None and len(a) > 3:
-                raw_allowed = a[3]
-            allowed_families = normalize_allowed_families(raw_allowed)
+            routing = self._w.route_team(team, *a, **k)
+            decisions = []
+            for decision, spec in zip(routing.decisions, team):
+                role = spec.get("agent_type", "") if isinstance(spec, dict) else ""
+                decisions.append(self._apply_pin(decision, role))
 
-            decisions = routing.decisions
-            solver_families = [d.family for d in decisions if d.role == "solver"]
-            critic_families = {d.family for d in decisions if d.role == "critic"}
-            available_solver_families = {
-                family
-                for _, _, family in self._w._candidates(
-                    "solver",
-                    time_budget_minutes=time_budget_minutes,
-                    allowed_families=allowed_families,
-                    forbid_families=critic_families,
-                    assume_affordable=assume_affordable,
-                    log_fail_open=False,
-                    today=today,
-                )
-            }
-            required_distinct = min(
-                len(solver_families), len(available_solver_families)
-            )
-            if (
-                "solver" in resolved_pins
-                and len(solver_families) > 1
-                and len(set(solver_families)) < required_distinct
-            ):
-                return (
-                    "The solver pin prevents the team from using distinct available model families. "
-                    "Choose a solver pin from another family or remove the solver pin."
-                )
-
-            if len(routing.families) < len(team):
-                try:
-                    baseline = self._w.route_team(
-                        team,
-                        *a,
-                        **k,
-                        assume_affordable=assume_affordable,
-                        today=today,
-                    )
-                except (RuntimeError, PinViolationError):
-                    return None
-                if len(routing.families) < len(baseline.families):
-                    return (
-                        "Role pins reduce the team's final model-family diversity. "
-                        "Choose pins from different families or remove conflicting pins."
-                    )
-            return None
-
-        def route_team(self, team: list[dict[str, Any]], *a: Any, **k: Any) -> Any:
-            today = k.pop("today", None) or date.today()
-            k.pop("role_pins", None)
-            team_roles = {
-                spec.get("agent_type", "solver")
-                for spec in team
-                if isinstance(spec, dict)
-            }
-            resolved_pins = {
-                role: self._pin_decision(role, today=today)
-                for role in self._pins
-                if role in team_roles
-            }
-            routing = self._w.route_team(
-                team, *a, **k, role_pins=resolved_pins, today=today
-            )
-            decisions = routing.decisions
-
-            # Defense-in-depth validation against the final assignments.
+            # Routing's solver spread / critic isolation were computed before
+            # role pins. Revalidate against the final assignments.
             solver_families = {d.family for d in decisions if d.role == "solver"}
             critic = next((d for d in decisions if d.role == "critic"), None)
-            critic_was_pinned = "critic" in resolved_pins
-            solver_was_pinned = "solver" in resolved_pins
+            pinned_critic = self._pins.get("critic")
+            solver_was_pinned = "solver" in self._pins
             if (
                 critic is not None
-                and (critic_was_pinned or solver_was_pinned)
+                and (pinned_critic is not None or solver_was_pinned)
                 and critic.family in solver_families
             ):
                 raise PinViolationError(
@@ -576,39 +440,23 @@ def _filtered_router(
                     "to a different model family."
                 )
 
-            violation = self._spread_violation(
-                team, a, k, routing, resolved_pins, today=today
+            solver_decisions = [d for d in decisions if d.role == "solver"]
+            solver_families_ordered = [d.family for d in solver_decisions]
+            available_solver_families = {
+                family for _, _, family in self._w._candidates("solver")
+            }
+            required_distinct = min(
+                len(solver_decisions), len(available_solver_families)
             )
-            if violation:
-                # Thin quota alone must not reject a pin: it is at fault only if
-                # the team would also be rejected with ample quota.
-                try:
-                    ample = self._w.route_team(
-                        team,
-                        *a,
-                        **k,
-                        role_pins=resolved_pins,
-                        assume_affordable=True,
-                        today=today,
-                    )
-                except (RuntimeError, PinViolationError):
-                    violation = None
-                else:
-                    violation = self._spread_violation(
-                        team,
-                        a,
-                        k,
-                        ample,
-                        resolved_pins,
-                        assume_affordable=True,
-                        today=today,
-                    )
-            if violation:
-                raise PinViolationError(violation)
+            if (
+                solver_was_pinned
+                and len(set(solver_families_ordered)) < required_distinct
+            ):
+                raise PinViolationError(
+                    "The solver pin prevents the team from using distinct available model families. "
+                    "Choose a solver pin from another family or remove the solver pin."
+                )
 
-            solver_families_ordered = [
-                d.family for d in decisions if d.role == "solver"
-            ]
             warnings = list(routing.warnings)
             if len(solver_families_ordered) != len(set(solver_families_ordered)):
                 message = "Solver family reused after role pins; those agents are not independent."
@@ -617,6 +465,11 @@ def _filtered_router(
             families = [
                 fam for fam in dict.fromkeys(d.family for d in decisions) if fam
             ]
+            if len(families) < len(routing.families):
+                raise PinViolationError(
+                    "Role pins reduce the team's final model-family diversity. "
+                    "Choose pins from different families or remove conflicting pins."
+                )
             return TeamRouting(
                 decisions=decisions,
                 warnings=warnings,

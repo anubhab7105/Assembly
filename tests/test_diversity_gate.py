@@ -647,14 +647,14 @@ def test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up(
 
 
 @pytest.mark.parametrize("verified_count", [0, 1])
-def test_api_run_blocked_omits_unkeyed_stale_providers(
+def test_api_run_blocked_metadata_exclusion_uses_full_catalog_when_empty(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_key: str,
     verified_count: int,
 ) -> None:
-    """Zero-verified and partially verified automatic runs must both omit
-    unkeyed stale catalog providers from the blocked detail."""
+    """No-keys/no-selection runs use the full catalog and list stale providers;
+    partially verified runs restricted to fresh_a-m omit unkeyed stale ones."""
     from datetime import date, timedelta
 
     from fastapi.testclient import TestClient
@@ -697,7 +697,10 @@ def test_api_run_blocked_omits_unkeyed_stale_providers(
     assert res.status_code == 400
     body = res.json()
     assert body["code"] == "blocked_no_usable_keys"
-    assert "stale: stale_p" not in body["detail"]
+    if verified_count == 0:
+        assert "stale: stale_p" in body["detail"]
+    else:
+        assert "stale: stale_p" not in body["detail"]
     assert fake_key not in res.text
 
 
@@ -764,11 +767,7 @@ def test_api_run_blocked_detail_explains_the_cause(
 def test_api_run_blocked_includes_router_metadata_exclusion_detail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_key: str
 ) -> None:
-    """Covers only the pass-through of the gate's reason into the 400 detail.
-
-    The context is stubbed with the full catalog; the real builder keeps only
-    verified providers, so its gate has no stale provider to list.
-    """
+    """Verify the gate's metadata-exclusion reason passes into the 400 detail."""
     from datetime import date, timedelta
 
     from fastapi.testclient import TestClient
