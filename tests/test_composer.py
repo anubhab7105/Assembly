@@ -335,6 +335,13 @@ def test_verification_summary_counts() -> None:
         "research_failures": 0,
         "circuit_breaker_trips": [],
         "external_sources_used": True,
+        "sources_cited": 1,
+        "sources_contradicted": 0,
+        "claims_supported": 0,
+        "claims_contradicted": 0,
+        "claims_insufficient": 0,
+        "claims_not_assessed": 0,
+        "claims_corroborated": 0,
     }
 
 
@@ -754,3 +761,79 @@ def test_claim_assessments_overrides_and_corroboration_rules() -> None:
         ).status
         == "supported"
     )
+    assert result.verification.sources_cited == 5
+    assert result.verification.sources_contradicted == 1
+    assert result.verification.claims_supported == 8
+    assert result.verification.claims_contradicted == 1
+    assert result.verification.claims_insufficient == 0
+    assert result.verification.claims_not_assessed == 0
+    assert result.verification.claims_corroborated == 1
+
+
+def test_serialize_claim_assessments_maps_citations_and_bounds_text() -> None:
+    from src.orchestration.composer import (
+        MAX_ASSESSMENT_CLAIM_CHARS,
+        serialize_claim_assessments,
+    )
+
+    long_claim = "A " + ("very long claim " * 45)
+    pool = {
+        2: _source(title="Alpha", url="https://alpha.example/doc"),
+        5: _source(title="Beta", url="https://beta.example/doc"),
+    }
+    evidence = [
+        EvidenceItem(claim=long_claim, source_id="2"),
+        EvidenceItem(claim=long_claim, source_id="5"),
+        EvidenceItem(claim="Contested fact", source_id="2"),
+    ]
+    overrides = [
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim=long_claim,
+            source_id="pool-2",
+            status="supported",
+            reason="Alpha confirms the value.",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim=long_claim,
+            source_id="pool-5",
+            status="supported",
+            reason="Beta independently confirms the value.",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-2",
+            claim="Contested fact",
+            source_id="pool-2",
+            status="contradicted",
+            reason="Alpha explicitly states the opposite.",
+        ),
+    ]
+    composed = compose_final_answer(
+        [],
+        0.85,
+        [],
+        pool,
+        1,
+        synth_position="See [2] and [5].",
+        synth_evidence=evidence,
+        claim_assessments=overrides,
+    )
+    serialized = serialize_claim_assessments(composed)
+    assert len(serialized) == 3
+    assert serialized[0]["citation_number"] == 1
+    assert serialized[0]["source_id"] == "pool-2"
+    assert serialized[0]["status"] == "supported"
+    assert serialized[0]["corroborated"] is True
+    assert len(serialized[0]["claim"]) <= MAX_ASSESSMENT_CLAIM_CHARS
+    assert serialized[0]["claim"].endswith("…")
+    assert serialized[1]["citation_number"] == 2
+    assert serialized[1]["corroborated"] is True
+    assert serialized[2]["status"] == "contradicted"
+    assert serialized[2]["corroborated"] is False
+    assert composed.verification.sources_cited == 2
+    assert composed.verification.sources_verified == 2
+    assert composed.verification.sources_contradicted == 1
+    assert composed.verification.claims_supported == 2
+    assert composed.verification.claims_contradicted == 1
+    assert composed.verification.claims_corroborated == 1
