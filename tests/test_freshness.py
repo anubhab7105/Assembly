@@ -9,7 +9,7 @@ sentinel fake key is asserted absent from every response surface
 
 import asyncio
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -512,11 +512,14 @@ def test_freshness_endpoint_exposes_states_and_capabilities(
     # mirror the backend's `today > expires_on` comparison instead of
     # their local calendar (timezone-skew safety, review 6505630379).
     assert date.fromisoformat(body["classified_on"]) <= date.today()
-    # The server's UTC offset lets clients compute the *server's* current
-    # calendar date exactly, so re-checks fire at the server's calendar
-    # boundary rather than an elapsed interval (CodeRabbit review).
-    offset = datetime.now().astimezone().utcoffset()
-    assert body["tz_offset_minutes"] == int(offset.total_seconds() // 60)
+    # The server's next calendar midnight as an absolute UTC instant —
+    # computed with the server's own timezone rules — lets clients
+    # re-check at the true calendar boundary instead of re-deriving it
+    # from a UTC offset that can go stale across a DST transition
+    # (CodeRabbit review).
+    next_midnight = datetime.fromisoformat(body["next_midnight_utc"])
+    now = datetime.now(UTC)
+    assert now < next_midnight <= now + timedelta(hours=25)
     # Key-leak scan: no key material on this surface (none is used).
     assert fake_key not in response.text
 

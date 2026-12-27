@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, act } from "@testing-library/react";
 import { ProviderFreshnessReport } from "./provider-freshness-report";
 import { ApiClient, type FreshnessReport } from "@/lib/api-client";
+import { isDesktopTauriRuntime } from "@/lib/desktop-auth";
 import { PROVIDER_VERIFICATION_EVENT } from "@/lib/provider-verification-scheduler";
 
 vi.mock("@/lib/api-client", async (importOriginal) => {
@@ -12,6 +13,17 @@ vi.mock("@/lib/api-client", async (importOriginal) => {
       ...actual.ApiClient,
       freshness: vi.fn(),
     },
+  };
+});
+
+// The component branches on the desktop runtime only for the
+// verification-event coalescing; the browser default keeps every other
+// test on the fetch path. The desktop-coalescing test flips this.
+vi.mock("@/lib/desktop-auth", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/desktop-auth")>();
+  return {
+    ...actual,
+    isDesktopTauriRuntime: vi.fn((): boolean => false),
   };
 });
 
@@ -632,15 +644,16 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     });
   });
 
-  it("never re-fetches when the browser clock is a day ahead and tz_offset_minutes is present", async () => {
-    // Server-anchored estimate (review: backendToday must not trust the
-    // browser clock in the tz_offset_minutes path): the backend
-    // classified this snapshot at 2026-12-24T12:00Z and the browser's
-    // clock is a full day ahead. checked_at plus the locally-measured
-    // elapsed time since receipt still lands on the server's 2026-12-24,
-    // so a fresh snapshot must not be re-fetched — the pre-fix raw
-    // Date.now() read would roll the server date forward and force
-    // refetches on every focus and tick.
+  it("never re-fetches when the browser clock is a day ahead and next_midnight_utc is present", async () => {
+    // Server-anchored boundary (review: the browser wall clock must never
+    // be trusted): the backend classified this snapshot at
+    // 2026-12-24T12:00Z and its next calendar midnight is the
+    // server-provided instant 2026-12-25T00:00Z, but the browser's clock
+    // is a full day ahead. checked_at plus the locally-measured elapsed
+    // time since receipt still lands before that instant, so a fresh
+    // snapshot must not be re-fetched — the pre-fix raw Date.now() read
+    // would roll the server date forward and force refetches on every
+    // focus and tick.
     const aheadSpy = vi
       .spyOn(Date, "now")
       .mockReturnValue(Date.parse("2026-12-25T12:00:00Z"));
@@ -649,7 +662,7 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
         ...fixture,
         checked_at: "2026-12-24T12:00:00Z",
         classified_on: "2026-12-24",
-        tz_offset_minutes: 0,
+        next_midnight_utc: "2026-12-25T00:00:00Z",
         stale_providers: [],
         providers: fixture.providers.map((provider) => ({
           ...provider,
@@ -675,13 +688,15 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     }
   });
 
-  it("still re-checks expired evidence when the browser clock is a day behind and tz_offset_minutes is present", async () => {
+  it("still re-checks expired evidence when the browser clock is a day behind and next_midnight_utc is present", async () => {
     // Mirror direction: the server classified on 2026-12-24 and the
     // fresh provider's evidence expired 2026-12-23, but the browser's
     // clock is a full day behind. Anchoring to checked_at keeps the
-    // server's date authoritative, so the active view re-checks; the
-    // pre-fix raw Date.now() read would roll the server date back and
-    // keep the expired row displayed as current.
+    // server's date authoritative — while the server is still on its
+    // classification day the backend's `today > expires_on` rule is a
+    // pure date comparison — so the active view re-checks; the pre-fix
+    // raw Date.now() read would roll the server date back and keep the
+    // expired row displayed as current.
     const behindSpy = vi
       .spyOn(Date, "now")
       .mockReturnValue(Date.parse("2026-12-23T12:00:00Z"));
@@ -690,7 +705,7 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
         ...fixture,
         checked_at: "2026-12-24T12:00:00Z",
         classified_on: "2026-12-24",
-        tz_offset_minutes: 0,
+        next_midnight_utc: "2026-12-25T00:00:00Z",
         stale_providers: [],
         providers: fixture.providers.map((provider) => ({
           ...provider,
@@ -940,8 +955,9 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
       checked_at: "2026-12-23T19:59:00Z",
       classified_on: "2026-12-23",
       // Exact backend-calendar path: the response carries the server's
-      // UTC offset, so backendToday is the server's own calendar date.
-      tz_offset_minutes: 0,
+      // next calendar midnight as an absolute UTC instant, so the
+      // boundary comparison never touches the browser's clock.
+      next_midnight_utc: "2026-12-24T00:00:00Z",
       stale_providers: [],
       providers: fixture.providers.map((provider) => ({
         ...provider,
@@ -960,6 +976,7 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
         ...freshSnapshot,
         checked_at: "2026-12-24T00:00:30Z",
         classified_on: "2026-12-24",
+        next_midnight_utc: "2026-12-25T00:00:00Z",
       });
 
     render(<ProviderFreshnessReport />);
@@ -986,5 +1003,107 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
       await vi.advanceTimersByTimeAsync(3 * 60_000);
     });
     expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+  });
+
+  it("re-checks at the server-provided midnight instant, never offset arithmetic (DST-shifted zone)", async () => {
+    // CodeRabbit review 6514132986 / finding 5060221658: a UTC offset
+    // captured at request time goes stale when the server's zone
+    // shifts its midnight across a DST transition. The boundary must
+    // be the server-provided instant, not a client-side derivation:
+    // this server's next calendar midnight is 2026-12-25T04:00:00Z (a
+    // zone whose local midnight sits four hours into the UTC day).
+    // Pre-fix code had no boundary field and would fall back to
+    // whole-elapsed-days arithmetic — 8 hours is 0 whole days, so it
+    // would never re-check here.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T20:00:00Z"));
+    const dstSnapshot: FreshnessReport = {
+      ...fixture,
+      checked_at: "2026-12-24T20:00:00Z",
+      classified_on: "2026-12-24",
+      next_midnight_utc: "2026-12-25T04:00:00Z",
+      stale_providers: [],
+      providers: fixture.providers.map((provider) => ({
+        ...provider,
+        state: "fresh",
+        routable: true,
+        issue: null,
+        quota_last_verified: "2026-12-24",
+        expires_on: "2027-01-07",
+      })),
+    };
+    vi.mocked(ApiClient.freshness)
+      .mockResolvedValueOnce(dstSnapshot)
+      .mockResolvedValue({
+        ...dstSnapshot,
+        checked_at: "2026-12-25T04:00:30Z",
+        classified_on: "2026-12-25",
+        next_midnight_utc: "2026-12-26T04:00:00Z",
+      });
+
+    render(<ProviderFreshnessReport />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    // Before the server's midnight instant the snapshot stays current
+    // (7 elapsed hours is well under the 24h sweep interval).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(7 * 3_600_000 + 60_000);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    // The server-anchored clock reaches the server's own midnight
+    // instant (04:00Z — not 00:00Z offset arithmetic would guess):
+    // the next tick re-checks even though a full day has not elapsed.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_600_000 + 60_000);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+
+    // The day-25 snapshot is current again — no further re-fetch.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+  });
+
+  it("coalesces verification events behind an in-flight desktop request instead of stacking a concurrent op", async () => {
+    // CodeRabbit review 6514132986: in the Tauri runtime an abort cannot
+    // cancel the underlying HTTP op (Rust owns the call), so a
+    // verification event arriving while a desktop request is pending
+    // must not start a second concurrent backend operation — events
+    // coalesce into exactly one trailing refresh that runs when the
+    // in-flight request settles.
+    vi.mocked(isDesktopTauriRuntime).mockReturnValue(true);
+    let release: ((value: FreshnessReport) => void) | undefined;
+    vi.mocked(ApiClient.freshness).mockImplementation(
+      () =>
+        new Promise<FreshnessReport>((resolve) => {
+          release = resolve;
+        }),
+    );
+    try {
+      render(<ProviderFreshnessReport />);
+      await waitFor(() => {
+        expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+      });
+
+      // Two verification events while the desktop request is in
+      // flight: both coalesce — no concurrent second request.
+      window.dispatchEvent(new Event(PROVIDER_VERIFICATION_EVENT));
+      window.dispatchEvent(new Event(PROVIDER_VERIFICATION_EVENT));
+      await act(async () => {});
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+      // The in-flight request settles: exactly one trailing refresh
+      // runs, not one per coalesced event.
+      release?.(fixture);
+      await act(async () => {});
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.mocked(isDesktopTauriRuntime).mockReturnValue(false);
+    }
   });
 });

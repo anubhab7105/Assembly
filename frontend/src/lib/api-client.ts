@@ -74,11 +74,15 @@ export interface FreshnessReport {
    * browser's local clock. Optional so older cached snapshots keep
    * rendering when it is absent. */
   classified_on?: string | null
-  /** Server UTC offset in minutes at classification time — lets the
-   * panel compute the server's current calendar date exactly so
-   * re-checks fire at the server's calendar boundary. Optional for
-   * older snapshots (the component falls back to an elapsed estimate). */
-  tz_offset_minutes?: number
+  /** Absolute UTC instant (ISO 8601) of the server's *next* calendar
+   * midnight — the boundary at which the backend's classification date
+   * flips. Computed with the server's own timezone rules (DST-safe),
+   * so the panel compares a server-anchored clock against this
+   * instant instead of re-deriving the boundary from a UTC offset that
+   * can go stale across a DST transition. Optional so older cached
+   * snapshots keep rendering when it is absent (the component falls
+   * back to an elapsed estimate). */
+  next_midnight_utc?: string | null
   stale_providers: string[]
   providers: FreshnessProvider[]
   scheduler: FreshnessSchedulerStatus
