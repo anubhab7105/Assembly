@@ -5,7 +5,7 @@ import Link from "next/link"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { useToast } from "@/components/ui/toast"
-import { globalVault, MIN_PASSPHRASE_LENGTH, WeakPassphraseError } from "@/lib/key-vault"
+import { globalVault, MIN_PASSPHRASE_LENGTH, RemoveKeysError, WeakPassphraseError } from "@/lib/key-vault"
 import { LockKeyhole } from "lucide-react"
 
 const LIMITS = [
@@ -138,6 +138,8 @@ export function VaultUnlock({
   const newPassphrase = useNewPassphrase(true)
   const [busy, setBusy] = useState<"unlocking" | "removing" | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The passphrase was right, but only removing the keys helps now.
+  const [mustRemove, setMustRemove] = useState(false)
   const replacing = legacy && keepPassphrase && tooShort
   const notifyAfterClose = useClosedFormNotice()
 
@@ -153,6 +155,7 @@ export function VaultUnlock({
     } catch (failure) {
       if (failure instanceof WeakPassphraseError) setTooShort(true)
       else problem = errorText(failure)
+      setMustRemove(failure instanceof RemoveKeysError)
     }
     await onChange()
     setBusy(null)
@@ -264,7 +267,7 @@ export function VaultUnlock({
       </Button>
 
       {onForget ? (
-        <details className="text-muted-foreground text-xs">
+        <details open={mustRemove || undefined} className="text-muted-foreground text-xs">
           <summary>Forgot your passphrase?</summary>
           <p className="my-2 leading-relaxed">
             It can&apos;t be recovered. You can remove the saved keys from this browser and add them

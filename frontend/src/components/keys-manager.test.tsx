@@ -9,6 +9,7 @@ import {
   globalVault,
   KeyChangeBlockedError,
   KeyStorageError,
+  TwoKeysError,
   UndoFailedError,
   VaultLockedError,
   VaultOutOfReachError,
@@ -395,15 +396,16 @@ describe("Passphrase protection in Settings", () => {
     renderManager();
     await screen.findByTestId("unlock-prompt");
     // The vault already knows about a change, but the page doesn't show it yet.
-    vi.mocked(globalVault.getStatus).mockReturnValue("loading");
+    vi.mocked(globalVault.getStatus).mockReturnValue("passwordless");
+    vi.mocked(globalVault.allKeys).mockResolvedValue({ groq: "gsk-saved-canary" });
     vi.mocked(globalVault.initialize).mockRejectedValueOnce(new Error("Local browser storage is unavailable."));
     fireEvent.click(screen.getByTestId("forget-keys"));
     await screen.findByText("Nothing was removed");
     await screen.findByTestId("vault-error");
 
-    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: { groq: "gsk-saved-canary" }, status: "passwordless" });
-    fireEvent.click(screen.getByTestId("forget-keys"));
+    // It shows the keys this tab holds instead of the old prompt.
     expect(await screen.findByTestId("remove-groq")).toBeDefined();
+    expect(screen.queryByTestId("unlock-prompt")).toBeNull();
     expect(globalVault.clearAll).not.toHaveBeenCalled();
   });
 
@@ -545,6 +547,45 @@ describe("Passphrase protection in Settings", () => {
     expect(screen.getAllByText(/this tab can't use it/)).toHaveLength(2);
     expect(screen.queryByTestId("remove-groq")).toBeNull();
     expect(screen.queryByTestId("key-protection")).toBeNull();
+  });
+
+  it.each([
+    ["the tab holds one of them", { groq: "gsk-saved-canary" }],
+    ["the tab holds none", {}],
+  ])("can remove two different keys right after the page was opened and %s", async (_case, held) => {
+    vi.stubGlobal("confirm", () => true);
+    // The user came here from a chat that is unlocked.
+    vi.mocked(globalVault.initialize).mockRejectedValue(new TwoKeysError(["groq"]));
+    vi.mocked(globalVault.getStatus).mockReturnValue("unlocked");
+    vi.mocked(globalVault.allKeys).mockResolvedValue(held);
+    renderManager();
+    expect((await screen.findByTestId("vault-error")).textContent).toContain("two different keys for groq");
+    expect(screen.getByTestId("lock-vault")).toBeDefined();
+    vi.mocked(globalVault.clearAll).mockResolvedValue(undefined);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "unlocked" });
+    fireEvent.click(screen.getByTestId("clear-all-keys"));
+    await waitFor(() => expect(screen.queryByTestId("vault-error")).toBeNull());
+    expect(globalVault.clearAll).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
+  it("shows how to remove the keys when two different ones stop an unlock", async () => {
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "locked" });
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+    vi.mocked(globalVault.getStatus).mockReturnValue("locked");
+    renderManager();
+    const wayOut = () => (screen.getByTestId("forget-keys").closest("details") as HTMLDetailsElement).open;
+    fireEvent.change(await screen.findByTestId("unlock-passphrase"), { target: { value: "seven quiet rivers at dawn" } });
+    vi.mocked(globalVault.unlock).mockRejectedValueOnce(new Error("Incorrect passphrase"));
+    fireEvent.click(screen.getByTestId("unlock-submit"));
+    expect((await screen.findByTestId("unlock-error")).textContent).toContain("Incorrect");
+    expect(wayOut()).toBe(false);
+
+    await waitFor(() => expect(isDisabled("unlock-submit")).toBe(false));
+    vi.mocked(globalVault.unlock).mockRejectedValueOnce(new TwoKeysError(["groq"]));
+    fireEvent.click(screen.getByTestId("unlock-submit"));
+    expect(await screen.findByText(/two different keys for groq/)).toBeDefined();
+    expect(wayOut()).toBe(true);
   });
 
   it("shows what is really saved after a change that failed", async () => {

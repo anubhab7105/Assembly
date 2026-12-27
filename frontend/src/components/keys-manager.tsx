@@ -267,13 +267,15 @@ export function KeysManager() {
       : { vault, replaced: shown.vault !== undefined && vault !== undefined })
   }, [])
 
-  /** Shows why the keys couldn't be read. If this tab has let go of them, the page does too. */
-  const showReadFailure = React.useCallback((error: unknown) => {
+  /**
+   * Shows why the keys couldn't be read, and the ones this tab still holds. A page that was
+   * just opened has none yet, and without them the user couldn't remove anything.
+   */
+  const showReadFailure = React.useCallback(async (error: unknown) => {
     // The user locked the keys while they were being read. The page shows that already.
     if (error instanceof VaultLockedError) return
     setVaultError(error instanceof Error ? error.message : "Secure browser storage is unavailable.")
-    if (globalVault.isUnlocked()) return
-    setSavedKeys({})
+    setSavedKeys(await globalVault.allKeys().catch(() => ({})))
     setVaultStatus(globalVault.getStatus())
   }, [])
 
@@ -292,7 +294,7 @@ export function KeysManager() {
       }
       void verifyRestoredProviderKeys(keys, providerCatalog)
     } catch (error) {
-      showReadFailure(error)
+      await showReadFailure(error)
     }
   }, [showReadFailure, updatePrompt, verifyRestoredProviderKeys])
 
@@ -1011,7 +1013,8 @@ export function KeysManager() {
               {activeProviderCount + (tavilySaved ? 1 : 0)} Active
             </span>
           </div>
-          {(activeProviderCount > 0 || tavilySaved) && (
+          {/* Keys that can't be read aren't listed, but they can still be removed. */}
+          {(activeProviderCount > 0 || tavilySaved || vaultError) && (
             <div className="flex items-center gap-2">
               <Button
                 type="button"

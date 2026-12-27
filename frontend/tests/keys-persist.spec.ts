@@ -1000,12 +1000,79 @@ test.describe("Optional passphrase protection", () => {
     await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
     await page.locator("#research-question").fill("Does this run start?")
 
-    await saveFromElsewhere(page, { groq: "gsk-CANARY-NEWER" })
+    await saveFromElsewhere(page, { gemini: CANARY_GEMINI })
     await page.evaluate(() => {
       IDBObjectStore.prototype.put = () => { throw new Error("storage full") }
     })
     await page.getByRole("button", { name: /Start run/i }).click()
-    await expect.poll(() => sentKeys).toEqual({ groq: "gsk-CANARY-NEWER", openrouter: CANARY_OPENROUTER })
+    await expect.poll(() => sentKeys).toEqual({
+      groq: CANARY_GROQ, openrouter: CANARY_OPENROUTER, gemini: CANARY_GEMINI,
+    })
+  })
+
+  test("two different keys for one provider stop a run and an unlock, and both stay", async ({ page }) => {
+    const requests: string[] = []
+    page.on("request", request => {
+      if (/\/api\/(preflight|run)$/.test(request.url())) requests.push(request.url())
+    })
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await saveKey(page, "openrouter", CANARY_OPENROUTER)
+    await addPassphrase(page)
+    await expect(page.getByTestId("lock-vault")).toBeVisible()
+    await page.goto("/chat")
+    await unlock(page, PASSPHRASE)
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
+    const question = page.locator("#research-question")
+    await question.fill("Which key is right?")
+
+    await saveFromElsewhere(page, { groq: "gsk-CANARY-OTHER" })
+    await page.getByRole("button", { name: /Start run/i }).click()
+    await expect(page.getByText("There are two different keys for groq.").first()).toBeVisible()
+    await expect(question).toHaveValue("Which key is right?")
+    expect(requests).toEqual([])
+
+    // Settings opens without a reload here, so this tab is still unlocked.
+    await page.getByTestId("sidebar-settings-link").click()
+    await expect(page.getByTestId("vault-error")).toContainText("There are two different keys for groq.", { timeout: 10000 })
+    await expect(page.getByTestId("clear-all-keys")).toBeVisible()
+
+    await page.reload()
+    await unlock(page, PASSPHRASE)
+    await expect(page.getByTestId("unlock-error")).toContainText("There are two different keys for groq.")
+    expect(await savedText(page)).toMatch(/assembly_keys_protected_v5.*gsk-CANARY-OTHER/)
+
+    // The way out that the message names.
+    await page.getByTestId("forget-keys").click()
+    await expect(page.getByTestId("unlock-prompt")).toHaveCount(0)
+    expect(await savedText(page)).not.toMatch(/CANARY|assembly_keys_protected_v5/)
+    await saveKey(page, "groq", "gsk-CANARY-OTHER")
+  })
+
+  test("chat starts no run with readable keys while localStorage can't be read", async ({ page }) => {
+    const requests: string[] = []
+    page.on("request", request => {
+      if (/\/api\/(preflight|run)$/.test(request.url())) requests.push(request.url())
+    })
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await saveKey(page, "openrouter", CANARY_OPENROUTER)
+    await page.goto("/chat")
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
+    await page.locator("#research-question").fill("Does this run start?")
+
+    // An encrypted vault with newer keys could be in the record that can't be read.
+    await page.evaluate(() => {
+      const { getItem } = Storage.prototype
+      Storage.prototype.getItem = function (name: string) {
+        if (name === "assembly:keys_protected_v5") throw new Error("storage blocked")
+        return getItem.call(this, name)
+      }
+    })
+    await page.getByRole("button", { name: /Start run/i }).click()
+    await expect(page.getByText("Your saved keys couldn't be read, so the run didn't start.").first()).toBeVisible()
+    await expect(page.locator("#research-question")).toHaveValue("Does this run start?")
+    expect(requests).toEqual([])
   })
 
   test("an old unlock prompt can't remove keys after another tab turned protection off", async ({ page, context }) => {
