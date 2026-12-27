@@ -35,6 +35,7 @@ class MockRateLimitError(RateLimited):
 # (unique to that role; kept in sync with researcher.py by
 # test_researcher_prompt_has_no_search_instructions).
 _ROUTE_MARKERS: tuple[tuple[str, str], ...] = (
+    ("Claim-Support Verifier", "verify_claims"),
     ("Final Synthesizer", "synthesize"),
     ("You are the Planner", "plan"),
     ("find flaws", "critic"),
@@ -85,6 +86,7 @@ def _default_scripts() -> dict[str, dict[str, Any]]:
             "position": "FINAL MOCK ANSWER: the mock answer is 42, verified by the team.",
             "confidence": 0.92,
         },
+        "verify_claims": {"assessments": []},
         "default": dict(base),
     }
 

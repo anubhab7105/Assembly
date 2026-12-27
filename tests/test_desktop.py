@@ -379,6 +379,12 @@ def test_scoped_run_stream_ticket_is_single_use_and_least_privilege(
         == 401
     )
 
+    # Stopping a run needs the master token, which only the Rust shell holds.
+    cancel = "/api/run/run-0123456789ab/cancel"
+    assert client.post(cancel).status_code == 401
+    assert client.post(cancel, headers={"X-Assembly-Token": ticket}).status_code == 401
+    assert client.post(cancel, headers={"X-Assembly-Token": master}).status_code == 404
+
     # Trailing-slash /api/run/ must NOT consume the single-use ticket on a 307 redirect.
     trailing_slash = client.post(
         "/api/run/",

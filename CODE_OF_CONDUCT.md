@@ -15,6 +15,7 @@ Examples of behavior that helps build a healthy community include:
 - Explaining technical concerns with examples and evidence where practical.
 - Respecting privacy and consent; never publish another person's private information.
 - Keeping reports, reviews, and discussions focused on the project and its goals.
+- Reporting legitimate, reproducible bugs and actionable project concerns through GitHub Issues, and respecting the maintainer verification and assignment process in [CONTRIBUTING.md](CONTRIBUTING.md#issue-reporting-verification-assignment-and-claiming) before beginning implementation.
 - Acknowledging mistakes and correcting inaccurate statements.
 
 ## Unacceptable behavior

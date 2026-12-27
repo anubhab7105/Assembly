@@ -72,6 +72,8 @@ def _minimal_payload(event_type: ProgressEventType) -> dict[str, Any]:
                 "reason": "keep going",
                 "round": 2,
             }
+        case ProgressEventType.CRITIQUE_ACTIVITY:
+            return {"round": 2, "attempted": 2, "completed": 1, "failed": 1}
         case ProgressEventType.QUOTA_WARNING:
             return {"provider": "groq", "remaining": 3.0, "detail": "low"}
         case ProgressEventType.TIMER_TICK:
@@ -110,9 +112,10 @@ def _minimal_payload(event_type: ProgressEventType) -> dict[str, Any]:
 # ── Contracts: every event type validates ──────────────────────────
 
 
-def test_all_seventeen_types_have_models() -> None:
-    # FR-2 adds plan.adjusted, FR-5 adds round.stagnated (19 total).
-    assert len(ProgressEventType) == 19
+def test_all_event_types_have_models() -> None:
+    # FR-2 adds plan.adjusted, FR-5 adds round.stagnated, #182 adds
+    # critique.activity (20 total).
+    assert len(ProgressEventType) == 20
     assert set(PAYLOAD_MODELS) == set(ProgressEventType)
 
 
@@ -647,7 +650,7 @@ def test_schema_bundle_covers_all_types() -> None:
 
     bundle = bundle_fn()
     assert bundle["version"] == 1
-    assert len(bundle["event_types"]) == 19
+    assert len(bundle["event_types"]) == 20
     assert set(bundle["payloads"]) == set(bundle["event_types"])
     assert set(bundle["envelope"]["properties"]) == {
         "event_type",
@@ -673,7 +676,7 @@ def test_export_script_writes_artifact(tmp_path) -> None:
     )
     assert completed.returncode == 0, completed.stderr
     artifact = json.loads(out.read_text(encoding="utf-8"))
-    assert len(artifact["event_types"]) == 19
+    assert len(artifact["event_types"]) == 20
 
 
 def test_openapi_exposes_event_models(monkeypatch) -> None:

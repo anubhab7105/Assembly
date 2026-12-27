@@ -10,7 +10,7 @@ models.yaml and in-process scheduler state only.
 from datetime import UTC, datetime, time, timedelta
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from src.providers.config import (
     QUOTA_METADATA_MAX_AGE_DAYS,
@@ -19,7 +19,9 @@ from src.providers.config import (
 from src.providers.freshness import (
     DEFAULT_REFRESH_INTERVAL_HOURS,
     DEFAULT_REFRESH_JITTER,
+    FamilyHeadroom,
     FreshnessScheduler,
+    ProvidersByState,
     sweep_freshness,
 )
 from src.providers.verification import (
@@ -51,6 +53,7 @@ class FreshnessProvider(BaseModel):
     enabled: bool
     state: str
     routable: bool
+    families: list[str] = Field(default_factory=list)
     quota_source: str | None = None
     quota_last_verified: str | None = None
     stale_after_days: int = QUOTA_METADATA_MAX_AGE_DAYS
@@ -83,6 +86,8 @@ class FreshnessResponse(BaseModel):
     #: clients never re-derive a stale boundary (CodeRabbit review).
     next_midnight_utc: str
     stale_providers: list[str]
+    providers_by_state: ProvidersByState
+    family_headroom: FamilyHeadroom
     providers: list[FreshnessProvider]
     scheduler: SchedulerStatus
 
@@ -142,6 +147,8 @@ def provider_freshness_status() -> FreshnessResponse:
         classified_on=sweep.classified_on.isoformat(),
         next_midnight_utc=_next_server_midnight().isoformat(),
         stale_providers=sweep.stale_providers,
+        providers_by_state=sweep.providers_by_state,
+        family_headroom=sweep.family_headroom,
         providers=providers,
         scheduler=scheduler_status,
     )

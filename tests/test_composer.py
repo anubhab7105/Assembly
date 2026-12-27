@@ -10,6 +10,7 @@ from pathlib import Path
 
 from src.agents.base_agent import AgentOutput, EvidenceItem, SourceRef
 from src.orchestration.composer import (
+    ClaimSourceAssessment,
     attribution_footer,
     build_alternatives_note,
     build_uncertainty_note,
@@ -630,3 +631,126 @@ def test_claim_assessments_keep_pool_identity_after_renumbering() -> None:
     assert all(a.status == "not_assessed" and a.reason for a in result.assessments)
     assert result.verification.sources_verified == 0
     assert any("2 evidence" in warning for warning in result.warnings)
+
+
+def test_claim_assessments_overrides_and_corroboration_rules() -> None:
+    pool = [
+        _source("Docs", "https://docs.python.org/3/"),
+        _source("Main", "https://www.python.org/about/"),
+        _source("WHO", "https://www.who.int/report"),
+        _source("NEJM", "https://www.nejm.org/study"),
+        _source("Unsafe", "javascript:alert(1)"),
+    ]
+    evidence = [
+        EvidenceItem(claim="Same org", source_id="[1]"),
+        EvidenceItem(claim="Same org", source_id="[2]"),
+        EvidenceItem(claim="Independent", source_id="[3]"),
+        EvidenceItem(claim="Independent", source_id="[4]"),
+        EvidenceItem(claim="Contested", source_id="[3]"),
+        EvidenceItem(claim="Contested", source_id="[4]"),
+        EvidenceItem(claim="Contested", source_id="[1]"),
+        EvidenceItem(claim="Unsafe pair", source_id="[3]"),
+        EvidenceItem(claim="Unsafe pair", source_id="[5]"),
+    ]
+    overrides = [
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim="Same org",
+            source_id="pool-1",
+            status="supported",
+            reason="Supports claim.",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim="Same org",
+            source_id="pool-2",
+            status="supported",
+            reason="Supports claim.",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-2",
+            claim="Independent",
+            source_id="pool-3",
+            status="supported",
+            reason="Supports claim.",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-2",
+            claim="Independent",
+            source_id="pool-4",
+            status="supported",
+            reason="Supports claim.",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-3",
+            claim="Contested",
+            source_id="pool-3",
+            status="supported",
+            reason="Supports claim.",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-3",
+            claim="Contested",
+            source_id="pool-4",
+            status="supported",
+            reason="Supports claim.",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-3",
+            claim="Contested",
+            source_id="pool-1",
+            status="contradicted",
+            reason="Directly contradicts claim.",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-4",
+            claim="Unsafe pair",
+            source_id="pool-3",
+            status="supported",
+            reason="Supports claim.",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-4",
+            claim="Unsafe pair",
+            source_id="pool-5",
+            status="supported",
+            reason="Unsafe URL ignored for corroboration.",
+        ),
+        # Mismatched claim text and injected unknown pair must be ignored.
+        ClaimSourceAssessment(
+            claim_id="claim-99",
+            claim="Injected",
+            source_id="pool-1",
+            status="supported",
+            reason="Injected.",
+        ),
+        ClaimSourceAssessment(
+            claim_id="claim-1",
+            claim="Wrong claim text",
+            source_id="pool-1",
+            status="contradicted",
+            reason="Mismatch.",
+        ),
+    ]
+    result = compose_final_answer(
+        [],
+        0.85,
+        [],
+        pool,
+        1,
+        synth_position="See [1], [2], [3], [4], and [5].",
+        synth_evidence=evidence,
+        claim_assessments=overrides,
+    )
+    assert result.verification.sources_verified == 5
+    assert result.corroborated_claims == frozenset({"claim-2"})
+    assert len(result.assessments) == 9
+    assert all(a.claim != "Injected" for a in result.assessments)
+    assert (
+        next(
+            a
+            for a in result.assessments
+            if a.claim_id == "claim-1" and a.source_id == "pool-1"
+        ).status
+        == "supported"
+    )
