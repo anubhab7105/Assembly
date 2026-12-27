@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { globalVault, KeyChangeBlockedError, watchSavedKeys, type VaultStatus } from "@/lib/key-vault"
+import { globalVault, KeyChangeBlockedError, VaultLockedError, watchSavedKeys, type VaultStatus } from "@/lib/key-vault"
 import { ApiClient, type Catalog, type UsageEntry, type RunStreamEvent } from "@/lib/api-client"
 import { getDesktopBackendDisplayUrl, isDesktopTauriRuntime } from "@/lib/desktop-auth"
 import {
@@ -704,14 +704,13 @@ function ChatWorkspaceContent() {
     const draftAttachments = attachments
 
     /**
-     * Starts a request while no other tab can change the keys in it. Other tabs don't have to
-     * wait for the answer. If one of the keys isn't saved any more, nothing is sent. Then this
-     * shows why and returns null. The desktop app gets a ticket before it sends a run, but it
-     * has only one window.
+     * Starts a request while the keys in it can't change. `send` calls `beforeSend` right before
+     * the request, so a change doesn't have to wait for the answer. If one of the keys isn't
+     * saved any more, nothing is sent. Then this shows why and returns null.
      */
     const sendWithKeys = async <T,>(
       sentKeys: Record<string, string>,
-      send: () => Promise<T>,
+      send: (beforeSend: () => void) => Promise<T>,
       prepare?: () => Promise<void>,
     ) => {
       const sent: { answer?: Promise<T> } = {}
@@ -720,9 +719,15 @@ function ChatWorkspaceContent() {
         await prepare?.()
         // The user can start a new chat or lock the keys in the meantime.
         if (!isCurrentLaunch() || !globalVault.isUnlocked()) return
-        sent.answer = send()
-        // The caller awaits it. Until then, a failure must not count as unhandled.
-        sent.answer.catch(() => undefined)
+        await new Promise<void>((resolve) => {
+          sent.answer = send(() => {
+            // The desktop app waits for a ticket first. The user can lock the keys until then.
+            if (!globalVault.isUnlocked()) throw new VaultLockedError()
+            resolve()
+          })
+          // It can fail before it is sent. The caller awaits the answer and shows why.
+          sent.answer.then(() => resolve(), () => resolve())
+        })
       }).catch(() => null)
       if (sent.answer) return { answer: sent.answer }
       if (isCurrentLaunch()) {
@@ -746,13 +751,16 @@ function ChatWorkspaceContent() {
       const searchKeys = (webSourcesActive && tavily) ? { tavily } : undefined
       const usage: UsageEntry[] = await storage.getUsage()
       const requestedTier = minutes
-      const check = await sendWithKeys(providerKeys, () => ApiClient.preflight(
-        requestQuestion,
-        requestedTier,
-        usage,
-        providerKeys,
-        { selected: selection.selected, pins: selection.pins },
-      ))
+      const check = await sendWithKeys(providerKeys, async (beforeSend) => {
+        beforeSend()
+        return ApiClient.preflight(
+          requestQuestion,
+          requestedTier,
+          usage,
+          providerKeys,
+          { selected: selection.selected, pins: selection.pins },
+        )
+      })
       if (!check) return
       const preflight = await check.answer
       if (!isCurrentLaunch()) return
@@ -789,7 +797,7 @@ function ChatWorkspaceContent() {
         size_bytes: size,
       }))
 
-      const startRun = (signal: AbortSignal) => ApiClient.startRunStream(
+      const startRun = (signal: AbortSignal, beforeSend: () => void) => ApiClient.startRunStream(
         {
           question: requestQuestion,
           minutes: requestedTier,
@@ -804,6 +812,7 @@ function ChatWorkspaceContent() {
           selection: { selected: selection.selected, pins: selection.pins },
           usage,
           signal,
+          beforeSend,
         },
         (event: RunStreamEvent) => {
           const eventData = event.data as {
@@ -1001,7 +1010,7 @@ function ChatWorkspaceContent() {
       }
 
       // The plan was made for these keys. It doesn't fit once one of them was replaced or removed.
-      const run = await sendWithKeys({ ...providerKeys, ...searchKeys }, async () => {
+      const run = await sendWithKeys({ ...providerKeys, ...searchKeys }, async (beforeSend) => {
         actualTier = effectiveTier
         setMinutes(effectiveTier)
         setPendingTierConfirmation(null)
@@ -1036,7 +1045,7 @@ function ChatWorkspaceContent() {
         window.setTimeout(() => {
           threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" })
         }, 60)
-        return startRun(signal)
+        return startRun(signal, beforeSend)
       }, saveEntry)
       if (!run) {
         if (entrySaved) void storage.deleteHistory(runId).catch(() => {})

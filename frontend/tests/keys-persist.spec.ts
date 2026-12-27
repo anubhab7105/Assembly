@@ -875,6 +875,42 @@ test.describe("Optional passphrase protection", () => {
     })
   })
 
+  test("keys can't change while a run in the desktop app waits for its ticket", async ({ page }) => {
+    await page.route("**/api/run", route => route.abort())
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await saveKey(page, "openrouter", CANARY_OPENROUTER)
+
+    await page.addInitScript(() => {
+      const order: string[] = []
+      const send = window.fetch.bind(window)
+      window.fetch = (input, init) => {
+        if (String(input).endsWith("/api/run")) order.push("run sent")
+        return send(input, init)
+      }
+      const paths: Record<string, string> = { catalog: "catalog", preflight: "preflight", keys_test: "keys/test" }
+      const invoke = async (command: string, args?: { operation: { op: string; body?: unknown } }) => {
+        if (command === "mint_desktop_run_ticket") {
+          void navigator.locks.request("assembly-key-vault-write", () => { order.push("keys changed") })
+          await new Promise(resolve => setTimeout(resolve, 300))
+          order.push("ticket")
+          return { ticket: "e2e-run-ticket", expires_in: 30, scope: "run_stream", api_url: "http://127.0.0.1:45123" }
+        }
+        if (command !== "desktop_backend_request" || !args) return { running: false }
+        const { op, body } = args.operation
+        const response = await send(`/api/${paths[op]}`, body ? { method: "POST", body: JSON.stringify(body) } : {})
+        return { status: response.status, status_text: response.statusText, body: await response.text() }
+      }
+      Object.assign(window, { __order: order, __TAURI__: { core: { invoke } } })
+    })
+    await page.goto("/chat")
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
+    await page.locator("#research-question").fill("Do the keys wait?")
+    await page.getByRole("button", { name: "Start run" }).click()
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __order: string[] }).__order), { timeout: 15000 })
+      .toEqual(["ticket", "run sent", "keys changed"])
+  })
+
   test("an open Models page notices that another tab encrypted the keys", async ({ page, context }) => {
     await page.goto("/settings")
     await saveKey(page, "groq", CANARY_GROQ)
