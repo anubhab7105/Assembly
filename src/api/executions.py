@@ -640,8 +640,8 @@ def _persist_agent_runs(
     execution reports no routing, so it stores no agent rows.
 
     `model`/`provider` name the model whose output was used, `assigned_*` the
-    one that made (or was due to make) the latest attempt, and
-    `attempt_outcome` how that attempt ended. `agent_outcomes` supplies them
+    one assigned to the latest attempt (a validation fallback does not change
+    it), and `attempt_outcome` how that attempt ended. `agent_outcomes` supplies them
     for routing entries without explicit provenance.
     """
     evidence_by_id = {

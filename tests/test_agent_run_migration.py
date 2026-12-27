@@ -7,6 +7,7 @@ and downgrade cleanup.
 
 import importlib.util
 import io
+import sqlite3
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -477,6 +478,84 @@ def test_legacy_downgrade_failure_keeps_data_and_can_be_retried(
     engine.dispose()
 
 
+class _FlakyConnection(sqlite3.Connection):
+    """SQLite connection whose commit or rollback fails while listed in `broken`."""
+
+    broken: set[str] = set()
+
+    def commit(self) -> None:
+        if "commit" in self.broken:
+            raise sqlite3.OperationalError("commit failed")
+        super().commit()
+
+    def rollback(self) -> None:
+        if "rollback" in self.broken:
+            raise sqlite3.OperationalError("rollback failed")
+        super().rollback()
+
+
+@pytest.mark.parametrize(
+    ("batch_fails", "broken", "message"),
+    [
+        (False, {"commit"}, "commit failed"),
+        (False, {"commit", "rollback"}, "rollback failed"),
+        (True, {"rollback"}, "simulated disk failure"),
+    ],
+    ids=["commit", "commit-and-rollback", "batch-and-rollback"],
+)
+def test_failed_downgrade_cleanup_never_leaves_foreign_keys_off(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    batch_fails: bool,
+    broken: set[str],
+    message: str,
+) -> None:
+    """A pooled connection is restored or discarded, and the first error is kept."""
+    from sqlalchemy import event
+
+    monkeypatch.setattr(AGENT_RUN_REV, "_supports_native_drop_column", lambda: False)
+    monkeypatch.setattr(_FlakyConnection, "broken", set())
+    engine = create_engine(
+        f"sqlite:///{tmp_path}/cleanup.db", connect_args={"factory": _FlakyConnection}
+    )
+
+    @event.listens_for(engine, "connect")
+    def _set_fk(dbapi_conn: Any, _record: Any) -> None:
+        dbapi_conn.execute("PRAGMA foreign_keys=ON")
+
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE agent_runs (id VARCHAR PRIMARY KEY)"))
+        _run("up", conn)
+        conn.execute(text("INSERT INTO agent_runs (id) VALUES ('r1')"))
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _break(
+        _conn: Any, _cursor: Any, statement: str, _params: Any, _ctx: Any, _many: Any
+    ) -> None:
+        # The recreate's transaction is open here and about to be completed.
+        if statement.lstrip().startswith("ALTER TABLE _alembic_tmp_agent_runs"):
+            _FlakyConnection.broken = broken
+            if batch_fails:
+                raise RuntimeError("simulated disk failure")
+
+    with engine.connect() as conn:
+        with pytest.raises((RuntimeError, sqlite3.OperationalError), match=message):
+            _run("down", conn)
+        _FlakyConnection.broken = set()
+        assert conn.invalidated is ("rollback" in broken)
+        if not conn.invalidated:
+            assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+    event.remove(engine, "before_cursor_execute", _break)
+
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+        assert set(AGENT_RUN_REV._NEW_COLUMNS) <= set(_agent_run_columns(conn))
+        _run("down", conn)
+        assert not set(AGENT_RUN_REV._NEW_COLUMNS) & set(_agent_run_columns(conn))
+        assert conn.execute(text("SELECT id FROM agent_runs")).scalars().all() == ["r1"]
+    engine.dispose()
+
+
 def test_ensure_agent_run_columns_tolerates_concurrent_duplicate_column_race(
     tmp_path: Path,
 ) -> None:
@@ -817,8 +896,8 @@ def test_init_db_upgrades_an_existing_database(
     engine = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
     base.Base.metadata.create_all(engine)
     with engine.begin() as conn:
-        for column in ("assigned_model", "assigned_provider", "attempt_outcome"):
-            conn.execute(text(f"ALTER TABLE agent_runs DROP COLUMN {column}"))
+        _run("down", conn)
+        assert not set(AGENT_RUN_REV._NEW_COLUMNS) & set(_agent_run_columns(conn))
     monkeypatch.setattr(settings, "app_mode", "dev")
     monkeypatch.setattr(base, "_engine", engine)
 

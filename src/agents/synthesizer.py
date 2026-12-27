@@ -221,7 +221,6 @@ Respond with the JSON format specified in your instructions.""",
             # (or not happen, re-raising the transport error to degrade).
             fallback = self._fallback_decision(e)
             if fallback is None:
-                _accumulate_usage()
                 self.last_usage = synth_usage_total
                 raise
 
@@ -234,7 +233,13 @@ Respond with the JSON format specified in your instructions.""",
             self._routing = fallback
             self.family = getattr(fallback, "family", "")
 
-            result = await self.run(question, context=context, temperature=0.3)
+            try:
+                result = await self.run(question, context=context, temperature=0.3)
+            except BaseException:
+                # The caller reports last_usage even when synthesis fails.
+                _accumulate_usage()
+                self.last_usage = synth_usage_total
+                raise
             # run() stamps primary_success; the first model did fail.
             result.outcome = "fallback_success"
 

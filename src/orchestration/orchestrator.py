@@ -198,9 +198,11 @@ def _outcome_provenance(
     """Names of the models behind one outcome (never keys), as far as provable.
 
     model/provider_name produced the usable output. attempt_model/
-    attempt_provider_name made the latest attempt; they are left out when a
-    manager retry may have replaced `agent`, because routing then knows better.
-    own_turn says `agent` itself made that attempt (a debate or strike turn).
+    attempt_provider_name were assigned to the latest attempt; a validation
+    fallback answers within an attempt and does not change that assignment.
+    They are left out when a manager retry may have replaced `agent`, because
+    routing then knows better.
+    own_turn says `agent` itself took that attempt (a debate or strike turn).
     latest_attempt_failed marks an earlier output carried past a failed attempt.
     """
     names: dict = {}

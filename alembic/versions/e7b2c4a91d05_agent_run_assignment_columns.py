@@ -10,11 +10,15 @@ assignment and outcome separately from historical contribution attribution.
 Idempotent with init_db()'s _ensure_agent_run_columns().
 """
 
+import logging
 from collections.abc import Sequence
+from typing import Any
 
 import sqlalchemy as sa
 
 from alembic import context, op
+
+logger = logging.getLogger("alembic.runtime.migration")
 
 # revision identifiers, used by Alembic.
 revision: str = "e7b2c4a91d05"
@@ -60,6 +64,31 @@ def _supports_native_drop_column() -> bool:
     return isinstance(version_info, tuple) and version_info >= (3, 35, 0)
 
 
+def _restore_foreign_keys(bind: sa.Connection, raw: Any, *, commit: bool) -> None:
+    """End the recreate's transaction, then turn enforcement back on.
+
+    SQLite ignores the pragma while a transaction is open. A connection that
+    cannot be restored is discarded, never reused without enforcement.
+    """
+    restored = False
+    try:
+        try:
+            if commit and raw.in_transaction:
+                raw.commit()
+        finally:
+            # Still open only when the commit failed or was not wanted.
+            if raw.in_transaction:
+                raw.rollback()
+    finally:
+        try:
+            if not raw.in_transaction:
+                bind.exec_driver_sql("PRAGMA foreign_keys=ON")
+                restored = bool(bind.exec_driver_sql("PRAGMA foreign_keys").scalar())
+        finally:
+            if not restored:
+                bind.invalidate()
+
+
 def downgrade() -> None:
     if _is_offline_mode():
         with op.batch_alter_table("agent_runs", recreate="never") as batch_op:
@@ -83,13 +112,12 @@ def downgrade() -> None:
         bind.exec_driver_sql("PRAGMA foreign_keys").scalar()
     )
     raw = bind.connection.dbapi_connection if fk_was_on else None
-    if fk_was_on:
+    if raw is not None:
         # Toggle outside SQLite's transaction at DBAPI level so both
         # engine.begin() and Alembic env.py transaction contexts work.
-        if raw is not None and raw.in_transaction:
+        if raw.in_transaction:
             raw.commit()
         bind.exec_driver_sql("PRAGMA foreign_keys=OFF")
-    failed = False
     try:
         # pysqlite commits batch's CREATE TABLE before the copy starts, so an
         # earlier failed downgrade can leave this copy next to an intact
@@ -99,12 +127,13 @@ def downgrade() -> None:
             for name in present:
                 batch_op.drop_column(name)
     except BaseException:
-        failed = True
-        if fk_was_on and raw is not None and raw.in_transaction:
-            raw.rollback()
+        if raw is not None:
+            try:
+                _restore_foreign_keys(bind, raw, commit=False)
+            except Exception as exc:  # noqa: BLE001 — must not hide the migration error
+                logger.warning(
+                    "agent_runs downgrade cleanup failed (type=%s)", type(exc).__name__
+                )
         raise
-    finally:
-        if fk_was_on:
-            if not failed and raw is not None and raw.in_transaction:
-                raw.commit()
-            bind.exec_driver_sql("PRAGMA foreign_keys=ON")
+    if raw is not None:
+        _restore_foreign_keys(bind, raw, commit=True)
