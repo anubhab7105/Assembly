@@ -245,6 +245,11 @@ Respond with the JSON format specified in your instructions.""",
 
         _accumulate_usage()
         self.last_usage = synth_usage_total
+        # run() reports its last reply only; the caller adds up these fields.
+        result.tokens_used = synth_usage_total["total_tokens"]
+        result.input_tokens = synth_usage_total["input_tokens"]
+        result.output_tokens = synth_usage_total["output_tokens"]
+        result.reasoning_tokens = synth_usage_total["reasoning_tokens"]
 
         # Append attribution footer (shared format with the final composer,
         # which lifts it off and re-attaches it after its own sections).

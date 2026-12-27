@@ -13,7 +13,7 @@ The current application no longer implements accounts or server-side conversatio
 - `src/api/executions.py` documents that the persisted execution endpoints are for desktop/dev local history and that there are no accounts or `user_id` ownership checks.
 - `docs/decisions.md` records the 2026-10-09 stateless-web decision: remove authentication endpoints, conversation endpoints, and the `User/Conversation/Message` tables; retain Alembic for desktop SQLite.
 - `alembic/versions/db244319c60b_baseline.py` creates `users`, `conversations`, and `messages`. It also gives `executions` non-null `user_id` and `conversation_id` columns with foreign keys to the legacy tables.
-- `alembic/versions/c41a9e2f7b3d_quota_model_scope.py` is the only later migration on the current `main` chain. It changes `quota_usage`; it does not retire the legacy schema.
+- Two later migrations follow it: `alembic/versions/c41a9e2f7b3d_quota_model_scope.py` changes `quota_usage`, and `alembic/versions/e7b2c4a91d05_agent_run_assignment_columns.py` adds columns to `agent_runs`. Neither retires the legacy schema.
 
 The code/reference review searched current database models, API modules, Alembic revisions, application startup/bootstrap, tests, and documentation. No current model or runtime route was found that reads or writes the `users`, `conversations`, or `messages` tables. Remaining matches are in the historical baseline, historical decision/progress documentation, and explanatory references.
 

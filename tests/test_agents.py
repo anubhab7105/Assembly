@@ -545,6 +545,47 @@ async def test_failed_synthesis_reports_the_tokens_of_every_attempt(
     assert agent.last_usage["total_tokens"] == expected
 
 
+async def test_synthesis_on_the_fallback_model_reports_both_attempts() -> None:
+    """The first model's junk reply cost tokens before its retry went down."""
+
+    class _JunkThenDown(MockProvider):
+        asked = False
+
+        async def generate(self, *_: Any, **__: Any) -> ProviderResponse:
+            if self.asked:
+                raise ProviderDown(self.provider_name, "down")
+            self.asked = True
+            return ProviderResponse(
+                content="junk",
+                model="m1",
+                provider="a",
+                input_tokens=600,
+                output_tokens=400,
+                total_tokens=1000,
+            )
+
+    fallback = SimpleNamespace(
+        provider=MockProvider(), model="m2", provider_name="b", family="f2"
+    )
+    agent = SynthesizerAgent(
+        agent_id="agent_09",
+        provider=_JunkThenDown(provider_name="a"),
+        model="m1",
+        router=SimpleNamespace(fallback_for=lambda *_: fallback),
+        routing=SimpleNamespace(provider_name="a", model="m1", family="f1"),
+    )
+    result = await agent.synthesize(
+        question="Q?",
+        agent_outputs=[],
+        consensus_score=0.5,
+        debate_rounds=0,
+        providers_used=[],
+    )
+    assert result.outcome == "fallback_success"
+    assert result.tokens_used == agent.last_usage["total_tokens"] == 1030
+    assert result.input_tokens + result.output_tokens == 1030
+
+
 # ── Key-leak scan (AGENTS.md section 5) ──────────────────────────────
 
 

@@ -510,7 +510,10 @@ def test_failed_downgrade_cleanup_never_leaves_foreign_keys_off(
     broken: set[str],
     message: str,
 ) -> None:
-    """A pooled connection is restored or discarded, and the first error is kept."""
+    """A pooled connection is restored or discarded.
+
+    A batch error is kept; a failed commit stays chained if the rollback fails too.
+    """
     from sqlalchemy import event
 
     monkeypatch.setattr(AGENT_RUN_REV, "_supports_native_drop_column", lambda: False)

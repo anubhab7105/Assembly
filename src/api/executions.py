@@ -636,8 +636,8 @@ def _persist_agent_runs(
 ) -> None:
     """Store one AgentRun row per agent: model/provider names only, never keys.
 
-    "not_run" covers agents that never completed an attempt. A cancelled
-    execution reports no routing, so it stores no agent rows.
+    "not_run" covers agents with no recorded attempt; an attempt that errored
+    or timed out is "failed". A cancelled execution reports no routing, so it stores no agent rows.
 
     `model`/`provider` name the model whose output was used, `assigned_*` the
     one assigned to the latest attempt (a validation fallback does not change
