@@ -1623,6 +1623,6 @@ Final composition records unassessed claim/source pairs and preserves citation n
 
 - `frontend/src/components/history-import.tsx`: shared import flow and confirmation for the sidebar and the history page.
 - `frontend/src/lib/storage.ts`: `importJSON` works out the merge first, asks through an optional `confirm` callback, and returns what was merged.
-- `frontend/src/lib/history-import.ts`: files that have neither a `.json` name nor the JSON type are rejected before they are read. The contents are validated after reading. The check of the start and end of large files is simpler and no longer rejects valid backups because of their key order, empty usage or long usage entries.
+- `frontend/src/lib/history-import.ts`: files that have neither a `.json` name nor the JSON type are rejected before they are read. The contents are validated after reading. The check of the start and end of large files is simpler and no longer rejects valid backups because of their key order, empty usage, long usage entries or long blank space.
 - `frontend/src/app/history/page.tsx`: the list also updates after an import from the sidebar.
 - Tests cover valid imports, damaged and invalid files, confirming, cancelling, the 200-run limit, a history that changes while the question is open, and a failed write.

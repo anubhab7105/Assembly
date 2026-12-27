@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
+import { MAX_BACKUP_IMPORT_BYTES } from "./history-file-limits"
 import {
   describeImport,
   importHistoryFile,
@@ -240,6 +241,57 @@ describe("History import file checks", () => {
       expect(file.text).not.toHaveBeenCalled()
     }
   })
+
+  it("accepts a large backup with long blank space around or inside its ends", async () => {
+    const history = Array.from({ length: 24 }, (_, i) => ({ id: `r${i}`, answer: "x".repeat(240_000) }))
+    const usage = [{ provider: "google", model: "gemini", count: 1, tokens: 2 }]
+    const blank = " \t\r\n".repeat(100_000)
+    const backup = JSON.stringify({ version: 1, history, usage })
+    const versionLast = JSON.stringify({ history, usage, version: 1 })
+    const texts = [
+      backup + blank,
+      blank + backup,
+      backup.replace(/\}$/, `${blank}}${blank}`),
+      versionLast.replace(/,"version":1\}$/, ["", ",", '"version"', ":", "1", "}"].join(blank)),
+      // The ending may be split between two of the parts that are read.
+      ...[1, 2, 7, 12].map((cut) => versionLast + " ".repeat(128 * 1024 - cut)),
+    ]
+    const importJSON = vi.fn(async (text: string) => JSON.parse(text).history.length)
+    for (const text of texts) {
+      const file = makeByteBackedFile(text)
+      expect(file.size).toBeGreaterThan(MAX_IMPORT_FILE_SIZE)
+      await expect(importHistoryFile(file, importJSON)).resolves.toBe(24)
+      expect(importJSON).toHaveBeenLastCalledWith(text)
+    }
+  }, 15_000)
+
+  it("still rejects other large files with blank space without reading them at once", async () => {
+    const blank = " ".repeat(MAX_IMPORT_FILE_SIZE)
+    const importJSON = vi.fn()
+    for (const text of [
+      blank + " ",
+      `{${blank}}`,
+      `{"version":1,"history":[],"usage":[]${blank}`,
+      `{"version":1,"history":[],"usage":[],"extra":1}${blank}`,
+      `${blank}{"extra":1,"version":1,"history":[],"usage":[]}`,
+    ]) {
+      const file = makeByteBackedFile(text)
+      const slice = vi.spyOn(file, "slice")
+      await expect(importHistoryFile(file, importJSON)).rejects.toThrow(/too large/)
+      expect(file.text).not.toHaveBeenCalled()
+      const parts = slice.mock.results.map((result) => (result.value as Blob).size)
+      expect(Math.max(...parts)).toBeLessThanOrEqual(128 * 1024)
+      // The start and the end are each read once at most.
+      expect(parts.reduce((sum, size) => sum + size, 0)).toBeLessThanOrEqual(2 * file.size)
+    }
+
+    // Nothing is read above the backup limit, however much of the file is blank.
+    const file = { ...makeByteBackedFile("{}"), size: MAX_BACKUP_IMPORT_BYTES + 1, slice: vi.fn() }
+    await expect(importHistoryFile(file, importJSON)).rejects.toThrow(/backup is too large/)
+    expect(file.slice).not.toHaveBeenCalled()
+    expect(file.text).not.toHaveBeenCalled()
+    expect(importJSON).not.toHaveBeenCalled()
+  }, 15_000)
 
   it("scans the start of a large file once, even when it ends inside a string", async () => {
     const usage = [{ provider: "p", model: '"'.repeat(200_000), count: 1, tokens: 1 }]

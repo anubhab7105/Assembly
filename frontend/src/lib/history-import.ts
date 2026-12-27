@@ -16,6 +16,9 @@ type ImportFile = Pick<File, "name" | "size" | "text" | "type"> & {
 
 const PREFLIGHT_SLICE_BYTES = 128 * 1024
 
+/** More than any ending of a backup needs once its blank space is shortened. */
+const PREFLIGHT_MIN_CHARS = 1024
+
 const TOO_LARGE_EXTERNAL_MSG =
   "This file is too large to import. Maximum allowed size is 5 MiB. Your existing history was not changed."
 
@@ -48,17 +51,32 @@ function readText(source: Pick<Blob, "text">): Promise<string> {
 }
 
 /**
+ * Read the start or the end of a file with its blank space shortened. Usually
+ * that takes one slice. More are read, one at a time, while there is little text.
+ */
+async function readEdge(size: number, slice: NonNullable<ImportFile["slice"]>, edge: "start" | "end"): Promise<string> {
+  let text = ""
+  for (let done = 0; done < size && text.length < PREFLIGHT_MIN_CHARS; done += PREFLIGHT_SLICE_BYTES) {
+    const next = Math.min(done + PREFLIGHT_SLICE_BYTES, size)
+    const part = await readText(edge === "start" ? slice(done, next) : slice(size - next, size - done))
+    text = (edge === "start" ? text + part : part + text).replace(/\s+/g, " ")
+  }
+  return text
+}
+
+/**
  * Reject a large file that cannot be an Assembly backup from its start and end
  * alone. Exports pass in any key order; the full file is validated after it is read.
  */
 async function passesBackupPreflight(file: ImportFile): Promise<boolean> {
-  if (typeof file.slice !== "function") return false
-  const start = await readText(file.slice(0, PREFLIGHT_SLICE_BYTES))
+  const slice = file.slice?.bind(file)
+  if (!slice) return false
+  const start = await readEdge(file.size, slice, "start")
   if (!start.trimStart().startsWith("{")) return false
   if (rootKeys(start).some((key) => key !== "version" && key !== "history" && key !== "usage")) return false
 
   // In any key order, a backup ends with an array, or with its version after one.
-  const end = await readText(file.slice(Math.max(0, file.size - PREFLIGHT_SLICE_BYTES), file.size))
+  const end = await readEdge(file.size, slice, "end")
   return /\](?:\s*,\s*"version"\s*:\s*[\d.eE+-]+)?\s*\}\s*$/.test(end)
 }
 
