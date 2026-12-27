@@ -9,11 +9,12 @@ import { createStore, del, get, promisifyRequest, set } from "idb-keyval"
  * profile.
  *
  * With passphrase protection turned on, this code saves ciphertext only. A tab
- * that still runs an older version can add a readable record, which the next
- * unlock encrypts. The passphrase is never saved. The key derived from it and
- * the decrypted values stay in this tab's memory until the tab is locked,
- * refreshed or closed. A script running on the page can still read them during
- * that time.
+ * that still runs an older version can add a readable record. The next unlock
+ * encrypts its keys, unless the vault has another key for the same provider: then
+ * nothing changes, and the user has to sort it out. The passphrase is never saved.
+ * The key derived from it and the decrypted values stay in this tab's memory until
+ * the tab is locked, refreshed or closed. A script running on the page can still
+ * read them during that time.
  *
  * Encrypted vaults from older versions are unlocked once and saved again in the
  * mode the user picks.
@@ -44,8 +45,10 @@ const VAULT_WRITE_LOCK = "assembly-key-vault-write"
 const CHANGED_ELSEWHERE = "Your saved keys were changed in another tab. Nothing was changed here."
 const PROTECTED_ELSEWHERE = "Passphrase protection was turned on in another tab. Unlock your keys to continue."
 const LEFTOVER_COPY = "Assembly couldn't check or remove old copies of the keys in localStorage. They can be readable text. Clearing this site's data removes them, and also your saved keys and history."
-const READABLE_COPY = "Some keys are still saved as readable text in this browser. The next unlock or change encrypts them."
-const UNREADABLE = "localStorage can't be read, so Assembly can't tell whether encrypted keys are saved there. Saved keys can't be changed until that works."
+const READABLE_COPY = "Some keys are still saved as readable text in this browser. The next unlock or change encrypts them, unless there are two different keys for one provider."
+const OTHER_KEYS = "This browser also has keys saved as readable text. Unlocking joins them with the older ones. Removing the saved keys removes both."
+const OLD_VAULT_LEFT = "An older encrypted vault is still saved in IndexedDB, next to these keys. Nothing was changed. Remove all saved keys in Settings and add the right ones again."
+const UNREADABLE = "localStorage can't be read, so Assembly can't tell whether other keys are saved there. Saved keys can't be used or changed until that works."
 
 /** Every record that can hold credentials. Switching modes leaves exactly one. */
 const VAULT_STORE_KEYS = [
@@ -90,10 +93,17 @@ type VaultSession = {
 type StoredVault = {
   encrypted: unknown
   readable: unknown
+  /** The readable record in localStorage, next to an encrypted vault. */
+  unmerged?: unknown
   /** localStorage has keys that IndexedDB still has to take over. */
   inFallback: boolean
   /** localStorage couldn't be read, so an encrypted vault there can't be ruled out. */
   unsure?: boolean
+  /**
+   * The keys are in localStorage, and IndexedDB has an old vault that no tab has moved yet.
+   * The tab that saved these keys couldn't see it.
+   */
+  unmoved?: boolean
 }
 
 /** A vault record in localStorage: its name and its text. */
@@ -111,6 +121,22 @@ export class KeyChangeBlockedError extends KeyStorageError {
   constructor(message: string) {
     super(message)
     this.name = "KeyChangeBlockedError"
+  }
+}
+
+/** Only removing all saved keys helps. Settings shows how when it gets this error. */
+export class RemoveKeysError extends KeyChangeBlockedError {
+  constructor(message: string) {
+    super(message)
+    this.name = "RemoveKeysError"
+  }
+}
+
+/** Two records have different keys for the same provider, so joining them would lose one. */
+export class TwoKeysError extends RemoveKeysError {
+  constructor(providers: string[]) {
+    super(`There are two different keys for ${providers.join(", ")}. Assembly can't tell which one is right, so it kept both and changed nothing. Remove all saved keys in Settings and add the right ones again.`)
+    this.name = "TwoKeysError"
   }
 }
 
@@ -350,16 +376,52 @@ function restoreFallback(before: ReadonlyArray<readonly [string, string | null]>
   }
 }
 
-/**
- * Adds a readable record that was found next to the encrypted one. An older
- * version of the app saved it, so its keys are newer.
- */
-function addReadableKeys(keys: Record<string, string>, readable: unknown): Record<string, string> {
-  return isKeysRecord(readable) ? { ...keys, ...readable } : keys
+function keysOrNone(value: unknown): Record<string, string> {
+  return isKeysRecord(value) ? value : {}
 }
 
-function hasReadableKeys(readable: unknown): boolean {
-  return Object.keys(addReadableKeys({}, readable)).length > 0
+/**
+ * Joins the keys of several records. Nothing says for sure which record is newer, so two
+ * different keys for one provider are an error, and every record stays as it is.
+ */
+function joinKeys(...records: Record<string, string>[]): Record<string, string> {
+  const joined = new Map<string, string>()
+  const twice = new Set<string>()
+  for (const [provider, key] of records.flatMap(record => Object.entries(record))) {
+    if ((joined.get(provider) ?? key) !== key) twice.add(provider)
+    joined.set(provider, key)
+  }
+  if (twice.size > 0) throw new TwoKeysError([...twice])
+  return Object.fromEntries(joined)
+}
+
+/** The readable keys in localStorage. A damaged record has none, but if it can't be read, that is an error. */
+function readFallbackKeys(): Record<string, string> {
+  let text: string | null
+  try {
+    text = window.localStorage.getItem(LS_FALLBACK_KEY)
+  } catch {
+    throw new KeyChangeBlockedError(UNREADABLE)
+  }
+  try { return keysOrNone(text && JSON.parse(text)) } catch { return {} }
+}
+
+/** Adds the keys that only localStorage has, for a change that removes that record. */
+function addFallbackKeys(keys: Record<string, string>): Record<string, string> {
+  return joinKeys(keys, readFallbackKeys())
+}
+
+/** Adds the readable records that were found next to the encrypted one. */
+function addReadableKeys(
+  keys: Record<string, string>,
+  { readable, unmerged, unmoved }: StoredVault,
+): Record<string, string> {
+  if (unmoved) throw new RemoveKeysError(OLD_VAULT_LEFT)
+  return joinKeys(keys, keysOrNone(readable), keysOrNone(unmerged))
+}
+
+function hasReadableKeys({ readable, unmerged }: StoredVault): boolean {
+  return [readable, unmerged].some(record => Object.keys(keysOrNone(record)).length > 0)
 }
 
 async function withVaultWriteLock<T>(work: () => Promise<T>): Promise<T> {
@@ -496,11 +558,7 @@ export class KeyVault {
         if (encrypted !== undefined) {
           if (primary !== undefined) this.clearOldCopies(LS_FALLBACK_KEY)
           const unmerged = peekFallback(LS_FALLBACK_KEY)
-          return {
-            encrypted,
-            readable: unmerged === undefined ? readable : addReadableKeys(addReadableKeys({}, unmerged), readable),
-            inFallback: primary === undefined || unmerged !== undefined,
-          }
+          return { encrypted, readable, unmerged, inFallback: primary === undefined || unmerged !== undefined }
         }
         if (readable !== undefined) {
           // Only copies that this tab left behind in this mode are old. Others can be
@@ -514,6 +572,9 @@ export class KeyVault {
         encrypted: readFallback(PROTECTED_LS_FALLBACK_KEY),
         readable: readFallback(LS_FALLBACK_KEY),
         inFallback: this.primaryStoreAvailable,
+        unmoved: this.primaryStoreAvailable
+          && (isEncryptedRecord(await get<unknown>(ENCRYPTED_STORE_KEY), LEGACY_FORMAT_VERSION)
+            || await this.readLegacyEncrypted() !== undefined),
       }
     } catch {
       throw new KeyStorageError("Your saved keys couldn't be read. Local browser storage is unavailable or damaged.")
@@ -521,8 +582,14 @@ export class KeyVault {
   }
 
   private async writeStoredKeys(keys: Record<string, string>): Promise<void> {
+    let moved: FallbackCopy[] = []
     try {
       if (this.primaryStoreAvailable) {
+        // If only localStorage had keys, `keys` starts from them. Its copy is old after this,
+        // and it must not bring back a key that was removed or replaced here.
+        if (await get<unknown>(KEYS_STORE_KEY) === undefined) {
+          moved = fallbackCopies().filter(([name]) => name === LS_FALLBACK_KEY)
+        }
         await set(KEYS_STORE_KEY, keys)
       } else {
         if (typeof window === "undefined") throw new Error("No browser storage")
@@ -538,6 +605,21 @@ export class KeyVault {
         "Local storage did not retain the saved keys. The previous data was left untouched.",
       )
     }
+    if (moved.length > 0) this.removeCopies([...(this.oldCopies ?? []), ...moved])
+  }
+
+  /**
+   * Takes a provider out of the readable record in localStorage, if IndexedDB has its own.
+   * A tab without IndexedDB can have saved a key for it there, and turning protection on
+   * would take that key over.
+   */
+  private async dropFromFallback(provider: string): Promise<void> {
+    if (this.session || !this.primaryStoreAvailable) return
+    if (await get<unknown>(KEYS_STORE_KEY) === undefined) return
+    const { [provider]: key, ...others } = readFallbackKeys()
+    if (key === undefined) return
+    if (Object.keys(others).length > 0) window.localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(others))
+    else window.localStorage.removeItem(LS_FALLBACK_KEY)
   }
 
   /**
@@ -691,11 +773,8 @@ export class KeyVault {
   }
 
   /** Decrypts the vault with the key this tab holds. It no longer fits if another tab changed it. */
-  private async decryptVault(
-    encrypted: unknown,
-    readable: unknown,
-    session: VaultSession,
-  ): Promise<Record<string, string>> {
+  private async decryptVault(vault: StoredVault, session: VaultSession): Promise<Record<string, string>> {
+    const { encrypted } = vault
     const keys = isEncryptedRecord(encrypted, PROTECTED_FORMAT_VERSION)
       ? await decryptRecord(encrypted, session.key).catch(() => null)
       : null
@@ -703,7 +782,7 @@ export class KeyVault {
       this.unload(encrypted === undefined ? "loading" : "locked", vaultSalt(encrypted))
       throw new VaultLockedError(CHANGED_ELSEWHERE)
     }
-    return addReadableKeys(keys, readable)
+    return addReadableKeys(keys, vault)
   }
 
   /** Decrypts the vault with a passphrase. */
@@ -711,7 +790,7 @@ export class KeyVault {
     passphrase: string,
   ): Promise<{ keys: Record<string, string>; session: VaultSession; vault: StoredVault }> {
     const vault = await this.readVault()
-    const { encrypted, readable } = vault
+    const { encrypted } = vault
     if (vault.unsure) throw new KeyChangeBlockedError(UNREADABLE)
     if (encrypted === undefined) {
       this.unload("loading")
@@ -720,13 +799,15 @@ export class KeyVault {
     if (!isEncryptedRecord(encrypted, PROTECTED_FORMAT_VERSION)) {
       throw new KeyStorageError("The encrypted keys are damaged or were saved by a newer version of Assembly. Nothing was changed.")
     }
+    let session: VaultSession
+    let keys: Record<string, string>
     try {
-      const session = await startSession(passphrase, fromBase64(encrypted.salt))
-      const keys = addReadableKeys(await decryptRecord(encrypted, session.key), readable)
-      return { keys, session, vault }
+      session = await startSession(passphrase, fromBase64(encrypted.salt))
+      keys = await decryptRecord(encrypted, session.key)
     } catch {
       throw new Error("Incorrect passphrase or damaged vault. No saved data was changed.")
     }
+    return { keys: addReadableKeys(keys, vault), session, vault }
   }
 
   /**
@@ -751,11 +832,13 @@ export class KeyVault {
 
   /** The latest saved keys, if the vault is still in the mode this tab loaded. */
   private async readLatestKeys(): Promise<Record<string, string>> {
-    const { encrypted, readable, inFallback, unsure } = await this.readVault()
-    if (unsure) throw new KeyChangeBlockedError(UNREADABLE)
-    if (this.session) {
-      const keys = await this.decryptVault(encrypted, readable, this.session)
-      if (inFallback) await this.takeOverFallback(keys, this.session)
+    const { session } = this
+    const vault = await this.readVault()
+    const { encrypted, readable } = vault
+    if (vault.unsure) throw new KeyChangeBlockedError(UNREADABLE)
+    if (session) {
+      const keys = await this.decryptVault(vault, session)
+      if (vault.inFallback) await this.takeOverFallback(keys, session)
       return keys
     }
     if (encrypted !== undefined) {
@@ -778,21 +861,21 @@ export class KeyVault {
   private async loadProtected(
     keys: Record<string, string>,
     session: VaultSession,
-    { readable, inFallback }: StoredVault,
+    vault: StoredVault,
     assertCurrent: () => void,
     move = true,
   ): Promise<Record<string, string>> {
     assertCurrent()
-    if (move && (readable !== undefined || inFallback)) {
+    if (move && (vault.readable !== undefined || vault.inFallback)) {
       try {
         await this.writeProtected(
           keys,
           session,
-          "Keys that an older version saved as readable text couldn't be encrypted. They are still readable in this browser. Try again.",
+          "Some keys are saved as readable text and couldn't be encrypted. They are still readable in this browser. Try again.",
         )
       } catch (error) {
         // Without readable keys this is only the move, and that can wait.
-        if (hasReadableKeys(readable)) throw error
+        if (hasReadableKeys(vault)) throw error
       }
       assertCurrent()
     }
@@ -820,21 +903,22 @@ export class KeyVault {
         const session = this.session
         if (session) {
           try {
-            const latest = await this.decryptVault(encrypted, readable, session)
+            const latest = await this.decryptVault(vault, session)
             const keys = await this.loadProtected(latest, session, vault, assertCurrent, move)
-            const warning = !move && hasReadableKeys(readable) ? READABLE_COPY : this.getWarning()
+            const warning = !move && hasReadableKeys(vault) ? READABLE_COPY : this.getWarning()
             return { keys, status: "unlocked", warning }
           } catch (error) {
             if (!(error instanceof VaultLockedError)) throw error
           }
         }
         this.unload("locked", vaultSalt(encrypted))
-        const warning = hasReadableKeys(readable) ? READABLE_COPY : this.getWarning()
+        const warning = hasReadableKeys(vault) ? READABLE_COPY : this.getWarning()
         return { keys: {}, status: "locked", warning }
       }
       // This tab knows about an encrypted vault, but it can't be read now.
       if (vault.unsure && ["unlocked", "locked"].includes(this.getStatus())) throw new KeyChangeBlockedError(UNREADABLE)
-      if (readable !== undefined) {
+      // An old vault that waits in IndexedDB comes first. Moving it joins these keys with its own.
+      if (readable !== undefined && !vault.unmoved) {
         const stored = parseKeys(readable)
         this.load(stored, null)
         return { keys: stored, status: "passwordless", warning: vault.unsure ? UNREADABLE : this.getWarning() }
@@ -844,7 +928,7 @@ export class KeyVault {
       assertCurrent()
       if (hasOldVault) {
         this.unload("legacy")
-        return { keys: {}, status: "legacy" }
+        return { keys: {}, status: "legacy", warning: hasReadableKeys(vault) ? OTHER_KEYS : undefined }
       }
 
       const legacyPlaintext = await this.readLegacyPlaintext()
@@ -910,11 +994,14 @@ export class KeyVault {
     await this.enqueue(() => withVaultWriteLock(() => work(assertCurrent)))
   }
 
-  /** Encrypts the saved keys with a new passphrase and removes the readable copies. */
+  /**
+   * Encrypts the saved keys with a new passphrase and removes the readable copies. That
+   * includes keys that only localStorage has, from a tab without IndexedDB.
+   */
   async enableProtection(passphrase: string): Promise<void> {
     await this.changeProtection(async assertCurrent => {
       if (this.session) throw new Error("Passphrase protection is already on.")
-      const keys = await this.readLatestKeys()
+      const keys = addFallbackKeys(await this.readLatestKeys())
       const session = await createSession(passphrase)
       assertCurrent()
       await this.writeProtected(
@@ -1008,9 +1095,13 @@ export class KeyVault {
         }
       }
       assertCurrent()
-      // Another tab may have moved the old vault already. Its keys are newer. In
-      // localStorage, they come from a tab without IndexedDB that couldn't see the vault.
-      if (readable !== undefined) keys = { ...(inFallback ? keys : {}), ...parseKeys(readable) }
+      // Another tab may have moved the old vault already. Then the keys it saved replace the
+      // old ones. A record in localStorage is from a tab without IndexedDB, which couldn't
+      // see the old vault.
+      if (readable !== undefined) {
+        const saved = parseKeys(readable)
+        keys = inFallback ? joinKeys(keys, saved) : addFallbackKeys(saved)
+      }
 
       if (protectWith !== null) {
         const session = await createSession(protectWith)
@@ -1060,6 +1151,9 @@ export class KeyVault {
       this.assertLifecycleGeneration(generation)
       const next = { ...latest, [id]: secret }
       await this.writeLatestKeys(next)
+      // An old copy that has to stay for now is removed as a whole later. If this fails,
+      // turning protection on finds two different keys and stops.
+      if (!this.oldCopies) await this.dropFromFallback(id).catch(() => undefined)
       this.assertLifecycleGeneration(generation)
       this.cache = next
     }))
@@ -1078,6 +1172,7 @@ export class KeyVault {
       // Remove stale encrypted copies before committing the deletion. If
       // cleanup fails, the current local record (including this key) is kept.
       await this.clearLegacyEncryptedBlobs()
+      await this.dropFromFallback(id).catch(() => { throw new KeyStorageError() })
       this.assertLifecycleGeneration(generation)
       if (!(id in latest)) {
         this.cache = latest
@@ -1106,7 +1201,7 @@ export class KeyVault {
    * have replaced or removed one. If so, `action` runs before any tab can change that. What
    * this tab has loaded stays as it is. Returns false if one of them isn't saved, if this tab
    * is locked, or if another tab changed the mode or the passphrase. Throws if storage can't
-   * be read.
+   * be read, or if there are two different keys for one provider next to an encrypted vault.
    */
   async whileSaved(keys: Record<string, string>, action: () => void | Promise<void>): Promise<boolean> {
     return withVaultWriteLock(async () => {
@@ -1123,15 +1218,17 @@ export class KeyVault {
   /** The saved keys, or null if they aren't in the mode or don't fit the passphrase this tab has loaded. */
   private async lookUpKeys(): Promise<Record<string, string> | null> {
     const session = this.session
-    const { encrypted, readable, unsure } = await this.readVault()
+    const vault = await this.readVault()
+    const { encrypted, readable } = vault
+    // The keys still load then, but localStorage may have an encrypted vault or another key.
+    if (vault.unsure || !findCopies(false)) throw new KeyChangeBlockedError(UNREADABLE)
     if (!session) {
       if (encrypted !== undefined) return null
       return readable === undefined ? {} : parseKeys(readable)
     }
-    if (unsure) throw new KeyChangeBlockedError(UNREADABLE)
     if (!isEncryptedRecord(encrypted, PROTECTED_FORMAT_VERSION)) return null
     const keys = await decryptRecord(encrypted, session.key).catch(() => null)
-    return keys && addReadableKeys(keys, readable)
+    return keys && addReadableKeys(keys, vault)
   }
 
   /** Drops the keys and the derived key from this tab. Other tabs aren't affected. */
@@ -1155,7 +1252,7 @@ export class KeyVault {
       if (session) {
         const { encrypted, unsure } = await this.readVault()
         if (unsure) throw new KeyChangeBlockedError(UNREADABLE)
-        await this.decryptVault(encrypted, undefined, session)
+        await this.decryptVault({ encrypted, readable: undefined, inFallback: false }, session)
         // Readable keys in localStorage go first, or the next unlock brings them back.
         if (this.primaryStoreAvailable && !this.clearOldCopies(PROTECTED_LS_FALLBACK_KEY)) throw new KeyStorageError()
         await this.writeProtected({}, session, "The saved keys couldn't be cleared. Some of them may still be saved.")
@@ -1168,9 +1265,9 @@ export class KeyVault {
       // showed the keys or an unlock prompt has to know first that another tab
       // didn't put something else there.
       const prompted = !loaded && unloadedStatus !== "loading"
-      const { encrypted, readable, unsure } = await this.readVault().catch(error => {
+      const { encrypted, readable, unsure, unmoved } = await this.readVault().catch((error): StoredVault => {
         if (loaded || prompted) throw error
-        return { encrypted: undefined, readable: undefined, unsure: false }
+        return { encrypted: undefined, readable: undefined, inFallback: false }
       })
       if (prompted && unsure) throw new KeyChangeBlockedError(UNREADABLE)
       if (loaded && encrypted !== undefined) {
@@ -1180,7 +1277,7 @@ export class KeyVault {
       if (loaded) this.assertKeysStillHere(readable)
       if (prompted) {
         const replaced = unloadedStatus === "legacy"
-          ? encrypted !== undefined || readable !== undefined || !(await this.hasOldVault())
+          ? encrypted !== undefined || (readable !== undefined && !unmoved) || !(await this.hasOldVault())
           : encrypted === undefined || vaultSalt(encrypted) !== lockedSalt
         if (replaced) throw new VaultLockedError(CHANGED_ELSEWHERE)
       }
