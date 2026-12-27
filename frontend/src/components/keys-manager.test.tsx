@@ -569,6 +569,43 @@ describe("Passphrase protection in Settings", () => {
     vi.unstubAllGlobals();
   });
 
+  it("is like new once keys that couldn't be read are cleared", async () => {
+    vi.stubGlobal("confirm", () => true);
+    vi.mocked(globalVault.initialize).mockRejectedValue(new KeyStorageError("The saved keys are damaged."));
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
+    vi.mocked(globalVault.getStatus).mockReturnValue("loading");
+    vi.mocked(globalVault.allKeys).mockRejectedValue(new VaultLockedError());
+    renderManager();
+    await screen.findByTestId("vault-error");
+    expect(screen.queryByTestId("key-protection")).toBeNull();
+    vi.mocked(globalVault.clearAll).mockImplementation(async () => {
+      vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+      vi.mocked(globalVault.getStatus).mockReturnValue("passwordless");
+      vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "passwordless" });
+    });
+    fireEvent.click(screen.getByTestId("clear-all-keys"));
+    expect(await screen.findByTestId("key-protection")).toBeDefined();
+    await waitFor(() => expect(screen.queryByTestId("vault-error")).toBeNull());
+    vi.unstubAllGlobals();
+  });
+
+  it("closes an open form with its old reason once all keys are cleared", async () => {
+    vi.stubGlobal("confirm", () => true);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: { groq: "gsk-saved-canary" }, status: "passwordless" });
+    vi.mocked(globalVault.enableProtection).mockRejectedValue(new TwoKeysError(["groq"]));
+    renderManager();
+    fireEvent.click(await screen.findByTestId("enable-protection"));
+    type("new-passphrase", "seven quiet rivers at dawn");
+    type("repeat-passphrase", "seven quiet rivers at dawn");
+    fireEvent.click(screen.getByTestId("key-protection-submit"));
+    expect((await screen.findByTestId("key-protection-error")).textContent).toContain("two different keys for groq");
+    vi.mocked(globalVault.clearAll).mockResolvedValue(undefined);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "passwordless" });
+    fireEvent.click(screen.getByTestId("clear-all-keys"));
+    await waitFor(() => expect(screen.queryByTestId("key-protection-form")).toBeNull());
+    vi.unstubAllGlobals();
+  });
+
   it("shows how to remove the keys when two different ones stop an unlock", async () => {
     vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "locked" });
     vi.mocked(globalVault.isUnlocked).mockReturnValue(false);

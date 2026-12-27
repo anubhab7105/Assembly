@@ -252,6 +252,8 @@ export function KeysManager() {
   // The locked vault the unlock prompt is about, and whether it replaced another one.
   const [prompt, setPrompt] = useState<{ vault?: string; replaced: boolean }>({ replaced: false })
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null)
+  // Closes an open passphrase form, because its error can be about keys that are gone.
+  const [clearings, setClearings] = useState(0)
 
   // Universal Smart Bar State
   const [universalInput, setUniversalInput] = useState("")
@@ -640,6 +642,8 @@ export function KeysManager() {
       }
     }
     resetKeyState()
+    setVaultStatus(globalVault.getStatus())
+    setClearings((count) => count + 1)
     void updateMessages()
     if (desktopStoreCleared) {
       toast({
@@ -1001,7 +1005,7 @@ export function KeysManager() {
       </Card>
 
       {vaultStatus !== "loading" && (
-        <KeyProtection encrypted={encrypted} onChange={() => syncVault(catalog)} onLock={handleLock} />
+        <KeyProtection key={clearings} encrypted={encrypted} onChange={() => syncVault(catalog)} onLock={handleLock} />
       )}
 
       {/* ─── ACTIVE TEAM ROSTER (Configured Providers) ─── */}
