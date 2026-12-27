@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-27 — Issue #181 (Phase 3): surface claim-level verification counts and assessments across events, history, and UI
+
+- Context: Phase 1 (PR #202) and Phase 2 (PR #216) implemented backend-owned claim-source verification and independent-domain corroboration, but `ExecutionCompletedPayload` only carried the original `VerificationSummary` keys, `storage.ts` rejected extended `verification` keys, and the UI still displayed a static `Not assessed` pill.
+- Decision: Add additive denominator and outcome fields (`sources_cited`, `sources_contradicted`, `claims_supported`, `claims_contradicted`, `claims_insufficient`, `claims_not_assessed`, `claims_corroborated`) to `VerificationSummary` and a strict `claim_assessments: list[ClaimAssessmentPayload]` field to `ExecutionCompletedPayload` (defaulting to `[]` for backward compatibility), regenerate `frontend/event-schema.json`, persist normalized `verification` and bounded `claimAssessments` in browser history, and drive both `ProcessSidebar` and `FinalAnswer` from one shared `summarizeEvidenceState()` helper.
+- Consequences: Contradicted evidence is highlighted prominently as `Contradicted` rather than verified; supported runs always report explicit denominators and distinguish single-source support from multi-domain corroboration; insufficient/unassessed and legacy history records stay honest (`Insufficient evidence` / `Not assessed`) with zero breaking changes to legacy payloads or backup imports. Consensus scoring remains unchanged (tracked separately in #182).
+
 ## 2026-12-20 — Issue #181 (Phase 2): bounded claim-support verification over retrieved excerpts
 
 - Context: Phase 1 (PR #202) corrected false verification indicators and introduced the backend `ClaimSourceAssessment` contract defaulting every pair to `not_assessed`, but did not yet evaluate whether retrieved source content supports, contradicts, or fails to settle each claim, nor separate independent-domain corroboration from unassessed domain counts.
