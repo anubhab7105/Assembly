@@ -623,6 +623,53 @@ test.describe("Optional passphrase protection", () => {
     await expect.poll(() => sentKeys).toEqual({ groq: CANARY_GROQ, openrouter: CANARY_OPENROUTER })
   })
 
+  test("chat runs with the keys that are saved now, not with those it loaded", async ({ page, context }) => {
+    let sentKeys: unknown = null
+    await page.route("**/api/preflight", async route => {
+      sentKeys = (route.request().postDataJSON() as { provider_keys?: unknown }).provider_keys
+      const diversity = {
+        level: "BLOCKED", families_ready: ["gpt-oss"], families_count: 1, providers_count: 1, roles_ready: ["solver", "critic"], reasons: ["One family is ready."],
+      }
+      await route.fulfill({ json: { feasible: false, explanation: "stop here", diversity } })
+    })
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await saveKey(page, "openrouter", CANARY_OPENROUTER)
+    await page.goto("/chat")
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
+    await page.locator("#research-question").fill("Which key goes out?")
+
+    // Another tab replaces one key and removes the other, and this one doesn't hear about it.
+    await page.evaluate(() => {
+      const flags = window as unknown as { __deaf: boolean }
+      flags.__deaf = true
+      const stop = (event: Event) => { if (flags.__deaf) event.stopImmediatePropagation() }
+      window.addEventListener("focus", stop, true)
+      document.addEventListener("visibilitychange", stop, true)
+    })
+    const other = await context.newPage()
+    await mockNetwork(other)
+    await other.goto("/settings")
+    await expect(other.getByTestId("remove-groq")).toBeVisible({ timeout: 10000 })
+    await saveKey(other, "groq", "gsk-CANARY-NEWER")
+    await other.getByTestId("remove-openrouter").click()
+    await other.getByTestId("confirm-delete-btn").click()
+    await expect(other.getByTestId("remove-openrouter")).toHaveCount(0)
+
+    await page.getByRole("button", { name: /Start run/i }).click()
+    await expect.poll(() => sentKeys).toEqual({ groq: "gsk-CANARY-NEWER" })
+    await expect(page.getByTestId("diversity-chip")).toContainText(/^1 famil/)
+
+    // The answer was about one key, so it doesn't count once the other one is back.
+    await saveKey(other, "openrouter", CANARY_OPENROUTER)
+    await page.evaluate(() => {
+      (window as unknown as { __deaf: boolean }).__deaf = false
+      window.dispatchEvent(new Event("focus"))
+    })
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready")
+    await expect(page.getByRole("button", { name: /Start run/i })).toBeEnabled()
+  })
+
   for (const passphrase of [false, true]) {
     test(`chat checks a saved key that is due${passphrase ? " once it is unlocked" : ""}, without a visit to Settings`, async ({ page }) => {
       await page.goto("/settings")

@@ -448,12 +448,12 @@ function ChatWorkspaceContent() {
     return evaluateGate(fams, runnableProviderCount, [...rolesReady])
   }, [catalog, enabledIds, selection.selected])
 
-  const gateSignature = JSON.stringify({
-    enabledIds: [...enabledIds].sort(),
+  const gateSignature = (providerIds: string[]) => JSON.stringify({
+    enabledIds: [...providerIds].sort(),
     selected: [...selection.selected].sort(),
     pins: selection.pins,
   })
-  const preflightGateIsCurrent = preflightGate?.signature === gateSignature
+  const preflightGateIsCurrent = preflightGate?.signature === gateSignature(enabledIds)
   const canRetryCachedPreflight =
     preflightGateIsCurrent &&
     preflightGate?.gate.level === "BLOCKED" &&
@@ -693,6 +693,8 @@ function ChatWorkspaceContent() {
     const draftAttachments = attachments
 
     try {
+      // Another tab may have changed the keys since this one last read them.
+      await refreshKeys()
       const keys = await globalVault.allKeys()
       const { tavily, ...providerKeys } = keys
       const searchKeys = (webSourcesActive && tavily) ? { tavily } : undefined
@@ -707,7 +709,7 @@ function ChatWorkspaceContent() {
       )
       if (!isCurrentLaunch()) return
       if (preflight.diversity) {
-        setPreflightGate({ signature: gateSignature, gate: preflight.diversity })
+        setPreflightGate({ signature: gateSignature(Object.keys(providerKeys)), gate: preflight.diversity })
       }
       if (!preflight.feasible) {
         setStatus(makeChatStatus(`Not feasible: ${preflight.explanation ?? "quota exhausted"}`, "error"))
