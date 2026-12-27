@@ -88,14 +88,14 @@ function maskKey(key: string): string {
   return `${key.slice(0, 4)}••••••••${key.slice(-4)}`
 }
 
-export function KeysManager() {
-  const [desktopMode, setDesktopMode] = useState(() => env.NEXT_PUBLIC_APP_MODE === "desktop")
+const noopSubscribe = () => () => {}
 
-  useEffect(() => {
-    if (isDesktopTauriRuntime()) {
-      setDesktopMode(true)
-    }
-  }, [])
+export function KeysManager() {
+  const desktopMode = React.useSyncExternalStore(
+    noopSubscribe,
+    () => env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime(),
+    () => env.NEXT_PUBLIC_APP_MODE === "desktop",
+  )
 
   if (desktopMode) {
     return (

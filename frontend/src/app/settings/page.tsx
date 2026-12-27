@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { KeysManager } from "@/components/keys-manager";
 import { PrivacySection } from "@/components/privacy-section";
@@ -10,19 +10,19 @@ import { getDesktopBackendDisplayUrl, isDesktopTauriRuntime } from "@/lib/deskto
 import { env } from "@/lib/env";
 import { X } from "lucide-react";
 
+const noopSubscribe = () => () => {};
+
 export default function SetupPage() {
   const [notes, setNotes] = useState<{ id: string; privacy_note?: string | null }[]>([]);
   const [catalogFailed, setCatalogFailed] = useState(false);
   const [catalogFailureDesktop, setCatalogFailureDesktop] = useState(false);
   const [desktopBackendUrl, setDesktopBackendUrl] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
-  const [desktopMode, setDesktopMode] = useState(() => env.NEXT_PUBLIC_APP_MODE === "desktop");
-
-  useEffect(() => {
-    if (isDesktopTauriRuntime()) {
-      setDesktopMode(true);
-    }
-  }, []);
+  const desktopMode = useSyncExternalStore(
+    noopSubscribe,
+    () => env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime(),
+    () => env.NEXT_PUBLIC_APP_MODE === "desktop",
+  );
 
   useEffect(() => {
     if (desktopMode) return;
