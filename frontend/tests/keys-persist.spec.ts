@@ -172,11 +172,46 @@ async function savedText(page: Page) {
   })
 }
 
+/** Saves readable keys as another tab would, but without its page. */
+async function saveFromElsewhere(page: Page, keys: Record<string, string>) {
+  await page.evaluate(async (saved) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("keyval-store")
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction("keyval", "readwrite")
+      transaction.objectStore("keyval").put(saved, "assembly_keys_local_v4")
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error)
+    })
+    db.close()
+  }, keys)
+}
+
 async function addPassphrase(page: Page) {
   await page.getByTestId("enable-protection").click()
   await page.getByTestId("new-passphrase").fill(PASSPHRASE)
   await page.getByTestId("repeat-passphrase").fill(PASSPHRASE)
   await page.getByTestId("key-protection-submit").click()
+}
+
+/**
+ * From its next load on, the page doesn't hear about changes in other tabs, until the returned
+ * function is called. The listeners have to be there before those of the page.
+ */
+async function ignoreOtherTabs(page: Page) {
+  await page.addInitScript(() => {
+    const target = window as unknown as { __hearsOtherTabs?: boolean }
+    const stop = (event: Event) => { if (!target.__hearsOtherTabs) event.stopImmediatePropagation() }
+    for (const name of ["focus", "storage"]) window.addEventListener(name, stop, true)
+    document.addEventListener("visibilitychange", stop, true)
+  })
+  return () => page.evaluate(() => {
+    (window as unknown as { __hearsOtherTabs: boolean }).__hearsOtherTabs = true
+    window.dispatchEvent(new Event("focus"))
+  })
 }
 
 async function unlock(page: Page, passphrase: string) {
@@ -632,6 +667,7 @@ test.describe("Optional passphrase protection", () => {
       }
       await route.fulfill({ json: { feasible: false, explanation: "stop here", diversity } })
     })
+    const listenAgain = await ignoreOtherTabs(page)
     await page.goto("/settings")
     await saveKey(page, "groq", CANARY_GROQ)
     await saveKey(page, "openrouter", CANARY_OPENROUTER)
@@ -640,13 +676,6 @@ test.describe("Optional passphrase protection", () => {
     await page.locator("#research-question").fill("Which key goes out?")
 
     // Another tab replaces one key and removes the other, and this one doesn't hear about it.
-    await page.evaluate(() => {
-      const flags = window as unknown as { __deaf: boolean }
-      flags.__deaf = true
-      const stop = (event: Event) => { if (flags.__deaf) event.stopImmediatePropagation() }
-      window.addEventListener("focus", stop, true)
-      document.addEventListener("visibilitychange", stop, true)
-    })
     const other = await context.newPage()
     await mockNetwork(other)
     await other.goto("/settings")
@@ -662,12 +691,44 @@ test.describe("Optional passphrase protection", () => {
 
     // The answer was about one key, so it doesn't count once the other one is back.
     await saveKey(other, "openrouter", CANARY_OPENROUTER)
-    await page.evaluate(() => {
-      (window as unknown as { __deaf: boolean }).__deaf = false
-      window.dispatchEvent(new Event("focus"))
-    })
+    await listenAgain()
     await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready")
     await expect(page.getByRole("button", { name: /Start run/i })).toBeEnabled()
+  })
+
+  test("chat starts no run when the keys changed or can't be read", async ({ page }) => {
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await saveKey(page, "openrouter", CANARY_OPENROUTER)
+
+    const requests: string[] = []
+    await page.route("**/api/run", async route => {
+      requests.push("run")
+      await route.abort()
+    })
+    await page.route("**/api/preflight", async route => {
+      requests.push("preflight")
+      // Another tab replaces a key while the plan is checked.
+      await saveFromElsewhere(page, { groq: "gsk-CANARY-NEWER", openrouter: CANARY_OPENROUTER })
+      await route.fulfill({ json: { feasible: true, feasible_tier: 5 } })
+    })
+    await page.goto("/chat")
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
+    const question = page.locator("#research-question")
+    await question.fill("Does this run start?")
+    const start = page.getByRole("button", { name: /Start run/i })
+    await start.click()
+    await expect(page.getByText("Your saved keys changed while the plan was checked")).toBeVisible({ timeout: 10000 })
+    await expect(question).toHaveValue("Does this run start?")
+
+    await page.evaluate(() => {
+      IDBObjectStore.prototype.get = () => { throw new Error("storage blocked") }
+    })
+    // click() waits until the button stands still, and in WebKit it never does here.
+    await start.dispatchEvent("click")
+    await expect(page.getByText("Your saved keys couldn't be read").first()).toBeVisible()
+    await expect(start).toBeEnabled()
+    expect(requests).toEqual(["preflight"])
   })
 
   for (const passphrase of [false, true]) {
@@ -701,6 +762,7 @@ test.describe("Optional passphrase protection", () => {
     await saveKey(page, "groq", CANARY_GROQ)
     const other = await context.newPage()
     await mockNetwork(other)
+    await ignoreOtherTabs(other)
     await other.goto("/settings")
     await expect(other.getByTestId("remove-groq")).toBeVisible({ timeout: 10000 })
     await addPassphrase(page)
@@ -728,7 +790,7 @@ test.describe("Optional passphrase protection", () => {
     await expect(page.getByTestId("lock-vault")).toBeVisible()
     expect(await savedText(page)).not.toMatch(/CANARY/)
 
-    await other.evaluate(() => window.dispatchEvent(new Event("focus")))
+    // It hears about the note at once, without a focus event.
     await expect(other.getByText("this tab can't use it")).toBeVisible()
     await expect(other.getByTestId("diversity-chip")).toContainText("0 families ready")
     await other.goto("/settings")
@@ -739,6 +801,48 @@ test.describe("Optional passphrase protection", () => {
     expect(await savedText(page)).not.toMatch(/CANARY/)
   })
 
+  test("a locked tab without IndexedDB stops asking once another tab has moved the keys there", async ({ page, context }) => {
+    const other = await context.newPage()
+    await mockNetwork(other)
+    await other.addInitScript(() => Object.defineProperty(window, "indexedDB", { value: undefined }))
+    await other.goto("/settings")
+    await saveKey(other, "groq", CANARY_GROQ)
+    await addPassphrase(other)
+    await expect(other.getByTestId("lock-vault")).toBeVisible()
+    await other.goto("/chat")
+    await expect(other.getByTestId("unlock-prompt")).toBeVisible()
+
+    await page.goto("/settings")
+    await unlock(page, PASSPHRASE)
+    await expect(page.getByTestId("remove-groq")).toBeVisible()
+    await expect(other.getByText("this tab can't use it")).toBeVisible()
+    await expect(other.getByTestId("unlock-prompt")).toHaveCount(0)
+  })
+
+  test("chat still runs when a key from an older tab can't be encrypted", async ({ page }) => {
+    let sentKeys: unknown = null
+    await page.route("**/api/preflight", async route => {
+      sentKeys = (route.request().postDataJSON() as { provider_keys?: unknown }).provider_keys
+      await route.fulfill({ json: { feasible: false, explanation: "stop here" } })
+    })
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await saveKey(page, "openrouter", CANARY_OPENROUTER)
+    await addPassphrase(page)
+    await expect(page.getByTestId("lock-vault")).toBeVisible()
+    await page.goto("/chat")
+    await unlock(page, PASSPHRASE)
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
+    await page.locator("#research-question").fill("Does this run start?")
+
+    await saveFromElsewhere(page, { groq: "gsk-CANARY-NEWER" })
+    await page.evaluate(() => {
+      IDBObjectStore.prototype.put = () => { throw new Error("storage full") }
+    })
+    await page.getByRole("button", { name: /Start run/i }).click()
+    await expect.poll(() => sentKeys).toEqual({ groq: "gsk-CANARY-NEWER", openrouter: CANARY_OPENROUTER })
+  })
+
   test("an old unlock prompt can't remove keys after another tab turned protection off", async ({ page, context }) => {
     await page.goto("/settings")
     await saveKey(page, "groq", CANARY_GROQ)
@@ -746,6 +850,7 @@ test.describe("Optional passphrase protection", () => {
     await expect(page.getByTestId("lock-vault")).toBeVisible()
     const other = await context.newPage()
     await mockNetwork(other)
+    await ignoreOtherTabs(other)
     await other.goto("/settings")
     await expect(other.getByTestId("unlock-prompt")).toBeVisible()
 

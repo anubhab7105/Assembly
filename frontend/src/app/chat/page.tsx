@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { globalVault, type VaultStatus } from "@/lib/key-vault"
+import { globalVault, KeyChangeBlockedError, watchSavedKeys, type VaultStatus } from "@/lib/key-vault"
 import { ApiClient, type Catalog, type UsageEntry, type RunStreamEvent } from "@/lib/api-client"
 import { getDesktopBackendDisplayUrl, isDesktopTauriRuntime } from "@/lib/desktop-auth"
 import {
@@ -460,9 +460,10 @@ function ChatWorkspaceContent() {
     gate.level !== "BLOCKED"
   const shownGate = preflightGateIsCurrent ? preflightGate.gate : gate
 
-  const refreshKeys = React.useCallback(async () => {
+  /** Reads the saved keys and shows their state. Throws if that fails. */
+  const readKeys = React.useCallback(async (options?: { move: boolean }) => {
     try {
-      const { keys, status, warning } = await globalVault.initialize()
+      const { keys, status, warning } = await globalVault.initialize(options)
       const modelProviderIds = Object.keys(keys).filter((id) => id !== "tavily")
       setEnabledIds(modelProviderIds)
       if (!keys.tavily?.trim()) {
@@ -474,18 +475,28 @@ function ChatWorkspaceContent() {
       if (modelProviderIds.length > 0) startProviderVerificationScheduler()
     } catch (error) {
       setVaultError(error instanceof Error ? error.message : "Your saved keys could not be read.")
-      if (!globalVault.isUnlocked()) setEnabledIds([])
+      if (!globalVault.isUnlocked()) {
+        setEnabledIds([])
+        setVaultStatus(globalVault.getStatus())
+      }
+      throw error
     }
   }, [])
+  const refreshKeys = React.useCallback(
+    (options?: { move: boolean }) => readKeys(options).catch(() => undefined),
+    [readKeys],
+  )
 
   useEffect(() => {
     const refresh = () => void refreshKeys()
     refresh()
     window.addEventListener("focus", refresh)
     document.addEventListener("visibilitychange", refresh)
+    const stopWatching = watchSavedKeys(() => void refreshKeys({ move: false }))
     return () => {
       window.removeEventListener("focus", refresh)
       document.removeEventListener("visibilitychange", refresh)
+      stopWatching()
     }
   }, [refreshKeys])
 
@@ -693,8 +704,8 @@ function ChatWorkspaceContent() {
     const draftAttachments = attachments
 
     try {
-      // Another tab may have changed the keys since this one last read them.
-      await refreshKeys()
+      // Another tab may have changed the keys. If they can't be read, nothing is sent.
+      await readKeys({ move: false })
       const keys = await globalVault.allKeys()
       const { tavily, ...providerKeys } = keys
       const searchKeys = (webSourcesActive && tavily) ? { tavily } : undefined
@@ -730,6 +741,16 @@ function ChatWorkspaceContent() {
             : "A smaller plan is available. Review it before starting.",
           "info",
         ))
+        setLoading(false)
+        return
+      }
+
+      // The plan was made for these keys. It doesn't fit once another tab has changed them.
+      await readKeys({ move: false })
+      const keysNow = await globalVault.allKeys()
+      if (!isCurrentLaunch()) return
+      if (Object.keys({ ...keys, ...keysNow }).some((id) => keys[id] !== keysNow[id])) {
+        setStatus(makeChatStatus("Your saved keys changed while the plan was checked. Start the run again.", "info"))
         setLoading(false)
         return
       }
@@ -1269,12 +1290,14 @@ function ChatWorkspaceContent() {
                         setStatus(makeChatStatus("Web sources deactivated.", "info"))
                       }
                     }
-                  } catch {
+                  } catch (error) {
                     setWebSourcesActive(false)
                     setStatus(makeChatStatus(
-                      vaultLocked
-                        ? "Unlock your saved keys to activate web sources."
-                        : "Add a Tavily key in Settings to activate web sources.",
+                      error instanceof KeyChangeBlockedError
+                        ? error.message
+                        : vaultLocked
+                          ? "Unlock your saved keys to activate web sources."
+                          : "Add a Tavily key in Settings to activate web sources.",
                       "error",
                     ))
                   }
