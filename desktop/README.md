@@ -75,9 +75,10 @@ Only `npm run tauri build` produces an MSI/NSIS package.
 
 ### Known limitations (why desktop remains experimental)
 
+- **Desktop key management is temporarily gated:** Settings (`/settings`, including direct navigation) and key-saving in `/models` display an explanatory notice and do not write to the WebView profile or invoke OS keyring bulk deletion until [#93](https://github.com/anubhab7105/Assembly/issues/93) integrates Windows Credential Manager / OS keyring storage (including separate/explicit confirmation for OS clear and save/clear concurrency handling).
 - Sidecar/keyring/IPC integration remains incomplete on `main` (closed PRs #99 and #107 were not merged; current desktop auth scaffolding lives in `desktop/src-tauri/src/desktop_auth.rs`).
-- Clean isolated Windows VM verification remains tracked under [#19](https://github.com/anubhab7105/Assembly/issues/19).
-- Inline HTML `style="..."` attributes remain ignored under `#92`'s `style-src 'self';` CSP (all CSS stylesheets load cleanly from `/_next/static/chunks/*.css`); strict CSP is intentionally not weakened.
+- Clean isolated Windows VM verification is deferred to the parent release gate in [#19](https://github.com/anubhab7105/Assembly/issues/19) (local Windows 11 host verification only so far).
+- Inline HTML `style="..."` attributes elsewhere in the app may still be ignored under `#92`'s `style-src 'self';` CSP (all CSS stylesheets load cleanly from `/_next/static/chunks/*.css`, and the hidden provider-card container in `KeysManager` uses stylesheet classes instead of inline styles); strict CSP is intentionally not weakened.
 
 ## Release status
 
@@ -86,4 +87,4 @@ tracked by [#19](https://github.com/anubhab7105/Assembly/issues/19).
 [`docs/windows-release.md`](../docs/windows-release.md) is a procedure draft, not
 a claim that the release works.
 
-The passwordless local browser key store (IndexedDB with a localStorage fallback, plus one-time migration or forgetting/re-adding for legacy passphrase-encrypted v3/v2 records) is implemented by the web frontend without application-level encryption. Desktop use of that Settings flow and loopback requests to the local backend is conditional on integrating the web frontend into the experimental Tauri shell; the current Tauri shell does not use the web Settings flow, and the Windows Credential Manager (`keyring`) adapter exists but is not yet the primary Settings save path. See [`docs/privacy.md`](../docs/privacy.md).
+The passwordless local browser key store (IndexedDB with a localStorage fallback, plus one-time migration or forgetting/re-adding for legacy passphrase-encrypted v3/v2 records) is implemented by the **web** frontend without application-level encryption. In **desktop mode**, the staged Next.js frontend gates Settings (`/settings`) and `/models` key management off until [#93](https://github.com/anubhab7105/Assembly/issues/93) wires them to Windows Credential Manager (`src/core/keystore.py`). See [`docs/privacy.md`](../docs/privacy.md).

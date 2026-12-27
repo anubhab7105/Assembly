@@ -1,6 +1,6 @@
 # Assembly — Windows Release Guide
 
-> **Status: experimental — not independently supported.** The Tauri desktop app stages and opens the Next.js frontend export, while sidecar/keyring/IPC integration remains incomplete. This guide is a procedure draft, not a claim that a release works. Release verification is tracked by [#19](https://github.com/anubhab7105/Assembly/issues/19).
+> **Status: experimental — not independently supported.** The Tauri desktop app stages and opens the Next.js frontend export, while desktop key management in Settings and `/models` is temporarily **gated off** until [#93](https://github.com/anubhab7105/Assembly/issues/93) integrates the OS keyring. This guide is a procedure draft, not a claim that a release works. Clean isolated Windows VM verification is deferred to the parent release gate in [#19](https://github.com/anubhab7105/Assembly/issues/19).
 
 This document outlines the prerequisites, build instructions, and expected behaviors for the Assembly Windows Desktop application. It also includes a test checklist for verifying builds on a clean Windows VM.
 
@@ -45,7 +45,7 @@ Both `desktop/public/` and `desktop/src-tauri/binaries/` are gitignored generate
 - **Data Directory**: The application data, including the `assembly.db` SQLite database (which stores conversation history and execution records), is located at:
   `%LOCALAPPDATA%\Assembly\Assembly\assembly.db`
   *(e.g., `C:\Users\<username>\AppData\Local\Assembly\Assembly\assembly.db`)*
-- **API Keys**: the supported browser workspace stores new keys in the local browser/WebView profile using IndexedDB with a localStorage fallback, without application-level encryption or a passphrase. The Tauri shell remains experimental and is not yet integrated with the Settings UI. The backend contains a Windows Credential Manager adapter (`src/core/keystore.py`), but do not claim Settings keys are in Windows Credential Manager until the UI save path is integrated with the adapter and verified on a clean Windows VM.
+- **API Keys**: The supported **browser** workspace stores new keys in the local browser profile using IndexedDB with a localStorage fallback, without application-level encryption or a passphrase. In **desktop mode**, Settings (`/settings`) and `/models` key management are **temporarily gated off** (displaying an explanatory notice) so browser-profile key storage and OS-keyring bulk deletion are not exposed until [#93](https://github.com/anubhab7105/Assembly/issues/93) integrates Windows Credential Manager (`src/core/keystore.py`). Do not expect Credential Manager entries until `#93` lands and is verified on a clean Windows VM.
 - **Logs**:
   - The Python sidecar logs its output to standard output (`stdout`). 
   - If the backend fails to start, the splash screen will capture the logs and provide a "Show Logs" link for debugging.
@@ -56,7 +56,7 @@ Both `desktop/public/` and `desktop/src-tauri/binaries/` are gitignored generate
 When uninstalling the application via "Add or Remove Programs":
 - **Application Files**: The installed binaries and frontend assets in `C:\Program Files\Assembly` will be removed.
 - **History & Data**: Two separate stores exist. The backend SQLite database (`%LOCALAPPDATA%\Assembly\Assembly\assembly.db`) stores backend execution records and is **retained** by default on uninstall. However, the **History UI** (`DesktopStorage` in `frontend/src/lib/storage.ts`) reads and exports from client-side **WebView profile storage** (IndexedDB / `localStorage`), **not** from SQLite. Clearing or losing the WebView profile clears the History UI even when `assembly.db` remains — export History from the History view before clearing the WebView profile.
-- **API Keys**: the browser workspace stores new keys as unencrypted local browser-profile values. A desktop build will use browser/WebView profile storage only after the web frontend is integrated into the Tauri shell; until the Settings save path is integrated with the keyring adapter, Credential Manager entries should only be expected for keys explicitly written through that adapter.
+- **API Keys**: The browser workspace stores new keys as unencrypted local browser-profile values. Desktop Settings/Models key management is temporarily gated off until `#93` integrates Windows Credential Manager; Credential Manager entries should only be expected for keys explicitly written through the keyring adapter.
 
 ## SmartScreen and Code Signing
 
@@ -79,11 +79,11 @@ Use this checklist to verify a release build on a clean Windows VM:
 
 - [ ] **Install**: Copy the generated `.msi` file to the VM. Run the installer. Acknowledge the SmartScreen prompt (More info -> Run anyway). Confirm the installation finishes successfully.
 - [ ] **Launch**: Open the application from the Start Menu. Verify the splash screen appears, connects to the backend, and loads the main frontend UI.
-- [ ] **Add Keys**: After the web frontend is integrated into the Tauri shell, enter disposable test keys in Settings and verify the vault/loopback flow. Do not expect Credential Manager entries until the Settings/keyring integration is completed.
-- [ ] **Run Execution**: Start a conversation that triggers a multi-agent execution (ensure it takes ~3 minutes to complete). Verify that the agents can communicate, debate, and resolve the final consensus.
+- [ ] **Settings gate**: Open `/settings` directly (and from navigation) and verify it displays *"Desktop key management is not yet available"* referencing `#93`, without allowing WebView key saving or OS keyring bulk deletion.
 - [ ] **Restart**: Close the application window completely. Reopen it from the Start Menu to ensure the backend starts up correctly a second time.
-- [ ] **History Persists**: After restarting, verify that the previous conversation and its 3-minute execution result still appear in the History view (stored in the WebView profile) and note separately whether `%LOCALAPPDATA%\Assembly\Assembly\assembly.db` exists on disk. If you plan to clear WebView site data after uninstalling, export History from the History view before closing the app because retaining `assembly.db` alone does not restore the History UI.
-- [ ] **Export History (if keeping)**: Before closing and uninstalling, export History from the History view if you want to keep UI history across WebView profile cleanup.
-- [ ] **Remove test keys**: Before uninstalling, open Settings and remove the disposable API keys created for this test.
+- [ ] *(Deferred until `#93` provides OS keyring credential setup)* **Run Execution**: Start a conversation that triggers a multi-agent execution (ensure it takes ~3 minutes to complete). Verify that the agents can communicate, debate, and resolve the final consensus.
+- [ ] *(Deferred until `#93`)* **History Persists**: After restarting, verify that the previous conversation and its 3-minute execution result still appear in the History view (stored in the WebView profile) and note separately whether `%LOCALAPPDATA%\Assembly\Assembly\assembly.db` exists on disk. If you plan to clear WebView site data after uninstalling, export History from the History view before closing the app because retaining `assembly.db` alone does not restore the History UI.
+- [ ] *(Deferred until `#93`)* **Export History (if keeping)**: Before closing and uninstalling, export History from the History view if you want to keep UI history across WebView profile cleanup.
+- [ ] *(Deferred until `#93`)* **Remove test keys**: After OS keyring integration is enabled under `#93`, remove any disposable API keys created for testing before uninstalling.
 - [ ] **Uninstall**: Close the application. Go to "Add or Remove Programs" and uninstall the application. Verify the installation folder is removed.
 - [ ] *(Optional post-uninstall cleanup)*: Clear WebView site data separately if the WebView profile remains after uninstall. Inspect Windows Credential Manager separately only when testing code paths that explicitly use the keyring adapter. Delete `%LOCALAPPDATA%\Assembly` to remove the backend SQLite database (`assembly.db`).

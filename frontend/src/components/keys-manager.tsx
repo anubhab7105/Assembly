@@ -13,6 +13,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog"
 import { globalVault } from "@/lib/key-vault"
+import { isDesktopTauriRuntime } from "@/lib/desktop-auth"
 import { env } from "@/lib/env"
 import { ApiClient, type Catalog, type KeyMetadataVerification } from "@/lib/api-client"
 import {
@@ -88,6 +89,39 @@ function maskKey(key: string): string {
 }
 
 export function KeysManager() {
+  const [desktopMode, setDesktopMode] = useState(() => env.NEXT_PUBLIC_APP_MODE === "desktop")
+
+  useEffect(() => {
+    if (isDesktopTauriRuntime()) {
+      setDesktopMode(true)
+    }
+  }, [])
+
+  if (desktopMode) {
+    return (
+      <div
+        data-testid="desktop-keys-unavailable"
+        className="rounded-2xl border border-border/80 bg-card/80 p-6 sm:p-8 space-y-3 max-w-2xl"
+      >
+        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#eaa221]">
+          Experimental desktop app
+        </p>
+        <h2 className="text-lg font-semibold text-foreground">
+          Desktop key management is not yet available.
+        </h2>
+        <p className="text-sm leading-6 text-muted-foreground">
+          Browser-profile key storage is disabled in desktop mode until Windows Credential Manager /
+          OS keyring integration is completed in issue #93. Use the supported local web workspace to
+          configure provider keys today.
+        </p>
+      </div>
+    )
+  }
+
+  return <KeysManagerContent />
+}
+
+function KeysManagerContent() {
   const { toast } = useToast()
   const desktopMode = env.NEXT_PUBLIC_APP_MODE === "desktop"
 
@@ -99,6 +133,9 @@ export function KeysManager() {
   const [verifications, setVerifications] = useState<Record<string, KeyMetadataVerification>>({})
   const savedKeysRef = React.useRef(savedKeys)
   const verificationGenerations = React.useRef<Record<string, number>>({})
+  const vaultOpSeq = React.useRef(0)
+  const lastCommittedClearId = React.useRef(0)
+  const latestCommittedTavilyId = React.useRef(0)
 
   useEffect(() => {
     savedKeysRef.current = savedKeys
@@ -346,6 +383,7 @@ export function KeysManager() {
       setUnlockError("Restore your existing encrypted keys once before saving new keys.")
       return false
     }
+    const saveId = ++vaultOpSeq.current
     try {
       await globalVault.setKey("tavily", rawKey)
     } catch (e) {
@@ -356,6 +394,10 @@ export function KeysManager() {
       })
       return false
     }
+    if (saveId < lastCommittedClearId.current || saveId < latestCommittedTavilyId.current) {
+      return true
+    }
+    latestCommittedTavilyId.current = saveId
     setSavedKeys((prev) => ({ ...prev, tavily: rawKey }))
     setTavilyInput("")
     toast({ title: "Search key saved", description: "Tavily key stored with your other keys.", variant: "success" })
@@ -515,7 +557,16 @@ export function KeysManager() {
   }, [pendingDelete, handleRemove])
 
   const handleClearAll = async () => {
+    if (env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime()) {
+      toast({
+        title: "Desktop key management unavailable",
+        description: "Desktop key clearing is disabled until OS keyring integration (issue #93) is complete.",
+        variant: "warning",
+      })
+      return
+    }
     if (!confirm("Remove all saved keys from this browser? This cannot be undone.")) return
+    const clearId = ++vaultOpSeq.current
     invalidateVerificationGenerations(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
     try {
       await globalVault.clearAll()
@@ -528,39 +579,30 @@ export function KeysManager() {
       })
       return
     }
-    // Browser credentials are cleared in both web and desktop modes. Remove
-    // their verification records regardless of whether the optional desktop
-    // credential store can also be reached.
+    lastCommittedClearId.current = clearId
     void clearProviderVerifications(TARGET_PROVIDERS.map((provider) => provider.id))
-
-    let desktopStoreCleared = true
-    if (env.NEXT_PUBLIC_APP_MODE === "desktop") {
-      try {
-        await ApiClient.clearAllKeys()
-      } catch {
-        desktopStoreCleared = false
-        // The OS-backed keys were not confirmed deleted. Keep their state
-        // retryable rather than leaving invalidated checks stuck at testing.
-        resetTestingStatuses(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
-      }
-    }
+    const keepNewerTavily = latestCommittedTavilyId.current > clearId
     setNeedsUnlock(false)
     setUnlockError(null)
-    setSavedKeys({})
+    setSavedKeys((prev): Record<string, string> =>
+      keepNewerTavily && prev.tavily ? { tavily: prev.tavily } : {},
+    )
     setInputs({})
     setStatuses({})
     setVerifications({})
-    setTavilyInput("")
+    if (!keepNewerTavily) {
+      setTavilyInput("")
+    }
     setUniversalInput("")
     setPassphrase("")
-    if (desktopStoreCleared) {
-      toast({ title: "Keys cleared", description: "Browser-stored keys were removed." })
-    } else {
+    if (keepNewerTavily) {
       toast({
-        title: "Browser keys cleared; desktop store not confirmed",
-        description: "Browser-stored keys were removed, but the desktop credential-store request failed. Some OS-stored keys may remain; reconnect and clear them again.",
+        title: "Keys cleared before a newer save",
+        description: "Browser-stored keys were cleared, then a newer Tavily save started and was preserved.",
         variant: "warning",
       })
+    } else {
+      toast({ title: "Keys cleared", description: "Browser-stored keys were removed." })
     }
   }
 
@@ -1110,8 +1152,8 @@ export function KeysManager() {
         )}
       </div>
 
-      {/* ─── AVAILABLE PROVIDERS & WEB SEARCH (Kept in DOM for testing contracts) ─── */}
-      <div style={{ position: "fixed", bottom: 0, right: 0, width: "400px", height: "200px", opacity: 0.001, zIndex: 99999, overflow: "hidden" }}>
+      {/* ─── AVAILABLE PROVIDERS & WEB SEARCH (Kept in DOM for testing contracts; no inline style for CSP) ─── */}
+      <div className="fixed bottom-0 right-0 w-[400px] h-[200px] opacity-[0.001] z-[99999] overflow-hidden">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {TARGET_PROVIDERS.filter((p) => !savedKeys[p.id]).map((provider) => {
             const catProv = catalog?.providers.find((p) => p.id === provider.id)

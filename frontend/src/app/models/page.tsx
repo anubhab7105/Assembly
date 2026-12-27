@@ -8,6 +8,8 @@ import {
   startProviderVerificationScheduler,
 } from "@/lib/provider-verification-scheduler"
 import { get } from "idb-keyval"
+import { isDesktopTauriRuntime } from "@/lib/desktop-auth"
+import { env } from "@/lib/env"
 import { globalVault, KEYS_STORE_KEY } from "@/lib/key-vault"
 
 const LS_FALLBACK_KEY = "assembly:keys_local_v4"
@@ -101,12 +103,22 @@ export default function ModelsPage() {
   const openKeyDialog = (nextProvider: CatalogProvider) => {
     setProvider(nextProvider)
     setKeyInput("")
+    if (env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime()) {
+      setMessageTone("warning")
+      setMessage("Desktop key management is not yet available until OS keyring integration (issue #93) is complete.")
+      return
+    }
     setMessage(null)
     setMessageTone("success")
   }
 
   const saveKey = async () => {
     if (!provider || !keyInput.trim() || testing) return
+    if (env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime()) {
+      setMessageTone("warning")
+      setMessage("Desktop key management is not yet available until OS keyring integration (issue #93) is complete.")
+      return
+    }
     const key = keyInput.replace(/[\u200B-\u200D\uFEFF]/g, "").trim()
     setTesting(true)
     setMessage(null)

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { KeysManager } from "./keys-manager";
 import { ToastProvider } from "./ui/toast";
@@ -102,6 +102,15 @@ beforeEach(() => {
   vi.mocked(globalVault.hasLegacyEncrypted).mockResolvedValue(false);
   vi.mocked(globalVault.allKeys).mockResolvedValue({});
   vi.mocked(globalVault.setKey).mockResolvedValue(undefined);
+  vi.mocked(globalVault.clearAll).mockReset();
+  vi.mocked(ApiClient.clearAllKeys).mockReset();
+  vi.mocked(globalVault.initialize).mockClear();
+  vi.mocked(globalVault.setKey).mockClear();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  delete (window as Window & { ASSEMBLY_APP_MODE?: string }).ASSEMBLY_APP_MODE;
 });
 
 describe("KeysManager setup page (FR-30 snapshot)", () => {
@@ -178,6 +187,115 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     await waitFor(() => {
       expect(refreshProviderVerifications).toHaveBeenCalledWith({ force: true });
     });
+  });
+
+  it("gates key management in desktop mode until OS keyring integration (#93)", async () => {
+    (window as Window & { ASSEMBLY_APP_MODE?: string }).ASSEMBLY_APP_MODE = "desktop";
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    const gate = await screen.findByTestId("desktop-keys-unavailable");
+    expect(gate.textContent).toContain("Desktop key management is not yet available");
+    expect(gate.textContent).toContain("#93");
+    expect(screen.queryByTestId("clear-all-keys")).toBeNull();
+    expect(screen.queryByTestId("universal-save")).toBeNull();
+    expect(globalVault.initialize).not.toHaveBeenCalled();
+    expect(globalVault.setKey).not.toHaveBeenCalled();
+    expect(ApiClient.clearAllKeys).not.toHaveBeenCalled();
+  });
+
+  it("clears browser keys without invoking OS keyring bulk delete", async () => {
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+    vi.mocked(globalVault.initialize).mockResolvedValue({
+      keys: { groq: "gsk-saved-canary" },
+      requiresLegacyUnlock: false,
+    });
+    vi.mocked(globalVault.clearAll).mockResolvedValue(undefined);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("clear-all-keys"));
+    await waitFor(() => expect(globalVault.clearAll).toHaveBeenCalledTimes(1));
+    expect(ApiClient.clearAllKeys).not.toHaveBeenCalled();
+  });
+
+  it("does not wipe a concurrent Tavily save when clearAll completes after it", async () => {
+    let resolveClear!: () => void;
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+    vi.mocked(globalVault.initialize).mockResolvedValue({
+      keys: { groq: "gsk-saved-canary" },
+      requiresLegacyUnlock: false,
+    });
+    vi.mocked(globalVault.clearAll).mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveClear = resolve;
+      }),
+    );
+    vi.mocked(globalVault.setKey).mockResolvedValue(undefined);
+    vi.mocked(globalVault.allKeys).mockResolvedValue({ tavily: "tvly-new-canary" });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("clear-all-keys"));
+    fireEvent.change(screen.getByTestId("tavily-input"), { target: { value: "tvly-new-canary" } });
+    fireEvent.click(screen.getByTestId("tavily-save"));
+    await waitFor(() => expect(globalVault.setKey).toHaveBeenCalledWith("tavily", "tvly-new-canary"));
+
+    resolveClear();
+    expect(await screen.findByText("1 Active")).toBeDefined();
+    expect(await screen.findByTestId("provider-card-tavily")).toBeDefined();
+  });
+
+  it("preserves a successful Tavily save when a later Tavily save fails", async () => {
+    let resolveFirstSave!: () => void;
+    let rejectSecondSave!: (err: Error) => void;
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, requiresLegacyUnlock: false });
+    vi.mocked(globalVault.setKey)
+      .mockReturnValueOnce(new Promise<void>((resolve) => { resolveFirstSave = resolve; }))
+      .mockReturnValueOnce(new Promise<void>((_, reject) => { rejectSecondSave = reject; }));
+
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    const input = await screen.findByTestId("tavily-input");
+    fireEvent.change(input, { target: { value: "tvly-first-canary" } });
+    fireEvent.click(screen.getByTestId("tavily-save"));
+    fireEvent.change(input, { target: { value: "tvly-second-canary" } });
+    fireEvent.click(screen.getByTestId("tavily-save"));
+
+    rejectSecondSave(new Error("quota exceeded"));
+    resolveFirstSave();
+    expect(await screen.findByText("1 Active")).toBeDefined();
+    expect(await screen.findByTestId("provider-card-tavily")).toBeDefined();
+  });
+
+  it("avoids inline style attributes on the hidden provider card container", async () => {
+    const { container } = render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+    const geminiCard = await screen.findByTestId("provider-card-gemini");
+    const wrapper = geminiCard.parentElement?.parentElement;
+    expect(wrapper?.getAttribute("style")).toBeNull();
+    expect(container.querySelector("[style]")).toBeNull();
   });
 
   it("shows banner, stepper, copy-link, hint, why line and fallback", async () => {
