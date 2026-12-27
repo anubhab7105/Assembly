@@ -1146,6 +1146,8 @@ describe("KeyVault passphrase protection", () => {
     window.localStorage.removeItem = removeItem
     onTransactionWrite.mockImplementationOnce(() => { throw new Error("quota exceeded") })
     await expect(vault.clearAll()).rejects.toThrow(/may still be saved/)
+    // Settings reads storage again after a failure, so it only shows the keys that are left.
+    expect((await vault.initialize()).keys).toEqual({ groq: CANARY_A, openrouter: "sk-or-CANARY-C3" })
     await vault.clearAll()
     expect(await vault.initialize()).toEqual({ keys: {}, status: "unlocked" })
     expect(savedText()).not.toMatch(/CANARY/)
