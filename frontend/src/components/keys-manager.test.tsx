@@ -7,6 +7,7 @@ import { PROVIDER_VERIFICATION_EVENT, refreshProviderVerifications } from "@/lib
 import { clearProviderVerifications } from "@/lib/provider-verification-store";
 import {
   globalVault,
+  KeyChangeBlockedError,
   KeyStorageError,
   UndoFailedError,
   VaultLockedError,
@@ -491,6 +492,22 @@ describe("Passphrase protection in Settings", () => {
     await waitFor(() => expect(screen.queryByTestId("vault-warning")).toBeNull());
   });
 
+  it("shows a change from another tab at once, without a focus event", async () => {
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: { groq: "gsk-saved-canary" }, status: "passwordless" });
+    renderManager();
+    await screen.findByTestId("remove-groq");
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "locked" });
+    const change = (key: string) =>
+      act(async () => { window.dispatchEvent(new StorageEvent("storage", { key })); });
+
+    await change("assembly:theme");
+    expect(screen.queryByTestId("unlock-prompt")).toBeNull();
+    await change("assembly:keys_in_indexeddb");
+    expect(await screen.findByTestId("unlock-prompt")).toBeDefined();
+    // Such a read moves nothing, or two tabs could keep each other busy.
+    expect(globalVault.initialize).toHaveBeenLastCalledWith({ move: false });
+  });
+
   it("stops showing a test as running when its result was dropped", async () => {
     vi.mocked(globalVault.initialize).mockResolvedValue({ keys: { groq: "gsk-saved-canary" }, status: "passwordless" });
     vi.mocked(globalVault.getKey).mockResolvedValue("gsk-saved-canary");
@@ -499,6 +516,16 @@ describe("Passphrase protection in Settings", () => {
     const detail = { providerId: "groq", keyFingerprint: "fingerprint", status: "unknown" };
     await act(async () => { window.dispatchEvent(new CustomEvent(PROVIDER_VERIFICATION_EVENT, { detail })); });
     await waitFor(() => expect(screen.queryByText(/Testing/)).toBeNull());
+  });
+
+  it("gives the reason when a key can't be removed because localStorage can't be read", async () => {
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: { groq: "gsk-saved-canary" }, status: "passwordless" });
+    renderManager();
+    fireEvent.click(await screen.findByTestId("remove-groq"));
+    vi.mocked(globalVault.removeKey).mockRejectedValue(new KeyChangeBlockedError("Saved keys can't be changed until that works."));
+    fireEvent.click(await screen.findByTestId("confirm-delete-btn"));
+    expect(await screen.findByText("Saved keys can't be changed until that works.")).toBeDefined();
+    expect(screen.queryByText(/Browser storage rejected/)).toBeNull();
   });
 
   it("lets go of the keys and gives the reason when the vault is out of reach", async () => {

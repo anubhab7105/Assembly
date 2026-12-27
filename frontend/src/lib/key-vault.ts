@@ -43,7 +43,8 @@ const VAULT_WRITE_LOCK = "assembly-key-vault-write"
 const CHANGED_ELSEWHERE = "Your saved keys were changed in another tab. Nothing was changed here."
 const PROTECTED_ELSEWHERE = "Passphrase protection was turned on in another tab. Unlock your keys to continue."
 const LEFTOVER_COPY = "Assembly couldn't check or remove old copies of the keys in localStorage. They can be readable text. Clearing this site's data removes them, and also your saved keys and history."
-const READABLE_COPY = "Some keys are still saved as readable text in this browser. Unlock your keys to encrypt them."
+const READABLE_COPY = "Some keys are still saved as readable text in this browser. The next unlock or change encrypts them."
+const UNREADABLE = "localStorage can't be read, so Assembly can't tell whether encrypted keys are saved there. Saved keys can't be changed until that works."
 
 /** Every record that can hold credentials. Switching modes leaves exactly one. */
 const VAULT_STORE_KEYS = [
@@ -90,6 +91,8 @@ type StoredVault = {
   readable: unknown
   /** localStorage has keys that IndexedDB still has to take over. */
   inFallback: boolean
+  /** localStorage couldn't be read, so an encrypted vault there can't be ruled out. */
+  unsure?: boolean
 }
 
 export class KeyStorageError extends Error {
@@ -99,8 +102,16 @@ export class KeyStorageError extends Error {
   }
 }
 
+/** The saved keys can't be changed right now, and the message says why. */
+export class KeyChangeBlockedError extends KeyStorageError {
+  constructor(message: string) {
+    super(message)
+    this.name = "KeyChangeBlockedError"
+  }
+}
+
 /** The keys are encrypted in IndexedDB, but this tab can't use that. */
-export class VaultOutOfReachError extends KeyStorageError {
+export class VaultOutOfReachError extends KeyChangeBlockedError {
   constructor() {
     super("Your saved keys are encrypted in IndexedDB, and this tab can't use it. Nothing was changed. Open Assembly in a new tab, or allow IndexedDB for this site. If neither helps, clearing this site's data removes the keys and your history.")
     this.name = "VaultOutOfReachError"
@@ -435,9 +446,11 @@ export class KeyVault {
         const primary = await get<unknown>(PROTECTED_STORE_KEY)
         const readable = await get<unknown>(KEYS_STORE_KEY)
         setVaultNote(primary !== undefined)
-        const encrypted = primary !== undefined || readable === undefined
-          ? primary
-          : peekFallback(PROTECTED_LS_FALLBACK_KEY)
+        let encrypted = primary
+        let unsure = false
+        if (primary === undefined && readable !== undefined) {
+          try { encrypted = readFallback(PROTECTED_LS_FALLBACK_KEY) } catch { unsure = true }
+        }
         if (encrypted !== undefined) {
           if (primary !== undefined) this.clearOldCopies(LS_FALLBACK_KEY)
           const unmerged = peekFallback(LS_FALLBACK_KEY)
@@ -448,8 +461,11 @@ export class KeyVault {
           }
         }
         if (readable !== undefined) {
-          if (this.oldCopyLeft) this.clearOldCopies()
-          return { encrypted, readable, inFallback: false }
+          // Only copies that this tab left behind in this mode are old. Others can be
+          // keys that a tab without IndexedDB has saved since.
+          if (this.getStatus() !== "passwordless") this.oldCopyLeft = false
+          else if (this.oldCopyLeft && !unsure) this.clearOldCopies()
+          return { encrypted, readable, inFallback: false, unsure }
         }
       }
       return {
@@ -653,6 +669,7 @@ export class KeyVault {
   ): Promise<{ keys: Record<string, string>; session: VaultSession; vault: StoredVault }> {
     const vault = await this.readVault()
     const { encrypted, readable } = vault
+    if (vault.unsure) throw new KeyChangeBlockedError(UNREADABLE)
     if (encrypted === undefined) {
       this.unload("loading")
       throw new VaultLockedError(CHANGED_ELSEWHERE)
@@ -686,12 +703,13 @@ export class KeyVault {
    */
   private async takeOverFallback(keys: Record<string, string>, session: VaultSession): Promise<void> {
     await this.writeProtected(keys, session)
-    if (this.oldCopyLeft) throw new KeyStorageError(`${LEFTOVER_COPY} Saved keys can't be changed until the old copies are gone.`)
+    if (this.oldCopyLeft) throw new KeyChangeBlockedError(`${LEFTOVER_COPY} Saved keys can't be changed until the old copies are gone.`)
   }
 
   /** The latest saved keys, if the vault is still in the mode this tab loaded. */
   private async readLatestKeys(): Promise<Record<string, string>> {
-    const { encrypted, readable, inFallback } = await this.readVault()
+    const { encrypted, readable, inFallback, unsure } = await this.readVault()
+    if (unsure) throw new KeyChangeBlockedError(UNREADABLE)
     if (this.session) {
       const keys = await this.decryptVault(encrypted, readable, this.session)
       if (inFallback) await this.takeOverFallback(keys, this.session)
@@ -719,9 +737,10 @@ export class KeyVault {
     session: VaultSession,
     { readable, inFallback }: StoredVault,
     assertCurrent: () => void,
+    move = true,
   ): Promise<Record<string, string>> {
     assertCurrent()
-    if (readable !== undefined || inFallback) {
+    if (move && (readable !== undefined || inFallback)) {
       try {
         await this.writeProtected(
           keys,
@@ -741,8 +760,12 @@ export class KeyVault {
   /**
    * Reads the saved keys into this tab. It can be called again at any time: an
    * unlocked vault stays unlocked, and changes from other tabs are picked up.
+   *
+   * With `move` off, it leaves records where they are. That is for a read that another
+   * tab's change started: if both tabs tried to move a vault that IndexedDB refuses, each
+   * attempt would start the next one in the other tab.
    */
-  async initialize(): Promise<KeyVaultInitialization> {
+  async initialize({ move = true } = {}): Promise<KeyVaultInitialization> {
     const generation = this.unlockGeneration
     const assertCurrent = () => this.assertUnlockGeneration(generation)
 
@@ -755,8 +778,9 @@ export class KeyVault {
         if (session) {
           try {
             const latest = await this.decryptVault(encrypted, readable, session)
-            const keys = await this.loadProtected(latest, session, vault, assertCurrent)
-            return { keys, status: "unlocked", warning: this.getWarning() }
+            const keys = await this.loadProtected(latest, session, vault, assertCurrent, move)
+            const warning = !move && hasReadableKeys(readable) ? READABLE_COPY : this.getWarning()
+            return { keys, status: "unlocked", warning }
           } catch (error) {
             if (!(error instanceof VaultLockedError)) throw error
           }
@@ -765,10 +789,12 @@ export class KeyVault {
         const warning = hasReadableKeys(readable) ? READABLE_COPY : this.getWarning()
         return { keys: {}, status: "locked", warning }
       }
+      // This tab knows about an encrypted vault, but it can't be read now.
+      if (vault.unsure && ["unlocked", "locked"].includes(this.getStatus())) throw new KeyChangeBlockedError(UNREADABLE)
       if (readable !== undefined) {
         const stored = parseKeys(readable)
         this.load(stored, null)
-        return { keys: stored, status: "passwordless", warning: this.getWarning() }
+        return { keys: stored, status: "passwordless", warning: vault.unsure ? UNREADABLE : this.getWarning() }
       }
 
       const hasOldVault = await this.hasOldVault()
@@ -966,10 +992,10 @@ export class KeyVault {
     })
   }
 
+  /** This runs outside the lock, so a note may be gone again soon. Only a read lets go of the keys. */
   private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return
-    this.assertInReach()
-    throw new VaultLockedError()
+    if (!this.isInReach()) throw new VaultOutOfReachError()
+    if (!this.loaded) throw new VaultLockedError()
   }
 
   async setKey(provider: string, key: string): Promise<void> {
@@ -1051,8 +1077,9 @@ export class KeyVault {
   /** The saved keys, or null if they aren't in the mode or don't fit the passphrase this tab has loaded. */
   private async lookUpKeys(): Promise<Record<string, string> | null> {
     const session = this.session
-    const { encrypted, readable } = await this.readVault()
+    const { encrypted, readable, unsure } = await this.readVault()
     if (!session) return encrypted === undefined && readable !== undefined ? parseKeys(readable) : null
+    if (unsure) throw new KeyChangeBlockedError(UNREADABLE)
     if (!isEncryptedRecord(encrypted, PROTECTED_FORMAT_VERSION)) return null
     const keys = await decryptRecord(encrypted, session.key).catch(() => null)
     return keys && addReadableKeys(keys, readable)
@@ -1077,7 +1104,8 @@ export class KeyVault {
     await this.enqueue(() => withVaultWriteLock(async () => {
       this.assertInReach()
       if (session) {
-        const { encrypted } = await this.readVault()
+        const { encrypted, unsure } = await this.readVault()
+        if (unsure) throw new KeyChangeBlockedError(UNREADABLE)
         await this.decryptVault(encrypted, undefined, session)
         // Readable keys in localStorage go first, or the next unlock brings them back.
         if (this.primaryStoreAvailable && !this.clearOldCopies(PROTECTED_LS_FALLBACK_KEY)) throw new KeyStorageError()
@@ -1091,10 +1119,11 @@ export class KeyVault {
       // showed the keys or an unlock prompt has to know first that another tab
       // didn't put something else there.
       const prompted = !loaded && unloadedStatus !== "loading"
-      const { encrypted, readable } = await this.readVault().catch(error => {
+      const { encrypted, readable, unsure } = await this.readVault().catch(error => {
         if (loaded || prompted) throw error
-        return { encrypted: undefined, readable: undefined }
+        return { encrypted: undefined, readable: undefined, unsure: false }
       })
+      if (prompted && unsure) throw new KeyChangeBlockedError(UNREADABLE)
       if (loaded && encrypted !== undefined) {
         this.unload("locked", vaultSalt(encrypted))
         throw new VaultLockedError(PROTECTED_ELSEWHERE)
@@ -1127,3 +1156,15 @@ export class KeyVault {
 }
 
 export const globalVault = new KeyVault()
+
+/**
+ * Calls `onChange` when another tab changes a key record in localStorage or the note about
+ * encrypted keys in IndexedDB. Returns a function that stops it.
+ */
+export function watchSavedKeys(onChange: () => void): () => void {
+  const onStorage = ({ key }: StorageEvent) => {
+    if (key === null || key === VAULT_NOTE_LS_KEY || VAULT_LS_KEYS.includes(key)) onChange()
+  }
+  window.addEventListener("storage", onStorage)
+  return () => window.removeEventListener("storage", onStorage)
+}

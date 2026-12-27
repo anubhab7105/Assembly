@@ -15,9 +15,10 @@ import {
 import { KeyProtection, VaultUnlock } from "@/components/key-protection"
 import {
   globalVault,
+  KeyChangeBlockedError,
   UndoFailedError,
   VaultLockedError,
-  VaultOutOfReachError,
+  watchSavedKeys,
   type VaultStatus,
 } from "@/lib/key-vault"
 import { env } from "@/lib/env"
@@ -277,9 +278,9 @@ export function KeysManager() {
   }, [])
 
   /** Shows what is saved right now, including changes made in another tab. */
-  const syncVault = React.useCallback(async (providerCatalog: Catalog | null) => {
+  const syncVault = React.useCallback(async (providerCatalog: Catalog | null, options?: { move: boolean }) => {
     try {
-      const { keys, status, warning } = await globalVault.initialize()
+      const { keys, status, warning } = await globalVault.initialize(options)
       setVaultStatus(status)
       updatePrompt()
       setVaultError(null)
@@ -312,8 +313,8 @@ export function KeysManager() {
   }, [syncVault])
 
   /** Reads the vault again. The page is only updated if another tab changed something. */
-  const refresh = React.useCallback(async () => {
-    const vault = await globalVault.initialize().catch(showReadFailure)
+  const refresh = React.useCallback(async (options?: { move: boolean }) => {
+    const vault = await globalVault.initialize(options).catch(showReadFailure)
     if (!vault) return
     setVaultError(null)
     setVaultWarning(vault.warning ?? null)
@@ -323,14 +324,18 @@ export function KeysManager() {
       && JSON.stringify(vault.keys) === JSON.stringify(savedKeys)
     ) return
     setPendingDelete(null)
-    await syncVault(catalog)
+    await syncVault(catalog, options)
   }, [catalog, prompt.vault, savedKeys, showReadFailure, syncVault, vaultStatus])
 
   // Another tab can change the keys or the passphrase while this one is in the background.
   useEffect(() => {
     const onFocus = () => void refresh()
     window.addEventListener("focus", onFocus)
-    return () => window.removeEventListener("focus", onFocus)
+    const stopWatching = watchSavedKeys(() => void refresh({ move: false }))
+    return () => {
+      window.removeEventListener("focus", onFocus)
+      stopWatching()
+    }
   }, [refresh])
 
   /** After a change that worked, an older error or warning may no longer apply. */
@@ -345,7 +350,7 @@ export function KeysManager() {
   /** Shows why a change failed and what is really saved. A vault that another tab changed has its own reason. */
   const reportVaultFailure = React.useCallback(async (error: unknown, title: string, description: string) => {
     const partial = error instanceof UndoFailedError
-    const ownReason = partial || error instanceof VaultLockedError || error instanceof VaultOutOfReachError
+    const ownReason = partial || error instanceof VaultLockedError || error instanceof KeyChangeBlockedError
     toast({
       title: partial ? "Check your saved keys" : title,
       description: ownReason ? error.message : description,
