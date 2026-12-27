@@ -9,7 +9,7 @@ vi.mock("./api-client", () => ({
 
 vi.mock("./key-vault", () => ({
   globalVault: {
-    isSaved: vi.fn(),
+    whileSaved: vi.fn(),
     isUnlocked: vi.fn(),
     allKeys: vi.fn(),
     getKey: vi.fn(),
@@ -62,12 +62,19 @@ const catalog = {
   ],
 } as unknown as Catalog;
 
+/** The key is still saved, so the vault runs the action. */
+const whileSaved: typeof globalVault.whileSaved = async (_provider, _key, action) => {
+  await action();
+  return true;
+};
+const unreadable = async () => { throw new Error("storage blocked"); };
+
 describe("provider verification refresh scheduler", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
     vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
-    vi.mocked(globalVault.isSaved).mockResolvedValue(true);
+    vi.mocked(globalVault.whileSaved).mockImplementation(whileSaved);
     vi.mocked(globalVault.allKeys).mockResolvedValue({
       groq: "groq-test-key",
       openrouter: "openrouter-test-key",
@@ -171,23 +178,49 @@ describe("provider verification refresh scheduler", () => {
   });
 
   it.each([
-    ["another tab replaced or removed it", async () => false],
-    ["the keys are locked while it is looked up", async () => {
+    ["another tab replaced or removed it", (async () => false) as typeof whileSaved, ["unknown"]],
+    ["the keys are locked while it is looked up", (async (provider, key, action) => {
       vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
-      return true;
-    }],
-  ])("does not send a key when %s", async (_case, isSaved) => {
-    vi.mocked(globalVault.isSaved).mockImplementationOnce(isSaved);
+      return whileSaved(provider, key, action);
+    }) as typeof whileSaved, []],
+  ])("does not send a key when %s", async (_case, lookUp, shown) => {
+    vi.mocked(globalVault.whileSaved).mockImplementationOnce(lookUp);
+    const statuses: string[] = [];
+    const onUpdate = (event: Event) => statuses.push((event as CustomEvent<{ status: string }>).detail.status);
+    window.addEventListener(PROVIDER_VERIFICATION_EVENT, onUpdate);
 
     const summary = await refreshProviderVerifications({ providerId: "groq" });
+    window.removeEventListener(PROVIDER_VERIFICATION_EVENT, onUpdate);
 
-    expect(globalVault.isSaved).toHaveBeenCalledWith("groq", "groq-test-key");
-    expect(summary.checked).toBe(0);
+    expect(statuses).toEqual(shown);
+    expect(globalVault.whileSaved).toHaveBeenCalledWith("groq", "groq-test-key", expect.any(Function));
+    expect(summary).toEqual({ checked: 0, reused: 0, failed: 0, unavailable: false });
     expect(ApiClient.testKey).not.toHaveBeenCalled();
   });
 
+  it("starts a check and saves its result while no other tab can change the key", async () => {
+    const order: string[] = [];
+    vi.mocked(globalVault.whileSaved).mockImplementation(async (provider, key, action) => {
+      order.push("look up");
+      await action();
+      order.push("let go");
+      return true;
+    });
+    vi.mocked(ApiClient.testKey).mockImplementation(async () => {
+      order.push("send");
+      await new Promise(resolve => setTimeout(resolve, 5));
+      order.push("answer");
+      return { status: "valid", verification: metadata };
+    });
+    vi.mocked(saveProviderVerification).mockImplementation(async () => { order.push("save"); });
+
+    await refreshProviderVerifications({ providerId: "groq" });
+
+    expect(order).toEqual(["look up", "send", "let go", "answer", "look up", "save", "let go"]);
+  });
+
   it("says that checks are unavailable when the saved keys can't be read", async () => {
-    vi.mocked(globalVault.isSaved).mockRejectedValue(new Error("storage blocked"));
+    vi.mocked(globalVault.whileSaved).mockImplementation(unreadable);
 
     const summary = await refreshProviderVerifications();
 
@@ -196,10 +229,10 @@ describe("provider verification refresh scheduler", () => {
   });
 
   it.each([
-    ["drops it when another tab saved a new key", async () => false, ["testing"]],
-    ["shows it when the saved keys can't be read", async () => { throw new Error("storage blocked"); }, ["testing", "invalid"]],
-  ])("does not save a late result but %s", async (_case, isSavedAfterwards, shown) => {
-    vi.mocked(globalVault.isSaved).mockResolvedValueOnce(true).mockImplementationOnce(isSavedAfterwards);
+    ["drops it when another tab saved a new key", async () => false, ["testing", "unknown"], 0],
+    ["shows it when the saved keys can't be read", unreadable, ["testing", "invalid"], 1],
+  ])("does not save a late result but %s", async (_case, lookUp, shown, failed) => {
+    vi.mocked(globalVault.whileSaved).mockImplementationOnce(whileSaved).mockImplementationOnce(lookUp);
     vi.mocked(ApiClient.testKey).mockResolvedValue({ status: "invalid" });
     const statuses: string[] = [];
     const onUpdate = (event: Event) => statuses.push((event as CustomEvent<{ status: string }>).detail.status);
@@ -209,7 +242,7 @@ describe("provider verification refresh scheduler", () => {
     window.removeEventListener(PROVIDER_VERIFICATION_EVENT, onUpdate);
 
     expect(statuses).toEqual(shown);
-    expect(summary).toMatchObject({ checked: 1, failed: shown.length - 1 });
+    expect(summary).toMatchObject({ checked: 1, failed });
     expect(saveProviderVerification).not.toHaveBeenCalled();
   });
 

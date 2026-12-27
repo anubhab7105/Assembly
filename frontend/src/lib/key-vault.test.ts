@@ -1166,6 +1166,7 @@ describe("KeyVault passphrase protection", () => {
       [fresh, () => fresh.clearAll()],
     ] as const) {
       await expect(action()).rejects.toBeInstanceOf(VaultOutOfReachError)
+      await expect(tab.allKeys()).rejects.toBeInstanceOf(VaultOutOfReachError)
       expect(tab.getStatus()).toBe("loading")
     }
     expect(savedText()).toBe(before)
@@ -1179,51 +1180,52 @@ describe("KeyVault passphrase protection", () => {
   })
 
   it("tells whether a key is still saved without changing what a tab has loaded", async () => {
+    const isSaved = (tab: KeyVault, key: string) => tab.whileSaved("groq", key, () => undefined)
     const [vault, other] = [new KeyVault(), new KeyVault()]
-    expect(await vault.isSaved("groq", CANARY_A)).toBe(false)
+    expect(await isSaved(vault, CANARY_A)).toBe(false)
     await vault.initialize()
     await other.initialize()
     await other.setKey("groq", CANARY_A)
-    expect(await vault.isSaved("groq", CANARY_A)).toBe(true)
+    expect(await isSaved(vault, CANARY_A)).toBe(true)
     expect(await vault.allKeys()).toEqual({})
 
     await other.enableProtection(PASS)
     // An older version saved the key as readable text again, but this tab is in the wrong mode.
     store.set(KEYS_STORE_KEY, { groq: CANARY_A })
-    expect(await vault.isSaved("groq", CANARY_A)).toBe(false)
+    expect(await isSaved(vault, CANARY_A)).toBe(false)
     expect(vault.getStatus()).toBe("passwordless")
     await vault.initialize()
     await vault.unlock(PASS)
-    expect(await vault.isSaved("groq", CANARY_A)).toBe(true)
+    expect(await isSaved(vault, CANARY_A)).toBe(true)
 
     // Another tab replaces the key, then changes the passphrase, then turns protection off.
     await other.setKey("groq", "gsk-newer-key")
-    expect(await vault.isSaved("groq", CANARY_A)).toBe(false)
-    expect(await vault.isSaved("groq", "gsk-newer-key")).toBe(true)
+    expect(await isSaved(vault, CANARY_A)).toBe(false)
+    expect(await isSaved(vault, "gsk-newer-key")).toBe(true)
     await other.changePassphrase(PASS, NEW_PASS)
     store.set(KEYS_STORE_KEY, { groq: "gsk-newer-key" })
-    expect(await vault.isSaved("groq", "gsk-newer-key")).toBe(false)
+    expect(await isSaved(vault, "gsk-newer-key")).toBe(false)
     await other.disableProtection(NEW_PASS)
-    expect(await vault.isSaved("groq", "gsk-newer-key")).toBe(false)
+    expect(await isSaved(vault, "gsk-newer-key")).toBe(false)
     expect(vault.getStatus()).toBe("unlocked")
     await expect(vault.setKey("tavily", CANARY_B)).rejects.toThrow(/changed in another tab/)
 
     vi.mocked(get).mockRejectedValueOnce(new Error("read failed"))
-    await expect(other.isSaved("groq", "gsk-newer-key")).rejects.toThrow(/couldn't be read/)
-    expect(await other.isSaved("groq", "gsk-newer-key")).toBe(true)
+    await expect(isSaved(other, "gsk-newer-key")).rejects.toThrow(/couldn't be read/)
+    expect(await isSaved(other, "gsk-newer-key")).toBe(true)
     await other.lock()
     await other.clearAll()
     await vault.initialize()
-    expect(await vault.isSaved("groq", "gsk-newer-key")).toBe(false)
+    expect(await isSaved(vault, "gsk-newer-key")).toBe(false)
 
     // A tab without IndexedDB only looks. It lets go of its keys with the next real read.
     vi.stubGlobal("indexedDB", undefined)
     const withoutIndexedDb = new KeyVault()
     await withoutIndexedDb.initialize()
     await withoutIndexedDb.setKey("groq", CANARY_A)
-    expect(await withoutIndexedDb.isSaved("groq", CANARY_A)).toBe(true)
+    expect(await isSaved(withoutIndexedDb, CANARY_A)).toBe(true)
     localStorageBag.set(NOTE_LS_KEY, "true")
-    expect(await withoutIndexedDb.isSaved("groq", CANARY_A)).toBe(false)
+    expect(await isSaved(withoutIndexedDb, CANARY_A)).toBe(false)
     expect(await withoutIndexedDb.allKeys()).toEqual({ groq: CANARY_A })
   })
 
@@ -1253,6 +1255,28 @@ describe("KeyVault passphrase protection", () => {
     window.localStorage.setItem = setItem
     await vault.setKey("tavily", CANARY_B)
     expect([...localStorageBag.keys()]).toEqual([NOTE_LS_KEY])
+  })
+
+  it("finishes work for a saved key before another tab can replace it", async () => {
+    const vault = await openProtectedTab()
+    const other = new KeyVault()
+    await other.initialize()
+    await other.unlock(PASS)
+    const order: string[] = []
+    const work = vault.whileSaved("groq", CANARY_A, async () => {
+      order.push("started")
+      await new Promise(resolve => setTimeout(resolve, 5))
+      order.push("finished")
+    })
+    const change = other.setKey("groq", "gsk-newer-key").then(() => { order.push("replaced") })
+    expect(await work).toBe(true)
+    await change
+    expect(order).toEqual(["started", "finished", "replaced"])
+
+    const action = vi.fn()
+    expect(await vault.whileSaved("groq", CANARY_A, action)).toBe(false)
+    expect(action).not.toHaveBeenCalled()
+    await expect(vault.whileSaved("groq", "gsk-newer-key", () => { throw new Error("no") })).rejects.toThrow("no")
   })
 
   it("puts the note for tabs without IndexedDB right again", async () => {

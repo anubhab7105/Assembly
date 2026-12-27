@@ -967,7 +967,9 @@ export class KeyVault {
   }
 
   private async ensureLoaded(): Promise<void> {
-    if (!this.loaded) throw new VaultLockedError()
+    if (this.loaded) return
+    this.assertInReach()
+    throw new VaultLockedError()
   }
 
   async setKey(provider: string, key: string): Promise<void> {
@@ -1032,19 +1034,28 @@ export class KeyVault {
 
   /**
    * Reads storage to see whether exactly this key is still saved, because another tab may
-   * have replaced or removed it. The keys and the mode this tab has loaded stay as they are.
-   * Throws if storage can't be read.
+   * have replaced or removed it. If it is, `action` runs before any tab can change that.
+   * The keys and the mode this tab has loaded stay as they are. Returns whether the key is
+   * saved, and throws if storage can't be read.
    */
-  async isSaved(provider: string, key: string): Promise<boolean> {
+  async whileSaved(provider: string, key: string, action: () => void | Promise<void>): Promise<boolean> {
     return withVaultWriteLock(async () => {
       if (!this.loaded || !this.isInReach()) return false
-      const session = this.session
-      const { encrypted, readable } = await this.readVault()
-      if (!session) return encrypted === undefined && readable !== undefined && parseKeys(readable)[provider] === key
-      if (!isEncryptedRecord(encrypted, PROTECTED_FORMAT_VERSION)) return false
-      const keys = await decryptRecord(encrypted, session.key).catch(() => null)
-      return keys !== null && addReadableKeys(keys, readable)[provider] === key
+      const saved = await this.lookUpKeys()
+      if (saved?.[provider] !== key) return false
+      await action()
+      return true
     })
+  }
+
+  /** The saved keys, or null if they aren't in the mode or don't fit the passphrase this tab has loaded. */
+  private async lookUpKeys(): Promise<Record<string, string> | null> {
+    const session = this.session
+    const { encrypted, readable } = await this.readVault()
+    if (!session) return encrypted === undefined && readable !== undefined ? parseKeys(readable) : null
+    if (!isEncryptedRecord(encrypted, PROTECTED_FORMAT_VERSION)) return null
+    const keys = await decryptRecord(encrypted, session.key).catch(() => null)
+    return keys && addReadableKeys(keys, readable)
   }
 
   /** Drops the keys and the derived key from this tab. Other tabs aren't affected. */

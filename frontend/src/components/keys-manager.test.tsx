@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { KeysManager } from "./keys-manager";
 import { ToastProvider } from "./ui/toast";
 import { ApiClient } from "@/lib/api-client";
-import { refreshProviderVerifications } from "@/lib/provider-verification-scheduler";
+import { PROVIDER_VERIFICATION_EVENT, refreshProviderVerifications } from "@/lib/provider-verification-scheduler";
 import { clearProviderVerifications } from "@/lib/provider-verification-store";
 import {
   globalVault,
@@ -44,6 +44,7 @@ vi.mock("@/lib/provider-verification-store", async (importOriginal) => {
   return {
     ...actual,
     clearProviderVerifications: vi.fn().mockResolvedValue(undefined),
+    getProviderKeyFingerprint: vi.fn().mockResolvedValue("fingerprint"),
     getProviderVerification: vi.fn().mockResolvedValue(null),
     isProviderVerificationDue: vi.fn().mockReturnValue(true),
   };
@@ -488,6 +489,16 @@ describe("Passphrase protection in Settings", () => {
     fireEvent.click(screen.getByTestId("tavily-save"));
     await waitFor(() => expect(globalVault.setKey).toHaveBeenCalledWith("tavily", "tvly-canary"));
     await waitFor(() => expect(screen.queryByTestId("vault-warning")).toBeNull());
+  });
+
+  it("stops showing a test as running when its result was dropped", async () => {
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: { groq: "gsk-saved-canary" }, status: "passwordless" });
+    vi.mocked(globalVault.getKey).mockResolvedValue("gsk-saved-canary");
+    renderManager();
+    await waitFor(() => expect(screen.getByTestId("test-result-groq").textContent).toContain("Testing"));
+    const detail = { providerId: "groq", keyFingerprint: "fingerprint", status: "unknown" };
+    await act(async () => { window.dispatchEvent(new CustomEvent(PROVIDER_VERIFICATION_EVENT, { detail })); });
+    await waitFor(() => expect(screen.queryByText(/Testing/)).toBeNull());
   });
 
   it("lets go of the keys and gives the reason when the vault is out of reach", async () => {
