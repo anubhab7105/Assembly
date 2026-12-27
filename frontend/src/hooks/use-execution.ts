@@ -8,10 +8,13 @@ import { buildValidatedWebSocketUrl } from "@/lib/websocket-url"
 import { storage, type HistoryRecord } from "@/lib/storage"
 import { liveRun, type LiveRunSnapshot } from "@/lib/live-run"
 import {
+  citationMetadata,
   normalizeAgentState,
+  normalizeClaimAssessments,
   normalizeConfidenceLabel,
   normalizeDisagreement,
   normalizeTeamMembers,
+  normalizeVerificationSummary,
   openDisagreement,
   resolveDisagreements,
   type ProgressEvent,
@@ -25,8 +28,9 @@ import {
   type QuotaWarningData,
   type RoundData,
   type ActivityFeedEntry,
+  type ClaimAssessmentData,
+  type VerificationSummaryData,
 } from "@/lib/events"
-import { citationMetadata } from "@/lib/events"
 import {
   consensusMetricsFromEvent,
   normalizeConsensusMetrics,
@@ -57,6 +61,7 @@ export interface ExecutionState {
   disagreements: DisagreementData[]
   sources: SourceData[]
   retrievedSources?: SourceData[]
+  claimAssessments?: ClaimAssessmentData[]
   timerSeconds: number | null
   finalAnswer: string | null
   confidence: "High" | "Moderate" | "Low" | null
@@ -79,13 +84,7 @@ export interface ExecutionState {
     modelFamilies: string[] | null
     familyCount: number | null
     resolvedDisagreementCount: number | null
-    verification: {
-      agents?: number
-      families?: number
-      rounds?: number
-      disagreements_resolved?: number
-      sources_verified?: number
-    } | null
+    verification: VerificationSummaryData | null
   } | null
 }
 
@@ -117,6 +116,7 @@ export const initialState: ExecutionState = {
   disagreements: [],
   sources: [],
   retrievedSources: [],
+  claimAssessments: [],
   timerSeconds: null,
   finalAnswer: null,
   confidence: null,
@@ -164,6 +164,7 @@ export function executionStateFromHistory(
       : Array.isArray(h.sources)
         ? h.sources.map(citationMetadata)
         : [],
+    claimAssessments: normalizeClaimAssessments(h.claimAssessments) ?? [],
     degradedMode: h.degraded === true,
     missingRoles: Array.isArray(h.missingRoles) ? h.missingRoles : [],
     warnings: Array.isArray(h.warnings) ? h.warnings : [],
@@ -349,6 +350,8 @@ export function applyProgressEvent(
       }
       next.missingRoles = Array.isArray(compData.missing_roles) ? compData.missing_roles : []
       next.warnings = Array.isArray(compData.warnings) ? compData.warnings : []
+      const normalizedVerification = normalizeVerificationSummary(compData.verification)
+      next.claimAssessments = normalizeClaimAssessments(compData.claim_assessments) ?? []
       next.summary = {
         agentCount: compData.agent_count ?? null,
         providers: compData.providers_used ?? null,
@@ -356,12 +359,12 @@ export function applyProgressEvent(
         tokens: compData.tokens_used ?? null,
         elapsedSeconds: compData.elapsed_seconds ?? null,
         modelFamilies: null,
-        familyCount: compData.verification?.families ?? null,
+        familyCount: normalizedVerification?.families ?? null,
         resolvedDisagreementCount:
           compData.resolved_disagreement_count ??
-          compData.verification?.disagreements_resolved ??
+          normalizedVerification?.disagreements_resolved ??
           null,
-        verification: compData.verification ?? null,
+        verification: normalizedVerification ?? null,
       }
       if (next.degradedMode) {
         const missingLabel =

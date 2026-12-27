@@ -1,4 +1,11 @@
-import type { SourceData, ActivityFeedEntry } from "./events"
+import {
+  normalizeClaimAssessments,
+  normalizeVerificationSummary,
+  type ActivityFeedEntry,
+  type ClaimAssessmentData,
+  type SourceData,
+  type VerificationSummaryData,
+} from "./events"
 import {
   normalizeConsensusMetrics,
   normalizeCritiqueActivityList,
@@ -68,13 +75,9 @@ export interface HistoryRecord {
   /** Distinct model families used by the completed team, when known. */
   modelFamilies?: string[]
   /** Verification summary captured by the orchestrator when the run completed. */
-  verification?: {
-    agents?: number
-    families?: number
-    rounds?: number
-    disagreements_resolved?: number
-    sources_verified?: number
-  }
+  verification?: VerificationSummaryData
+  /** Bounded claim-source assessments captured when the run completed; omitted for legacy histories. */
+  claimAssessments?: ClaimAssessmentData[]
   /** Backend consensus values from the final evaluation; omitted when not recorded. */
   consensusMetrics?: ConsensusMetrics
   /** Critique calls per round. `[]` means none ran; omitted when not recorded. */
@@ -451,25 +454,13 @@ function normalizeHistory(
   if (Array.isArray(value.modelFamilies) && value.modelFamilies.every((item) => typeof item === "string")) {
     record.modelFamilies = [...new Set(value.modelFamilies)]
   }
-  if (
-    isRecord(value.verification) &&
-    Object.entries(value.verification).every(([key, metric]) =>
-      ["agents", "families", "rounds", "disagreements_resolved", "sources_verified"].includes(key)
-        ? typeof metric === "number" && Number.isFinite(metric) && metric >= 0
-        : false
-    )
-  ) {
-    record.verification = {
-      ...(typeof value.verification.agents === "number" ? { agents: value.verification.agents } : {}),
-      ...(typeof value.verification.families === "number" ? { families: value.verification.families } : {}),
-      ...(typeof value.verification.rounds === "number" ? { rounds: value.verification.rounds } : {}),
-      ...(typeof value.verification.disagreements_resolved === "number"
-        ? { disagreements_resolved: value.verification.disagreements_resolved }
-        : {}),
-      ...(typeof value.verification.sources_verified === "number"
-        ? { sources_verified: value.verification.sources_verified }
-        : {}),
-    }
+  const normalizedVerification = normalizeVerificationSummary(value.verification)
+  if (normalizedVerification) {
+    record.verification = normalizedVerification
+  }
+  const normalizedClaimAssessments = normalizeClaimAssessments(value.claimAssessments)
+  if (normalizedClaimAssessments && normalizedClaimAssessments.length > 0) {
+    record.claimAssessments = normalizedClaimAssessments
   }
   const consensusMetrics = normalizeConsensusMetrics(value.consensusMetrics)
   if (consensusMetrics) record.consensusMetrics = consensusMetrics

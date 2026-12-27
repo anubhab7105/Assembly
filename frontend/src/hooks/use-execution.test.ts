@@ -3,7 +3,7 @@ import { renderHook, act, waitFor } from "@testing-library/react"
 import { useExecution, buildLiveRunExecutionState, executionStateFromHistory } from "./use-execution"
 import { env } from "@/lib/env"
 import { liveRun } from "@/lib/live-run"
-import type { ActivityFeedEntry, ProgressEvent } from "@/lib/events"
+import { summarizeEvidenceState, type ActivityFeedEntry, type ProgressEvent } from "@/lib/events"
 
 // Mock WebSocket
 class MockWebSocket {
@@ -1285,6 +1285,133 @@ describe("useExecution hook", () => {
     expect(result.current.warnings).toEqual(["Degraded execution: unavailable role(s): critic."])
     expect(result.current.confidence).toBe("Moderate")
     expect(result.current.feed[0]?.type).toBe("warning")
+  })
+
+  it("propagates claim_assessments and verification counts from execution.completed and history", () => {
+    const { result } = renderHook(() => useExecution("exec_verified"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.completed",
+        execution_id: "exec_verified",
+        seq: 1,
+        state: "completed",
+        timestamp: new Date().toISOString(),
+        data: {
+          status: "completed",
+          answer: "Claim A [1] and Claim B [2].",
+          sources: [
+            { title: "Doc 1", url: "https://alpha.example/doc1" },
+            { title: "Doc 2", url: "https://beta.example/doc2" },
+          ],
+          confidence_label: "High",
+          verification: {
+            agents: 3,
+            families: 3,
+            rounds: 2,
+            disagreements_resolved: 1,
+            sources_verified: 1,
+            sources_cited: 2,
+            sources_contradicted: 1,
+            claims_supported: 1,
+            claims_contradicted: 1,
+            claims_insufficient: 0,
+            claims_not_assessed: 0,
+            claims_corroborated: 0,
+          },
+          claim_assessments: [
+            {
+              claim_id: "claim-1",
+              claim: "Claim A",
+              source_id: "pool-1",
+              citation_number: 1,
+              status: "supported",
+              reason: "Doc 1 confirms Claim A.",
+              corroborated: false,
+            },
+            {
+              claim_id: "claim-2",
+              claim: "Claim B",
+              source_id: "pool-2",
+              citation_number: 2,
+              status: "contradicted",
+              reason: "Doc 2 contradicts Claim B.",
+              corroborated: false,
+            },
+          ],
+        },
+      })
+    })
+
+    expect(result.current.claimAssessments).toHaveLength(2)
+    expect(result.current.claimAssessments?.[1]?.status).toBe("contradicted")
+    expect(result.current.summary?.verification?.sources_cited).toBe(2)
+    expect(result.current.summary?.verification?.claims_contradicted).toBe(1)
+
+    const summary = summarizeEvidenceState(
+      result.current.summary?.verification,
+      result.current.claimAssessments,
+      result.current.sources.length,
+    )
+    expect(summary.tone).toBe("contradicted")
+    expect(summary.shortLabel).toBe("Contradicted (1)")
+
+    const restored = executionStateFromHistory({
+      id: "hist_verified",
+      question: "Q",
+      answer: "Claim A [1]",
+      status: "completed",
+      created_at: new Date().toISOString(),
+      minutes: 5,
+      sources: [{ title: "Doc 1", url: "https://alpha.example/doc1" }],
+      verification: {
+        sources_cited: 1,
+        sources_verified: 1,
+        claims_supported: 1,
+        claims_corroborated: 0,
+      },
+      claimAssessments: [
+        {
+          claim_id: "claim-1",
+          claim: "Claim A",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "supported",
+          reason: "Confirmed.",
+          corroborated: false,
+        },
+      ],
+    })
+    expect(restored.claimAssessments).toHaveLength(1)
+    const singleSourceSummary = summarizeEvidenceState(
+      restored.summary?.verification,
+      restored.claimAssessments,
+      restored.sources.length,
+    )
+    expect(singleSourceSummary.tone).toBe("supported")
+    expect(singleSourceSummary.shortLabel).toBe("1/1 cited supported")
+    expect(singleSourceSummary.detail).toContain("single source")
+    expect(singleSourceSummary.detail).not.toContain("100%")
+
+    // Legacy history without Phase 3 fields resolves cleanly to Not assessed.
+    const legacy = executionStateFromHistory({
+      id: "hist_legacy",
+      question: "Legacy Q",
+      answer: "Answer [1]",
+      status: "completed",
+      created_at: new Date().toISOString(),
+      minutes: 5,
+      sources: [{ title: "Old Doc", url: "https://old.example/doc" }],
+      verification: { agents: 3, sources_verified: 0 },
+    })
+    expect(legacy.claimAssessments).toEqual([])
+    const legacySummary = summarizeEvidenceState(
+      legacy.summary?.verification,
+      legacy.claimAssessments,
+      legacy.sources.length,
+    )
+    expect(legacySummary.tone).toBe("not_assessed")
+    expect(legacySummary.shortLabel).toBe("Not assessed")
   })
 
 })
