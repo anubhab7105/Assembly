@@ -644,6 +644,8 @@ class BaseStorage implements StorageService {
   }
 
   async listHistory(): Promise<HistoryRecord[]> {
+    // The entry of a run that has just started may still be on its way into storage.
+    await this.historyLock
     const items = (await idbGet<unknown>("history", true)) ?? []
     if (!Array.isArray(items)) return []
     return items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)

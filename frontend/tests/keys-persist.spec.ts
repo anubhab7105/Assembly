@@ -229,6 +229,43 @@ async function ignoreOtherTabs(page: Page) {
   })
 }
 
+/**
+ * From its next load on, the page runs as the desktop app, where a run needs a ticket first.
+ * `ending` is what happens while it waits for one.
+ */
+async function mockDesktopApp(page: Page, ending: "granted" | "refused" | "new chat") {
+  await page.addInitScript((outcome) => {
+    const order: string[] = []
+    const entries: unknown[] = []
+    const send = window.fetch.bind(window)
+    window.fetch = (input, init) => {
+      if (String(input).endsWith("/api/run")) order.push("run sent")
+      return send(input, init)
+    }
+    const { put } = IDBObjectStore.prototype
+    IDBObjectStore.prototype.put = function (value, name) {
+      if (name === "history") entries.push(value)
+      return put.call(this, value, name)
+    }
+    const paths: Record<string, string> = { catalog: "catalog", preflight: "preflight", keys_test: "keys/test" }
+    const invoke = async (command: string, args?: { operation: { op: string; body?: unknown } }) => {
+      if (command === "mint_desktop_run_ticket") {
+        void navigator.locks.request("assembly-key-vault-write", () => { order.push("keys changed") })
+        await new Promise(resolve => setTimeout(resolve, 300))
+        if (outcome === "refused") throw new Error("There is no ticket")
+        if (outcome === "new chat") window.dispatchEvent(new Event("assembly:new-chat"))
+        order.push("ticket")
+        return { ticket: "e2e-run-ticket", expires_in: 30, scope: "run_stream", api_url: "http://127.0.0.1:45123" }
+      }
+      if (command !== "desktop_backend_request" || !args) return { running: false }
+      const { op, body } = args.operation
+      const response = await send(`/api/${paths[op]}`, body ? { method: "POST", body: JSON.stringify(body) } : {})
+      return { status: response.status, status_text: response.statusText, body: await response.text() }
+    }
+    Object.assign(window, { __order: order, __entries: entries, __TAURI__: { core: { invoke } } })
+  }, ending)
+}
+
 async function unlock(page: Page, passphrase: string) {
   await page.getByTestId("unlock-passphrase").fill(passphrase)
   await page.getByTestId("unlock-submit").click()
@@ -696,6 +733,8 @@ test.describe("Optional passphrase protection", () => {
     await other.goto("/settings")
     await expect(other.getByTestId("remove-groq")).toBeVisible({ timeout: 10000 })
     await saveKey(other, "groq", "gsk-CANARY-NEWER")
+    // The result of the old key is still shown until the new one is saved.
+    await expect.poll(() => savedText(other)).toContain("gsk-CANARY-NEWER")
     await other.getByTestId("remove-openrouter").click()
     await other.getByTestId("confirm-delete-btn").click()
     await expect(other.getByTestId("remove-openrouter")).toHaveCount(0)
@@ -829,8 +868,11 @@ test.describe("Optional passphrase protection", () => {
       await page.route(`**/api/${path}`, async route => {
         // If the page kept the lock until the answer, this would never return.
         await page.evaluate(() => navigator.locks.request("assembly-key-vault-write", {}, () => undefined))
-        if (path === "run") await route.abort()
-        else await route.fulfill({ json: { feasible: true, feasible_tier: 5 } })
+        if (path === "run") {
+          // A reload has to find a run that is still going, so its entry can't wait for the answer.
+          await page.waitForFunction(() => (window as unknown as { __entrySaved: boolean }).__entrySaved)
+          await route.abort()
+        } else await route.fulfill({ json: { feasible: true, feasible_tier: 5 } })
       })
     }
     await page.goto("/settings")
@@ -841,14 +883,12 @@ test.describe("Optional passphrase protection", () => {
     await page.locator("#research-question").fill("Is the lock held?")
 
     await page.evaluate(() => {
-      const target = window as unknown as { __sent: Record<string, { locked: boolean; entrySaved: boolean }> }
-      target.__sent = {}
+      const target = Object.assign(window, { __locked: {} as Record<string, boolean>, __entrySaved: false })
       let locked = false
-      let entrySaved = false
       const { put } = IDBObjectStore.prototype
       IDBObjectStore.prototype.put = function (value, name) {
         const request = put.call(this, value, name)
-        if (name === "history") request.transaction?.addEventListener("complete", () => { entrySaved = true })
+        if (name === "history") request.transaction?.addEventListener("complete", () => { target.__entrySaved = true })
         return request
       }
       const request = navigator.locks.request.bind(navigator.locks)
@@ -859,7 +899,7 @@ test.describe("Optional passphrase protection", () => {
         })) as typeof navigator.locks.request
       const send = window.fetch.bind(window)
       window.fetch = (input, init) => {
-        target.__sent[new URL(String(input), window.location.href).pathname] = { locked, entrySaved }
+        target.__locked[new URL(String(input), window.location.href).pathname] = locked
         return send(input, init)
       }
     })
@@ -868,10 +908,9 @@ test.describe("Optional passphrase protection", () => {
     await expect(page).toHaveURL(/\/chat\?id=local-.+/, { timeout: 15000 })
     // The button is back once the route has ended the run.
     await expect(start).toBeVisible()
-    // A reload finds the run only if its history entry is saved before the request.
-    expect(await page.evaluate(() => (window as unknown as { __sent: unknown }).__sent)).toMatchObject({
-      "/api/preflight": { locked: true, entrySaved: false },
-      "/api/run": { locked: true, entrySaved: true },
+    expect(await page.evaluate(() => (window as unknown as { __locked: unknown }).__locked)).toMatchObject({
+      "/api/preflight": true,
+      "/api/run": true,
     })
   })
 
@@ -881,28 +920,7 @@ test.describe("Optional passphrase protection", () => {
     await saveKey(page, "groq", CANARY_GROQ)
     await saveKey(page, "openrouter", CANARY_OPENROUTER)
 
-    await page.addInitScript(() => {
-      const order: string[] = []
-      const send = window.fetch.bind(window)
-      window.fetch = (input, init) => {
-        if (String(input).endsWith("/api/run")) order.push("run sent")
-        return send(input, init)
-      }
-      const paths: Record<string, string> = { catalog: "catalog", preflight: "preflight", keys_test: "keys/test" }
-      const invoke = async (command: string, args?: { operation: { op: string; body?: unknown } }) => {
-        if (command === "mint_desktop_run_ticket") {
-          void navigator.locks.request("assembly-key-vault-write", () => { order.push("keys changed") })
-          await new Promise(resolve => setTimeout(resolve, 300))
-          order.push("ticket")
-          return { ticket: "e2e-run-ticket", expires_in: 30, scope: "run_stream", api_url: "http://127.0.0.1:45123" }
-        }
-        if (command !== "desktop_backend_request" || !args) return { running: false }
-        const { op, body } = args.operation
-        const response = await send(`/api/${paths[op]}`, body ? { method: "POST", body: JSON.stringify(body) } : {})
-        return { status: response.status, status_text: response.statusText, body: await response.text() }
-      }
-      Object.assign(window, { __order: order, __TAURI__: { core: { invoke } } })
-    })
+    await mockDesktopApp(page, "granted")
     await page.goto("/chat")
     await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
     await page.locator("#research-question").fill("Do the keys wait?")
@@ -910,6 +928,31 @@ test.describe("Optional passphrase protection", () => {
     await expect.poll(() => page.evaluate(() => (window as unknown as { __order: string[] }).__order), { timeout: 15000 })
       .toEqual(["ticket", "run sent", "keys changed"])
   })
+
+  for (const { name, ending, order, question } of [
+    { name: "that gets no ticket", ending: "refused", order: ["keys changed"], question: "Is this one lost?" },
+    { name: "that a new chat replaces before it has its ticket", ending: "new chat", order: ["ticket", "keys changed"], question: "" },
+  ] as const) {
+    test(`a desktop run ${name} isn't sent and leaves the history alone`, async ({ page }) => {
+      await page.route("**/api/run", route => route.abort())
+      await page.goto("/settings")
+      await saveKey(page, "groq", CANARY_GROQ)
+      await saveKey(page, "openrouter", CANARY_OPENROUTER)
+      await mockDesktopApp(page, ending)
+      await page.goto("/chat")
+      await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
+      await page.locator("#research-question").fill("Is this one lost?")
+      await page.getByRole("button", { name: "Start run" }).click()
+      const seen = () => page.evaluate(() => (window as unknown as { __order: string[] }).__order)
+      await expect.poll(seen, { timeout: 15000 }).toEqual(order)
+      await expect(page.getByRole("button", { name: "Start run" })).toBeVisible()
+      await expect(page.getByText("There is no ticket")).toHaveCount(ending === "refused" ? 1 : 0)
+      await expect(page.locator("#research-question")).toHaveValue(question)
+      await expect(page).toHaveURL(/\/chat$/)
+      expect(await page.evaluate(() => (window as unknown as { __entries: unknown[] }).__entries)).toEqual([])
+      expect(await seen()).toEqual(order)
+    })
+  }
 
   test("an open Models page notices that another tab encrypted the keys", async ({ page, context }) => {
     await page.goto("/settings")

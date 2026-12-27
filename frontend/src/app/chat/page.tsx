@@ -711,18 +711,15 @@ function ChatWorkspaceContent() {
     const sendWithKeys = async <T,>(
       sentKeys: Record<string, string>,
       send: (beforeSend: () => void) => Promise<T>,
-      prepare?: () => Promise<void>,
     ) => {
       const sent: { answer?: Promise<T> } = {}
       const saved = await globalVault.whileSaved(sentKeys, async () => {
         if (!isCurrentLaunch()) return
-        await prepare?.()
-        // The user can start a new chat or lock the keys in the meantime.
-        if (!isCurrentLaunch() || !globalVault.isUnlocked()) return
         await new Promise<void>((resolve) => {
           sent.answer = send(() => {
-            // The desktop app waits for a ticket first. The user can lock the keys until then.
-            if (!globalVault.isUnlocked()) throw new VaultLockedError()
+            // The desktop app waits for a ticket first. Until then, the user can start a new chat
+            // or lock the keys.
+            if (!isCurrentLaunch() || !globalVault.isUnlocked()) throw new VaultLockedError()
             resolve()
           })
           // It can fail before it is sent. The caller awaits the answer and shows why.
@@ -987,30 +984,12 @@ function ChatWorkspaceContent() {
         },
       )
 
-      // Saved right before the request. A new entry can push out the oldest one, so a run
-      // that doesn't start must not add one.
-      let entrySaved = false
-      const saveEntry = async () => {
-        try {
-          await storage.saveHistory({
-            id: runId,
-            sessionId: activeSessionId,
-            question: questionForRun,
-            answer: "",
-            status: "running",
-            created_at: new Date().toISOString(),
-            minutes: effectiveTier,
-            attachments: historyAttachments,
-            sources: [],
-          })
-          entrySaved = true
-        } catch {
-          // The live run proceeds without reload recovery if storage is unavailable.
-        }
-      }
-
-      // The plan was made for these keys. It doesn't fit once one of them was replaced or removed.
-      const run = await sendWithKeys({ ...providerKeys, ...searchKeys }, async (beforeSend) => {
+      /**
+       * Shows the run and saves its history entry, right before the request. A run that isn't
+       * sent leaves the question in its field, and it leaves the history alone, because a new
+       * entry can push out the oldest run.
+       */
+      const showRun = () => {
         actualTier = effectiveTier
         setMinutes(effectiveTier)
         setPendingTierConfirmation(null)
@@ -1019,7 +998,19 @@ function ChatWorkspaceContent() {
         setStatus(null)
 
         runStartedAt = Date.now()
-        const signal = liveRun.begin(runId, questionForRun, effectiveTier, historyAttachments)
+        void storage.saveHistory({
+          id: runId,
+          sessionId: activeSessionId,
+          question: questionForRun,
+          answer: "",
+          status: "running",
+          created_at: new Date(runStartedAt).toISOString(),
+          minutes: effectiveTier,
+          attachments: historyAttachments,
+          sources: [],
+        }).catch(() => {
+          // The live run proceeds without reload recovery if storage is unavailable.
+        })
 
         // Append this turn inline to the chat session and show the right-hand process timeline.
         setSessionTurns((prev) => [
@@ -1045,12 +1036,17 @@ function ChatWorkspaceContent() {
         window.setTimeout(() => {
           threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" })
         }, 60)
-        return startRun(signal, beforeSend)
-      }, saveEntry)
-      if (!run) {
-        if (entrySaved) void storage.deleteHistory(runId).catch(() => {})
-        return
       }
+
+      // The plan was made for these keys. It doesn't fit once one of them was replaced or removed.
+      const run = await sendWithKeys({ ...providerKeys, ...searchKeys }, async (beforeSend) => {
+        const signal = liveRun.begin(runId, questionForRun, effectiveTier, historyAttachments)
+        return startRun(signal, () => {
+          beforeSend()
+          showRun()
+        })
+      })
+      if (!run) return
       const result = await run.answer
 
       // Returns why the run could not be saved, or null once it is saved.
