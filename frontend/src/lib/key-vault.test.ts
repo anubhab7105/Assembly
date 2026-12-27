@@ -650,7 +650,36 @@ describe("KeyVault passphrase protection", () => {
     expect(store.size).toBe(0)
   })
 
-  it("changes nothing when an old localStorage copy can't be removed first", async () => {
+  it("keeps readable localStorage keys until the IndexedDB change is saved", async () => {
+    store.set(KEYS_STORE_KEY, { groq: CANARY_A })
+    localStorageBag.set(READABLE_LS_KEY, JSON.stringify({ tavily: CANARY_B }))
+    const vault = new KeyVault()
+    await vault.initialize()
+    const before = savedText()
+    const { removeItem } = window.localStorage
+    const removed = vi.fn(removeItem)
+    window.localStorage.removeItem = removed
+    onTransactionWrite.mockImplementationOnce(() => { throw new Error("quota exceeded") })
+    await expect(vault.enableProtection(PASS)).rejects.toThrow(/couldn't be turned on.*readable text/)
+    expect(savedText()).toBe(before)
+    expect(removed).not.toHaveBeenCalledWith(READABLE_LS_KEY)
+
+    // If they can't be removed later, the change doesn't start. They still don't count as an old copy then.
+    window.localStorage.removeItem = () => { throw new Error("blocked") }
+    await expect(vault.enableProtection(PASS)).rejects.toThrow(/couldn't be turned on.*couldn't check or remove old copies/)
+    window.localStorage.removeItem = removeItem
+    expect(await vault.initialize()).toEqual({ keys: { groq: CANARY_A }, status: "passwordless" })
+    expect(savedText()).toBe(before)
+
+    // The keys in IndexedDB count.
+    await vault.enableProtection(PASS)
+    expect(fallbackRecords()).toEqual([])
+    const reloaded = new KeyVault()
+    await reloaded.initialize()
+    expect(await reloaded.unlock(PASS)).toEqual({ groq: CANARY_A })
+  })
+
+  it("changes nothing when an old localStorage copy can't be removed", async () => {
     const vault = await openProtectedTab()
     localStorageBag.set("assembly:keys_v1", JSON.stringify({ groq: CANARY_A }))
     const before = savedText()
@@ -1233,16 +1262,20 @@ describe("KeyVault passphrase protection", () => {
   })
 
   it("tells whether a key is still saved without changing what a tab has loaded", async () => {
-    const isSaved = (tab: KeyVault, key: string) => tab.whileSaved("groq", key, () => undefined)
+    const isSaved = (tab: KeyVault, key: string) => tab.whileSaved({ groq: key }, () => undefined)
     const [vault, other] = [new KeyVault(), new KeyVault()]
+    const nothingChanged = (tab: KeyVault) => tab.whileSaved({}, () => undefined)
     expect(await isSaved(vault, CANARY_A)).toBe(false)
     await vault.initialize()
     await other.initialize()
+    expect(await isSaved(vault, CANARY_A)).toBe(false)
+    expect(await nothingChanged(vault)).toBe(true)
     await other.setKey("groq", CANARY_A)
     expect(await isSaved(vault, CANARY_A)).toBe(true)
     expect(await vault.allKeys()).toEqual({})
 
     await other.enableProtection(PASS)
+    expect(await nothingChanged(vault)).toBe(false)
     // An older version saved the key as readable text again, but this tab is in the wrong mode.
     store.set(KEYS_STORE_KEY, { groq: CANARY_A })
     expect(await isSaved(vault, CANARY_A)).toBe(false)
@@ -1317,7 +1350,7 @@ describe("KeyVault passphrase protection", () => {
     await other.initialize()
     await other.unlock(PASS)
     const order: string[] = []
-    const work = vault.whileSaved("groq", CANARY_A, async () => {
+    const work = vault.whileSaved({ groq: CANARY_A }, async () => {
       order.push("started")
       await new Promise(resolve => setTimeout(resolve, 5))
       order.push("finished")
@@ -1328,9 +1361,19 @@ describe("KeyVault passphrase protection", () => {
     expect(order).toEqual(["started", "finished", "replaced"])
 
     const action = vi.fn()
-    expect(await vault.whileSaved("groq", CANARY_A, action)).toBe(false)
+    expect(await vault.whileSaved({ groq: CANARY_A }, action)).toBe(false)
     expect(action).not.toHaveBeenCalled()
-    await expect(vault.whileSaved("groq", "gsk-newer-key", () => { throw new Error("no") })).rejects.toThrow("no")
+    await expect(vault.whileSaved({ groq: "gsk-newer-key" }, () => { throw new Error("no") })).rejects.toThrow("no")
+    // With several keys, one that is gone is enough. One more doesn't matter.
+    const keys = { groq: "gsk-newer-key", tavily: CANARY_B }
+    expect(await vault.whileSaved(keys, action)).toBe(false)
+    await other.setKey("tavily", CANARY_B)
+    await other.setKey("openrouter", "sk-or-CANARY-C3")
+    expect(await vault.whileSaved(keys, action)).toBe(true)
+    // A tab that is locked during the look-up does nothing.
+    vi.mocked(get).mockImplementationOnce(key => { void vault.lock(); return Promise.resolve(store.get(String(key))) })
+    expect(await vault.whileSaved(keys, action)).toBe(false)
+    expect(action).toHaveBeenCalledTimes(1)
   })
 
   it("puts the note for tabs without IndexedDB right again", async () => {
@@ -1354,6 +1397,13 @@ describe("KeyVault passphrase protection", () => {
     onTransactionWrite.mockImplementationOnce(() => { throw new Error("quota exceeded") })
     await expect(vault.changePassphrase(PASS, NEW_PASS)).rejects.toThrow(/current passphrase still works/)
     expect([...localStorageBag.keys()]).toEqual([NOTE_LS_KEY])
+
+    // A new passphrase changes the note, so tabs that are open hear about it. A new key doesn't.
+    const note = localStorageBag.get(NOTE_LS_KEY)
+    await vault.setKey("tavily", CANARY_B)
+    expect(localStorageBag.get(NOTE_LS_KEY)).toBe(note)
+    await vault.changePassphrase(PASS, NEW_PASS)
+    expect(localStorageBag.get(NOTE_LS_KEY)).not.toBe(note)
 
     await vault.lock()
     await vault.clearAll()
@@ -1858,7 +1908,7 @@ describe("KeyVault passphrase protection", () => {
         () => waiting.initialize(),
         () => waiting.unlock(PASS),
         () => waiting.clearAll(),
-        () => open.whileSaved("groq", CANARY_A, () => undefined),
+        () => open.whileSaved({ groq: CANARY_A }, () => undefined),
       ]) await expect(action()).rejects.toBeInstanceOf(KeyChangeBlockedError)
       expect([open.getStatus(), waiting.getStatus()]).toEqual(["unlocked", "locked"])
       window.localStorage.getItem = getItem

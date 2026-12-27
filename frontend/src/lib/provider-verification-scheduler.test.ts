@@ -63,7 +63,7 @@ const catalog = {
 } as unknown as Catalog;
 
 /** The key is still saved, so the vault runs the action. */
-const whileSaved: typeof globalVault.whileSaved = async (_provider, _key, action) => {
+const whileSaved: typeof globalVault.whileSaved = async (_keys, action) => {
   await action();
   return true;
 };
@@ -179,9 +179,9 @@ describe("provider verification refresh scheduler", () => {
 
   it.each([
     ["another tab replaced or removed it", (async () => false) as typeof whileSaved, ["unknown"]],
-    ["the keys are locked while it is looked up", (async (provider, key, action) => {
+    ["the keys are locked while it is looked up", (async (keys, action) => {
       vi.mocked(globalVault.isUnlocked).mockReturnValue(false);
-      return whileSaved(provider, key, action);
+      return whileSaved(keys, action);
     }) as typeof whileSaved, []],
   ])("does not send a key when %s", async (_case, lookUp, shown) => {
     vi.mocked(globalVault.whileSaved).mockImplementationOnce(lookUp);
@@ -193,14 +193,14 @@ describe("provider verification refresh scheduler", () => {
     window.removeEventListener(PROVIDER_VERIFICATION_EVENT, onUpdate);
 
     expect(statuses).toEqual(shown);
-    expect(globalVault.whileSaved).toHaveBeenCalledWith("groq", "groq-test-key", expect.any(Function));
+    expect(globalVault.whileSaved).toHaveBeenCalledWith({ groq: "groq-test-key" }, expect.any(Function));
     expect(summary).toEqual({ checked: 0, reused: 0, failed: 0, unavailable: false });
     expect(ApiClient.testKey).not.toHaveBeenCalled();
   });
 
   it("starts a check and saves its result while no other tab can change the key", async () => {
     const order: string[] = [];
-    vi.mocked(globalVault.whileSaved).mockImplementation(async (provider, key, action) => {
+    vi.mocked(globalVault.whileSaved).mockImplementation(async (_keys, action) => {
       order.push("look up");
       await action();
       order.push("let go");

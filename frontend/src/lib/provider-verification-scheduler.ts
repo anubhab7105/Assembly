@@ -68,7 +68,7 @@ export async function recordProviderVerification(
   // Each provider has one saved result. A late one must not replace the result for a
   // key that another tab has saved in the meantime. If storage can't be read, the
   // result is only shown.
-  const saved = await globalVault.whileSaved(providerId, key, () =>
+  const saved = await globalVault.whileSaved({ [providerId]: key }, () =>
     saveProviderVerification(providerId, key, result.status, result.verification),
   ).catch(() => null);
   if (saved === false) {
@@ -187,9 +187,9 @@ async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshS
 
       // Recheck immediately before dispatch so queued work does not send a key
       // after the vault locks, the tab hides, or any tab changes the saved credential.
-      // The request starts while no tab can change it, but nothing waits for the answer.
+      // The request starts while no tab can change it. Other tabs don't have to wait for the answer.
       const sent: { request?: ReturnType<typeof ApiClient.testKey> } = {};
-      const saved = await globalVault.whileSaved(provider.id, key, () => {
+      const saved = await globalVault.whileSaved({ [provider.id]: key }, () => {
         if (!isSchedulerActive()) return;
         publish({ providerId: provider.id, keyFingerprint, status: "testing" });
         summary.checked += 1;
