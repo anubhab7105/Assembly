@@ -696,6 +696,7 @@ describe("KeyVault passphrase protection", () => {
       () => vault.setKey("groq", "gsk-newer-key"),
       () => vault.removeKey("groq"),
       () => vault.clearAll(),
+      () => vault.changePassphrase(PASS, NEW_PASS),
       () => vault.disableProtection(PASS),
     ]) {
       await expect(change()).rejects.toBeInstanceOf(KeyStorageError)
@@ -1200,6 +1201,7 @@ describe("KeyVault passphrase protection", () => {
     expect(await vault.isSaved("groq", CANARY_A)).toBe(false)
     expect(await vault.isSaved("groq", "gsk-newer-key")).toBe(true)
     await other.changePassphrase(PASS, NEW_PASS)
+    store.set(KEYS_STORE_KEY, { groq: "gsk-newer-key" })
     expect(await vault.isSaved("groq", "gsk-newer-key")).toBe(false)
     await other.disableProtection(NEW_PASS)
     expect(await vault.isSaved("groq", "gsk-newer-key")).toBe(false)
@@ -1207,8 +1209,50 @@ describe("KeyVault passphrase protection", () => {
     await expect(vault.setKey("tavily", CANARY_B)).rejects.toThrow(/changed in another tab/)
 
     vi.mocked(get).mockRejectedValueOnce(new Error("read failed"))
-    expect(await other.isSaved("groq", "gsk-newer-key")).toBe(false)
+    await expect(other.isSaved("groq", "gsk-newer-key")).rejects.toThrow(/couldn't be read/)
     expect(await other.isSaved("groq", "gsk-newer-key")).toBe(true)
+    await other.lock()
+    await other.clearAll()
+    await vault.initialize()
+    expect(await vault.isSaved("groq", "gsk-newer-key")).toBe(false)
+
+    // A tab without IndexedDB only looks. It lets go of its keys with the next real read.
+    vi.stubGlobal("indexedDB", undefined)
+    const withoutIndexedDb = new KeyVault()
+    await withoutIndexedDb.initialize()
+    await withoutIndexedDb.setKey("groq", CANARY_A)
+    expect(await withoutIndexedDb.isSaved("groq", CANARY_A)).toBe(true)
+    localStorageBag.set(NOTE_LS_KEY, "true")
+    expect(await withoutIndexedDb.isSaved("groq", CANARY_A)).toBe(false)
+    expect(await withoutIndexedDb.allKeys()).toEqual({ groq: CANARY_A })
+  })
+
+  it.each([
+    ["IndexedDB", () => { store.set(KEYS_STORE_KEY, { groq: CANARY_A }) }],
+    ["localStorage", () => { localStorageBag.set(READABLE_LS_KEY, JSON.stringify({ groq: CANARY_A })) }],
+  ])("encrypts nothing from %s while the note for other tabs can't be saved", async (_case, save) => {
+    save()
+    const vault = new KeyVault()
+    await vault.initialize()
+    const before = savedText()
+    const { setItem } = window.localStorage
+    for (const full of [() => { throw new Error("quota exceeded") }, () => undefined]) {
+      window.localStorage.setItem = full
+      await expect(vault.enableProtection(PASS)).rejects.toThrow(/couldn't be turned on/)
+      expect(savedText()).toBe(before)
+    }
+    window.localStorage.setItem = setItem
+    await vault.enableProtection(PASS)
+    expect(fallbackRecords()).toEqual([])
+
+    // The note got lost. The keys still open, but nothing new is encrypted without it.
+    localStorageBag.clear()
+    window.localStorage.setItem = () => { throw new Error("quota exceeded") }
+    expect((await vault.initialize()).status).toBe("unlocked")
+    await expect(vault.setKey("tavily", CANARY_B)).rejects.toThrow(/Nothing was changed/)
+    window.localStorage.setItem = setItem
+    await vault.setKey("tavily", CANARY_B)
+    expect([...localStorageBag.keys()]).toEqual([NOTE_LS_KEY])
   })
 
   it("puts the note for tabs without IndexedDB right again", async () => {
@@ -1652,15 +1696,45 @@ describe("KeyVault passphrase protection", () => {
       expect(await vault.unlock(PASS)).toEqual({ groq: CANARY_A })
       expect([...localStorageBag.keys()]).toEqual([PROTECTED_LS_KEY])
 
-      // Turning protection off has to wait for the move, or the encrypted copy would win.
+      // Turning protection off moves the vault first, or the encrypted copy would win.
       onTransactionWrite.mockImplementation((_key, value) => value)
-      await expect(vault.disableProtection(PASS)).rejects.toThrow(/still encrypted/)
-      expect(store.size).toBe(0)
-      expect((await vault.initialize()).status).toBe("unlocked")
+      const { removeItem } = window.localStorage
+      window.localStorage.removeItem = () => { throw new Error("blocked") }
+      await expect(vault.disableProtection(PASS)).rejects.toThrow(/until the old copies are gone/)
       expect([...store.keys()]).toEqual([PROTECTED_STORE_KEY])
-      expect(fallbackRecords()).toEqual([])
+      window.localStorage.removeItem = removeItem
       await vault.disableProtection(PASS)
+      expect(localStorageBag.size).toBe(0)
       expect(await new KeyVault().initialize()).toEqual({ keys: { groq: CANARY_A }, status: "passwordless" })
+    })
+
+    it.each([
+      ["the passphrase", NEW_PASS, "locked", (vault: KeyVault) => vault.changePassphrase(PASS, NEW_PASS)],
+      ["to readable text", null, "passwordless", (vault: KeyVault) => vault.disableProtection(PASS)],
+    ])("moves the vault and changes %s in one go", async (_case, opensWith, status, change) => {
+      await openProtectedTab()
+      vi.stubGlobal("indexedDB", {})
+      const vault = new KeyVault()
+      await vault.initialize()
+      onTransactionWrite.mockImplementationOnce(() => { throw new Error("quota exceeded") })
+      await vault.unlock(PASS)
+      expect(store.size).toBe(0)
+
+      // A tab that is locked during the move keeps the old passphrase.
+      onTransactionWrite.mockImplementationOnce((_key, value) => { void vault.lock(); return value })
+      await expect(change(vault)).rejects.toBeInstanceOf(VaultLockedError)
+      localStorageBag.set(PROTECTED_LS_KEY, JSON.stringify(store.get(PROTECTED_STORE_KEY)))
+      store.clear()
+      onTransactionWrite.mockImplementationOnce(() => { throw new Error("quota exceeded") })
+      await vault.unlock(PASS)
+      expect(store.size).toBe(0)
+
+      await change(vault)
+      expect(fallbackRecords()).toEqual([])
+      const reloaded = new KeyVault()
+      expect((await reloaded.initialize()).status).toBe(status)
+      if (opensWith) await reloaded.unlock(opensWith)
+      expect(await reloaded.allKeys()).toEqual({ groq: CANARY_A })
     })
 
     it("isn't hidden by readable keys that an older version saves in IndexedDB later", async () => {

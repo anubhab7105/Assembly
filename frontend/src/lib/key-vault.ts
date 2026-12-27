@@ -283,12 +283,14 @@ function hasVaultNote(): boolean {
   return peekFallback(VAULT_NOTE_LS_KEY) !== undefined
 }
 
-function setVaultNote(inIndexedDb: boolean): void {
+/** Returns whether that worked. A read tries again, a change that encrypts keys fails without the note. */
+function setVaultNote(inIndexedDb: boolean): boolean {
   try {
-    if (hasVaultNote() === inIndexedDb) return
+    if (hasVaultNote() === inIndexedDb) return true
     if (inIndexedDb) window.localStorage.setItem(VAULT_NOTE_LS_KEY, "true")
     else window.localStorage.removeItem(VAULT_NOTE_LS_KEY)
-  } catch { /* The next read tries again. */ }
+  } catch { /* The comparison sees it. */ }
+  return hasVaultNote() === inIndexedDb
 }
 
 /**
@@ -408,9 +410,13 @@ export class KeyVault {
     return this.oldCopyLeft ? LEFTOVER_COPY : undefined
   }
 
+  private isInReach(): boolean {
+    return this.primaryStoreAvailable || !hasVaultNote()
+  }
+
   /** A tab that can't see the vault lets go of its keys too, because they may be old. */
   private assertInReach(): void {
-    if (this.primaryStoreAvailable || !hasVaultNote()) return
+    if (this.isInReach()) return
     this.unload("loading")
     throw new VaultOutOfReachError()
   }
@@ -498,7 +504,7 @@ export class KeyVault {
         const hadNote = hasVaultNote()
         // The note comes first. After a crash, a copy that is still in localStorage
         // must not count for a tab without IndexedDB.
-        if (encrypts) setVaultNote(true)
+        if (encrypts && !setVaultNote(true)) throw new KeyStorageError(failure)
         await vaultStore("readwrite", store => {
           // An exception inside these handlers aborts the transaction as well.
           store.put(record, storeKey).onsuccess = () => {
@@ -674,18 +680,21 @@ export class KeyVault {
   }
 
   /**
-   * The latest saved keys, if the vault is still in the mode this tab loaded. Keys that
-   * only localStorage has move to IndexedDB first. If the copy there can't be removed,
-   * no key can be changed: the next unlock would read the copy again and undo it.
+   * Moves what only localStorage has into the encrypted vault in IndexedDB, before a change.
+   * If the copy there can't be removed, the change stops: the next unlock would read the
+   * copy again and undo it.
    */
+  private async takeOverFallback(keys: Record<string, string>, session: VaultSession): Promise<void> {
+    await this.writeProtected(keys, session)
+    if (this.oldCopyLeft) throw new KeyStorageError(`${LEFTOVER_COPY} Saved keys can't be changed until the old copies are gone.`)
+  }
+
+  /** The latest saved keys, if the vault is still in the mode this tab loaded. */
   private async readLatestKeys(): Promise<Record<string, string>> {
     const { encrypted, readable, inFallback } = await this.readVault()
     if (this.session) {
       const keys = await this.decryptVault(encrypted, readable, this.session)
-      if (inFallback) {
-        await this.writeProtected(keys, this.session)
-        if (this.oldCopyLeft) throw new KeyStorageError(`${LEFTOVER_COPY} Saved keys can't be changed until the old copies are gone.`)
-      }
+      if (inFallback) await this.takeOverFallback(keys, this.session)
       return keys
     }
     if (encrypted !== undefined) {
@@ -850,9 +859,13 @@ export class KeyVault {
 
   async changePassphrase(current: string, next: string): Promise<void> {
     await this.changeProtection(async assertCurrent => {
-      const { keys } = await this.openVault(current)
+      const { keys, session: currentSession, vault } = await this.openVault(current)
       const session = await createSession(next)
       assertCurrent()
+      if (vault.inFallback) {
+        await this.takeOverFallback(keys, currentSession)
+        assertCurrent()
+      }
       await this.writeProtected(
         keys,
         session,
@@ -866,11 +879,12 @@ export class KeyVault {
   async disableProtection(passphrase: string): Promise<void> {
     const failure = "Passphrase protection couldn't be turned off. Your keys are still encrypted."
     await this.changeProtection(async assertCurrent => {
-      const { keys, vault } = await this.openVault(passphrase)
+      const { keys, session, vault } = await this.openVault(passphrase)
       assertCurrent()
-      // IndexedDB hasn't taken the encrypted keys yet. A copy that stays behind in
-      // localStorage would count more than the readable record, so that comes first.
-      if (vault.inFallback) throw new KeyStorageError(failure)
+      if (vault.inFallback) {
+        await this.takeOverFallback(keys, session)
+        assertCurrent()
+      }
       await this.replaceVault(KEYS_STORE_KEY, LS_FALLBACK_KEY, keys, failure)
       this.loadSaved(keys, null, assertCurrent)
     })
@@ -1019,16 +1033,18 @@ export class KeyVault {
   /**
    * Reads storage to see whether exactly this key is still saved, because another tab may
    * have replaced or removed it. The keys and the mode this tab has loaded stay as they are.
+   * Throws if storage can't be read.
    */
   async isSaved(provider: string, key: string): Promise<boolean> {
     return withVaultWriteLock(async () => {
-      if (!this.loaded) return false
+      if (!this.loaded || !this.isInReach()) return false
       const session = this.session
       const { encrypted, readable } = await this.readVault()
-      if (!session) return encrypted === undefined && parseKeys(readable)[provider] === key
+      if (!session) return encrypted === undefined && readable !== undefined && parseKeys(readable)[provider] === key
       if (!isEncryptedRecord(encrypted, PROTECTED_FORMAT_VERSION)) return false
-      return addReadableKeys(await decryptRecord(encrypted, session.key), readable)[provider] === key
-    }).catch(() => false)
+      const keys = await decryptRecord(encrypted, session.key).catch(() => null)
+      return keys !== null && addReadableKeys(keys, readable)[provider] === key
+    })
   }
 
   /** Drops the keys and the derived key from this tab. Other tabs aren't affected. */
