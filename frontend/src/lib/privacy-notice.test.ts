@@ -48,6 +48,7 @@ describe("privacy-notice", () => {
     expect(notice).toContain("A script, extension or malware that can read the page while your keys are unlocked can still read them");
     expect(notice).toContain("Provider names, check results and one-way key fingerprints are not encrypted");
     expect(notice).toContain("A weak passphrase can be guessed");
+    expect(notice).toContain("cannot remove an older copy in localStorage, readable keys can stay there even while your keys are locked");
     expect(notice).toContain("Older readable copies can remain");
     expect(notice).toContain("if a key may have been exposed, replace it at the provider");
   });
@@ -128,6 +129,7 @@ describe("privacy-notice", () => {
     expect(publicPolicy).toContain("By default, Assembly does not encrypt these new records");
     expect(publicPolicy).toContain("You can add a passphrase in Settings to encrypt saved keys");
     expect(publicPolicy).toContain("while your keys are unlocked can still read them");
+    expect(publicPolicy).toContain("readable keys can stay there even while your keys are locked");
     expect(publicPolicy).toContain("Refresh any tab that was open before Assembly was updated");
     expect(publicPolicy).toContain("same-origin JavaScript");
     expect(publicPolicy).toContain("does not enforce the URL scheme");
