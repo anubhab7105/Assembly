@@ -274,8 +274,14 @@ def _evaluate_family_headroom(
                     )
             else:
                 remediation = (
-                    "Runs are blocked until enabled catalog models cover them "
-                    "and verified quota metadata restores another distinct model family."
+                    "Runs are blocked until enabled catalog models cover the missing "
+                    f"role(s) and provide at least {warn_at} distinct usable model families; "
+                    "refreshing metadata-excluded providers only adds another distinct family "
+                    "and will not supply the missing role(s)."
+                )
+                metadata_note = (
+                    " Additional distinct family excluded by quota metadata — "
+                    f"{excluded_summary}."
                 )
         elif missing_role_set <= excluded_roles:
             if family_shortfall:

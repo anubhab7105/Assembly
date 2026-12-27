@@ -1201,11 +1201,21 @@ def test_family_headroom_missing_critic_with_stale_distinct_solver_only(
     assert hr.blocked is True
     assert hr.missing_roles == ["critic"]
     assert hr.warning is not None
-    assert "stale: solver_stale" in hr.warning
     assert (
-        "Runs are blocked until enabled catalog models cover them "
-        "and verified quota metadata restores another distinct model family."
-    ) in hr.warning
+        "Additional distinct family excluded by quota metadata — stale: solver_stale."
+        in hr.warning
+    )
+    assert (
+        "Runs are blocked until enabled catalog models cover the missing "
+        "role(s) and provide at least 2 distinct usable model families; "
+        "refreshing metadata-excluded providers only adds another distinct family "
+        "and will not supply the missing role(s)." in hr.warning
+    )
+    assert "verified quota metadata covers them" not in hr.warning
+    assert (
+        "verified quota metadata restores another distinct model family"
+        not in hr.warning
+    )
 
 
 def test_provider_families_list_only_core_role_families(tmp_path: Path) -> None:
