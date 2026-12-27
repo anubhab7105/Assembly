@@ -257,6 +257,11 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     resolveClear();
     expect(await screen.findByText("1 Active")).toBeDefined();
     expect(await screen.findByTestId("provider-card-tavily")).toBeDefined();
+    expect(
+      await screen.findByText(
+        "Browser-stored keys were cleared, while a newer Tavily save was committed and preserved.",
+      ),
+    ).toBeDefined();
   });
 
   it("preserves a successful Tavily save when a later Tavily save fails", async () => {

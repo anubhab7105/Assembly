@@ -598,7 +598,7 @@ function KeysManagerContent() {
     if (keepNewerTavily) {
       toast({
         title: "Keys cleared before a newer save",
-        description: "Browser-stored keys were cleared, then a newer Tavily save started and was preserved.",
+        description: "Browser-stored keys were cleared, while a newer Tavily save was committed and preserved.",
         variant: "warning",
       })
     } else {
