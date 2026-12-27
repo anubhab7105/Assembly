@@ -96,6 +96,9 @@ type StoredVault = {
   unsure?: boolean
 }
 
+/** A vault record in localStorage: its name and its text. */
+type FallbackCopy = readonly [name: string, text: string]
+
 export class KeyStorageError extends Error {
   constructor(message = "Couldn't update saved keys on this device. Local browser storage is unavailable or the change could not be verified.") {
     super(message)
@@ -285,20 +288,28 @@ function peekFallback(key: string): unknown {
   try { return readFallback(key) } catch { return undefined }
 }
 
-function clearFallback(except?: string): void {
-  for (const key of VAULT_LS_KEYS) {
-    if (key !== except && window.localStorage.getItem(key) !== null) window.localStorage.removeItem(key)
-  }
+function fallbackCopies(except?: string): FallbackCopy[] {
+  return VAULT_LS_KEYS.flatMap((name): FallbackCopy[] => {
+    const text = name === except ? null : window.localStorage.getItem(name)
+    return text === null ? [] : [[name, text]]
+  })
 }
 
-/** False if there are copies, but localStorage removes nothing. Tried with a record that is never there. */
-function canClearFallback(): boolean {
+function clearFallback(except?: string): void {
+  for (const [name] of fallbackCopies(except)) window.localStorage.removeItem(name)
+}
+
+/**
+ * The copies in localStorage, or null if it can't be read. With `removable`, also null if
+ * it has copies but removes nothing. That is tried with a record that is never there.
+ */
+function findCopies(removable: boolean): FallbackCopy[] | null {
   try {
-    const copies = VAULT_LS_KEYS.filter(key => window.localStorage.getItem(key) !== null)
-    if (copies.length > 0) window.localStorage.removeItem("assembly:keys_none")
-    return true
+    const copies = fallbackCopies()
+    if (removable && copies.length > 0) window.localStorage.removeItem("assembly:keys_none")
+    return copies
   } catch {
-    return false
+    return null
   }
 }
 
@@ -383,7 +394,8 @@ export class KeyVault {
   private session: VaultSession | null = null
   private unloadedStatus: "loading" | "locked" | "legacy" = "loading"
   private lockedSalt: string | undefined
-  private oldCopyLeft = false
+  /** Old copies that had to stay in localStorage. Empty if it couldn't be read. */
+  private oldCopies: FallbackCopy[] | null = null
   private lifecycleGeneration = 0
   private unlockGeneration = 0
   private writeChain: Promise<void> = Promise.resolve()
@@ -418,20 +430,37 @@ export class KeyVault {
     this.load(keys, session)
   }
 
-  /** Removes old copies from localStorage and remembers whether one had to stay. */
-  private clearOldCopies(except?: string): boolean {
+  /**
+   * Removes these copies from localStorage and remembers the ones that had to stay, to try
+   * again later. By then, a tab without IndexedDB can have saved newer keys under the same
+   * name, so a copy is only removed while its text is still the same.
+   */
+  private removeCopies(copies: FallbackCopy[]): boolean {
+    const left = copies.filter(([name, text]) => {
+      try {
+        if (window.localStorage.getItem(name) === text) window.localStorage.removeItem(name)
+        return false
+      } catch {
+        return true
+      }
+    })
+    this.oldCopies = left.length > 0 ? left : null
+    return left.length === 0
+  }
+
+  /** Removes every vault record from localStorage except one. */
+  private clearOldCopies(except: string): boolean {
     try {
-      clearFallback(except)
-      this.oldCopyLeft = false
+      return this.removeCopies(fallbackCopies(except))
     } catch {
-      this.oldCopyLeft = true
+      this.oldCopies ??= []
+      return false
     }
-    return !this.oldCopyLeft
   }
 
   /** Set while an old copy of the keys is left in localStorage. */
   getWarning(): string | undefined {
-    return this.oldCopyLeft ? LEFTOVER_COPY : undefined
+    return this.oldCopies ? LEFTOVER_COPY : undefined
   }
 
   private isInReach(): boolean {
@@ -476,8 +505,8 @@ export class KeyVault {
         if (readable !== undefined) {
           // Only copies that this tab left behind in this mode are old. Others can be
           // keys that a tab without IndexedDB has saved since.
-          if (this.getStatus() !== "passwordless") this.oldCopyLeft = false
-          else if (this.oldCopyLeft && !unsure) this.clearOldCopies()
+          if (this.getStatus() !== "passwordless") this.oldCopies = null
+          else if (this.oldCopies && !unsure) this.removeCopies(this.oldCopies)
           return { encrypted, readable, inFallback: false, unsure }
         }
       }
@@ -528,7 +557,8 @@ export class KeyVault {
       if (this.primaryStoreAvailable) {
         const { inFallback } = await this.readVault()
         // The next unlock would read an old copy again and undo the change.
-        if (!inFallback && !canClearFallback()) throw new KeyStorageError(`${failure} ${LEFTOVER_COPY}`)
+        const copies = findCopies(!inFallback)
+        if (!copies) throw new KeyStorageError(`${failure} ${LEFTOVER_COPY}`)
         const oldNote = readVaultNote()
         const note = storeKey === PROTECTED_STORE_KEY ? vaultSalt(record) ?? "unknown" : null
         // The note comes first. After a crash, a copy that is still in localStorage
@@ -555,7 +585,7 @@ export class KeyVault {
         })
         setVaultNote(note)
         // The change counts even if a copy has to stay. `initialize()` warns about it.
-        this.clearOldCopies()
+        this.removeCopies(copies)
         return
       }
       // Read first: blocked storage fails here, before anything has changed.
@@ -716,7 +746,7 @@ export class KeyVault {
    */
   private async takeOverFallback(keys: Record<string, string>, session: VaultSession): Promise<void> {
     await this.writeProtected(keys, session)
-    if (this.oldCopyLeft) throw new KeyChangeBlockedError(`${LEFTOVER_COPY} Saved keys can't be changed until the old copies are gone.`)
+    if (this.oldCopies) throw new KeyChangeBlockedError(`${LEFTOVER_COPY} Saved keys can't be changed until the old copies are gone.`)
   }
 
   /** The latest saved keys, if the vault is still in the mode this tab loaded. */
@@ -1131,7 +1161,7 @@ export class KeyVault {
         await this.writeProtected({}, session, "The saved keys couldn't be cleared. Some of them may still be saved.")
         if (generation === this.unlockGeneration) this.load({}, session)
         // The vault was only in localStorage until now, and the old keys are still there.
-        if (this.oldCopyLeft) throw new KeyStorageError(LEFTOVER_COPY)
+        if (this.oldCopies) throw new KeyStorageError(LEFTOVER_COPY)
         return
       }
       // A record that can't be read must not stop its own removal. A tab that
