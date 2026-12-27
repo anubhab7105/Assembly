@@ -1106,4 +1106,64 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
       vi.mocked(isDesktopTauriRuntime).mockReturnValue(false);
     }
   });
+
+  it("re-checks immediately when the snapshot's boundary instant has already passed", async () => {
+    // CodeRabbit/codex reviews on the backend boundary: a response that
+    // crossed the server's midnight mid-request pairs yesterday's
+    // classification with an already-passed boundary. The panel must
+    // treat such a snapshot as outdated on the very next activity —
+    // well before the sweep interval — so yesterday's verdicts are
+    // never displayed as current for almost a day. (The fix is
+    // backend-side: the boundary is derived from classified_on, not
+    // the request clock; this test locks the client contract.)
+    const now = Date.now();
+    const crossedMidnight: FreshnessReport = {
+      ...fixture,
+      checked_at: new Date(now).toISOString(),
+      // Classified yesterday server-side; the boundary after that day
+      // has already passed by an hour.
+      classified_on: new Date(now - 86_400_000).toISOString().slice(0, 10),
+      next_midnight_utc: new Date(now - 3_600_000).toISOString(),
+      stale_providers: [],
+      providers: fixture.providers.map((provider) => ({
+        ...provider,
+        state: "fresh",
+        routable: true,
+        issue: null,
+        quota_last_verified: new Date(now - 86_400_000).toISOString().slice(0, 10),
+        expires_on: "2099-01-01",
+      })),
+    };
+    const refreshed: FreshnessReport = {
+      ...fixture,
+      checked_at: new Date(now).toISOString(),
+      classified_on: new Date(now).toISOString().slice(0, 10),
+      next_midnight_utc: new Date(now + 86_400_000).toISOString(),
+      stale_providers: [],
+      providers: crossedMidnight.providers,
+    };
+    vi.mocked(ApiClient.freshness)
+      .mockResolvedValueOnce(crossedMidnight)
+      .mockResolvedValue(refreshed);
+
+    render(<ProviderFreshnessReport />);
+    await waitFor(() => {
+      expect(screen.getByText("Quota metadata freshness")).toBeTruthy();
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    // The boundary is already behind the server-anchored clock, so the
+    // very next focus re-checks — no sweep-interval wait, no expired
+    // evidence required.
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => {
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+    });
+
+    // The refreshed snapshot carries a future boundary and unexpired
+    // evidence: no further re-fetch.
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => {});
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+  });
 });

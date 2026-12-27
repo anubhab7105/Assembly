@@ -528,6 +528,58 @@ def test_freshness_endpoint_exposes_states_and_capabilities(
     assert fake_key not in response.text
 
 
+def test_next_server_midnight_is_first_instant_of_next_local_day() -> None:
+    """_next_server_midnight resolves the *first instant* of the local
+    day after the classified date using the OS's zone rules (DST-aware),
+    not a fixed offset captured now (codex review): the instant itself is
+    on the target day — a spring-forward midnight may not exist, in
+    which case the day starts at the transition instant — the second
+    before it is still on the previous day, and no microseconds leak
+    (matching the sweep's checked_at precision)."""
+    boundary = freshness_api._next_server_midnight(_TODAY)
+    target = _TODAY + timedelta(days=1)
+    assert boundary.astimezone().date() == target
+    assert (boundary - timedelta(seconds=1)).astimezone().date() < target
+    assert boundary.microsecond == 0
+
+
+def test_freshness_boundary_follows_classification_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A response whose sweep was classified before the server's current
+    day — a request that spans midnight — must carry the boundary of the
+    *classified* day, which has already passed, so clients re-check
+    immediately instead of trusting tomorrow's midnight for yesterday's
+    states (CodeRabbit/codex reviews)."""
+    config = _catalog(
+        tmp_path,
+        {
+            "groq": {
+                "quota_source": "https://console.groq.com/settings/project/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+        },
+    )
+    monkeypatch.setattr(freshness_api, "load_models_config", lambda: config)
+    sweep = sweep_freshness(config)
+    classified_yesterday = sweep.model_copy(
+        update={"classified_on": _TODAY - timedelta(days=1)}
+    )
+    monkeypatch.setattr(
+        freshness_api, "sweep_freshness", lambda _config: classified_yesterday
+    )
+    client = _freshness_client()
+    body = client.get("/api/providers/freshness").json()
+    assert date.fromisoformat(body["classified_on"]) == _TODAY - timedelta(days=1)
+    boundary = datetime.fromisoformat(body["next_midnight_utc"])
+    # The boundary is the first midnight *after the classified day* —
+    # today's local midnight, already passed. The pre-fix boundary was
+    # derived from the request clock and pointed at tomorrow instead,
+    # keeping yesterday's verdicts current for almost a day.
+    assert boundary.astimezone().date() == _TODAY
+    assert boundary <= datetime.now(UTC) + timedelta(seconds=2)
+
+
 async def test_freshness_endpoint_reports_bound_scheduler(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

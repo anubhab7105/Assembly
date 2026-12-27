@@ -101,11 +101,15 @@ function backendToday(report: FreshnessReport, checked: number): number | null {
  * snapshot has been on screen for at least one sweep interval — age
  * measured from local receipt time, the clock the user is actually
  * experiencing, not the server's checked_at — or the server-anchored
- * clock has reached the server's next calendar midnight
- * (`next_midnight_utc`, an absolute UTC instant computed with the
- * server's own timezone rules, so a DST transition between fetch and
- * boundary is handled by the zone database, never by offset arithmetic
- * on the client), or a *fresh* enabled provider's quota evidence has
+ * clock has reached the server's first midnight after the snapshot's
+ * classification date (`next_midnight_utc`, an absolute UTC instant
+ * derived from classified_on itself and resolved with the server's
+ * own timezone rules at the target instant, so a DST transition
+ * between fetch and boundary is handled by the zone database, never by
+ * offset arithmetic on the client — and a response that crossed the
+ * server's midnight mid-flight carries an already-passed boundary,
+ * which counts as outdated immediately), or a *fresh* enabled
+ * provider's quota evidence has
  * already crossed the backend's staleness boundary (the endpoint
  * classifies live on each request, so an expiry inside the sweep
  * interval still warrants a re-check). While the server is still on
@@ -135,11 +139,13 @@ function snapshotOutdated(
   if (report.next_midnight_utc) {
     const nextMidnight = Date.parse(report.next_midnight_utc)
     if (!Number.isNaN(nextMidnight)) {
-      // Calendar boundary: the server's own next-midnight instant.
-      // Reaching it means the server's calendar date has moved past
-      // the snapshot's classification date — the backend classifies
-      // with date.today(), so verdicts may have flipped at this exact
-      // instant even mid-interval.
+      // Calendar boundary: the server's first midnight after the
+      // classification date — the backend derives it from classified_on
+      // itself, so it may already have passed for a response assembled
+      // as the server's calendar flipped; reaching it means the
+      // server's calendar date has moved past the snapshot's day, so
+      // the backend classifies with date.today() and verdicts may have
+      // flipped at this exact instant even mid-interval.
       if (serverNow >= nextMidnight) return true
       // Still the server's classification day, so `today` equals
       // classified_on and the expiry check is a pure date comparison —

@@ -74,14 +74,18 @@ export interface FreshnessReport {
    * browser's local clock. Optional so older cached snapshots keep
    * rendering when it is absent. */
   classified_on?: string | null
-  /** Absolute UTC instant (ISO 8601) of the server's *next* calendar
-   * midnight — the boundary at which the backend's classification date
-   * flips. Computed with the server's own timezone rules (DST-safe),
-   * so the panel compares a server-anchored clock against this
-   * instant instead of re-deriving the boundary from a UTC offset that
-   * can go stale across a DST transition. Optional so older cached
-   * snapshots keep rendering when it is absent (the component falls
-   * back to an elapsed estimate). */
+  /** Absolute UTC instant (ISO 8601) of the server's first midnight
+   * after the snapshot's classification date — the boundary at which
+   * the backend's classification day flips past the classified day.
+   * Derived from classified_on (not the request clock) and resolved
+   * with the server's own timezone rules at the target instant
+   * (DST-safe), so the panel compares a server-anchored clock against
+   * this instant instead of re-deriving the boundary from a UTC
+   * offset that can go stale across a DST transition. A response that
+   * crossed the server's midnight mid-flight carries an
+   * already-passed boundary, meaning "re-check now". Optional so older
+   * cached snapshots keep rendering when it is absent (the component
+   * falls back to an elapsed estimate). */
   next_midnight_utc?: string | null
   stale_providers: string[]
   providers: FreshnessProvider[]
