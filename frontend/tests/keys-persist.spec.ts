@@ -190,6 +190,21 @@ async function saveFromElsewhere(page: Page, keys: Record<string, string>) {
   }, keys)
 }
 
+/** Another tab is faster: it saves `keys` right before this page gets the vault lock for the `turn`th time. */
+async function changeKeysBeforeLock(page: Page, turn: number, keys: Record<string, string>) {
+  await page.exposeFunction("changeKeys", () => saveFromElsewhere(page, keys))
+  await page.evaluate((first) => {
+    const { changeKeys } = window as unknown as { changeKeys: () => Promise<void> }
+    const request = navigator.locks.request.bind(navigator.locks)
+    let left = first
+    navigator.locks.request = (async (...args: Parameters<typeof request>) => {
+      left -= 1
+      if (left === 0) await changeKeys()
+      return request(...args)
+    }) as typeof navigator.locks.request
+  }, turn)
+}
+
 async function addPassphrase(page: Page) {
   await page.getByTestId("enable-protection").click()
   await page.getByTestId("new-passphrase").fill(PASSPHRASE)
@@ -718,7 +733,7 @@ test.describe("Optional passphrase protection", () => {
     await question.fill("Does this run start?")
     const start = page.getByRole("button", { name: /Start run/i })
     await start.click()
-    await expect(page.getByText("Your saved keys changed while the plan was checked")).toBeVisible({ timeout: 10000 })
+    await expect(page.getByText("Your saved keys changed before the run started")).toBeVisible({ timeout: 10000 })
     await expect(question).toHaveValue("Does this run start?")
 
     await page.evaluate(() => {
@@ -756,6 +771,120 @@ test.describe("Optional passphrase protection", () => {
       await expect.poll(() => checks).toEqual([expect.objectContaining({ provider: "groq" })])
     })
   }
+
+  // A run takes the lock three times: to read the keys, to check the plan and to start.
+  for (const { request, turn, removed, families, sent } of [
+    { request: "plan check", turn: 2, removed: "openrouter", families: /^1 famil/, sent: [] },
+    { request: "run", turn: 3, removed: "openrouter", families: /^1 famil/, sent: ["preflight"] },
+    { request: "run", turn: 3, removed: "tavily", families: /^2 famil/, sent: ["preflight"] },
+  ]) {
+    test(`chat sends no ${request} when another tab removes the ${removed} key right before it`, async ({ page }) => {
+      const keys: Record<string, string> = { groq: CANARY_GROQ, openrouter: CANARY_OPENROUTER, tavily: "tvly-CANARY-SEARCH" }
+      const requests: string[] = []
+      await page.route("**/api/run", async route => {
+        requests.push("run")
+        await route.abort()
+      })
+      await page.route("**/api/preflight", async route => {
+        requests.push("preflight")
+        await route.fulfill({ json: { feasible: true, feasible_tier: 5 } })
+      })
+      await ignoreOtherTabs(page)
+      await page.goto("/settings")
+      await saveKey(page, "groq", CANARY_GROQ)
+      await saveKey(page, "openrouter", CANARY_OPENROUTER)
+      await saveFromElsewhere(page, keys)
+      await page.goto("/chat")
+      const chip = page.getByTestId("diversity-chip")
+      await expect(chip).toContainText("2 families ready", { timeout: 10000 })
+      await page.getByRole("button", { name: "Add context" }).click()
+      await page.getByRole("menuitem", { name: /Web Sources/ }).click()
+      await expect(page.getByText(/^Web sources active/)).toBeVisible()
+      const question = page.locator("#research-question")
+      await question.fill("Does this run start?")
+
+      const written = await page.evaluateHandle(() => {
+        const names: unknown[] = []
+        const { put } = IDBObjectStore.prototype
+        IDBObjectStore.prototype.put = function (value, name) {
+          names.push(name)
+          return put.call(this, value, name)
+        }
+        return names
+      })
+      delete keys[removed]
+      await changeKeysBeforeLock(page, turn, keys)
+      await page.getByRole("button", { name: /Start run/i }).click()
+      await expect(page.getByText("Your saved keys changed before the run started")).toBeVisible({ timeout: 10000 })
+      await expect(chip).toContainText(families)
+      await expect(question).toHaveValue("Does this run start?")
+      // A new entry can push out the oldest one, so a run that doesn't start leaves the history alone.
+      expect(await written.jsonValue()).not.toContain("history")
+      expect(requests).toEqual(sent)
+    })
+  }
+
+  test("chat sends keys while no other tab can change them, but doesn't make it wait for the answer", async ({ page }) => {
+    for (const path of ["preflight", "run"]) {
+      await page.route(`**/api/${path}`, async route => {
+        // If the page kept the lock until the answer, this would never return.
+        await page.evaluate(() => navigator.locks.request("assembly-key-vault-write", {}, () => undefined))
+        if (path === "run") await route.abort()
+        else await route.fulfill({ json: { feasible: true, feasible_tier: 5 } })
+      })
+    }
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    await saveKey(page, "openrouter", CANARY_OPENROUTER)
+    await page.goto("/chat")
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
+    await page.locator("#research-question").fill("Is the lock held?")
+
+    await page.evaluate(() => {
+      const target = window as unknown as { __sent: Record<string, { locked: boolean; entrySaved: boolean }> }
+      target.__sent = {}
+      let locked = false
+      let entrySaved = false
+      const { put } = IDBObjectStore.prototype
+      IDBObjectStore.prototype.put = function (value, name) {
+        const request = put.call(this, value, name)
+        if (name === "history") request.transaction?.addEventListener("complete", () => { entrySaved = true })
+        return request
+      }
+      const request = navigator.locks.request.bind(navigator.locks)
+      navigator.locks.request = (async (...[name, options, work]: Parameters<typeof request>) =>
+        request(name, options, async lock => {
+          locked = name === "assembly-key-vault-write"
+          try { return await work(lock) } finally { locked = false }
+        })) as typeof navigator.locks.request
+      const send = window.fetch.bind(window)
+      window.fetch = (input, init) => {
+        target.__sent[new URL(String(input), window.location.href).pathname] = { locked, entrySaved }
+        return send(input, init)
+      }
+    })
+    const start = page.getByRole("button", { name: "Start run" })
+    await start.click()
+    await expect(page).toHaveURL(/\/chat\?id=local-.+/, { timeout: 15000 })
+    // The button is back once the route has ended the run.
+    await expect(start).toBeVisible()
+    // A reload finds the run only if its history entry is saved before the request.
+    expect(await page.evaluate(() => (window as unknown as { __sent: unknown }).__sent)).toMatchObject({
+      "/api/preflight": { locked: true, entrySaved: false },
+      "/api/run": { locked: true, entrySaved: true },
+    })
+  })
+
+  test("an open Models page notices that another tab encrypted the keys", async ({ page, context }) => {
+    await page.goto("/settings")
+    await saveKey(page, "groq", CANARY_GROQ)
+    const other = await context.newPage()
+    await mockNetwork(other)
+    await other.goto("/models")
+    await expect(other.getByText("1 connected")).toBeVisible({ timeout: 10000 })
+    await addPassphrase(page)
+    await expect(other.getByText("Saved keys are locked")).toBeVisible()
+  })
 
   test("another open tab can't save readable text once protection is on", async ({ page, context }) => {
     await page.goto("/settings")
@@ -885,7 +1014,7 @@ test.describe("Optional passphrase protection", () => {
     await page.getByTestId("key-protection-submit").click()
     await expect(page.getByTestId("key-protection-form")).toHaveCount(0)
 
-    await other.evaluate(() => window.dispatchEvent(new Event("focus")))
+    // The prompt hears about it at once, without a focus event.
     await expect(other.getByTestId("vault-replaced")).toBeVisible()
     await expect(other.getByTestId("unlock-passphrase")).toHaveValue("")
     await expect(other.getByTestId("forget-keys")).toBeHidden()
@@ -896,6 +1025,7 @@ test.describe("Optional passphrase protection", () => {
   test("a change that fails halfway leaves the keys as they were", async ({ page }) => {
     await page.goto("/settings")
     await saveKey(page, "groq", CANARY_GROQ)
+    await page.evaluate((key) => localStorage.setItem("assembly:keys_local_v4", JSON.stringify({ openrouter: key })), CANARY_OPENROUTER)
     // The encrypted record is already written when the browser refuses to delete the readable one.
     await blockIndexedDbDelete(page)
     await addPassphrase(page)
@@ -903,12 +1033,13 @@ test.describe("Optional passphrase protection", () => {
     await expect(page.getByTestId("key-protection-state")).toHaveText("Off")
     const saved = await savedText(page)
     expect(saved).toContain(CANARY_GROQ)
+    expect(saved).toContain(CANARY_OPENROUTER)
     expect(saved).not.toContain("assembly_keys_protected_v5")
 
     await restoreIndexedDbDelete(page)
     await page.getByTestId("key-protection-submit").click()
     await expect(page.getByTestId("key-protection-state")).toHaveText("On")
-    expect(await savedText(page)).not.toContain(CANARY_GROQ)
+    expect(await savedText(page)).not.toMatch(/CANARY/)
   })
 
   test("an older encrypted vault keeps its passphrase unless the user picks otherwise", async ({ page }) => {

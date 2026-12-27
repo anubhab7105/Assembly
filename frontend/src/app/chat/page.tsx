@@ -703,6 +703,41 @@ function ChatWorkspaceContent() {
     const requestQuestion = buildFollowUpQuestion(questionForRun, priorTurnsContext)
     const draftAttachments = attachments
 
+    /**
+     * Starts a request while no other tab can change the keys in it. Other tabs don't have to
+     * wait for the answer. If one of the keys isn't saved any more, nothing is sent. Then this
+     * shows why and returns null. The desktop app gets a ticket before it sends a run, but it
+     * has only one window.
+     */
+    const sendWithKeys = async <T,>(
+      sentKeys: Record<string, string>,
+      send: () => Promise<T>,
+      prepare?: () => Promise<void>,
+    ) => {
+      const sent: { answer?: Promise<T> } = {}
+      const saved = await globalVault.whileSaved(sentKeys, async () => {
+        if (!isCurrentLaunch()) return
+        await prepare?.()
+        // The user can start a new chat or lock the keys in the meantime.
+        if (!isCurrentLaunch() || !globalVault.isUnlocked()) return
+        sent.answer = send()
+        // The caller awaits it. Until then, a failure must not count as unhandled.
+        sent.answer.catch(() => undefined)
+      }).catch(() => null)
+      if (sent.answer) return { answer: sent.answer }
+      if (isCurrentLaunch()) {
+        void refreshKeys({ move: false })
+        setStatus(makeChatStatus(
+          saved === null
+            ? "Your saved keys couldn't be read, so the run didn't start."
+            : "Your saved keys changed before the run started. Start it again.",
+          "info",
+        ))
+        setLoading(false)
+      }
+      return null
+    }
+
     try {
       // Another tab may have changed the keys. If they can't be read, nothing is sent.
       await readKeys({ move: false })
@@ -711,13 +746,15 @@ function ChatWorkspaceContent() {
       const searchKeys = (webSourcesActive && tavily) ? { tavily } : undefined
       const usage: UsageEntry[] = await storage.getUsage()
       const requestedTier = minutes
-      const preflight = await ApiClient.preflight(
+      const check = await sendWithKeys(providerKeys, () => ApiClient.preflight(
         requestQuestion,
         requestedTier,
         usage,
         providerKeys,
         { selected: selection.selected, pins: selection.pins },
-      )
+      ))
+      if (!check) return
+      const preflight = await check.answer
       if (!isCurrentLaunch()) return
       if (preflight.diversity) {
         setPreflightGate({ signature: gateSignature(Object.keys(providerKeys)), gate: preflight.diversity })
@@ -745,79 +782,14 @@ function ChatWorkspaceContent() {
         return
       }
 
-      // The plan was made for these keys. It doesn't fit once another tab has changed them.
-      await readKeys({ move: false })
-      const keysNow = await globalVault.allKeys()
-      if (!isCurrentLaunch()) return
-      if (Object.keys({ ...keys, ...keysNow }).some((id) => keys[id] !== keysNow[id])) {
-        setStatus(makeChatStatus("Your saved keys changed while the plan was checked. Start the run again.", "info"))
-        setLoading(false)
-        return
-      }
-
       const effectiveTier = feasibleTier
-      actualTier = effectiveTier
-      setMinutes(effectiveTier)
-      setPendingTierConfirmation(null)
-      setQuestion("")
-      setAttachments([])
-      setStatus(null)
-
       const historyAttachments = draftAttachments.map(({ filename, media_type, size }) => ({
         filename,
         media_type: media_type && media_type.length <= 100 ? media_type : "text/plain",
         size_bytes: size,
       }))
 
-      try {
-        await storage.saveHistory({
-          id: runId,
-          sessionId: activeSessionId,
-          question: questionForRun,
-          answer: "",
-          status: "running",
-          created_at: new Date().toISOString(),
-          minutes: effectiveTier,
-          attachments: historyAttachments,
-          sources: [],
-        })
-      } catch {
-        // The live run proceeds without reload recovery if storage is unavailable.
-      }
-      if (!isCurrentLaunch()) {
-        void storage.deleteHistory(runId).catch(() => {})
-        return
-      }
-
-      runStartedAt = Date.now()
-      const signal = liveRun.begin(runId, questionForRun, effectiveTier, historyAttachments)
-
-      // Append this turn inline to the chat session and show the right-hand process timeline.
-      setSessionTurns((prev) => [
-        ...prev,
-        {
-          runId,
-          question: questionForRun,
-          minutes: effectiveTier,
-          createdAt: new Date(runStartedAt).toISOString(),
-          attachments: historyAttachments,
-          persistedState: {
-            ...initialExecutionState,
-            question: questionForRun,
-            status: "starting",
-            attachments: historyAttachments,
-          },
-        },
-      ])
-      setSelectedRunId(runId)
-      if (typeof window !== "undefined") {
-        window.history.replaceState(null, "", `/chat?id=${runId}`)
-      }
-      window.setTimeout(() => {
-        threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" })
-      }, 60)
-
-      const runPromise = ApiClient.startRunStream(
+      const startRun = (signal: AbortSignal) => ApiClient.startRunStream(
         {
           question: requestQuestion,
           minutes: requestedTier,
@@ -1006,7 +978,71 @@ function ChatWorkspaceContent() {
         },
       )
 
-      const result = await runPromise
+      // Saved right before the request. A new entry can push out the oldest one, so a run
+      // that doesn't start must not add one.
+      let entrySaved = false
+      const saveEntry = async () => {
+        try {
+          await storage.saveHistory({
+            id: runId,
+            sessionId: activeSessionId,
+            question: questionForRun,
+            answer: "",
+            status: "running",
+            created_at: new Date().toISOString(),
+            minutes: effectiveTier,
+            attachments: historyAttachments,
+            sources: [],
+          })
+          entrySaved = true
+        } catch {
+          // The live run proceeds without reload recovery if storage is unavailable.
+        }
+      }
+
+      // The plan was made for these keys. It doesn't fit once one of them was replaced or removed.
+      const run = await sendWithKeys({ ...providerKeys, ...searchKeys }, async () => {
+        actualTier = effectiveTier
+        setMinutes(effectiveTier)
+        setPendingTierConfirmation(null)
+        setQuestion("")
+        setAttachments([])
+        setStatus(null)
+
+        runStartedAt = Date.now()
+        const signal = liveRun.begin(runId, questionForRun, effectiveTier, historyAttachments)
+
+        // Append this turn inline to the chat session and show the right-hand process timeline.
+        setSessionTurns((prev) => [
+          ...prev,
+          {
+            runId,
+            question: questionForRun,
+            minutes: effectiveTier,
+            createdAt: new Date(runStartedAt).toISOString(),
+            attachments: historyAttachments,
+            persistedState: {
+              ...initialExecutionState,
+              question: questionForRun,
+              status: "starting",
+              attachments: historyAttachments,
+            },
+          },
+        ])
+        setSelectedRunId(runId)
+        if (typeof window !== "undefined") {
+          window.history.replaceState(null, "", `/chat?id=${runId}`)
+        }
+        window.setTimeout(() => {
+          threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" })
+        }, 60)
+        return startRun(signal)
+      }, saveEntry)
+      if (!run) {
+        if (entrySaved) void storage.deleteHistory(runId).catch(() => {})
+        return
+      }
+      const result = await run.answer
 
       // Returns why the run could not be saved, or null once it is saved.
       const persistFinalRecord = async (record: HistoryRecord): Promise<string | null> => {
