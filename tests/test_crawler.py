@@ -1430,3 +1430,138 @@ async def test_proxy_stalled_connect_cancels_first_attempt_and_falls_back() -> N
     assert first_connect_cancelled is True
     assert connect_targets == [b"93.184.216.34:443", b"93.184.216.35:443"]
     assert closed_tunnels == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_proxy_retries_read_error_during_connect_but_not_after_connect() -> None:
+    from src.research.crawler import _PinnedTunnelHTTPConnection
+
+    # 1) WriteError/ReadError during CONNECT retries next validated IP.
+    connect_attempts: list[bytes] = []
+
+    class _ConnectReadErrorInner(httpcore.AsyncConnectionInterface):
+        def __init__(self, idx: int) -> None:
+            self._idx = idx
+
+        async def handle_async_request(
+            self, request: httpcore.Request
+        ) -> httpcore.Response:
+            connect_attempts.append(request.url.target)
+            if self._idx == 0:
+                raise httpcore.ReadError("proxy reset during CONNECT")
+            return httpcore.Response(200, content=b"")
+
+        async def aclose(self) -> None:
+            return None
+
+        def can_handle_request(self, origin: httpcore.Origin) -> bool:
+            return True
+
+        def is_available(self) -> bool:
+            return True
+
+        def has_expired(self) -> bool:
+            return False
+
+        def is_idle(self) -> bool:
+            return True
+
+        def is_closed(self) -> bool:
+            return False
+
+        def info(self) -> str:
+            return "CONNECT READ ERROR"
+
+    class AsyncTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
+        def __init__(self, idx: int, *, fail_after_connect: bool = False) -> None:
+            self._idx = idx
+            self._fail_after_connect = fail_after_connect
+            self._connection = _ConnectReadErrorInner(idx)
+
+        async def handle_async_request(
+            self, request: httpcore.Request
+        ) -> httpcore.Response:
+            connect_req = httpcore.Request(
+                "CONNECT",
+                "https://proxy.example:8080",
+                headers=[(b"Host", b"proxy-target.example:443")],
+                extensions=request.extensions,
+            )
+            await self._connection.handle_async_request(connect_req)
+            if self._fail_after_connect:
+                raise httpcore.RemoteProtocolError("origin closed after GET")
+            return httpcore.Response(200, content=b"ok")
+
+        async def aclose(self) -> None:
+            return None
+
+        def can_handle_request(self, origin: httpcore.Origin) -> bool:
+            return True
+
+        def is_available(self) -> bool:
+            return True
+
+        def has_expired(self) -> bool:
+            return False
+
+        def is_idle(self) -> bool:
+            return True
+
+        def is_closed(self) -> bool:
+            return False
+
+        def info(self) -> str:
+            return "TUNNEL"
+
+    idx1 = 0
+
+    def create_connect_err_tunnel(
+        _origin: httpcore.Origin,
+    ) -> httpcore.AsyncConnectionInterface:
+        nonlocal idx1
+        t = AsyncTunnelHTTPConnection(idx1)
+        idx1 += 1
+        return t
+
+    conn1 = _PinnedTunnelHTTPConnection(
+        object(),  # type: ignore[arg-type]
+        create_connect_err_tunnel,
+        httpcore.Origin(b"https", b"proxy-target.example", 443),
+        ["93.184.216.34", "93.184.216.35"],
+    )
+    resp = await conn1.handle_async_request(
+        httpcore.Request(
+            "GET",
+            "https://proxy-target.example/page",
+            headers=[(b"Host", b"proxy-target.example")],
+        )
+    )
+    assert resp.status == 200
+    assert connect_attempts == [b"93.184.216.34:443", b"93.184.216.35:443"]
+
+    # 2) RemoteProtocolError after CONNECT succeeded must NOT retry next IP.
+    post_connect_attempts: list[bytes] = []
+
+    def create_post_connect_tunnel(
+        _origin: httpcore.Origin,
+    ) -> httpcore.AsyncConnectionInterface:
+        t = AsyncTunnelHTTPConnection(1)
+        t._fail_after_connect = True
+        post_connect_attempts.append(b"attempt")
+        return t
+
+    conn2 = _PinnedTunnelHTTPConnection(
+        object(),  # type: ignore[arg-type]
+        create_post_connect_tunnel,
+        httpcore.Origin(b"https", b"proxy-target.example", 443),
+        ["93.184.216.34", "93.184.216.35"],
+    )
+    with pytest.raises(httpcore.RemoteProtocolError, match="origin closed after GET"):
+        await conn2.handle_async_request(
+            httpcore.Request(
+                "GET",
+                "https://proxy-target.example/page",
+                headers=[(b"Host", b"proxy-target.example")],
+            )
+        )
+    assert len(post_connect_attempts) == 1

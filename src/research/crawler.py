@@ -481,6 +481,7 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
         self._port = port
         self._deadline = deadline
         self._closed = False
+        self.connect_succeeded = False
 
     async def handle_async_request(
         self, request: httpcore.Request
@@ -554,6 +555,9 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
                     content=response.stream,
                     extensions=extensions,
                 )
+
+        if 200 <= getattr(response, "status", 0) < 300:
+            self.connect_succeeded = True
 
         return response
 
@@ -645,16 +649,18 @@ class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
                 # Only HTTP CONNECT tunnels expose an initialized inner
                 # HTTP connection. SOCKS proxy connections use a different
                 # initialization path and must never be wrapped as CONNECT.
+                connect_wrapper: _PinnedConnectConnection | None = None
                 if (
                     tunnel.__class__.__name__ == "AsyncTunnelHTTPConnection"
                     and getattr(tunnel, "_connection", None) is not None
                 ):
-                    tunnel._connection = _PinnedConnectConnection(
+                    connect_wrapper = _PinnedConnectConnection(
                         tunnel._connection,
                         pinned_authority,
                         self._remote_origin.port,
                         deadline=attempt_deadline,
                     )
+                    tunnel._connection = connect_wrapper
                 activated = False
                 try:
                     attempt_req = request
@@ -680,8 +686,15 @@ class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
                     httpcore.ConnectError,
                     httpcore.ConnectTimeout,
                     httpcore.RemoteProtocolError,
+                    httpcore.ReadError,
+                    httpcore.WriteError,
                     OSError,
                 ) as exc:
+                    if (
+                        connect_wrapper is not None
+                        and connect_wrapper.connect_succeeded
+                    ):
+                        raise
                     last_exc = exc
                 finally:
                     # Cancellation must not leak a half-open proxy tunnel. Failed
