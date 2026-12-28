@@ -1,8 +1,9 @@
 /* eslint-disable */
+import { startVisibleLoop } from "@/lib/visible-loop";
+
 export function initBrandOrbsOrbit(canvas) {
   if (!canvas) return () => {};
 
-  let animId = 0;
   let isDisposed = false;
 
 (() => {
@@ -1737,7 +1738,6 @@ export function initBrandOrbsOrbit(canvas) {
 
     var tNow = 0, playing = true;
     var introT = 3.6, introActive = true, introCompleted = true;
-    var last = performance.now();
 
     function playIntro() {
       if (introActive || introCompleted) return;
@@ -1765,18 +1765,13 @@ export function initBrandOrbsOrbit(canvas) {
       window.parent?.postMessage({ type: "headingReady" }, "*");
     } catch { }
 
-    var isReducedMotion = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (isReducedMotion) {
-      introCompleted = true;
-      introT = 3.6;
-    }
+    // A long hitch moves the ring by a quarter of a second at most, so the logos don't jump.
+    var MAX_STEP = 0.25;
 
-    function frame(now) {
+    function frame(elapsedMs) {
       if (playing) {
-        var dt = (now - last) / 1000;
-        if (!isReducedMotion) {
-          tNow += dt;
-        }
+        var dt = Math.min(elapsedMs / 1000, MAX_STEP);
+        tNow += dt;
         if (introActive) {
           introT += dt;
           if (introT >= 3.6) {
@@ -1786,24 +1781,28 @@ export function initBrandOrbsOrbit(canvas) {
           }
         }
       }
-      last = now;
       render(tNow, introCompleted ? 3.6 : introT);
-      if (!isReducedMotion) {
-        animId = requestAnimationFrame(frame);
-      }
+    }
+
+    // The ring only turns while it can be seen. With reduced motion it is one still picture.
+    var motionPreference = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    var stopLoop = null;
+    function syncMotion() {
+      if (stopLoop) stopLoop();
+      stopLoop = motionPreference && motionPreference.matches ? null : startVisibleLoop(cv, frame);
     }
 
     const onResize = function () { if (isDisposed) return; resize(); render(tNow, introT); }; window.addEventListener("resize", onResize);
     resize();
     render(tNow, introT);
-    animId = requestAnimationFrame(frame);
+    syncMotion();
+    if (motionPreference) motionPreference.addEventListener("change", syncMotion);
 
   return () => {
     isDisposed = true;
-    if (animId) cancelAnimationFrame(animId);
-    if (typeof onResize === "function") {
-      window.removeEventListener("resize", onResize);
-    }
+    if (stopLoop) stopLoop();
+    if (motionPreference) motionPreference.removeEventListener("change", syncMotion);
+    window.removeEventListener("resize", onResize);
     window.removeEventListener("message", onMessage);
   };
 }
