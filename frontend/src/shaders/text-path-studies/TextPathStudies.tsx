@@ -203,6 +203,7 @@ function focusStyles(definition: StudyDefinition, mode: "dark" | "light", transp
 const AUTHORED_SURFACE_DENSITY = "var dpr = Math.min(1.5, window.devicePixelRatio || 1);";
 const AUTHORED_CARD_INK = "var INK  = '20,19,16';";
 const AUTHORED_FIGURE_INK = "var INK  = '226,228,233';";
+const AUTHORED_OUTLINE = "var lines = polylines(D_OPENAI, 0.05);";
 
 function replaceRequired(source: string, authored: string, focused: string) {
   if (!source.includes(authored)) {
@@ -252,8 +253,13 @@ function focusedDocument(definition: StudyDefinition, mode: "dark" | "light", tr
         `var dpr = Math.min(${definition.renderDensity.maximum}, Math.max(${definition.renderDensity.minimum}, window.devicePixelRatio || 1));`,
       )
     : presentedSource;
+  // All figures share one page, and CSS hides the ones that were not picked. Outline Typeflow
+  // measures its logo in thousands of steps while the page loads, so leave that out when it is hidden.
+  const focusedSource = definition.layout === "figures" && definition !== STUDIES.outlineTypeflow
+    ? replaceRequired(source, AUTHORED_OUTLINE, "var lines = [];")
+    : source;
 
-  return source
+  return focusedSource
     .replace(/<title>[\s\S]*?<\/title>/i, `<title>${definition.title} — ThreeUI</title>`)
     .replace("</head>", `${focusStyles(definition, mode, transparent)}\n</head>`);
 }
