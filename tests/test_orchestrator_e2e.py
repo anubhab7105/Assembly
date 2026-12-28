@@ -841,6 +841,49 @@ async def test_synthesizer_unusable_fallback_preserves_failed_outcome() -> None:
     assert result.outcome == "failed"
 
 
+async def test_unusable_synthesis_reply_falls_back_to_strongest_team_output(
+    orchestrator: Orchestrator,
+) -> None:
+    """An unusable synthesis reply triggers the strongest-output fallback instead
+    of composing FAILED_POSITION as a completed answer."""
+    from src.agents.base_agent import FAILED_POSITION
+
+    for prov in orchestrator.router._providers.values():
+        prov._scripts["solver"] = {
+            **prov._scripts["solver"],
+            "position": "Strong completed solver position.",
+            "confidence": 0.9,
+        }
+        prov._scripts["synthesize"] = {
+            "position": FAILED_POSITION,
+            "reasoning_summary": "placeholder",
+            "confidence": 0.2,
+            "evidence": [],
+            "sources": [],
+            "remaining_uncertainty": [],
+        }
+
+    result = await orchestrator.execute(
+        execution_id="test-exec-synth-unusable-fallback",
+        question="What is the best option?",
+        time_budget_minutes=3,
+    )
+    assert result.status == "completed"
+    assert FAILED_POSITION not in result.answer
+    assert "Strong completed solver position." in result.answer
+    assert (
+        "completed team position with the highest calibrated confidence"
+        in result.answer
+    )
+    assert any("Synthesis failed" in w for w in (result.warnings or []))
+    synth_active = next(
+        e for e in result.active_assignments if e["agent_type"] == "synthesizer"
+    )
+    assert synth_active["attempt_outcome"] == "failed"
+    synth_call = next(c for c in result.call_log if c["stage"] == "synthesis")
+    assert synth_call["ok"] is False
+
+
 async def test_adversarial_round_records_failed_attempt_outcome(
     orchestrator: Orchestrator,
 ) -> None:

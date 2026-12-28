@@ -1741,6 +1741,8 @@ class Orchestrator:
                         attempt_timeout_s=attempt_timeout,
                     )
                 synthesis_succeeded = _output_succeeded(final_output)
+                if not synthesis_succeeded:
+                    raise AgentValidationError("synthesis returned an unusable reply")
                 numbered_sources = final_output._numbered_sources
             except (
                 TimeoutError,
@@ -1788,6 +1790,8 @@ class Orchestrator:
                 )
                 warnings.append(
                     "Synthesis timed out; answer reflects the strongest completed team position."
+                    if isinstance(synth_exc, TimeoutError)
+                    else "Synthesis failed; answer reflects the strongest completed team position."
                 )
 
             synth_routing = getattr(synthesizer, "_routing", None)
