@@ -891,7 +891,8 @@ function ChatWorkspaceContent() {
             agentCount = eventData?.agent_count ?? null
             providers = eventData?.providers_used ?? []
             verification = normalizeVerificationSummary(eventData?.verification) ?? null
-            claimAssessments = normalizeClaimAssessments(eventRecord?.claim_assessments) ?? []
+            claimAssessments =
+              normalizeClaimAssessments(eventRecord?.claim_assessments, Number.POSITIVE_INFINITY) ?? []
             debateRounds = eventData?.debate_rounds ?? verification?.rounds ?? null
             tokens = eventData?.tokens_used ?? null
             elapsedSeconds = eventData?.elapsed_seconds ?? null

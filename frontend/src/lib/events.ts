@@ -381,13 +381,32 @@ function truncateCodePoints(text: string, maxCodePoints: number): string {
   return codePoints.length <= maxCodePoints ? trimmed : codePoints.slice(0, maxCodePoints).join("")
 }
 
+/** Bound an already-normalized list of assessments, retaining evaluated outcomes ahead of unassessed rows. */
+export function boundClaimAssessments(
+  items: ClaimAssessmentData[],
+  maxItems = 100,
+): ClaimAssessmentData[] {
+  if (!Number.isFinite(maxItems) || items.length <= maxItems) {
+    return items
+  }
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => {
+      const diff = CLAIM_STATUS_PRIORITY[a.item.status] - CLAIM_STATUS_PRIORITY[b.item.status]
+      return diff !== 0 ? diff : a.index - b.index
+    })
+    .slice(0, maxItems)
+    .sort((a, b) => a.index - b.index)
+    .map((entry) => entry.item)
+}
+
 /** Sanitize and bound claim-source assessments from live events or stored history. */
 export function normalizeClaimAssessments(
   value: unknown,
   maxItems = 100,
 ): ClaimAssessmentData[] | undefined {
   if (!Array.isArray(value)) return undefined
-  const parsed: Array<{ item: ClaimAssessmentData; index: number }> = []
+  const parsed: ClaimAssessmentData[] = []
   for (let index = 0; index < value.length; index += 1) {
     const item = value[index]
     if (!item || typeof item !== "object" || Array.isArray(item)) continue
@@ -407,31 +426,16 @@ export function normalizeClaimAssessments(
         ? rec.citation_number
         : null
     parsed.push({
-      index,
-      item: {
-        claim_id: claimId,
-        claim,
-        source_id: sourceId,
-        citation_number: citationNumber,
-        status,
-        reason,
-        corroborated: rec.corroborated === true,
-      },
+      claim_id: claimId,
+      claim,
+      source_id: sourceId,
+      citation_number: citationNumber,
+      status,
+      reason,
+      corroborated: rec.corroborated === true,
     })
   }
-  if (parsed.length <= maxItems) {
-    return parsed.map((entry) => entry.item)
-  }
-  // Retain evaluated outcomes (contradicted > supported > insufficient_evidence)
-  // ahead of unassessed rows when bounding, then restore original order.
-  return parsed
-    .sort((a, b) => {
-      const diff = CLAIM_STATUS_PRIORITY[a.item.status] - CLAIM_STATUS_PRIORITY[b.item.status]
-      return diff !== 0 ? diff : a.index - b.index
-    })
-    .slice(0, maxItems)
-    .sort((a, b) => a.index - b.index)
-    .map((entry) => entry.item)
+  return boundClaimAssessments(parsed, maxItems)
 }
 
 export type EvidenceSummaryTone =

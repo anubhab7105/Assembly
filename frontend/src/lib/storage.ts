@@ -1,4 +1,5 @@
 import {
+  boundClaimAssessments,
   normalizeClaimAssessments,
   normalizeVerificationSummary,
   type ActivityFeedEntry,
@@ -469,7 +470,9 @@ function normalizeHistory(
     record.verification = normalizedVerification
   }
   const { sources: normalizedSources, citationMap } = normalizeSourcesWithIndexMap(value.sources)
-  const rawAssessments = normalizeClaimAssessments(value.claimAssessments)
+  // Parse all valid assessments first, remap/filter against surviving sources,
+  // and apply the 100-row bound only after removed sources are filtered out.
+  const rawAssessments = normalizeClaimAssessments(value.claimAssessments, Number.POSITIVE_INFINITY)
   if (rawAssessments && rawAssessments.length > 0) {
     const alignedAssessments = Array.isArray(value.sources)
       ? rawAssessments.flatMap((assessment): ClaimAssessmentData[] => {
@@ -481,8 +484,9 @@ function normalizeHistory(
           return [{ ...assessment, citation_number: remapped }]
         })
       : rawAssessments
-    if (alignedAssessments.length > 0) {
-      record.claimAssessments = alignedAssessments
+    const boundedAssessments = boundClaimAssessments(alignedAssessments, 100)
+    if (boundedAssessments.length > 0) {
+      record.claimAssessments = boundedAssessments
     }
   }
   const consensusMetrics = normalizeConsensusMetrics(value.consensusMetrics)
@@ -905,21 +909,33 @@ function fitToSizeLimit(
   ) ?? null
 }
 
+function sourcesMatch(
+  left: SourceData[] | undefined,
+  right: SourceData[] | undefined,
+): boolean {
+  const a = left ?? []
+  const b = right ?? []
+  if (a.length !== b.length) return false
+  return a.every((source, index) => source.url === b[index]?.url)
+}
+
 /** Keep the stored metrics when a backup from an older version has none for the same answer. */
 function withStoredRunMetrics(backup: HistoryRecord, current: HistoryRecord): HistoryRecord {
   if (backup.answer !== current.answer) return backup
   const merged = { ...backup }
   if (!merged.consensusMetrics && current.consensusMetrics) merged.consensusMetrics = current.consensusMetrics
   if (!merged.critiqueActivity && current.critiqueActivity) merged.critiqueActivity = current.critiqueActivity
-  if (
-    (!merged.claimAssessments || merged.claimAssessments.length === 0) &&
-    current.claimAssessments &&
-    current.claimAssessments.length > 0
-  ) {
-    merged.claimAssessments = current.claimAssessments
-  }
-  if (!hasPhase3Verification(merged.verification) && hasPhase3Verification(current.verification)) {
-    merged.verification = { ...merged.verification, ...current.verification }
+  if (sourcesMatch(merged.sources, current.sources)) {
+    if (
+      (!merged.claimAssessments || merged.claimAssessments.length === 0) &&
+      current.claimAssessments &&
+      current.claimAssessments.length > 0
+    ) {
+      merged.claimAssessments = current.claimAssessments
+    }
+    if (!hasPhase3Verification(merged.verification) && hasPhase3Verification(current.verification)) {
+      merged.verification = { ...merged.verification, ...current.verification }
+    }
   }
   return merged
 }

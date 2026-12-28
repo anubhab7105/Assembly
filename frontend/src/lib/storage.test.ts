@@ -950,4 +950,100 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(merged?.verification).toEqual(phase3Verification)
     expect(merged?.claimAssessments).toEqual(phase3Assessments)
   })
+
+  it("does not restore stored assessments when an imported backup has a different source list", async () => {
+    const store = new BrowserStorage()
+    await store.saveHistory({
+      ...baseRecord,
+      id: "mismatched-sources",
+      sources: [
+        { id: "s1", url: "https://alpha.example/doc", title: "Alpha" },
+        { id: "s2", url: "https://beta.example/doc", title: "Beta" },
+      ],
+      verification: {
+        agents: 3,
+        sources_cited: 2,
+        sources_verified: 1,
+        sources_contradicted: 1,
+        claims_supported: 1,
+        claims_contradicted: 1,
+      },
+      claimAssessments: [
+        {
+          claim_id: "claim-1",
+          claim: "Supported on Alpha",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "supported",
+          reason: "Alpha confirms.",
+          corroborated: false,
+        },
+        {
+          claim_id: "claim-2",
+          claim: "Contradicted on Beta",
+          source_id: "pool-2",
+          citation_number: 2,
+          status: "contradicted",
+          reason: "Beta contradicts.",
+          corroborated: false,
+        },
+      ],
+    })
+
+    const mismatchedBackup = JSON.stringify({
+      version: 1,
+      history: [
+        {
+          ...baseRecord,
+          id: "mismatched-sources",
+          sources: [{ id: "s2", url: "https://beta.example/doc", title: "Beta" }],
+          verification: { agents: 3, sources_verified: 0 },
+        },
+      ],
+      usage: [],
+    })
+
+    await store.importJSON(mismatchedBackup)
+    const merged = await store.getHistory("mismatched-sources")
+    expect(merged?.sources?.map((s) => s.url)).toEqual(["https://beta.example/doc"])
+    expect(merged?.claimAssessments).toBeUndefined()
+    expect(merged?.verification).toEqual({ agents: 3, sources_verified: 0 })
+  })
+
+  it("applies the 100-row assessment bound after filtering assessments for removed malformed sources", async () => {
+    const store = new BrowserStorage()
+    const removedRows = Array.from({ length: 60 }, (_, idx) => ({
+      claim_id: `removed-${idx + 1}`,
+      claim: `Removed ${idx + 1}`,
+      source_id: "pool-1",
+      citation_number: 1,
+      status: "contradicted" as const,
+      reason: "Points to malformed source.",
+      corroborated: false,
+    }))
+    const keptRows = Array.from({ length: 50 }, (_, idx) => ({
+      claim_id: `kept-${idx + 1}`,
+      claim: `Kept ${idx + 1}`,
+      source_id: "pool-2",
+      citation_number: 2,
+      status: "supported" as const,
+      reason: "Confirmed by valid source.",
+      corroborated: false,
+    }))
+
+    await store.saveHistory({
+      ...baseRecord,
+      id: "bound-after-filter",
+      sources: [
+        { id: "bad", url: "javascript:alert(1)", title: "Bad" },
+        { id: "good", url: "https://alpha.example/doc", title: "Alpha" },
+      ],
+      claimAssessments: [...removedRows, ...keptRows],
+    })
+
+    const saved = await store.getHistory("bound-after-filter")
+    expect(saved?.sources?.map((s) => s.url)).toEqual(["https://alpha.example/doc"])
+    expect(saved?.claimAssessments).toHaveLength(50)
+    expect(saved?.claimAssessments?.every((a) => a.citation_number === 1 && a.status === "supported")).toBe(true)
+  })
 })
