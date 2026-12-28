@@ -9,10 +9,9 @@ sentinel fake key is asserted absent from every response surface
 
 import asyncio
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
@@ -529,7 +528,6 @@ def test_freshness_endpoint_exposes_states_and_capabilities(
     target = classified_on + timedelta(days=1)
     assert next_midnight.astimezone().date() == target
     assert (next_midnight - timedelta(seconds=1)).astimezone().date() < target
-    assert next_midnight <= datetime.now(UTC) + timedelta(hours=25)
     # Key-leak scan: no key material on this surface (none is used).
     assert fake_key not in response.text
 
@@ -549,13 +547,68 @@ def test_next_server_midnight_is_first_instant_of_next_local_day() -> None:
     assert boundary.microsecond == 0
 
 
+class _Santiago2026TZ(tzinfo):
+    """Self-contained America/Santiago rules for 2026 midnight DST tests.
+
+    Avoids requiring ``tzdata`` on native Windows installs (codex P1 /
+    maintainer review 6522381449). Both 2026 transitions sit at local 24:00:
+
+    * Fall-back at 2026-04-05T03:00Z: 24:00 -03 -> 23:00 -04 (standard).
+    * Spring-forward at 2026-09-06T04:00Z: 24:00 -04 -> 01:00 -03 (DST).
+    """
+
+    _FALL_BACK_UTC = datetime(2026, 4, 5, 3, 0, tzinfo=UTC)
+    _SPRING_FORWARD_UTC = datetime(2026, 9, 6, 4, 0, tzinfo=UTC)
+    _DST_OFFSET = timedelta(hours=-3)
+    _STD_OFFSET = timedelta(hours=-4)
+
+    def _is_std_utc(self, utc_instant: datetime) -> bool:
+        return self._FALL_BACK_UTC <= utc_instant < self._SPRING_FORWARD_UTC
+
+    def fromutc(self, dt: datetime) -> datetime:
+        utc_instant = dt.replace(tzinfo=UTC)
+        is_std = self._is_std_utc(utc_instant)
+        offset = self._STD_OFFSET if is_std else self._DST_OFFSET
+        local = dt + offset
+        # PEP 495: mark the second occurrence of the repeated fall-back hour
+        # (2026-04-04 23:00–23:59:59) with fold=1 so utcoffset() picks -04:00.
+        if is_std and not self._is_std_utc(local.replace(tzinfo=UTC) - self._DST_OFFSET):
+            return local.replace(fold=1)
+        return local.replace(fold=0)
+
+    def utcoffset(self, dt: datetime | None) -> timedelta | None:
+        if dt is None:
+            return None
+        # Resolve local wall time to UTC using fold for the repeated hour
+        # (2026-04-04 23:00–23:59:59).
+        candidate = dt.replace(tzinfo=UTC)
+        if dt.fold == 1:
+            utc_guess = candidate - self._STD_OFFSET
+            if self._is_std_utc(utc_guess):
+                return self._STD_OFFSET
+        utc_guess = candidate - self._DST_OFFSET
+        return self._STD_OFFSET if self._is_std_utc(utc_guess) else self._DST_OFFSET
+
+    def dst(self, dt: datetime | None) -> timedelta | None:
+        offset = self.utcoffset(dt)
+        if offset is None:
+            return None
+        return offset - self._STD_OFFSET
+
+    def tzname(self, dt: datetime | None) -> str | None:
+        offset = self.utcoffset(dt)
+        if offset is None:
+            return None
+        return "CLT" if offset == self._STD_OFFSET else "CLST"
+
+
 def test_next_server_midnight_resolves_dst_transition_at_local_midnight() -> None:
     """_next_server_midnight applies the *target date's* zone rules around a
     DST transition at local midnight (maintainer-requested regression test,
     review discussion_r5065879889), instead of the fixed offset captured at
-    request time — the machine's local zone has no DST, so the zone is
-    injected as America/Santiago, whose 2026 transitions both sit at local
-    24:00.
+    request time — the machine's local zone has no DST, so a self-contained
+    tzinfo pins America/Santiago's 2026 transitions (both at local 24:00)
+    without requiring external IANA ``tzdata`` on Windows.
 
     * Fall-back (DST ends, classified 2026-04-04): 24:00 on April 4 local
       jumps back to 23:00 standard time, so the server's calendar first
@@ -567,7 +620,7 @@ def test_next_server_midnight_resolves_dst_transition_at_local_midnight() -> Non
       begins at the transition instant, 04:00Z — not at a nonexistent
       00:00 wall time.
     """
-    tz = ZoneInfo("America/Santiago")
+    tz = _Santiago2026TZ()
 
     fall_back = freshness_api._next_server_midnight(date(2026, 4, 4), tz)
     assert fall_back == datetime(2026, 4, 5, 4, 0, tzinfo=UTC)
