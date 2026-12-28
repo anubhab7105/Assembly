@@ -2,6 +2,22 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-28 — Issue #232: less rendering work on the landing page
+
+- Context: With Lighthouse's mobile settings, the landing page blocked the main thread for more than three seconds in total while it loaded. Most of that came from one line in the frame of the globe. It measures a logo outline in 5,656 steps, for a figure that is hidden. The orbit ring, the dotted "A" marks, the control list and the step tabs also ran all the time, wherever the reader was on the page, and so did the wordmark in the last section once it had started.
+- Decision:
+  - `TextPathStudies.tsx` leaves that line out of the page it builds, except when the figure with the outline is the one that is shown. The files in `sources/` stay as they are, and no script is added to the frame.
+  - `frontend/src/lib/visible-loop.ts` pauses these animations while their element is off screen or the tab is hidden. The ring, the list and the wordmark go on where they stopped. The wordmark follows its whole section, because on a phone its intro starts before the word itself is on screen. The browser does the watching, so no package was needed.
+  - The vortex and the globe are built when their section is within 600 px of the screen, or when its intro starts. They stay after that, unless reduced motion is turned on. The vortex already paused by itself.
+  - A ring of up to 360 px counts as small. Up to a page width of 900 px, which covers phones, it gets at most 320 px. A small ring repaints its logos in turns, four at a time, in buffers of 256 px instead of 512 px. It still moves on every frame. A larger ring is drawn as before.
+  - The control list takes the part of a step that the browser rounds away into the next one. Before, its speed depended on the screen. In Chromium and Firefox, on a screen with a density of 1, it moved at nearly twice the intended speed at 60 Hz, and not at all at 75 Hz and more. It also waits while somebody scrolls it.
+  - Reduced motion works as before. The ring and the control list now also follow a change of the setting while the page is open.
+- Consequences:
+  - The vortex and the globe are no longer built during the page load, unless the page opens there. It happens when the reader gets near, in tasks of about 0.3 seconds in total on the slowed-down phone profile.
+  - Their section is still the most expensive one while it is in view, because both draw on every frame.
+  - The frame of the globe has no pause of its own. Off screen, Chromium stops it, Firefox draws it about once per second and WebKit about every ten seconds.
+  - A new animation should use `visible-loop.ts` too. `frontend/tests/landing-motion.spec.ts` checks the ring, the header and footer marks, the wordmark, the vortex and the control list. A new one has to be added there.
+
 ## 2026-12-26 — Issue #186: optional passphrase protection for saved browser keys
 
 - Context: Since PR #156, Settings saves provider and search keys as readable text in the browser profile. [Issue #186](https://github.com/anubhab7105/Assembly/issues/186) asked for that choice to be reviewed. With test keys in Chromium, Firefox and WebKit, a saved key could be recovered from the profile files. Another project served on the same address and port could read it too, because the browser treats both as the same site. The maintainer approved the decision below in the issue.
