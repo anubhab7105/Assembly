@@ -572,7 +572,9 @@ class _Santiago2026TZ(tzinfo):
         local = dt + offset
         # PEP 495: mark the second occurrence of the repeated fall-back hour
         # (2026-04-04 23:00–23:59:59) with fold=1 so utcoffset() picks -04:00.
-        if is_std and not self._is_std_utc(local.replace(tzinfo=UTC) - self._DST_OFFSET):
+        if is_std and not self._is_std_utc(
+            local.replace(tzinfo=UTC) - self._DST_OFFSET
+        ):
             return local.replace(fold=1)
         return local.replace(fold=0)
 
