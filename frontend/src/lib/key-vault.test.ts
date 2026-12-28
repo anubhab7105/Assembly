@@ -266,9 +266,10 @@ describe("KeyVault local persistence", () => {
     expect(savedText()).toBe(before)
     expect(onTransactionWrite).not.toHaveBeenCalled()
 
-    // The user can still remove them.
+    // The user can still remove them. An encrypted record never contains the readable key,
+    // so check that no record is left at all.
     await vault.clearAll()
-    expect(savedText()).not.toContain(CANARY_A)
+    expect([...store.keys(), ...localStorageBag.keys()]).toEqual([])
   })
 
   it("doesn't retry removing an old copy when it only reads the keys", async () => {
