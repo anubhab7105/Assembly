@@ -884,6 +884,50 @@ async def test_unusable_synthesis_reply_falls_back_to_strongest_team_output(
     assert synth_call["ok"] is False
 
 
+async def test_unusable_synthesis_reply_without_valid_outputs_fails_run(
+    orchestrator: Orchestrator,
+) -> None:
+    """When valid_outputs is empty, an unusable synthesis reply re-raises and
+    fails the run instead of completing with FAILED_POSITION."""
+    from unittest.mock import patch
+
+    from src.agents.base_agent import FAILED_POSITION
+
+    events: list[dict[str, Any]] = []
+
+    async def on_progress(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    for prov in orchestrator.router._providers.values():
+        prov._scripts["synthesize"] = {
+            "position": FAILED_POSITION,
+            "reasoning_summary": "placeholder",
+            "confidence": 0.2,
+            "evidence": [],
+            "sources": [],
+            "remaining_uncertainty": [],
+        }
+
+    with patch(
+        "src.orchestration.orchestrator._summarize_team_outcomes",
+        return_value=([], [], [], True),
+    ):
+        result = await orchestrator.execute(
+            execution_id="test-exec-synth-unusable-no-valid-outputs",
+            question="What is the best option?",
+            time_budget_minutes=3,
+            on_progress=on_progress,
+        )
+
+    assert result.status == "failed"
+    assert FAILED_POSITION not in result.answer
+    assert any(
+        e["event_type"] == "execution.failed_partial"
+        and e["data"].get("status") == "failed"
+        for e in events
+    )
+
+
 async def test_adversarial_round_records_failed_attempt_outcome(
     orchestrator: Orchestrator,
 ) -> None:
