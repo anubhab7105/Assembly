@@ -590,7 +590,7 @@ describe("Passphrase protection in Settings", () => {
     vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "unlocked" });
     fireEvent.click(screen.getByTestId("unlock-submit"));
     await screen.findByTestId("lock-vault");
-    expect(document.activeElement?.id).toBe("universal-key-input");
+    await waitFor(() => expect(document.activeElement?.id).toBe("universal-key-input"));
   });
 
   it("leaves the focus alone when a form closes while the user types somewhere else", async () => {
@@ -637,8 +637,12 @@ describe("Passphrase protection in Settings", () => {
     renderManager();
     await waitFor(() => expect(screen.getByTestId("test-result-groq").textContent).toContain("Testing"));
     const detail = { providerId: "groq", keyFingerprint: "fingerprint", status: "unknown" };
-    await act(async () => { window.dispatchEvent(new CustomEvent(PROVIDER_VERIFICATION_EVENT, { detail })); });
-    await waitFor(() => expect(screen.queryByText(/Testing/)).toBeNull());
+    // "Testing" can show a moment before the page has registered the key, and it ignores
+    // an event for a key it doesn't know. So send it until the page has heard it.
+    await waitFor(async () => {
+      await act(async () => { window.dispatchEvent(new CustomEvent(PROVIDER_VERIFICATION_EVENT, { detail })); });
+      expect(screen.queryByText(/Testing/)).toBeNull();
+    });
   });
 
   it("gives the reason when a key can't be removed because localStorage can't be read", async () => {
