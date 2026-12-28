@@ -140,8 +140,7 @@ test("the homepage has one descriptive H1 with separated text", async () => {
     const headings = [...dom.window.document.querySelectorAll("h1")]
     assert.equal(headings.length, 1)
     const text = headings[0].textContent.replace(/\s+/g, " ").trim()
-    assert.ok(text.includes("Local-First Multi-Agent AI Workspace"), text)
-    assert.ok(text.includes("Let intelligence challenge itself."), text)
+    assert.equal(text, "Local-First Multi-Agent AI Workspace: Let intelligence challenge itself.")
   } finally {
     dom.window.close()
   }
@@ -155,6 +154,10 @@ test("the homepage links to the repository and has accurate footer labels", asyn
     assert.ok(links.some((link) => link.textContent.trim()), "visible repository link")
     const footer = document.querySelector("footer")
     assert.ok(footer, "footer")
+    for (const [label, href] of [["Intro animation", "/#get-started"], ["Browser Key Storage", "/privacy"]]) {
+      const matches = [...footer.querySelectorAll("a")].filter((link) => link.textContent.trim() === label)
+      assert.deepEqual(matches.map((link) => link.getAttribute("href")), [href], label)
+    }
     assert.doesNotMatch(footer.textContent, /Brand orbs orbit|Local Key Vault/)
   } finally {
     dom.window.close()
