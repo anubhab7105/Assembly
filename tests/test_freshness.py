@@ -516,15 +516,20 @@ def test_freshness_endpoint_exposes_states_and_capabilities(
     # The response carries the server's own classification date so clients
     # mirror the backend's `today > expires_on` comparison instead of
     # their local calendar (timezone-skew safety, review 6505630379).
-    assert date.fromisoformat(body["classified_on"]) <= date.today()
+    classified_on = date.fromisoformat(body["classified_on"])
+    assert classified_on <= date.today()
     # The server's next calendar midnight as an absolute UTC instant —
     # computed with the server's own timezone rules — lets clients
     # re-check at the true calendar boundary instead of re-deriving it
     # from a UTC offset that can go stale across a DST transition
-    # (CodeRabbit review).
+    # (CodeRabbit review). Permit an already-passed instant when the
+    # sweep captured classified_on just before local midnight and the
+    # response completed after it (codex P3 review).
     next_midnight = datetime.fromisoformat(body["next_midnight_utc"])
-    now = datetime.now(UTC)
-    assert now < next_midnight <= now + timedelta(hours=25)
+    target = classified_on + timedelta(days=1)
+    assert next_midnight.astimezone().date() == target
+    assert (next_midnight - timedelta(seconds=1)).astimezone().date() < target
+    assert next_midnight <= datetime.now(UTC) + timedelta(hours=25)
     # Key-leak scan: no key material on this surface (none is used).
     assert fake_key not in response.text
 

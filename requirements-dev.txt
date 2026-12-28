@@ -9,3 +9,5 @@ respx>=0.22.0
 ruff==0.14.10
 packaging>=23.0
 pip-audit>=2.7.0
+# IANA timezone database for zoneinfo DST tests on native Windows (no OS tzdata).
+tzdata>=2024.2; sys_platform == "win32"
