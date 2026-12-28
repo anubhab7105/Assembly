@@ -126,6 +126,40 @@ test("stageFrontend ignores attribute-like text inside quoted values", (t) => {
   assert.throws(() => stageFrontend({ repoRoot }), /missing\.png/);
 });
 
+test("stageFrontend keeps a quoted > inside attribute values", (t) => {
+  const repoRoot = makeTempRepo(t);
+  writeValidFrontendExport(repoRoot, {
+    "gt.html":
+      '<html><head><script data-label="a > b">window.g1=1;</script><script data-x=it\'s>window.g2=2;</script></head><body><img alt="a > b" src="/_next/static/chunks/app.js"></body></html>',
+  });
+  const dest = stageFrontend({ repoRoot });
+  const html = fs.readFileSync(path.join(dest, "gt.html"), "utf8");
+  const scripts = [...html.matchAll(/<script (data-label="a > b"|data-x=it's) src="(\/_next\/static\/desktop-inline-[a-f0-9]{16}\.js)"><\/script>/g)];
+  assert.deepEqual(
+    scripts.map((match) => fs.readFileSync(path.join(dest, match[2].replace(/^\/+/, "")), "utf8")),
+    ["window.g1=1;", "window.g2=2;"],
+  );
+
+  writeValidFrontendExport(repoRoot, {
+    "gt-missing.html": '<html><body><img alt="a > b" src="/missing.png"></body></html>',
+  });
+  assert.throws(() => stageFrontend({ repoRoot }), /missing\.png/);
+});
+
+test("stageFrontend decodes character references in asset paths", (t) => {
+  const repoRoot = makeTempRepo(t);
+  writeValidFrontendExport(repoRoot, {
+    "images/r&d.png": "png",
+    "refs.html": '<html><body><img src="/images/r&amp;d.png"><img src="/images/r&#38;d.png"><img src="/images/r&#x26;d.png"></body></html>',
+  });
+  assert.ok(fs.existsSync(path.join(stageFrontend({ repoRoot }), "images", "r&d.png")));
+
+  writeValidFrontendExport(repoRoot, {
+    "refs-missing.html": '<html><body><img src="/images/missing&amp;.png"></body></html>',
+  });
+  assert.throws(() => stageFrontend({ repoRoot }), /missing&/);
+});
+
 test("buildFrontend removes stale staged output before failing", (t) => {
   const repoRoot = makeTempRepo(t);
   const stagedIndex = path.join(getStagedFrontendDir(repoRoot), "index.html");

@@ -543,7 +543,7 @@ export class KeyVault {
    * readable keys next to an encrypted vault stay until the next unlock has encrypted
    * them. An older version can leave both behind.
    */
-  private async readVault(): Promise<StoredVault> {
+  private async readVault({ readOnly = false } = {}): Promise<StoredVault> {
     this.assertInReach()
     try {
       if (this.primaryStoreAvailable) {
@@ -556,7 +556,7 @@ export class KeyVault {
           try { encrypted = readFallback(PROTECTED_LS_FALLBACK_KEY) } catch { unsure = true }
         }
         if (encrypted !== undefined) {
-          if (primary !== undefined) this.clearOldCopies(LS_FALLBACK_KEY)
+          if (primary !== undefined && !readOnly) this.clearOldCopies(LS_FALLBACK_KEY)
           const unmerged = peekFallback(LS_FALLBACK_KEY)
           return { encrypted, readable, unmerged, inFallback: primary === undefined || unmerged !== undefined }
         }
@@ -564,7 +564,7 @@ export class KeyVault {
           // Only copies that this tab left behind in this mode are old. Others can be
           // keys that a tab without IndexedDB has saved since.
           if (this.getStatus() !== "passwordless") this.oldCopies = null
-          else if (this.oldCopies && !unsure) this.removeCopies(this.oldCopies)
+          else if (this.oldCopies && !unsure && !readOnly) this.removeCopies(this.oldCopies)
           return { encrypted, readable, inFallback: false, unsure }
         }
       }
@@ -890,13 +890,18 @@ export class KeyVault {
    * With `move` off, it doesn't encrypt readable keys or move a vault to IndexedDB. That is
    * for a read that another tab's change started: if both tabs tried to move a vault that
    * IndexedDB refuses, each attempt would start the next one in the other tab.
+   *
+   * With `readOnly` on, no saved key is moved, rewritten or removed. Keys from an older
+   * version stay where they are and count as `legacy`, readable or not. The desktop app
+   * uses this until it has the OS keyring (issue #93).
    */
-  async initialize({ move = true } = {}): Promise<KeyVaultInitialization> {
+  async initialize({ move: mayMove = true, readOnly = false } = {}): Promise<KeyVaultInitialization> {
+    const move = mayMove && !readOnly
     const generation = this.unlockGeneration
     const assertCurrent = () => this.assertUnlockGeneration(generation)
 
     return withVaultWriteLock(async () => {
-      const vault = await this.readVault()
+      const vault = await this.readVault({ readOnly })
       const { encrypted, readable } = vault
       assertCurrent()
       if (encrypted !== undefined) {
@@ -933,6 +938,10 @@ export class KeyVault {
 
       const legacyPlaintext = await this.readLegacyPlaintext()
       assertCurrent()
+      if (legacyPlaintext !== undefined && readOnly) {
+        this.unload("legacy")
+        return { keys: {}, status: "legacy" }
+      }
       if (legacyPlaintext !== undefined) {
         if (!isKeysRecord(legacyPlaintext)) {
           throw new KeyStorageError("The saved legacy key data is invalid. Existing data was left untouched.")
@@ -1277,7 +1286,7 @@ export class KeyVault {
       if (loaded) this.assertKeysStillHere(readable)
       if (prompted) {
         const replaced = unloadedStatus === "legacy"
-          ? encrypted !== undefined || (readable !== undefined && !unmoved) || !(await this.hasOldVault())
+          ? encrypted !== undefined || (readable !== undefined && !unmoved) || !(await this.hasOldVault() || await this.readLegacyPlaintext() !== undefined)
           : encrypted === undefined || vaultSalt(encrypted) !== lockedSalt
         if (replaced) throw new VaultLockedError(CHANGED_ELSEWHERE)
       }

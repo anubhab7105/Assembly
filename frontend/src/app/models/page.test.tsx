@@ -73,6 +73,11 @@ describe("ModelsPage", () => {
     expect(unavailable.textContent).toContain("#93")
     expect(screen.queryByRole("button", { name: /add key/i })).toBeNull()
 
+    // Initializing the vault can migrate saved keys, so desktop mode must not touch it (#93).
+    expect(globalVault.initialize).not.toHaveBeenCalled()
+    window.dispatchEvent(new StorageEvent("storage", { key: null }))
+    expect(globalVault.initialize).not.toHaveBeenCalled()
+
     fireEvent.click(unavailable)
     expect(screen.queryByRole("dialog")).toBeNull()
     expect(screen.queryByLabelText(/api key/i)).toBeNull()

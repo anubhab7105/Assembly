@@ -7,7 +7,7 @@ import {
   recordProviderVerification,
   startProviderVerificationScheduler,
 } from "@/lib/provider-verification-scheduler"
-import { isDesktopTauriRuntime } from "@/lib/desktop-auth"
+import { isDesktopMode } from "@/lib/desktop-auth"
 import { env } from "@/lib/env"
 import { globalVault, watchSavedKeys, type VaultStatus } from "@/lib/key-vault"
 import { useToast } from "@/components/ui/toast"
@@ -61,7 +61,7 @@ export default function ModelsPage() {
   const { toast } = useToast()
   const desktopMode = React.useSyncExternalStore(
     noopSubscribe,
-    () => env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime(),
+    isDesktopMode,
     () => env.NEXT_PUBLIC_APP_MODE === "desktop",
   )
   const [catalog, setCatalog] = useState<Catalog | null>(null)
@@ -75,6 +75,8 @@ export default function ModelsPage() {
   const [messageTone, setMessageTone] = useState<"success" | "warning" | "danger">("success")
 
   const syncVault = useCallback(async (options?: { move: boolean }): Promise<VaultStatus> => {
+    // Reading the vault can migrate keys, and the desktop app must leave them alone until issue #93.
+    if (isDesktopMode()) return "loading"
     const vault = await globalVault.initialize(options).catch(() => null)
     const status = vault?.status ?? "loading"
     setSavedKeys(vault?.keys ?? {})
@@ -100,7 +102,10 @@ export default function ModelsPage() {
     }
   }, [load])
 
-  useEffect(() => watchSavedKeys(() => void syncVault({ move: false })), [syncVault])
+  useEffect(() => {
+    if (desktopMode) return
+    return watchSavedKeys(() => void syncVault({ move: false }))
+  }, [desktopMode, syncVault])
 
   const providers = catalog?.providers.filter((item) => item.enabled) ?? []
   const connected = providers.filter((item) => !!savedKeys[item.id]).length
@@ -108,7 +113,7 @@ export default function ModelsPage() {
   const minimum = catalog?.minimum_families ?? 2
 
   const openKeyDialog = (nextProvider: CatalogProvider) => {
-    if (desktopMode || env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime()) {
+    if (isDesktopMode()) {
       return
     }
     setProvider(nextProvider)
@@ -119,7 +124,7 @@ export default function ModelsPage() {
 
   const saveKey = async () => {
     if (!provider || !keyInput.trim() || testing) return
-    if (env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime()) {
+    if (isDesktopMode()) {
       setMessageTone("warning")
       setMessage("Desktop key management is not yet available until OS keyring integration (issue #93) is complete.")
       return

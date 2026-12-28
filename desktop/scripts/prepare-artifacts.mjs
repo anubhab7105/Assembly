@@ -218,10 +218,23 @@ export function validateTauriConfig({
   }
 }
 
-const SCRIPT_TAG_RE = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+// Attribute text up to the ">" that closes the tag. A ">" inside a quoted value doesn't close it.
+const TAG_ATTRS = String.raw`((?:[^>=]|=(?:\s*"[^"]*"|\s*'[^']*'|(?!\s*["'])))*)`;
+const SCRIPT_TAG_RE = new RegExp(String.raw`<script\b${TAG_ATTRS}>([\s\S]*?)<\/script>`, "gi");
 const EXECUTABLE_SCRIPT_TYPES = new Set(["", "text/javascript", "application/javascript", "module"]);
-const ASSET_TAG_RE = /<(script|link|img)\b([^>]*)>/gi;
+const ASSET_TAG_RE = new RegExp(String.raw`<(script|link|img)\b${TAG_ATTRS}>`, "gi");
 const CHECKED_LINK_RELS = new Set(["stylesheet", "preload", "icon", "apple-touch-icon", "shortcut"]);
+
+const NAMED_CHARACTER_REFERENCES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+/** Decodes numeric references and the five named ones that HTML serializers use for escaping. */
+function decodeCharacterReferences(value) {
+  return value.replace(/&(?:#x([0-9a-f]{1,6})|#([0-9]{1,7})|(amp|lt|gt|quot|apos));/gi, (full, hex, dec, name) => {
+    if (name) return NAMED_CHARACTER_REFERENCES[name.toLowerCase()];
+    const codePoint = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10);
+    return codePoint > 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : full;
+  });
+}
 
 function parseHtmlAttributes(attrsStr) {
   const attrs = new Map();
@@ -252,7 +265,7 @@ function parseHtmlAttributes(attrsStr) {
       }
     }
     if (name && !attrs.has(name)) {
-      attrs.set(name, value);
+      attrs.set(name, decodeCharacterReferences(value));
     }
   }
   return attrs;

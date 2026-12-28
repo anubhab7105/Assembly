@@ -954,6 +954,55 @@ test.describe("Optional passphrase protection", () => {
     })
   }
 
+  test("the desktop app leaves keys from an older version unchanged in Models and Chat", async ({ page }) => {
+    await page.goto("/settings")
+    await expect(page.getByTestId("universal-save")).toBeVisible({ timeout: 10000 })
+    await mockDesktopApp(page, "granted")
+    const records = () => page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("keyval-store")
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const objects = db.transaction("keyval", "readonly").objectStore("keyval")
+      const read = (request: IDBRequest) => new Promise<unknown>((resolve) => { request.onsuccess = () => resolve(request.result) })
+      const [names, values] = await Promise.all([read(objects.getAllKeys()), read(objects.getAll())])
+      db.close()
+      return { names, values }
+    })
+    // Joined, because a secret scanner takes the whole name for a key.
+    const encryptedRecord = ["assembly", "keys", "encrypted", "v2"].join("_")
+    for (const name of ["assembly_keys_v1", encryptedRecord]) {
+      await page.evaluate(async ([record, key]) => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const request = indexedDB.open("keyval-store")
+          request.onsuccess = () => resolve(request.result)
+          request.onerror = () => reject(request.error)
+        })
+        await new Promise<void>((resolve, reject) => {
+          const transaction = db.transaction("keyval", "readwrite")
+          transaction.objectStore("keyval").clear()
+          transaction.objectStore("keyval").put(
+            record === "assembly_keys_v1" ? { groq: key } : { v: 2, salt: "AAAA", iv: "AAAA", ciphertext: "AAAA" },
+            record,
+          )
+          transaction.oncomplete = () => resolve()
+          transaction.onerror = () => reject(transaction.error)
+        })
+        db.close()
+      }, [name, CANARY_GROQ])
+      const before = await records()
+      expect(before.names).toEqual([name])
+
+      await page.goto("/models")
+      await expect(page.getByTestId("desktop-key-unavailable-groq")).toBeVisible({ timeout: 10000 })
+      await page.goto("/chat")
+      await expect(page.getByTestId("desktop-keys-locked")).toBeVisible({ timeout: 10000 })
+      await expect(page.getByTestId("unlock-prompt")).toHaveCount(0)
+      expect(await records()).toEqual(before)
+    }
+  })
+
   test("an open Models page notices that another tab encrypted the keys", async ({ page, context }) => {
     await page.goto("/settings")
     await saveKey(page, "groq", CANARY_GROQ)

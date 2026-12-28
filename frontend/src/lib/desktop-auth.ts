@@ -85,6 +85,11 @@ export function isDesktopTauriRuntime(): boolean {
   return env.NEXT_PUBLIC_APP_MODE === "desktop" && getTauriInvoke() !== null
 }
 
+/** Desktop builds and Tauri WebViews don't manage browser-profile keys until issue #93 is done. */
+export function isDesktopMode(): boolean {
+  return env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime()
+}
+
 export function sanitizeDesktopError(message: string, sensitiveValues: string[] = []): string {
   let clean = message
   for (const secret of sensitiveValues) {

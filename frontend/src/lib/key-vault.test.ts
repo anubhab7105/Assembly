@@ -252,6 +252,65 @@ describe("KeyVault local persistence", () => {
   })
 
   it.each([
+    ["a readable v1 record", async () => { await set("assembly_keys_v1", { groq: CANARY_A }) }],
+    ["a readable v1 record in localStorage", async () => { localStorageBag.set("assembly:keys_v1", JSON.stringify({ groq: CANARY_A })) }],
+    ["an encrypted v2 vault", async () => { await makeLegacyBlob(LEGACY_PASS, { groq: CANARY_A }) }],
+  ])("leaves %s where it is when it is only read", async (_case, seed) => {
+    await seed()
+    const before = savedText()
+    const vault = new KeyVault()
+
+    expect(await vault.initialize({ readOnly: true })).toMatchObject({ keys: {}, status: "legacy" })
+    expect(vault.isUnlocked()).toBe(false)
+    await expect(vault.setKey("tavily", CANARY_B)).rejects.toBeInstanceOf(VaultLockedError)
+    expect(savedText()).toBe(before)
+    expect(onTransactionWrite).not.toHaveBeenCalled()
+
+    // The user can still remove them.
+    await vault.clearAll()
+    expect(savedText()).not.toContain(CANARY_A)
+  })
+
+  it("doesn't retry removing an old copy when it only reads the keys", async () => {
+    localStorageBag.set("assembly:keys_v1", JSON.stringify({ groq: CANARY_A }))
+    const { removeItem } = window.localStorage
+    window.localStorage.removeItem = () => { throw new Error("blocked") }
+    const vault = new KeyVault()
+    await vault.initialize()
+    window.localStorage.removeItem = removeItem
+
+    const before = savedText()
+    expect(before).toContain("assembly:keys_v1")
+    expect(await vault.initialize({ readOnly: true })).toMatchObject({ keys: { groq: CANARY_A }, status: "passwordless" })
+    expect(savedText()).toBe(before)
+    await vault.initialize()
+    expect(savedText()).not.toContain("assembly:keys_v1")
+  })
+
+  it("warns about readable keys next to an unlocked vault that it only reads", async () => {
+    const vault = new KeyVault()
+    await vault.initialize()
+    await vault.setKey("groq", CANARY_A)
+    await vault.enableProtection("seven quiet rivers at dawn")
+    await set(KEYS_STORE_KEY, { tavily: CANARY_B })
+    const before = savedText()
+
+    const read = await vault.initialize({ readOnly: true })
+    expect(read).toMatchObject({ keys: { groq: CANARY_A, tavily: CANARY_B }, status: "unlocked" })
+    expect(read.warning).toBeTruthy()
+    expect(savedText()).toBe(before)
+  })
+
+  it("still loads current readable keys when it only reads them", async () => {
+    await set(KEYS_STORE_KEY, { groq: CANARY_A })
+    const before = savedText()
+    const vault = new KeyVault()
+
+    expect(await vault.initialize({ readOnly: true })).toMatchObject({ keys: { groq: CANARY_A }, status: "passwordless" })
+    expect(savedText()).toBe(before)
+  })
+
+  it.each([
     ["a legacy plaintext record", "assembly_keys_v1", "The keys saved by an older version couldn't be moved"],
     ["an encrypted v2 vault", "assembly_keys_encrypted_v2", "Your keys couldn't be saved without a passphrase"],
   ])("leaves %s alone when it can't be moved completely", async (_case, oldKey, reason) => {

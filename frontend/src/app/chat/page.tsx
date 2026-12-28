@@ -5,7 +5,7 @@ import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { globalVault, KeyChangeBlockedError, VaultLockedError, watchSavedKeys, type VaultStatus } from "@/lib/key-vault"
 import { ApiClient, type Catalog, type UsageEntry, type RunStreamEvent } from "@/lib/api-client"
-import { getDesktopBackendDisplayUrl, isDesktopTauriRuntime } from "@/lib/desktop-auth"
+import { getDesktopBackendDisplayUrl, isDesktopMode, isDesktopTauriRuntime } from "@/lib/desktop-auth"
 import {
   normalizeAgentState,
   normalizeConfidenceLabel,
@@ -175,9 +175,16 @@ function ChatGreetingHeadline({ isRevealed }: { isRevealed: boolean }) {
   )
 }
 
+const noopSubscribe = () => () => {}
+
 function ChatWorkspaceContent() {
   const searchParams = useSearchParams()
   const urlRunId = searchParams?.get("id") || null
+  const desktopMode = React.useSyncExternalStore(
+    noopSubscribe,
+    isDesktopMode,
+    () => env.NEXT_PUBLIC_APP_MODE === "desktop",
+  )
 
   const [isIntroComplete, setIsIntroComplete] = useState(() => chatIntroHasPlayedInCurrentSession || Boolean(urlRunId))
   const [sessionId, setSessionId] = useState<string>(() => makeSessionId())
@@ -460,10 +467,13 @@ function ChatWorkspaceContent() {
     gate.level !== "BLOCKED"
   const shownGate = preflightGateIsCurrent ? preflightGate.gate : gate
 
-  /** Reads the saved keys and shows their state. Throws if that fails. */
+  /**
+   * Reads the saved keys and shows their state. Throws if that fails. The desktop app only
+   * reads them, so nothing in the WebView profile is migrated before issue #93.
+   */
   const readKeys = React.useCallback(async (options?: { move: boolean }) => {
     try {
-      const { keys, status, warning } = await globalVault.initialize(options)
+      const { keys, status, warning } = await globalVault.initialize(isDesktopMode() ? { readOnly: true } : options)
       const modelProviderIds = Object.keys(keys).filter((id) => id !== "tavily")
       setEnabledIds(modelProviderIds)
       if (!keys.tavily?.trim()) {
@@ -1449,7 +1459,18 @@ function ChatWorkspaceContent() {
           </p>
         )}
 
-        {vaultLocked && (
+        {vaultLocked && desktopMode && (
+          <p
+            role="status"
+            data-testid="desktop-keys-locked"
+            className="assembly-chat-warning-banner rounded-xl border px-3.5 py-2.5 text-xs font-medium text-warning leading-relaxed"
+          >
+            This desktop profile has saved keys that need to be unlocked or migrated. They were left unchanged, because desktop
+            key management is not yet available (issue #93). Use the supported local web workspace to run investigations today.
+          </p>
+        )}
+
+        {vaultLocked && !desktopMode && (
           // The composer is docked while a session is open, so a tall prompt scrolls inside it.
           <div className={hasSession ? "max-h-[55dvh] overflow-y-auto" : undefined}>
             <VaultUnlock
