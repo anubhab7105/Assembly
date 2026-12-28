@@ -3,7 +3,7 @@
 import React, { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { KeysManager } from "@/components/keys-manager";
-import { PrivacySection } from "@/components/privacy-section";
+import { PrivacySection, ProviderPrivacyNotes } from "@/components/privacy-section";
 import { ServerStatusBanner } from "@/components/server-status-banner";
 import { ApiClient } from "@/lib/api-client";
 import { getDesktopBackendDisplayUrl, isDesktopTauriRuntime } from "@/lib/desktop-auth";
@@ -25,7 +25,6 @@ export default function SetupPage() {
   );
 
   useEffect(() => {
-    if (desktopMode) return;
     let cancelled = false;
     ApiClient.catalog()
       .then((c) => {
@@ -54,7 +53,7 @@ export default function SetupPage() {
     return () => {
       cancelled = true;
     };
-  }, [retryTick, desktopMode]);
+  }, [retryTick]);
 
   return (
     <div className="assembly-settings-page min-h-screen pb-20">
@@ -118,6 +117,7 @@ export default function SetupPage() {
               </a>
               . Use the supported local web workspace if you need to configure provider keys today.
             </p>
+            <ProviderPrivacyNotes providers={notes} />
             <div className="pt-2">
               <Link
                 href="/chat"
