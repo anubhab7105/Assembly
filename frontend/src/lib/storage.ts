@@ -1014,6 +1014,25 @@ function sourcesMatch(
   return a.every((source, index) => source.url === b[index]?.url)
 }
 
+const PHASE3_VERIFICATION_KEYS = [
+  "sources_cited",
+  "sources_verified",
+  "sources_contradicted",
+  "claims_supported",
+  "claims_contradicted",
+  "claims_insufficient",
+  "claims_not_assessed",
+  "claims_corroborated",
+] as const
+
+function phase3VerificationMatches(
+  left: VerificationSummaryData | undefined,
+  right: VerificationSummaryData | undefined,
+): boolean {
+  if (!left || !right) return false
+  return PHASE3_VERIFICATION_KEYS.every((key) => left[key] === right[key])
+}
+
 /** Keep the stored metrics when a backup from an older version has none for the same answer. */
 function withStoredRunMetrics(backup: HistoryRecord, current: HistoryRecord): HistoryRecord {
   if (backup.answer !== current.answer) return backup
@@ -1021,14 +1040,18 @@ function withStoredRunMetrics(backup: HistoryRecord, current: HistoryRecord): Hi
   if (!merged.consensusMetrics && current.consensusMetrics) merged.consensusMetrics = current.consensusMetrics
   if (!merged.critiqueActivity && current.critiqueActivity) merged.critiqueActivity = current.critiqueActivity
   if (sourcesMatch(merged.sources, current.sources)) {
+    const backupHasPhase3 = hasPhase3Verification(merged.verification)
+    const canRestoreAssessments =
+      !backupHasPhase3 || phase3VerificationMatches(merged.verification, current.verification)
     if (
+      canRestoreAssessments &&
       (!merged.claimAssessments || merged.claimAssessments.length === 0) &&
       current.claimAssessments &&
       current.claimAssessments.length > 0
     ) {
       merged.claimAssessments = current.claimAssessments
     }
-    if (!hasPhase3Verification(merged.verification) && hasPhase3Verification(current.verification)) {
+    if (!backupHasPhase3 && hasPhase3Verification(current.verification)) {
       merged.verification = { ...merged.verification, ...current.verification }
     }
   }

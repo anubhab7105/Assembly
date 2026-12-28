@@ -1089,6 +1089,8 @@ function ChatWorkspaceContent() {
           debateRounds,
           tokens,
           elapsedSeconds: resolvedElapsed,
+          verification: verification ?? undefined,
+          claimAssessments: claimAssessments.length > 0 ? claimAssessments : undefined,
           disagreements,
           sources,
           retrievedSources,

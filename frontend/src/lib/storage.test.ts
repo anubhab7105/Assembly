@@ -1321,4 +1321,63 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(saved?.claimAssessments).toHaveLength(50)
     expect(saved?.claimAssessments?.every((a) => a.citation_number === 1 && a.status === "supported")).toBe(true)
   })
+
+  it("does not pair stored assessments with a backup whose Phase 3 verification counts disagree", async () => {
+    const store = new BrowserStorage()
+    await store.saveHistory({
+      ...baseRecord,
+      id: "conflicting-summary",
+      sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+      verification: {
+        agents: 3,
+        sources_cited: 1,
+        sources_verified: 0,
+        sources_contradicted: 1,
+        claims_supported: 0,
+        claims_contradicted: 1,
+        claims_insufficient: 0,
+        claims_not_assessed: 0,
+        claims_corroborated: 0,
+      },
+      claimAssessments: [
+        {
+          claim_id: "claim-1",
+          claim: "Contested fact",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "contradicted",
+          reason: "Alpha contradicts the claim.",
+          corroborated: false,
+        },
+      ],
+    })
+
+    const conflictingBackup = JSON.stringify({
+      version: 1,
+      history: [
+        {
+          ...baseRecord,
+          id: "conflicting-summary",
+          sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+          verification: {
+            agents: 3,
+            sources_cited: 1,
+            sources_verified: 1,
+            sources_contradicted: 0,
+            claims_supported: 1,
+            claims_contradicted: 0,
+            claims_insufficient: 0,
+            claims_not_assessed: 0,
+            claims_corroborated: 0,
+          },
+        },
+      ],
+      usage: [],
+    })
+
+    await store.importJSON(conflictingBackup)
+    const merged = await store.getHistory("conflicting-summary")
+    expect(merged?.verification?.claims_supported).toBe(1)
+    expect(merged?.claimAssessments).toBeUndefined()
+  })
 })
