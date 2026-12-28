@@ -1247,4 +1247,40 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["ls-a", "ls-b"])
     expect(local.has("assembly:history-lock")).toBe(false)
   })
+
+  it("coordinates independent module contexts through the localStorage lease lock and rejects on timeout", async () => {
+    vi.stubGlobal("navigator", {})
+
+    // Load two independent copies of storage.ts so they do not share sharedHistoryLock.
+    vi.resetModules()
+    const modA = await import("./storage")
+    vi.resetModules()
+    const modB = await import("./storage")
+    const tabA = new modA.BrowserStorage()
+    const tabB = new modB.BrowserStorage()
+
+    await Promise.all([
+      tabA.saveHistory({ ...baseRecord, id: "iso-a" }),
+      tabB.saveHistory({ ...baseRecord, id: "iso-b" }),
+    ])
+    expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["iso-a", "iso-b"])
+    expect(local.has("assembly:history-lock")).toBe(false)
+
+    // When another tab holds an unexpired lease past the wait deadline, do not
+    // run the non-transactional localStorage fallback unlocked.
+    const realNow = Date.now
+    let calls = 0
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      calls += 1
+      return calls <= 2 ? 1_000 : 10_000
+    })
+    local.set("assembly:history-lock", JSON.stringify({ token: "other-tab", expiresAt: 60_000 }))
+    try {
+      await expect(tabA.saveHistory({ ...baseRecord, id: "should-timeout" })).rejects.toBeInstanceOf(modA.StorageError)
+      expect((await tabA.listHistory()).map((item) => item.id)).not.toContain("should-timeout")
+    } finally {
+      Date.now = realNow
+      local.delete("assembly:history-lock")
+    }
+  })
 })

@@ -182,7 +182,10 @@ function isLeaseExpired(raw: string | null, now: number): boolean {
   }
 }
 
-async function withLocalStorageHistoryLock<T>(operation: () => Promise<T>): Promise<T> {
+async function withLocalStorageHistoryLock<T>(
+  operation: () => Promise<T>,
+  allowUnlockedFallback: boolean,
+): Promise<T> {
   const local = getLocalStorageSafely()
   if (!local) return operation()
 
@@ -213,6 +216,13 @@ async function withLocalStorageHistoryLock<T>(operation: () => Promise<T>): Prom
     await delay(15 + Math.floor(Math.random() * 20))
   }
 
+  if (!acquired && !allowUnlockedFallback) {
+    throw storageError(
+      "save data",
+      new Error("Timed out waiting for another tab to release the history lock."),
+    )
+  }
+
   try {
     return await operation()
   } finally {
@@ -235,7 +245,10 @@ async function withCrossTabHistoryLock<T>(operation: () => Promise<T>): Promise<
   if (locks && typeof locks.request === "function") {
     return (await locks.request(HISTORY_LOCK_NAME, { mode: "exclusive" }, async () => operation())) as T
   }
-  return withLocalStorageHistoryLock(operation)
+  // When IndexedDB is available, its single readwrite transaction still serializes
+  // tabs even if the cooperative localStorage lease times out.
+  const allowUnlockedFallback = typeof indexedDB !== "undefined"
+  return withLocalStorageHistoryLock(operation, allowUnlockedFallback)
 }
 
 /**
