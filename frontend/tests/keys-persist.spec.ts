@@ -956,8 +956,11 @@ test.describe("Optional passphrase protection", () => {
 
   test("the desktop app leaves keys from an older version unchanged in Models and Chat", async ({ page }) => {
     await page.goto("/settings")
-    await expect(page.getByTestId("universal-save")).toBeVisible({ timeout: 10000 })
+    await expect(page.getByTestId("key-protection-state")).toHaveText("Off", { timeout: 10000 })
     await mockDesktopApp(page, "granted")
+    // Until it is reloaded, this page is still the web app, which would migrate the keys saved below.
+    await page.reload()
+    await expect(page.getByTestId("desktop-keys-unavailable")).toBeVisible({ timeout: 10000 })
     const records = () => page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open("keyval-store")

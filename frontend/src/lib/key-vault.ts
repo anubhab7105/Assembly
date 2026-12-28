@@ -1224,10 +1224,10 @@ export class KeyVault {
     })
   }
 
-  /** The saved keys, or null if they aren't in the mode or don't fit the passphrase this tab has loaded. */
+  /** The saved keys, or null if they aren't in the mode or don't fit the passphrase this tab has loaded. Removes no old copies. */
   private async lookUpKeys(): Promise<Record<string, string> | null> {
     const session = this.session
-    const vault = await this.readVault()
+    const vault = await this.readVault({ readOnly: true })
     const { encrypted, readable } = vault
     // The keys still load then, but localStorage may have an encrypted vault or another key.
     if (vault.unsure || !findCopies(false)) throw new KeyChangeBlockedError(UNREADABLE)

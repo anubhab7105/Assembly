@@ -288,6 +288,37 @@ describe("KeyVault local persistence", () => {
     expect(savedText()).not.toContain("assembly:keys_v1")
   })
 
+  // Desktop Chat checks its keys like this before a run, and must leave the saved ones as they are (#93).
+  it("retries no blocked removal while it checks that a key is still saved", async () => {
+    localStorageBag.set("assembly:keys_v1", JSON.stringify({ groq: CANARY_A }))
+    const { removeItem } = window.localStorage
+    window.localStorage.removeItem = () => { throw new Error("blocked") }
+    const vault = new KeyVault()
+    await vault.initialize()
+    window.localStorage.removeItem = removeItem
+
+    const before = savedText()
+    expect(before).toContain("assembly:keys_v1")
+    expect(await vault.whileSaved({ groq: CANARY_A }, () => undefined)).toBe(true)
+    expect(savedText()).toBe(before)
+    await vault.initialize()
+    expect(savedText()).not.toContain("assembly:keys_v1")
+  })
+
+  it("removes no old copy next to an encrypted vault while it checks that a key is still saved", async () => {
+    const vault = new KeyVault()
+    await vault.initialize()
+    await vault.setKey("groq", CANARY_A)
+    await vault.enableProtection("seven quiet rivers at dawn")
+    localStorageBag.set("assembly:keys_v1", JSON.stringify({ groq: CANARY_A }))
+
+    const before = savedText()
+    expect(await vault.whileSaved({ groq: CANARY_A }, () => undefined)).toBe(true)
+    expect(savedText()).toBe(before)
+    await vault.initialize()
+    expect(savedText()).not.toContain("assembly:keys_v1")
+  })
+
   it("warns about readable keys next to an unlocked vault that it only reads", async () => {
     const vault = new KeyVault()
     await vault.initialize()
