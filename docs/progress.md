@@ -1626,3 +1626,11 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - `docs/demo-script.md` and `docs/slides-outline.md`: the OS Keyring, memory-only and "never leaked to providers" claims are replaced with the current browser storage and request path. The slide no longer says keys are "never logged". It says the Assembly application logger masks recognized key-like values, because the masking filter does not cover the web server's own logs. The consensus weights in the demo script match `src/core/config.py` and `docs/WORKFLOW.md`.
 - No key-storage decision was made here. #186 is still open, so the wording needs another look once it is resolved.
 - Verification: `pytest tests/test_desktop.py tests/test_consensus.py tests/test_key_handling.py tests/test_log_canary.py tests/test_logging_config.py` → 85 passed. The other suites were not run locally because only documentation changed.
+
+## 2026-12-26 — Issue #114: confirm and validate history imports
+
+- `frontend/src/components/history-import.tsx`: shared import flow and confirmation for the sidebar and the history page.
+- `frontend/src/lib/storage.ts`: `importJSON` works out the merge first, asks through an optional `confirm` callback, and returns what was merged.
+- `frontend/src/lib/history-import.ts`: files that have neither a `.json` name nor the JSON type are rejected before they are read. The contents are validated after reading. The check of the start and end of large files is simpler and no longer rejects valid backups because of their key order, empty usage, long usage entries or long blank space.
+- `frontend/src/app/history/page.tsx`: the list also updates after an import from the sidebar.
+- Tests cover valid imports, damaged and invalid files, confirming, cancelling, the 200-run limit, a history that changes while the question is open, and a failed write.
