@@ -779,6 +779,68 @@ async def test_failed_and_fallback_synthesis_sync_routing_state(
     assert synth_info_fb["family"] == "mistral"
 
 
+async def test_synthesizer_unusable_fallback_preserves_failed_outcome() -> None:
+    """A schema-valid unusable reply from the synthesizer fallback stays 'failed'."""
+    import json
+    from types import SimpleNamespace
+
+    from src.agents.base_agent import FAILED_POSITION
+    from src.agents.synthesizer import SynthesizerAgent
+    from src.providers.base import ProviderResponse
+    from src.providers.errors import ProviderDown
+
+    class _DownProvider:
+        provider_name = "pa"
+
+        async def generate(self, *args: Any, **kwargs: Any) -> ProviderResponse:
+            raise ProviderDown("pa", "503 unavailable")
+
+    class _UnusableProvider:
+        provider_name = "pb"
+
+        async def generate(self, *args: Any, **kwargs: Any) -> ProviderResponse:
+            return ProviderResponse(
+                content=json.dumps(
+                    {
+                        "position": FAILED_POSITION,
+                        "reasoning_summary": "placeholder",
+                        "confidence": 0.2,
+                    }
+                ),
+                model="m-b",
+                provider="pb",
+                input_tokens=1,
+                output_tokens=1,
+                total_tokens=2,
+            )
+
+    fb_decision = SimpleNamespace(
+        provider=_UnusableProvider(),
+        provider_name="pb",
+        model="m-b",
+        family="mistral",
+        role="synthesizer",
+        reason="fallback",
+    )
+    router = SimpleNamespace(fallback_for=lambda *args, **kwargs: fb_decision)
+    synth = SynthesizerAgent(
+        agent_id="synth_1",
+        provider=_DownProvider(),  # type: ignore[arg-type]
+        model="m-a",
+        router=router,
+        routing=SimpleNamespace(
+            provider_name="pa",
+            model="m-a",
+            family="llama",
+            role="synthesizer",
+            reason="primary",
+        ),
+        family="llama",
+    )
+    result = await synth.synthesize("Q?", [], 0.5, 0)
+    assert result.outcome == "failed"
+
+
 async def test_adversarial_round_records_failed_attempt_outcome(
     orchestrator: Orchestrator,
 ) -> None:
@@ -1145,6 +1207,91 @@ async def test_cancelled_direct_rounds_record_not_run_and_preserve_prior_provena
     assert info[0]["provenance_source"] == "historical_completed"
     assert info[0]["model"] == "m-a"
     assert info[0]["provider_name"] == "mock-a"
+
+    # 1b. Adversarial strike cancelled while delivering completed=1 still syncs
+    # the fallback output and clears the in-flight reservation.
+    from src.agents.base_agent import AgentOutput
+
+    p_fb = MockProvider(provider_name="mock-fb")
+    fb_manager = AgentManager(SimpleNamespace(), "exec-adv-cancel-completed")
+    fb_critic = fb_manager._instantiate(
+        {"agent_type": "critic", "role_description": "c"},
+        SimpleNamespace(
+            provider=p_a,
+            provider_name="mock-a",
+            model="m-a",
+            family="llama",
+            role="critic",
+            reason="primary",
+        ),
+        agent_id="agent_critic_fb",
+    )
+    fb_manager._record_inflight_fallback("critic", fb_critic.agent_id, "gemini")
+    fb_critic.last_output_provenance = {
+        "provider_name": p_fb.provider_name,
+        "model": "m-fb",
+        "family": "gemini",
+        "outcome": "fallback_success",
+    }
+    fb_output = AgentOutput(
+        agent_id=fb_critic.agent_id,
+        agent_type="critic",
+        position="substantive adversarial challenge",
+        reasoning_summary="checked assumptions",
+        confidence=0.8,
+        confidence_raw=0.8,
+        provider=p_fb.provider_name,
+        model="m-fb",
+        family="gemini",
+        outcome="fallback_success",
+    )
+
+    class _CompletedEngine:
+        async def adversarial_round(self, *args: Any, **kwargs: Any) -> Any:
+            return [fb_output], SimpleNamespace()
+
+    sending_completed = asyncio.Event()
+
+    async def _block_on_completed(counts: dict[str, int]) -> None:
+        if counts.get("completed"):
+            sending_completed.set()
+            await asyncio.sleep(30)
+
+    with patch(
+        "src.orchestration.consensus.ConsensusEngine.select_adversarial_critic",
+        return_value=fb_critic,
+    ):
+        strike_task = asyncio.create_task(
+            orchestrator._run_adversarial_round(
+                _CompletedEngine(),
+                [fb_critic],
+                "Q?",
+                [
+                    AgentOutput(
+                        agent_id="agent_solver",
+                        agent_type="solver",
+                        position="solver answer",
+                        confidence=0.8,
+                        family="qwen",
+                        outcome="primary_success",
+                    )
+                ],
+                5,
+                BudgetController(5),
+                _noop_emit,
+                agent_manager=fb_manager,
+                on_critique_activity=_block_on_completed,
+            )
+        )
+        await asyncio.wait_for(sending_completed.wait(), timeout=2)
+        strike_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await strike_task
+
+    assert fb_critic.agent_id not in fb_manager._inflight_critic_families
+    assert fb_manager._produced_critic_families[fb_critic.agent_id] == "gemini"
+    fb_info = fb_manager.get_agent_info()
+    assert fb_info[0]["attempt_outcome"] == "fallback_success"
 
     # 2. Debate round cancellation during execute() after independent solve succeeded.
     forced_debate = ConsensusReport(

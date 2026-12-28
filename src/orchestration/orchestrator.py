@@ -1469,7 +1469,7 @@ class Orchestrator:
                     or 0.0
                 )
                 settled_ids: set[str] = set()
-                deadline_ids: set[str] = set()
+                local_only_failure_ids: set[str] = set()
 
                 def _on_debate_settled(
                     settled_agent: object,
@@ -1479,8 +1479,10 @@ class Orchestrator:
                     if not aid:
                         return
                     settled_ids.add(aid)
-                    if isinstance(settled_outcome, RoundDeadlineExceeded):
-                        deadline_ids.add(aid)
+                    if isinstance(
+                        settled_outcome, (RoundDeadlineExceeded, AgentValidationError)
+                    ):
+                        local_only_failure_ids.add(aid)
                     role = str(getattr(settled_agent, "agent_type", "") or "")
                     if isinstance(settled_outcome, asyncio.CancelledError):
                         agent_manager._clear_inflight_fallback(role, aid)
@@ -1502,9 +1504,9 @@ class Orchestrator:
                         getattr(agent, "_last_attempted_model", None) or agent.model
                     )
                     agent_manager.breaker.record_failure(failed_model, agent.agent_type)
-                    # Assembly's own deadline says nothing about the provider,
-                    # so it stays on the per-run breaker.
-                    if agent.agent_id not in deadline_ids:
+                    # Assembly's own deadline and validation/independence refusals
+                    # say nothing about provider transport health.
+                    if agent.agent_id not in local_only_failure_ids:
                         cross_run_health().record_failure(
                             failed_model, agent.agent_type
                         )
@@ -2372,8 +2374,11 @@ class Orchestrator:
             challenge = next(
                 (o for o in new_outputs if o.agent_id == critic.agent_id), None
             )
-            if challenge is None:
-                _clear_inflight()
+            if challenge is not None:
+                sync = getattr(agent_manager, "sync_round_outputs", None)
+                if callable(sync):
+                    sync([challenge])
+            _clear_inflight()
             if _output_succeeded(challenge):
                 await report_outcome(completed=1)
             else:

@@ -13,6 +13,7 @@ from src.agents.base_agent import (
     BaseAgent,
     SourceRef,
     add_attachment_context,
+    is_successful_output,
     numbered_source_block,
 )
 from src.orchestration.composer import attribution_footer
@@ -235,8 +236,9 @@ Respond with the JSON format specified in your instructions.""",
             self.family = getattr(fallback, "family", "")
 
             result = await self.run(question, context=context, temperature=0.3)
-            # run() stamps primary_success; the first model did fail.
-            result.outcome = "fallback_success"
+            # run() stamps primary_success on valid replies (and "failed" on unusable ones).
+            if is_successful_output(result):
+                result.outcome = "fallback_success"
 
         _accumulate_usage()
         self.last_usage = synth_usage_total

@@ -4,6 +4,7 @@ Custom catalogs come from tmp models.yaml files with fresh limiters —
 no network, no shared state.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -528,7 +529,9 @@ async def test_fallback_for_prefers_least_loaded_model_bucket(tmp_path) -> None:
     assert fallback.model == "pa-idle"
 
 
-def test_fallback_for_combines_allowed_forbid_and_exclude_models(tmp_path) -> None:
+def test_fallback_for_combines_allowed_forbid_and_exclude_models(
+    tmp_path: Path,
+) -> None:
     """ModelRouter, RecordingRouter, and _PinRouter combine all three filters."""
     from unittest.mock import patch
 

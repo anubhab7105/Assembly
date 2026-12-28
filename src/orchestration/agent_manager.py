@@ -133,6 +133,10 @@ class AgentManager:
         # validation fallback, or a pre-reroute output still active in debate).
         self._produced_solver_families: dict[str, str] = {}
         self._produced_critic_families: dict[str, str] = {}
+        # Last synchronized live-output family per agent, retained independently
+        # of agent.last_output_provenance["outcome"] so reroutes after a
+        # carry-forward keep excluding the live output's family.
+        self._live_output_families: dict[str, str] = {}
         # In-flight BaseAgent validation-fallback families selected while an
         # agent is still awaiting the fallback provider call.
         self._inflight_solver_families: dict[str, str] = {}
@@ -562,9 +566,11 @@ class AgentManager:
             self._latest_attempt_outcome[agent.agent_id] = "not_run"
             if agent.agent_type == "solver":
                 self._produced_solver_families.pop(agent.agent_id, None)
+                self._live_output_families.pop(agent.agent_id, None)
                 self._sync_family_exclusions()
             elif agent.agent_type == "critic":
                 self._produced_critic_families.pop(agent.agent_id, None)
+                self._live_output_families.pop(agent.agent_id, None)
                 self._sync_family_exclusions()
             try:
                 out = await retry_agent.run(question)
@@ -615,6 +621,10 @@ class AgentManager:
         out_family = str(getattr(out, "family", "") or "").strip()
         agent_family = str(getattr(agent, "family", "") or "").strip()
         prev = produced.get(agent.agent_id)
+        if is_successful_output(out) and out_family:
+            self._live_output_families[agent.agent_id] = out_family
+        elif not is_successful_output(out):
+            self._live_output_families.pop(agent.agent_id, None)
         if is_successful_output(out) and out_family and out_family != agent_family:
             produced[agent.agent_id] = out_family
         else:
@@ -820,11 +830,16 @@ class AgentManager:
                     if agent is not None
                     else ""
                 )
+                if out_family:
+                    self._live_output_families[out.agent_id] = out_family
+                else:
+                    self._live_output_families.pop(out.agent_id, None)
                 if out_family and out_family != active_family:
                     produced[out.agent_id] = out_family
                 else:
                     produced.pop(out.agent_id, None)
             else:
+                self._live_output_families.pop(out.agent_id, None)
                 produced.pop(out.agent_id, None)
                 if agent is not None:
                     agent.last_output_provenance = None
@@ -1084,14 +1099,17 @@ class AgentManager:
             else None
         )
         provenance = getattr(agent, "last_output_provenance", None)
+        prior_valid = False
         if isinstance(provenance, dict):
             prior_outcome = str(provenance.get("outcome") or "").strip()
             prior_provider = str(provenance.get("provider_name") or "").strip()
             prior_model = str(provenance.get("model") or "").strip()
             prior_family = str(provenance.get("family") or "").strip()
             if prior_outcome not in ("failed", "not_run"):
+                prior_valid = True
                 if produced is not None and prior_family:
                     produced[agent.agent_id] = prior_family
+                    self._live_output_families[agent.agent_id] = prior_family
                 if prior_provider and prior_model:
                     self._completed_output_provenance[agent.agent_id] = {
                         "provider_name": prior_provider,
@@ -1100,6 +1118,10 @@ class AgentManager:
                         "outcome": prior_outcome,
                         "reason": str(getattr(decision, "reason", "") or ""),
                     }
+        if not prior_valid and produced is not None:
+            live_family = self._live_output_families.get(agent.agent_id, "")
+            if live_family:
+                produced[agent.agent_id] = live_family
         fresh = self._instantiate(
             spec,
             fallback,

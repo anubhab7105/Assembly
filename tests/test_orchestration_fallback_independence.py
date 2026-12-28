@@ -55,14 +55,19 @@ def _fam1() -> dict:
     }
 
 
-def _router(tmp_path, providers, keys, **kwargs):
+def _router(
+    tmp_path: Path,
+    providers: dict[str, Any],
+    keys: dict[str, str],
+    **kwargs: Any,
+) -> tuple[ModelRouter, QuotaLimiter]:
     path = make_models_yaml(tmp_path, providers)
     config = load_models_config(path)
     limiter = QuotaLimiter(config=config, **kwargs)
     return ModelRouter(config=config, keys=keys, limiter=limiter), limiter
 
 
-def _team(*agent_types):
+def _team(*agent_types: str) -> list[dict[str, str]]:
     return [
         {"agent_type": kind, "role_description": f"{kind} role"} for kind in agent_types
     ]
@@ -1981,6 +1986,10 @@ async def test_debate_round_early_cancel_with_settled_callback_no_unawaited_warn
     from src.agents.base_agent import AgentOutput
     from src.orchestration.debate import DebateManager
 
+    reached = False
+    agent_started = False
+    settled: list[str] = []
+
     class _Agent:
         agent_id = "agent_01"
         agent_type = "solver"
@@ -1995,14 +2004,23 @@ async def test_debate_round_early_cancel_with_settled_callback_no_unawaited_warn
             round_number: int,
             context: dict[str, Any] | None = None,
         ) -> AgentOutput:
+            nonlocal agent_started
+            agent_started = True
             await asyncio.sleep(5)
             raise AssertionError("unreachable")
 
         async def run(
             self, question: str, context: dict[str, Any] | None = None
         ) -> AgentOutput:
+            nonlocal agent_started
+            agent_started = True
             await asyncio.sleep(5)
             raise AssertionError("unreachable")
+
+    async def _cancel_after_spawn(_counts: dict[str, int]) -> None:
+        nonlocal reached
+        reached = True
+        raise asyncio.CancelledError()
 
     current_outputs = (
         [
@@ -2027,14 +2045,17 @@ async def test_debate_round_early_cancel_with_settled_callback_no_unawaited_warn
                 current_outputs,
                 "Q?",
                 round_number=2,
-                on_agent_settled=lambda _agent, _outcome: None,
+                on_critique_activity=_cancel_after_spawn,
+                on_agent_settled=lambda agent, _outcome: settled.append(agent.agent_id),
             )
         )
-        task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         gc.collect()
 
+    assert reached is True
+    assert agent_started is False
+    assert settled == []
     unawaited = [
         str(w.message)
         for w in caught
@@ -2042,3 +2063,56 @@ async def test_debate_round_early_cancel_with_settled_callback_no_unawaited_warn
         and "was never awaited" in str(w.message)
     ]
     assert not unawaited
+
+
+async def test_reroute_after_carry_forward_preserves_live_output_family(
+    tmp_path: Path,
+) -> None:
+    """When a solver's latest attempt returns an unusable reply while its prior
+    output is carried forward, rerouting must keep excluding that live output's
+    family alongside the new assignment family."""
+    from src.agents.base_agent import AgentOutput
+
+    router, _ = _router(
+        tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    manager = AgentManager(router, "exec-reroute-carry-forward")
+    solver, critic = manager.create_team(_team("solver", "critic"))
+    assert solver.family == "gpt-oss"
+    assert critic.family == "qwen"
+
+    live_out = AgentOutput(
+        agent_id=solver.agent_id,
+        agent_type="solver",
+        position="valid initial answer",
+        reasoning_summary="ok",
+        confidence=0.8,
+        confidence_raw=0.8,
+        provider="pa",
+        model="pa-fast",
+        family="gpt-oss",
+        outcome="primary_success",
+    )
+    manager.sync_round_outputs([live_out])
+    assert solver.agent_id not in manager._produced_solver_families
+
+    # Simulate an unusable reply on the next attempt while the valid gpt-oss
+    # output is carried forward with failed_round=1.
+    solver.last_output_provenance = {
+        "provider_name": "pa",
+        "model": "pa-fast",
+        "family": "gpt-oss",
+        "outcome": "failed",
+    }
+    live_out.failed_round = 1
+    manager.sync_round_outputs([live_out])
+
+    for _ in range(3):
+        manager.breaker.record_failure(solver.model, "solver")
+    assert manager.reroute_open_circuit(solver) is not None
+    assert manager.agents[solver.agent_id].family == "gemini"
+    assert manager._produced_solver_families[solver.agent_id] == "gpt-oss"
+    assert set(manager._decisions[critic.agent_id].forbid_families) >= {
+        "gpt-oss",
+        "gemini",
+    }
