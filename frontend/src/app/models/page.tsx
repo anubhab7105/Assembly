@@ -229,7 +229,13 @@ export default function ModelsPage() {
 
           {!loading && catalog && (
             <div className="cin-run-summary" aria-live="polite">
-              <span>{vaultStatus === "locked" || vaultStatus === "legacy" ? "Saved keys are locked" : `${connected} connected`}</span>
+              <span>
+                {desktopMode
+                  ? "Key status unavailable"
+                  : vaultStatus === "locked" || vaultStatus === "legacy"
+                    ? "Saved keys are locked"
+                    : `${connected} connected`}
+              </span>
               <span>
                 {families} famil{families === 1 ? "y" : "ies"} available
               </span>

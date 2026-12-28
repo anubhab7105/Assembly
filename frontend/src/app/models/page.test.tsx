@@ -72,6 +72,9 @@ describe("ModelsPage", () => {
     const unavailable = await screen.findByTestId("desktop-key-unavailable-groq")
     expect(unavailable.textContent).toContain("#93")
     expect(screen.queryByRole("button", { name: /add key/i })).toBeNull()
+    // The vault is never read here, so a count would be a guess.
+    expect(screen.getByText("Key status unavailable")).toBeDefined()
+    expect(screen.queryByText(/\d+ connected/)).toBeNull()
 
     // Initializing the vault can migrate saved keys, so desktop mode must not touch it (#93).
     expect(globalVault.initialize).not.toHaveBeenCalled()
@@ -96,6 +99,8 @@ describe("ModelsPage", () => {
     )
 
     const addKey = await screen.findByRole("button", { name: /add key/i })
+    expect(screen.getByText("0 connected")).toBeDefined()
+    expect(screen.queryByText("Key status unavailable")).toBeNull()
     fireEvent.click(addKey)
 
     const dialog = await screen.findByRole("dialog")
