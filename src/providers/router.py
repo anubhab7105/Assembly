@@ -12,8 +12,8 @@ serving the same family are one vote, one failure domain, one bias.
 Runs are gated on distinct usable solver/critic families: >=3 OK, 2 WARN, fewer than 2 BLOCKED.
 """
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
 
@@ -68,6 +68,7 @@ class RoutingDecision:
     family: str = ""
     role: str = ""
     reason: str = ""
+    forbid_families: tuple[str, ...] = ()
 
 
 # Back-compat alias (same shape plus role/reason defaults).
@@ -829,6 +830,8 @@ class ModelRouter:
                 # Same-family critic stays inside the pins but destroys the
                 # independence the pins are meant to guarantee — fail loud.
                 raise pin_error_for_role(agent_type, allowed)
+            if agent_type == "critic" and forbid:
+                decision = replace(decision, forbid_families=tuple(sorted(forbid)))
             by_index[index] = decision
             used_families.append(decision.family)
             if agent_type == "solver":
@@ -839,6 +842,14 @@ class ModelRouter:
             )
 
         decisions = [by_index[i] for i in range(len(specs))]
+        critic_families = tuple(
+            sorted({d.family for d in decisions if d.role == "critic" and d.family})
+        )
+        if critic_families:
+            decisions = [
+                replace(d, forbid_families=critic_families) if d.role == "solver" else d
+                for d in decisions
+            ]
         families = [fam for fam in dict.fromkeys(d.family for d in decisions) if fam]
         solver_families = [d.family for d in decisions if d.role == "solver"]
         if len(solver_families) != len(set(solver_families)):
@@ -956,15 +967,35 @@ class ModelRouter:
         decision: RoutingDecision,
         error: Exception,
         allowed_families: list[str] | None = None,
+        *,
+        forbid_families: Collection[str] | None = None,
+        exclude_models: Collection[tuple[str, str]] | None = None,
     ) -> RoutingDecision | None:
         """Next model after a call failure: different family first, then the
-        same family via a different provider. Never the same model again."""
+        same family via a different provider. Never the same model again.
+
+        Any families in `decision.forbid_families` or `forbid_families` (e.g.
+        solver families for a critic) are excluded and propagated to the
+        returned decision. Pairs in `exclude_models` are also skipped to
+        prevent walk cycles.
+        """
         allowed = normalize_allowed_families(allowed_families)
+        excluded = {
+            str(fam).strip()
+            for fam in (
+                *(getattr(decision, "forbid_families", ()) or ()),
+                *(forbid_families or ()),
+            )
+            if str(fam).strip()
+        }
+        excluded_models = {(str(p), str(m)) for p, m in (exclude_models or ())}
         pool = [
             (pid, mid, fam)
             for pid, mid, fam in self._role_models(decision.role or "solver")
             if (pid, mid) != (decision.provider_name, decision.model)
+            and (pid, mid) not in excluded_models
             and (allowed is None or fam in allowed)
+            and fam not in excluded
             and self._usable_model(pid, mid)
         ]
         # Prefer least-loaded buckets (stable sort preserves catalog priority on ties)
@@ -1007,6 +1038,7 @@ class ModelRouter:
             family=family,
             role=decision.role,
             reason=reason,
+            forbid_families=tuple(sorted(excluded)),
         )
 
     def route(
