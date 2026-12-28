@@ -1,8 +1,9 @@
 "use client"
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import React, { useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { storage, type HistoryRecord } from "@/lib/storage"
+import { useHistoryImport } from "@/components/history-import"
 import { useToast } from "@/components/ui/toast"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
@@ -48,45 +49,38 @@ export default function HistoryPage() {
   const [records, setRecords] = useState<HistoryRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
-  const [importing, setImporting] = useState(false)
+  const { importing, importFrom, importDialog } = useHistoryImport()
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      setRecords(await storage.listHistory())
-    } catch {
-      toast({
-        title: "History unavailable",
-        description: "Browser storage is blocked in this context. Runs still work, but they cannot be listed.",
-        variant: "warning",
-      })
-    } finally {
-      setLoading(false)
-    }
-  }, [toast])
-
   useEffect(() => {
-    let active = true
-    storage
-      .listHistory()
-      .then((next) => {
-        if (active) setRecords(next)
-      })
-      .catch(() => {
-        if (active) {
-          toast({
-            title: "History unavailable",
-            description: "Browser storage is blocked in this context. Runs still work, but they cannot be listed.",
-            variant: "warning",
-          })
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
+    // Only the newest read counts; an older one may end after it.
+    let newest = 0
+    const sync = () => {
+      const read = ++newest
+      storage
+        .listHistory()
+        .then((next) => {
+          if (read === newest) setRecords(next)
+        })
+        .catch(() => {
+          if (read === newest) {
+            toast({
+              title: "History unavailable",
+              description: "Browser storage is blocked in this context. Runs still work, but they cannot be listed.",
+              variant: "warning",
+            })
+          }
+        })
+        .finally(() => {
+          if (read === newest) setLoading(false)
+        })
+    }
+    sync()
+    // Also covers an import started from the sidebar.
+    window.addEventListener("assembly:history-change", sync)
     return () => {
-      active = false
+      newest = -1
+      window.removeEventListener("assembly:history-change", sync)
     }
   }, [toast])
 
@@ -128,27 +122,6 @@ export default function HistoryPage() {
     URL.revokeObjectURL(url)
   }
 
-  const handleImport = async (file: File) => {
-    if (importing) return
-    setImporting(true)
-    try {
-      await storage.importJSON(await file.text())
-      await load()
-      toast({ title: "Import complete", description: "History and usage were imported.", variant: "success" })
-    } catch (error) {
-      toast({
-        title: "Import failed",
-        description: error instanceof Error
-          ? error.message
-          : "Check that this is a valid Assembly history export and try again.",
-        variant: "danger",
-      })
-    } finally {
-      if (inputRef.current) inputRef.current.value = ""
-      setImporting(false)
-    }
-  }
-
   return (
     <div className="cin-page cin-history-page">
       <main id="main-content" tabIndex={-1} className="cin-main">
@@ -171,11 +144,9 @@ export default function HistoryPage() {
                   accept="application/json,.json"
                   className="sr-only"
                   aria-label="Import Assembly history JSON"
-                  onChange={(event) => {
-                    const file = event.currentTarget.files?.[0]
-                    if (file) void handleImport(file)
-                  }}
+                  onChange={(event) => void importFrom(event.currentTarget)}
                 />
+                {importDialog}
                 <button
                   type="button"
                   className="cin-btn cin-btn-sm cin-btn-outline"

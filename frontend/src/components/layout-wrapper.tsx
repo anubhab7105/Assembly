@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import {
   Settings, Menu, X, WifiOff, Plus, History, Trash2, Search, MessageSquare, Download, Upload, ChevronDown,
 } from "lucide-react"
+import { useHistoryImport } from "@/components/history-import"
 import { ThemeToggle, getThemeSnapshot } from "@/components/theme-toggle"
 import { BrandOrbMark } from "@/components/brand-orb-mark"
 
@@ -70,7 +71,7 @@ export function SidebarContent({ onClose }: { onClose?: () => void }) {
     pathname === "/executions" || Boolean(searchParams?.get("id")),
   )
   const importInputRef = React.useRef<HTMLInputElement>(null)
-  const [importing, setImporting] = useState(false)
+  const { importing, importFrom, importDialog } = useHistoryImport()
 
   // Read-only: a failed read never clears or rewrites saved history.
   // Manual retries and event-driven syncs share a generation so stale results
@@ -152,33 +153,6 @@ export function SidebarContent({ onClose }: { onClose?: () => void }) {
     a.download = "assembly-history.json"
     a.click()
     URL.revokeObjectURL(url)
-  }
-
-  const handleImport = async (file: File, input: HTMLInputElement) => {
-    if (importing) return
-    setImporting(true)
-    try {
-      const text = await file.text()
-      await storage.importJSON(text)
-      await loadExecutions()
-      window.dispatchEvent(new CustomEvent("assembly:history-change"))
-      toast({ title: "Import complete", description: "History and usage were imported successfully.", variant: "success" })
-    } catch (error) {
-      const message = error instanceof Error
-        ? error.message
-        : "Couldn't import this file. Check that it is a valid Assembly history export and try again."
-      toast({
-        title: "History import failed",
-        description: message,
-        variant: "danger",
-        duration: 7000,
-      })
-    } finally {
-      // File inputs do not fire change again when the same file is selected.
-      // Clearing it on both success and failure allows an immediate retry.
-      input.value = ""
-      setImporting(false)
-    }
   }
 
   const filtered = executions.filter((e) =>
@@ -359,12 +333,9 @@ export function SidebarContent({ onClose }: { onClose?: () => void }) {
             accept="application/json,.json"
             aria-label="Import history JSON file"
             className="hidden"
-            onChange={(e) => {
-              const input = e.currentTarget
-              const file = input.files?.[0]
-              if (file) void handleImport(file, input)
-            }}
+            onChange={(e) => void importFrom(e.currentTarget)}
           />
+          {importDialog}
           <ThemeToggle className="assembly-theme-toggle" />
         </div>
       </div>
