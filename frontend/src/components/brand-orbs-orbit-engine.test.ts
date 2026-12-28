@@ -217,3 +217,97 @@ describe("orbit ring", () => {
     expect(drawing.paints(canvas)).toBe(2)
   })
 })
+
+describe("logos of the orbit ring", () => {
+  it("are all repainted on every frame on a large ring", () => {
+    const ring = startRing({ width: 361, height: 580 })
+    ring.appear()
+    ring.repaints()
+    frames.run()
+    expect(ring.repaints()).toEqual(Array(LOGOS).fill(1))
+    expect(ring.logos.map((logo) => logo.width)).toEqual(Array(LOGOS).fill(512))
+  })
+
+  it("take turns on a small ring, which still moves on every frame", () => {
+    const ring = startRing({ width: 360, height: 580 })
+    expect(ring.repaints()).toEqual(Array(LOGOS).fill(1))
+    ring.appear()
+    frames.run()
+
+    const total = Array(LOGOS).fill(0)
+    for (let count = 0; count < 6; count += 1) {
+      const before = ring.position()
+      frames.run()
+      const fresh = ring.repaints()
+      expect(fresh.filter(Boolean)).toHaveLength(4)
+      fresh.forEach((paints, index) => (total[index] += paints))
+      expect(ring.position()).not.toEqual(before)
+    }
+    expect(total).toEqual(Array(LOGOS).fill(2))
+  })
+
+  it.each([
+    [120, 8, [0, 4, 0, 4, 0, 4]],
+    [111, 9, [0, 4, 0, 4, 0, 4]],
+    [90, 11, [4, 4, 4, 4, 4, 4]],
+  ])("wait 10 ms between two turns on a %i Hz screen", (_hertz, frameMs, expected) => {
+    const ring = startRing(PHONE)
+    ring.appear()
+    frames.run()
+    ring.repaints()
+
+    const painted: number[] = []
+    for (let count = 0; count < 6; count += 1) {
+      frames.run(frameMs)
+      painted.push(ring.repaints().filter(Boolean).length)
+    }
+    expect(painted).toEqual(expected)
+  })
+
+  it("go by the size on the page, not by the pixels of the screen", () => {
+    vi.stubGlobal("devicePixelRatio", 2)
+    const ring = startRing(PHONE)
+    expect(ring.canvas.width).toBe(640)
+    expect(ring.logos[0].width).toBe(256)
+  })
+
+  it("keep their picture when a small ring gets a new size", () => {
+    const ring = startRing(PHONE)
+    ring.repaints()
+    ring.resize({ width: 300, height: 290 })
+    expect(ring.repaints()).toEqual(Array(LOGOS).fill(0))
+  })
+
+  it("use smaller buffers on a small ring, with the same layout", () => {
+    const ring = startRing(PHONE)
+    ring.appear()
+    for (let count = 0; count < 4; count += 1) frames.run()
+    for (const logo of ring.logos) {
+      expect([logo.width, logo.height]).toEqual([256, 256])
+      // The scale is set for every picture, because losing the graphics memory resets it.
+      const calls = drawing.calls(logo)
+      const starts = calls.flatMap((call, index) => (call.name === "clearRect" ? [index] : []))
+      expect(starts).toHaveLength(2)
+      for (const start of starts) {
+        expect(calls[start - 1]).toEqual({ name: "setTransform", args: [0.5, 0, 0, 0.5, 0, 0] })
+        expect(calls[start].args).toEqual([0, 0, 512, 512])
+      }
+    }
+  })
+
+  it("are all repainted when the ring changes between small and large", () => {
+    const ring = startRing(DESKTOP)
+    ring.repaints()
+
+    ring.resize(PHONE)
+    expect(ring.repaints()).toEqual(Array(LOGOS).fill(1))
+    expect(ring.logos[0].width).toBe(256)
+
+    ring.resize(DESKTOP)
+    expect(ring.repaints()).toEqual(Array(LOGOS).fill(1))
+    expect(ring.logos[0].width).toBe(512)
+    expect(
+      drawing.calls(ring.logos[0]).findLast((call) => call.name === "setTransform")?.args
+    ).toEqual([1, 0, 0, 1, 0, 0])
+  })
+})
