@@ -92,6 +92,7 @@ test("sidecar packaging matches Windows MSVC target triple and updater stays dis
     /scripts\/prepare-artifacts\.mjs verify --target x86_64-pc-windows-msvc/,
   );
   assert.match(desktopPkg.scripts?.prebuild ?? "", /verify:artifacts/);
+  assert.match(desktopPkg.scripts?.predev ?? "", /build:frontend.*check:backend/);
   assert.equal(
     path.relative(DEFAULT_REPO_ROOT, resolveSidecarPath(DEFAULT_REPO_ROOT, WINDOWS_X64_TARGET)).replaceAll("\\", "/"),
     "desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe",

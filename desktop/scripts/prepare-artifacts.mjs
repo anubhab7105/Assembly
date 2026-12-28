@@ -588,6 +588,24 @@ export function buildBackend({
   return stageBackend({ repoRoot, targetTriple });
 }
 
+/**
+ * Explains why `tauri dev` can't start the backend, or returns null if a valid sidecar is staged.
+ * `predev` only warns: PyInstaller is too slow to run on every start, and Vite works without it.
+ */
+export function checkBackend({
+  repoRoot = DEFAULT_REPO_ROOT,
+  targetTriple = WINDOWS_X64_TARGET,
+} = {}) {
+  try {
+    validateSidecarBinary(resolveSidecarPath(repoRoot, targetTriple), "staged backend sidecar", targetTriple);
+    return null;
+  } catch (error) {
+    const command = "npm run build:backend";
+    const hint = error.message.includes(command) ? "" : ` Run "${command}" in desktop/ first.`;
+    return `"tauri dev" can't start the backend. ${error.message}${hint}`;
+  }
+}
+
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
   let targetTriple = WINDOWS_X64_TARGET;
@@ -647,6 +665,11 @@ if (isMainModule()) {
         console.log(`Staged backend sidecar at ${dest}`);
         break;
       }
+      case "check-backend": {
+        const problem = checkBackend({ targetTriple });
+        if (problem) console.warn(`[desktop artifacts] WARNING: ${problem}`);
+        break;
+      }
       case "verify": {
         const result = verifyArtifacts({ targetTriple });
         console.log(
@@ -665,7 +688,7 @@ if (isMainModule()) {
       }
       default:
         throw new Error(
-          `Unknown command "${command ?? ""}". Expected one of: build-frontend, copy-frontend, build-backend, copy-backend, verify, prepare.`,
+          `Unknown command "${command ?? ""}". Expected one of: build-frontend, copy-frontend, build-backend, copy-backend, check-backend, verify, prepare.`,
         );
     }
   } catch (error) {

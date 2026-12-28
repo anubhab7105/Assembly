@@ -7,6 +7,7 @@ import {
   WINDOWS_X64_TARGET,
   buildBackend,
   buildFrontend,
+  checkBackend,
   getStagedFrontendDir,
   parseArgs,
   resolveSidecarPath,
@@ -248,6 +249,18 @@ test("stageBackend places Windows sidecar with Tauri target-triple name", (t) =>
   fs.rmSync(built, { force: true });
   assert.throws(() => stageBackend({ repoRoot, targetTriple: WINDOWS_X64_TARGET }), /Missing PyInstaller backend executable/);
   assert.equal(fs.existsSync(dest), false);
+});
+
+test("checkBackend names the build command until a valid sidecar is staged", (t) => {
+  const repoRoot = makeTempRepo(t);
+  assert.match(checkBackend({ repoRoot }), /npm run build:backend/);
+
+  const sidecarPath = resolveSidecarPath(repoRoot, WINDOWS_X64_TARGET);
+  writeFile(sidecarPath, "not an executable");
+  assert.match(checkBackend({ repoRoot }), /npm run build:backend/);
+
+  writeFile(sidecarPath, makeFakePe());
+  assert.equal(checkBackend({ repoRoot }), null);
 });
 
 test("validateSidecarBinary rejects missing, empty, directory, non-PE, corrupt PE, and non-x64 binaries", (t) => {

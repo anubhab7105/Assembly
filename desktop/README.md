@@ -71,6 +71,13 @@ npm.cmd run test:config       # runs offline packaging config and artifact valid
 npm.cmd run build             # prebuild (backend + frontend + verify) then tsc && vite build
 ```
 
+To run the app in development, build the backend sidecar once first (inside `desktop/`). The staged sidecar is gitignored, so a clean checkout has none, and `npm run dev` only warns when it is missing. Build it again after backend changes:
+
+```powershell
+npm.cmd run build:backend
+npm.cmd run tauri dev
+```
+
 Only `npm run tauri build` produces an MSI/NSIS package.
 
 ### Known limitations (why desktop remains experimental)
