@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import SetupPage from "./page"
 import { ApiClient } from "@/lib/api-client"
 import { GENERIC_PROVIDER_NOTE } from "@/lib/privacy-notice"
@@ -18,6 +18,7 @@ describe("Settings in desktop mode", () => {
 
   afterEach(() => {
     delete (window as Window & { ASSEMBLY_APP_MODE?: string }).ASSEMBLY_APP_MODE
+    delete (window as Window & { __TAURI__?: unknown }).__TAURI__
     vi.clearAllMocks()
   })
 
@@ -43,11 +44,24 @@ describe("Settings in desktop mode", () => {
     expect(screen.queryByText(/add a passphrase in Settings/i)).toBeNull()
   })
 
-  it("keeps the unavailable message when the catalog can't be loaded", async () => {
-    vi.mocked(ApiClient.catalog).mockRejectedValue(new Error("offline"))
+  it("says when the desktop backend can't be reached and loads the notes on Retry", async () => {
+    const invoke = vi.fn().mockResolvedValue({ running: false, port: null, api_url: null })
+    Object.assign(window, { __TAURI__: { core: { invoke } } })
+    vi.mocked(ApiClient.catalog)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ providers: [provider("groq", true, null)] } as never)
     render(<SetupPage />)
-    await waitFor(() => expect(ApiClient.catalog).toHaveBeenCalled())
-    expect(await screen.findByTestId("desktop-keys-unavailable")).toBeDefined()
+
+    const banner = await screen.findByTestId("server-unreachable-banner")
+    expect(banner.textContent).toContain("Can't reach the local desktop backend")
+    expect(screen.getByTestId("desktop-keys-unavailable")).toBeDefined()
     expect(screen.queryByTestId("provider-privacy-notes")).toBeNull()
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect((await screen.findByTestId("provider-privacy-notes")).textContent).toContain("groq")
+    expect(ApiClient.catalog).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId("server-unreachable-banner")).toBeNull()
+    // Retry must not open key management.
+    expect(screen.getByTestId("desktop-keys-unavailable")).toBeDefined()
   })
 })

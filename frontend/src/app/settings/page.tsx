@@ -92,6 +92,13 @@ export default function SetupPage() {
 
       {/* Content */}
       <main id="main-content" tabIndex={-1} className="assembly-settings-main mx-auto space-y-8">
+        {catalogFailed && (
+          <ServerStatusBanner
+            desktop={catalogFailureDesktop}
+            url={catalogFailureDesktop ? desktopBackendUrl : env.apiUrl}
+            onRetry={() => setRetryTick((t) => t + 1)}
+          />
+        )}
         {desktopMode ? (
           <section
             data-testid="desktop-keys-unavailable"
@@ -129,13 +136,6 @@ export default function SetupPage() {
           </section>
         ) : (
           <>
-            {catalogFailed && (
-              <ServerStatusBanner
-                desktop={catalogFailureDesktop}
-                url={catalogFailureDesktop ? desktopBackendUrl : env.apiUrl}
-                onRetry={() => setRetryTick((t) => t + 1)}
-              />
-            )}
             <div key={retryTick}>
               <KeysManager />
             </div>
