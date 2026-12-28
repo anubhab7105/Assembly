@@ -1626,3 +1626,10 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - `docs/demo-script.md` and `docs/slides-outline.md`: the OS Keyring, memory-only and "never leaked to providers" claims are replaced with the current browser storage and request path. The slide no longer says keys are "never logged". It says the Assembly application logger masks recognized key-like values, because the masking filter does not cover the web server's own logs. The consensus weights in the demo script match `src/core/config.py` and `docs/WORKFLOW.md`.
 - No key-storage decision was made here. #186 is still open, so the wording needs another look once it is resolved.
 - Verification: `pytest tests/test_desktop.py tests/test_consensus.py tests/test_key_handling.py tests/test_log_canary.py tests/test_logging_config.py` → 85 passed. The other suites were not run locally because only documentation changed.
+
+## 2026-12-28 — Issue #226: SWoC contributor documentation
+
+- Removed closed starter links without adding unapproved replacements.
+- Aligned setup with both launchers, bootstrap and process manager; standardized the framework Node.js minimum and clarified the contributor tooling requirement.
+- Synchronized frontend commands and backend audit, Ruff, schema, migration and coverage reporting guidance with CI.
+- Validation: documentation commands compared with workflow and scripts; `git diff --check` passed. Application tests and real-key runs were skipped because this change only edits Markdown.

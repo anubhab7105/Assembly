@@ -882,3 +882,9 @@ Append-only log of significant technical and product decisions.
 - Context: A desktop WebSocket was registered for live events before its replay had finished, so a new event could arrive ahead of older ones. Clients ignore events older than the last one they saw, so those updates were lost. This was already the case before #182.
 - Decision: Hold live events for a socket while it is replaying, send them in order after the replay, then switch to live delivery. Replayed events use the same 2-second limit as live ones (`WS_SEND_SECONDS`), so a client that stops reading is closed instead of collecting held events.
 - Consequences: A reconnecting client gets each event once, in order. A slow replay does not delay the run. A client that takes over 2 seconds to accept one replayed event must reconnect.
+
+## 2026-12-28 — Issue #226: contributor task discovery
+
+- Context: The curated starter list points to closed issues #70–#75.
+- Decision: Remove that list and link to open issues with the existing maintainer verification and assignment rules. Keep the requested Node.js 20.9.0 framework minimum and recommend Node.js 22.22.2+ for the locked contributor tools.
+- Consequences: No unapproved replacement tasks are advertised; contributors can follow the current workflow without treating the framework minimum as sufficient for all test dependencies.
