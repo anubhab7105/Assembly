@@ -217,7 +217,7 @@ The event is sent when the calls start, as calls end, and with the final counts;
 | Provider outage or timeout | Timeout | Cancel that agent; replace with another family; keep going |
 | Bad JSON from agent | Validator | Retry once; then fallback model |
 | Two agents strongly disagree | Pairwise disagreement high | Create a verification task: search or code test, then re-evaluate |
-| Fewer usable model families | Capacity check / router diversity gate | At the routing gate, use three or more distinct usable families for OK; exactly two gives WARN (proceed with a visible warning); fewer than two gives BLOCKED (no supported single-family fallback). Usable models must also collectively cover both solver and critic roles; missing either role blocks the gate regardless of family count. |
+| Fewer usable model families | Capacity check / router diversity gate | At the routing gate, count distinct families with at least one usable solver- or critic-capable model; a researcher-only family does not count. Three or more counted families give OK; exactly two gives WARN (proceed with a visible warning); fewer than two gives BLOCKED (no supported single-family fallback). Usable models must also collectively cover both solver and critic roles; missing either role blocks the gate regardless of family count. |
 | Desktop client disconnects | WebSocket close | Keep running; desktop client re-attaches by execution ID (`after_seq` replay, `src/api/executions.py`) |
 | Web client disconnects | SSE close | Cancel the run (stateless cancel, `src/api/run.py`); use the recorded replay as the demo fallback |
 | User presses Stop on a streamed run | `POST /api/run/{run_id}/cancel` | Cancel the run and keep its stream open for up to 3 seconds, so the last events still arrive (`src/api/run.py`, `frontend/src/lib/live-run.ts`) |
@@ -230,7 +230,7 @@ Assembly supports exactly **one backend worker process** in every mode (local de
 
 ## 8. Progress events (backend → UI)
 
-The canonical backend event names and payload fields are defined in `src/api/events.py`. The table describes the `data` payload. The enclosing event also has `event_type`, `execution_id`, `seq`, `state` and `timestamp`. The envelope `state` is the execution lifecycle state at emission (section 2); `agent.status` additionally has its own `data.state` associated with the reported role or agent activity. Read these as separate fields, even when their values coincide.
+The canonical backend event names and payload fields are defined in `src/api/events.py`. The table describes the `data` payload. The enclosing event also has `event_type`, `execution_id`, `seq` and `timestamp`. Live events carry the envelope `state`, the execution lifecycle state at emission (section 2). Persisted events do not retain that envelope field: WebSocket replay omits `state`, and the REST event log returns it as `null`. The `agent.status` payload additionally has its own `data.state` associated with the reported role or agent activity. Read these as separate fields, even when their values coincide.
 
 | Event | Payload (summary) |
 |---|---|
