@@ -18,6 +18,9 @@ function resolveMode(mode: TypographyVortexOptions["mode"] | number | string | u
   return "dark";
 }
 
+/** The font of the rings. Load it before the vortex is shown, or they are drawn twice. */
+export const TYPOGRAPHY_VORTEX_FONT = '12px "ThreeUI Fragment Mono"';
+
 type Ring = {
   radius: number;
   fontSize: number;
@@ -89,6 +92,7 @@ export function createTypographyVortexRenderer(
   let stateFrame = 0;
   let frame = 0;
   let visible = true;
+  let stopped = false;
   let renderSignature = "";
 
   const buildRings = () => {
@@ -157,8 +161,12 @@ export function createTypographyVortexRenderer(
 
   const resize = () => {
     const bounds = host.getBoundingClientRect();
-    width = Math.max(1, bounds.width);
-    height = Math.max(1, bounds.height);
+    const nextWidth = Math.max(1, bounds.width);
+    const nextHeight = Math.max(1, bounds.height);
+    // The observer also reports the size once at the start. Drawing the rings again takes a while.
+    if (nextWidth === width && nextHeight === height) return;
+    width = nextWidth;
+    height = nextHeight;
     canvas.width = Math.round(width * pixelRatio);
     canvas.height = Math.round(height * pixelRatio);
     layer.width = Math.round(width * pixelRatio);
@@ -454,8 +462,11 @@ export function createTypographyVortexRenderer(
     if (!document.hidden && visible && !frame) frame = requestAnimationFrame(animate);
   };
   const resizeObserver = new ResizeObserver(resize);
-  const intersectionObserver = new IntersectionObserver(([entry]) => {
-    visible = entry?.isIntersecting ?? true;
+  const intersectionObserver = new IntersectionObserver((entries) => {
+    // One can still arrive after disconnect().
+    if (stopped) return;
+    // After a slow frame several entries arrive together. Only the last one is up to date.
+    visible = entries[entries.length - 1].isIntersecting;
     if (visible && !frame && !document.hidden) frame = requestAnimationFrame(animate);
     if (!visible && frame) {
       cancelAnimationFrame(frame);
@@ -473,7 +484,13 @@ export function createTypographyVortexRenderer(
   resize();
   frame = requestAnimationFrame(animate);
 
+  // If the font of the rings isn't there yet, draw them again when it is.
+  if (document.fonts && !document.fonts.check(TYPOGRAPHY_VORTEX_FONT)) {
+    document.fonts.load(TYPOGRAPHY_VORTEX_FONT).then(() => { renderSignature = ""; }, () => {});
+  }
+
   return () => {
+    stopped = true;
     if (frame) cancelAnimationFrame(frame);
     resizeObserver.disconnect();
     intersectionObserver.disconnect();
