@@ -523,6 +523,25 @@ def test_older_events_without_the_new_fields_stay_valid() -> None:
 # ── Full runs ──────────────────────────────────────────────────────
 
 
+@pytest.fixture()
+def orchestrator(mock_router: Any) -> Orchestrator:
+    """Full-run telemetry tests expect solver and critic on distinct families."""
+    from dataclasses import replace
+
+    orig_route = mock_router.route
+
+    def _route_distinct_critic(agent_type: str, *args: Any, **kwargs: Any) -> Any:
+        decision = orig_route(agent_type, *args, **kwargs)
+        if agent_type == "critic":
+            return replace(decision, family="mock-critic")
+        return decision
+
+    mock_router.route = _route_distinct_critic
+    orch = Orchestrator()
+    orch.router = mock_router  # type: ignore[assignment]
+    return orch
+
+
 async def _run(
     orchestrator: Orchestrator, question: str, solver: str, critic: str
 ) -> list[dict]:

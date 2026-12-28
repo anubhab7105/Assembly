@@ -10,6 +10,7 @@ when teams are large or debates run for many rounds.
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any
 
 from src.agents.base_agent import (
@@ -157,7 +158,8 @@ class DebateManager:
                 per_other = self._per_other_chars(agent, len(others_raw))
                 others = self._compress_outputs(others_raw, per_other)
                 if attachment_context:
-                    coro = self._agent_critique(
+                    make_coro: Callable[[], Awaitable[AgentOutput]] = partial(
+                        self._agent_critique,
                         agent,
                         question,
                         others,
@@ -167,7 +169,8 @@ class DebateManager:
                     )
                 else:
                     # Preserve the legacy call shape when no files were attached.
-                    coro = self._agent_critique(
+                    make_coro = partial(
+                        self._agent_critique,
                         agent,
                         question,
                         others,
@@ -176,26 +179,32 @@ class DebateManager:
                     )
             else:
                 # No others to critique — re-run independently
-                coro = self._timed_run(agent, question, timeout_s, attachment_context)
+                make_coro = partial(
+                    self._timed_run, agent, question, timeout_s, attachment_context
+                )
             if on_agent_settled is not None:
                 callback = on_agent_settled
 
                 async def _run_and_notify(
                     target: BaseAgent = agent,
-                    target_coro: Any = coro,
+                    factory: Callable[[], Awaitable[AgentOutput]] = make_coro,
                     cb: Callable[[BaseAgent, AgentOutput | BaseException], None] = (
                         callback
                     ),
                 ) -> AgentOutput:
                     try:
-                        res = await target_coro
+                        # Create the inner coroutine only after this wrapper starts,
+                        # so early parent cancellation never leaves it unawaited.
+                        res = await factory()
                     except BaseException as exc:
                         cb(target, exc)
                         raise
                     cb(target, res)
                     return res
 
-                coro = _run_and_notify()
+                coro: Awaitable[AgentOutput] = _run_and_notify()
+            else:
+                coro = make_coro()
             tasks.append(
                 own_tracker.create(
                     coro, name=f"assembly:{self.execution_id}:{agent.agent_id}"

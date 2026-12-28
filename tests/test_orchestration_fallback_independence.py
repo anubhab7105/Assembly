@@ -1967,3 +1967,78 @@ async def test_run_with_retry_excludes_failed_validation_fallback_model() -> Non
         assert manager2._latest_attempt_outcome["agent_01"] == "failed"
     finally:
         cross_run_health().reset()
+
+
+@pytest.mark.parametrize("has_peers", [False, True])
+async def test_debate_round_early_cancel_with_settled_callback_no_unawaited_warning(
+    has_peers: bool,
+) -> None:
+    """Cancelling before _run_and_notify starts emits no unawaited-coroutine warning."""
+    import asyncio
+    import gc
+    import warnings
+
+    from src.agents.base_agent import AgentOutput
+    from src.orchestration.debate import DebateManager
+
+    class _Agent:
+        agent_id = "agent_01"
+        agent_type = "solver"
+        family = "gemini"
+        model = "m-a"
+        provider = SimpleNamespace(provider_name="pa")
+
+        async def critique(
+            self,
+            question: str,
+            others: list[AgentOutput],
+            round_number: int,
+            context: dict[str, Any] | None = None,
+        ) -> AgentOutput:
+            await asyncio.sleep(5)
+            raise AssertionError("unreachable")
+
+        async def run(
+            self, question: str, context: dict[str, Any] | None = None
+        ) -> AgentOutput:
+            await asyncio.sleep(5)
+            raise AssertionError("unreachable")
+
+    current_outputs = (
+        [
+            AgentOutput(
+                agent_id="agent_02",
+                agent_type="solver",
+                position="peer answer",
+                confidence=0.8,
+                family="qwen",
+                outcome="primary_success",
+            )
+        ]
+        if has_peers
+        else []
+    )
+    debate = DebateManager("exec-early-cancel")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        task = asyncio.create_task(
+            debate.run_debate_round(
+                [_Agent()],  # type: ignore[list-item]
+                current_outputs,
+                "Q?",
+                round_number=2,
+                on_agent_settled=lambda _agent, _outcome: None,
+            )
+        )
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        gc.collect()
+
+    unawaited = [
+        str(w.message)
+        for w in caught
+        if issubclass(w.category, RuntimeWarning)
+        and "was never awaited" in str(w.message)
+    ]
+    assert not unawaited

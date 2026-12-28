@@ -1501,9 +1501,7 @@ class Orchestrator:
                     failed_model = (
                         getattr(agent, "_last_attempted_model", None) or agent.model
                     )
-                    agent_manager.breaker.record_failure(
-                        failed_model, agent.agent_type
-                    )
+                    agent_manager.breaker.record_failure(failed_model, agent.agent_type)
                     # Assembly's own deadline says nothing about the provider,
                     # so it stays on the per-run breaker.
                     if agent.agent_id not in deadline_ids:
@@ -2313,6 +2311,16 @@ class Orchestrator:
                         "continuing"
                     )
 
+        def _clear_inflight() -> None:
+            clear = getattr(agent_manager, "_clear_inflight_fallback", None)
+            if callable(clear):
+                clear(critic.agent_type, critic.agent_id)
+
+        def _record_outcome(outcome: str) -> None:
+            record = getattr(agent_manager, "record_attempt_outcome", None)
+            if callable(record):
+                record(critic.agent_id, outcome)
+
         try:
             async with asyncio.timeout(timeout_s):
                 adv_result = await consensus_engine.adversarial_round(
@@ -2325,11 +2333,8 @@ class Orchestrator:
                     planned_agent_count=len(agents),
                 )
         except TimeoutError:
-            if agent_manager is not None:
-                agent_manager._clear_inflight_fallback(
-                    critic.agent_type, critic.agent_id
-                )
-                agent_manager.record_attempt_outcome(critic.agent_id, "failed")
+            _clear_inflight()
+            _record_outcome("failed")
             # Let the caller route directly to synthesis; falling back to a
             # normal debate round here could consume the reserved final window.
             await report_outcome(failed=1)
@@ -2338,11 +2343,9 @@ class Orchestrator:
             logger.error(
                 "Orchestrator │ Adversarial round failed (type=%s)", type(e).__name__
             )
+            _clear_inflight()
+            _record_outcome("failed")
             if agent_manager is not None:
-                agent_manager._clear_inflight_fallback(
-                    critic.agent_type, critic.agent_id
-                )
-                agent_manager.record_attempt_outcome(critic.agent_id, "failed")
                 from src.orchestration.agent_manager import RETRYABLE_ERRORS
                 from src.orchestration.circuit_breaker import cross_run_health
 
@@ -2358,27 +2361,19 @@ class Orchestrator:
             await report_outcome(failed=1)
             return None
         except BaseException:
-            if agent_manager is not None:
-                agent_manager._clear_inflight_fallback(
-                    critic.agent_type, critic.agent_id
-                )
-                agent_manager.record_attempt_outcome(critic.agent_id, "not_run")
+            _clear_inflight()
+            _record_outcome("not_run")
             raise
         else:
             if adv_result is None:
-                if agent_manager is not None:
-                    agent_manager._clear_inflight_fallback(
-                        critic.agent_type, critic.agent_id
-                    )
+                _clear_inflight()
                 return None
             new_outputs, report = adv_result
             challenge = next(
                 (o for o in new_outputs if o.agent_id == critic.agent_id), None
             )
-            if challenge is None and agent_manager is not None:
-                agent_manager._clear_inflight_fallback(
-                    critic.agent_type, critic.agent_id
-                )
+            if challenge is None:
+                _clear_inflight()
             if _output_succeeded(challenge):
                 await report_outcome(completed=1)
             else:

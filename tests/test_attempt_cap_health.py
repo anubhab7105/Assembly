@@ -285,3 +285,65 @@ async def test_debate_deadline_charges_only_the_per_run_breaker(
 
     assert breaker_failures
     assert bool(cross_run_health()._failures) is provider_timeout
+
+
+@pytest.mark.parametrize("transport_error", [False, True])
+async def test_debate_unusable_reply_does_not_charge_cross_run_health(
+    monkeypatch: pytest.MonkeyPatch,
+    orchestrator: Orchestrator,
+    transport_error: bool,
+) -> None:
+    """Unusable schema-valid debate replies stay out of cross_run_health();
+    genuine provider transport exceptions still record to both breakers."""
+    from src.agents.base_agent import FAILED_POSITION
+    from src.providers.errors import ProviderDown
+
+    breaker_failures: list[str] = []
+
+    async def _critique(self: BaseAgent, *args: Any, **kwargs: Any) -> AgentOutput:
+        if transport_error:
+            raise ProviderDown("pa", "503 unavailable")
+        return AgentOutput(
+            agent_id=self.agent_id,
+            agent_type=self.agent_type,
+            position=FAILED_POSITION,
+            reasoning_summary="empty output",
+            confidence=0.1,
+            family=self.family,
+            provider=getattr(getattr(self, "provider", None), "provider_name", "pa"),
+            model=self.model,
+            outcome="failed",
+        )
+
+    def _record(self: CircuitBreaker, model: str, role: str) -> None:
+        breaker_failures.append(model)
+
+    monkeypatch.setattr(BaseAgent, "critique", _critique)
+    monkeypatch.setattr(CircuitBreaker, "record_failure", _record)
+    monkeypatch.setattr(
+        ConsensusEngine,
+        "evaluate",
+        lambda *args, **kwargs: ConsensusReport(
+            score=0.3,
+            decision="DEBATE",
+            reason="open disagreement",
+            factors={"agreement": 0.5, "contradiction_ratio": 0.5},
+            open_disagreements=[
+                {"agent_id": "agent_01", "disagrees_with": ["agent_02"]}
+            ],
+            new_info_rate=1.0,
+            agreement_count=0,
+            disagreement_count=1,
+            average_confidence=0.6,
+            round_number=1,
+        ),
+    )
+
+    await orchestrator.execute(
+        execution_id=f"exec-debate-unusable-{transport_error}",
+        question="Should we adopt microservices or a modular monolith?",
+        time_budget_minutes=3,
+    )
+
+    assert bool(breaker_failures) is transport_error
+    assert bool(cross_run_health()._failures) is transport_error
