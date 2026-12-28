@@ -106,6 +106,24 @@ export interface UsageRecord {
   tokens: number
 }
 
+/** What an import does to the saved history, counted in runs of the imported file. */
+export interface ImportSummary {
+  /** Runs that are not saved yet. */
+  added: number
+  /** Saved runs that the file's copy replaces. */
+  replaced: number
+  /** Saved runs that stay, because the file only has an unfinished copy. */
+  kept: number
+  /** New runs beyond the ``MAX_HISTORY`` limit. */
+  leftOut: number
+  /** New and saved runs that lose their metrics because there is no room for them. */
+  metricsRemoved: number
+  /** Usage totals of the file beyond the ``MAX_USAGE`` limit. */
+  usageLeftOut: number
+}
+
+export type ConfirmImport = (summary: ImportSummary) => Promise<boolean>
+
 export interface StorageService {
   listHistory(): Promise<HistoryRecord[]>
   getHistory(id: string): Promise<HistoryRecord | null>
@@ -117,7 +135,11 @@ export interface StorageService {
   getUsage(): Promise<UsageRecord[]>
   setUsage(entries: UsageRecord[]): Promise<void>
   exportJSON(): Promise<string>
-  importJSON(text: string): Promise<void>
+  /**
+   * Validate a history export and merge it. ``confirm`` is asked before anything
+   * is written. Resolves to what was merged, or null when it was declined.
+   */
+  importJSON(text: string, confirm?: ConfirmImport): Promise<ImportSummary | null>
 }
 
 const DB_NAME = "assembly"
@@ -127,6 +149,14 @@ export class StorageError extends Error {
   constructor(operation: string) {
     super(`Couldn't ${operation} on this device: browser storage is unavailable or full. Your existing saved data was not intentionally replaced.`)
     this.name = "StorageError"
+  }
+}
+
+/** An import failed halfway, and the saved data could not be put back. */
+class RollbackError extends StorageError {
+  constructor() {
+    super("import history")
+    this.message = "Import failed and storage rollback could not be confirmed. Do not clear site data; retry after freeing browser storage."
   }
 }
 
@@ -224,8 +254,8 @@ async function idbSet(key: string, value: unknown): Promise<void> {
 
 /**
  * Persist imported history and usage together. IndexedDB commits both keys
- * in one transaction; the localStorage fallback snapshots both old values
- * and rolls back if either write fails.
+ * in one transaction; the localStorage fallback puts the old history back
+ * if the usage cannot be written after it.
  */
 async function idbSetImportState(history: HistoryRecord[], usage: UsageRecord[]): Promise<void> {
   let db: IDBDatabase
@@ -238,29 +268,23 @@ async function idbSetImportState(history: HistoryRecord[], usage: UsageRecord[])
       const historyKey = "assembly:history"
       const usageKey = "assembly:usage"
       const previousHistory = local.getItem(historyKey)
-      const previousUsage = local.getItem(usageKey)
 
+      // A write that fails leaves its old value, so only the first one can need a rollback.
+      local.setItem(historyKey, JSON.stringify(history))
       try {
-        local.setItem(historyKey, JSON.stringify(history))
         local.setItem(usageKey, JSON.stringify(usage))
       } catch (writeError) {
         try {
           if (previousHistory === null) local.removeItem(historyKey)
           else local.setItem(historyKey, previousHistory)
-          if (previousUsage === null) local.removeItem(usageKey)
-          else local.setItem(usageKey, previousUsage)
         } catch {
-          throw new Error("Import failed and storage rollback could not be confirmed. Do not clear site data; retry after freeing browser storage.")
+          throw new RollbackError()
         }
         throw writeError
       }
       return
     } catch (fallbackError) {
-      const error = storageError("import history", fallbackError)
-      if (fallbackError instanceof Error && fallbackError.message.includes("rollback could not be confirmed")) {
-        error.message = fallbackError.message
-      }
-      throw error
+      throw fallbackError instanceof RollbackError ? fallbackError : storageError("import history", fallbackError)
     }
   }
 
@@ -381,7 +405,8 @@ function normalizeTeamList(raw: unknown): HistoryTeamMember[] {
   })
 }
 
-function normalizeFeedList(raw: unknown): ActivityFeedEntry[] {
+/** An entry without a time gets the run's, so that reading a run twice gives the same result. */
+function normalizeFeedList(raw: unknown, runTime: string): ActivityFeedEntry[] {
   if (!Array.isArray(raw)) return []
   const validTypes = ["info", "success", "warning", "error"] as const
   return raw.slice(0, 50).flatMap((item): ActivityFeedEntry[] => {
@@ -392,7 +417,7 @@ function normalizeFeedList(raw: unknown): ActivityFeedEntry[] {
       : "info"
     return [{
       id: item.id.slice(0, 80),
-      timestamp: typeof item.timestamp === "string" ? item.timestamp.slice(0, 64) : new Date().toISOString(),
+      timestamp: (typeof item.timestamp === "string" ? item.timestamp : runTime).slice(0, 64),
       message: item.message.slice(0, 500),
       type,
     }]
@@ -502,7 +527,7 @@ function normalizeHistory(
   }
   const normalizedTeam = normalizeTeamList(value.team)
   if (normalizedTeam.length > 0) record.team = normalizedTeam
-  const normalizedFeed = normalizeFeedList(value.feed)
+  const normalizedFeed = normalizeFeedList(value.feed, value.created_at)
   if (normalizedFeed.length > 0) record.feed = normalizedFeed
   if (Array.isArray(value.attachments)) {
     let totalAttachmentBytes = 0
@@ -616,8 +641,9 @@ function validateImportPayload(raw: unknown): { history: HistoryRecord[]; usage:
     })
   })
   return {
-    history: [...historyById.values()].slice(0, MAX_HISTORY),
-    usage: [...usageByKey.values()].slice(0, MAX_USAGE),
+    // Not limited here: the import counts what does not fit.
+    history: [...historyById.values()],
+    usage: [...usageByKey.values()],
   }
 }
 
@@ -626,7 +652,7 @@ function parseImport(text: string): { history: HistoryRecord[]; usage: UsageReco
   try {
     raw = JSON.parse(text)
   } catch {
-    throw new Error("Import file isn't valid JSON. No saved data was changed.")
+    throw new Error("This file is damaged or isn't valid JSON. Choose the file you exported from Assembly. No saved data was changed.")
   }
   return validateImportPayload(raw)
 }
@@ -644,6 +670,8 @@ class BaseStorage implements StorageService {
   }
 
   async listHistory(): Promise<HistoryRecord[]> {
+    // The entry of a run that has just started may still be on its way into storage.
+    await this.historyLock
     const items = (await idbGet<unknown>("history", true)) ?? []
     if (!Array.isArray(items)) return []
     return items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
@@ -718,7 +746,8 @@ class BaseStorage implements StorageService {
 
   async setUsage(entries: UsageRecord[]): Promise<void> {
     const valid = entries.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
-    await idbSet("usage", valid.slice(0, MAX_USAGE))
+    // An import merges usage too, so it must not run in between.
+    await this.withHistoryLock(() => idbSet("usage", valid.slice(0, MAX_USAGE)))
   }
 
   /**
@@ -744,7 +773,7 @@ class BaseStorage implements StorageService {
  * Rejects external imports over 5 MiB while allowing bounded valid version-1
  * Assembly backups up to MAX_BACKUP_IMPORT_BYTES.
  */
-  async importJSON(text: string): Promise<void> {
+  async importJSON(text: string, confirm?: ConfirmImport): Promise<ImportSummary | null> {
     const size = new TextEncoder().encode(text).byteLength
 
     if (size > MAX_BACKUP_IMPORT_BYTES) {
@@ -774,59 +803,125 @@ class BaseStorage implements StorageService {
       data = parseImport(text)
     }
 
-    await this.withHistoryLock(async () => {
-      const currentHistory = (await idbGet<unknown>("history")) ?? []
-      const currentUsage = (await idbGet<unknown>("usage")) ?? []
-
-      const history = Array.isArray(currentHistory)
-        ? currentHistory.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
-        : []
-
-      const usage = Array.isArray(currentUsage)
-        ? currentUsage.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
-        : []
-
-      const mergedHistory = new Map(history.map((item) => [item.id, item]))
-
-      const imported = new Set<string>()
-      for (const item of data.history) {
-        const current = mergedHistory.get(item.id)
-        if (current && isOlderCopy(item, current)) continue
-        mergedHistory.set(item.id, current ? withStoredRunMetrics(item, current) : item)
-        imported.add(item.id)
+    let withMetrics = true
+    let confirmed: ImportEffect | null = null
+    for (;;) {
+      // Asked without the lock, so a run that finishes meanwhile can be saved.
+      if (confirm) {
+        const { summary, effect } = await planImport(data, withMetrics)
+        if (!confirmed || !sameEffect(confirmed, effect)) {
+          if (!(await confirm(summary))) return null
+          confirmed = effect
+        }
       }
 
-      const mergedUsage = new Map(
-        usage.map((item) => [`${item.provider}\u0000${item.model}`, item])
-      )
-
-      for (const item of data.usage) {
-        const key = `${item.provider}\u0000${item.model}`
-        const current = mergedUsage.get(key)
-
-        mergedUsage.set(key, current ? {
-          ...item,
-          count: Math.max(current.count, item.count),
-          tokens: Math.max(current.tokens, item.tokens),
-        } : item)
+      const merged = await this.withHistoryLock(async () => {
+        const { history, usage, summary, effect } = await planImport(data, withMetrics)
+        // The history changed while the question was open: ask again.
+        if (confirmed && !sameEffect(confirmed, effect)) return null
+        try {
+          await idbSetImportState(history, usage)
+          return summary
+        } catch (error) {
+          // The new history may be saved already, so show it with the error.
+          if (error instanceof RollbackError) notifyHistoryChange()
+          if (error instanceof RollbackError || !history.some(hasRunMetrics)) throw error
+          // Storage may be full. Metrics are only given up after asking again.
+          withMetrics = false
+          return null
+        }
+      })
+      if (merged) {
+        notifyHistoryChange()
+        return merged
       }
-
-      const nextUsage = [...mergedUsage.values()].slice(0, MAX_USAGE)
-      const nextHistory = fitToSizeLimit(
-        [...mergedHistory.values()].slice(0, MAX_HISTORY),
-        nextUsage,
-        imported,
-      )
-      if (!nextHistory) {
-        throw new Error(
-          `This backup and your saved history together exceed ${MAX_BACKUP_IMPORT_MIB} MiB. No saved data was changed. Export your current history to keep a copy, delete runs you no longer need, then import again.`
-        )
-      }
-
-      // Preserve unrelated local history and settings.
-      await writeWithRoom(nextHistory, (items) => idbSetImportState(items, nextUsage))
-    })
+    }
   }
+}
+
+/** What an import does to each run and usage total, with the saved run that it replaces. */
+type ImportEffect = Array<{ outcome: keyof ImportSummary; id: string; replaces?: HistoryRecord }>
+
+/** Equal counts are not enough: other runs may be affected, or a replaced run may have a newer answer. */
+function sameEffect(a: ImportEffect, b: ImportEffect): boolean {
+  return a.length === b.length && a.every((item, index) =>
+    item.outcome === b[index].outcome && item.id === b[index].id
+    && JSON.stringify(item.replaces) === JSON.stringify(b[index].replaces))
+}
+
+/** Merge a validated import with the saved data, without writing anything. */
+async function planImport(
+  data: { history: HistoryRecord[]; usage: UsageRecord[] },
+  withMetrics: boolean,
+): Promise<{
+  history: HistoryRecord[]
+  usage: UsageRecord[]
+  summary: ImportSummary
+  effect: ImportEffect
+}> {
+  const currentHistory = (await idbGet<unknown>("history")) ?? []
+  const currentUsage = (await idbGet<unknown>("usage")) ?? []
+
+  const history = Array.isArray(currentHistory)
+    ? currentHistory.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
+    : []
+
+  const usage = Array.isArray(currentUsage)
+    ? currentUsage.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
+    : []
+
+  const mergedHistory = new Map(history.map((item) => [item.id, item]))
+  const summary: ImportSummary = { added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0, usageLeftOut: 0 }
+  const effect: ImportEffect = []
+
+  const imported = new Set<string>()
+  for (const item of data.history) {
+    const current = mergedHistory.get(item.id)
+    // Saved runs come first, so the limit only ever leaves out new ones.
+    const outcome = current
+      ? (isOlderCopy(item, current) ? "kept" : "replaced")
+      : (mergedHistory.size >= MAX_HISTORY ? "leftOut" : "added")
+    summary[outcome] += 1
+    effect.push({ outcome, id: item.id, ...(outcome === "replaced" ? { replaces: current } : {}) })
+    if (outcome === "kept" || outcome === "leftOut") continue
+    mergedHistory.set(item.id, current ? withStoredRunMetrics(item, current) : item)
+    imported.add(item.id)
+  }
+
+  const mergedUsage = new Map(
+    usage.map((item) => [`${item.provider}\u0000${item.model}`, item])
+  )
+
+  for (const item of data.usage) {
+    const key = `${item.provider}\u0000${item.model}`
+    const current = mergedUsage.get(key)
+
+    mergedUsage.set(key, current ? {
+      ...item,
+      count: Math.max(current.count, item.count),
+      tokens: Math.max(current.tokens, item.tokens),
+    } : item)
+  }
+
+  // Saved totals come first here too.
+  const nextUsage = [...mergedUsage.values()].slice(0, MAX_USAGE)
+  for (const key of [...mergedUsage.keys()].slice(MAX_USAGE)) {
+    summary.usageLeftOut += 1
+    effect.push({ outcome: "usageLeftOut", id: key })
+  }
+  const merged = [...mergedHistory.values()].slice(0, MAX_HISTORY)
+  const nextHistory = fitToSizeLimit(withMetrics ? merged : merged.map(withoutRunMetrics), nextUsage, imported)
+  if (!nextHistory) {
+    throw new Error(
+      `This backup and your saved history together exceed ${MAX_BACKUP_IMPORT_MIB} MiB. No saved data was changed. Export your current history to keep a copy, delete runs you no longer need, then import again.`
+    )
+  }
+  merged.forEach((item, index) => {
+    if (!hasRunMetrics(item) || hasRunMetrics(nextHistory[index])) return
+    summary.metricsRemoved += 1
+    effect.push({ outcome: "metricsRemoved", id: item.id })
+  })
+  return { history: nextHistory, usage: nextUsage, summary, effect }
 }
 
 function hasRunMetrics(record: HistoryRecord): boolean {

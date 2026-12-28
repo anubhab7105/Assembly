@@ -12,7 +12,15 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog"
-import { globalVault } from "@/lib/key-vault"
+import { KeyProtection, VaultUnlock } from "@/components/key-protection"
+import {
+  globalVault,
+  KeyChangeBlockedError,
+  UndoFailedError,
+  VaultLockedError,
+  watchSavedKeys,
+  type VaultStatus,
+} from "@/lib/key-vault"
 import { env } from "@/lib/env"
 import { ApiClient, type Catalog, type KeyMetadataVerification } from "@/lib/api-client"
 import {
@@ -192,7 +200,7 @@ export function KeysManager() {
       })
       toast({
         title: "Provider check unavailable",
-        description: "The provider catalog could not be loaded. Your saved keys are unchanged; retry the check when the server is available.",
+        description: "The provider catalog or your saved keys could not be read. Your saved keys are unchanged; retry the check later.",
         variant: "warning",
       })
     }
@@ -236,19 +244,61 @@ export function KeysManager() {
     return () => window.removeEventListener(PROVIDER_VERIFICATION_EVENT, handleVerificationUpdate)
   }, [])
   const [saveErrors, setSaveErrors] = useState<Record<string, string>>({})
-  const [passphrase, setPassphrase] = useState("")
   const [vaultLoaded, setVaultLoaded] = useState(false)
   const [tavilyInput, setTavilyInput] = useState("")
-  const [needsUnlock, setNeedsUnlock] = useState(false)
+  const [vaultStatus, setVaultStatus] = useState<VaultStatus>("loading")
   const [vaultError, setVaultError] = useState<string | null>(null)
-  const [unlockError, setUnlockError] = useState<string | null>(null)
+  const [vaultWarning, setVaultWarning] = useState<string | null>(null)
+  // The locked vault the unlock prompt is about, and whether it replaced another one.
+  const [prompt, setPrompt] = useState<{ vault?: string; replaced: boolean }>({ replaced: false })
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null)
+  // Closes an open passphrase form, because its error can be about keys that are gone.
+  const [clearings, setClearings] = useState(0)
 
   // Universal Smart Bar State
   const [universalInput, setUniversalInput] = useState("")
   const [selectedProviderId, setSelectedProviderId] = useState<string>("gemini")
   const [isSubmittingUniversal, setIsSubmittingUniversal] = useState(false)
   const [showConfigModal, setShowConfigModal] = useState(false)
+
+  /** A prompt for another vault starts from scratch, so nobody confirms something for the wrong one. */
+  const updatePrompt = React.useCallback(() => {
+    const vault = globalVault.getLockedVault()
+    setPrompt((shown) => shown.vault === vault
+      ? shown
+      : { vault, replaced: shown.vault !== undefined && vault !== undefined })
+  }, [])
+
+  /**
+   * Shows why the keys couldn't be read, and the ones this tab still holds. A page that was
+   * just opened has none yet, and without them the user couldn't remove anything.
+   */
+  const showReadFailure = React.useCallback(async (error: unknown) => {
+    // The user locked the keys while they were being read. The page shows that already.
+    if (error instanceof VaultLockedError) return
+    setVaultError(error instanceof Error ? error.message : "Secure browser storage is unavailable.")
+    setSavedKeys(await globalVault.allKeys().catch(() => ({})))
+    setVaultStatus(globalVault.getStatus())
+  }, [])
+
+  /** Shows what is saved right now, including changes made in another tab. */
+  const syncVault = React.useCallback(async (providerCatalog: Catalog | null, options?: { move: boolean }) => {
+    try {
+      const { keys, status, warning } = await globalVault.initialize(options)
+      setVaultStatus(status)
+      updatePrompt()
+      setVaultError(null)
+      setVaultWarning(warning ?? null)
+      setSavedKeys(keys)
+      if (status === "locked" || status === "legacy") {
+        setSaveErrors({})
+        setPendingDelete(null)
+      }
+      void verifyRestoredProviderKeys(keys, providerCatalog)
+    } catch (error) {
+      await showReadFailure(error)
+    }
+  }, [showReadFailure, updatePrompt, verifyRestoredProviderKeys])
 
   useEffect(() => {
     async function load() {
@@ -260,21 +310,75 @@ export function KeysManager() {
       } catch {
         setCatalog(null)
       }
-      try {
-        const initialized = await globalVault.initialize()
-        if (initialized.requiresLegacyUnlock) {
-          setNeedsUnlock(true)
-        } else {
-          setSavedKeys(initialized.keys)
-          void verifyRestoredProviderKeys(initialized.keys, loadedCatalog)
-        }
-      } catch (error) {
-        setVaultError(error instanceof Error ? error.message : "Secure browser storage is unavailable.")
-      }
+      await syncVault(loadedCatalog)
       setVaultLoaded(true)
     }
     load()
-  }, [verifyRestoredProviderKeys])
+  }, [syncVault])
+
+  /** Reads the vault again. The page is only updated if another tab changed something. */
+  const refresh = React.useCallback(async (options?: { move: boolean }) => {
+    const vault = await globalVault.initialize(options).catch(showReadFailure)
+    if (!vault) return
+    setVaultError(null)
+    setVaultWarning(vault.warning ?? null)
+    if (
+      vault.status === vaultStatus
+      && globalVault.getLockedVault() === prompt.vault
+      && JSON.stringify(vault.keys) === JSON.stringify(savedKeys)
+    ) return
+    setPendingDelete(null)
+    await syncVault(catalog, options)
+  }, [catalog, prompt.vault, savedKeys, showReadFailure, syncVault, vaultStatus])
+
+  // Another tab can change the keys or the passphrase while this one is in the background.
+  useEffect(() => {
+    const onFocus = () => void refresh()
+    window.addEventListener("focus", onFocus)
+    const stopWatching = watchSavedKeys(() => void refresh({ move: false }))
+    return () => {
+      window.removeEventListener("focus", onFocus)
+      stopWatching()
+    }
+  }, [refresh])
+
+  /** After a change that worked, an older error or warning may no longer apply. */
+  const updateMessages = React.useCallback(async () => {
+    if (!vaultError && !vaultWarning) return
+    const vault = await globalVault.initialize().catch(() => null)
+    if (!vault) return
+    setVaultError(null)
+    setVaultWarning(vault.warning ?? null)
+  }, [vaultError, vaultWarning])
+
+  /** Shows why a change failed and what is really saved. A vault that another tab changed has its own reason. */
+  const reportVaultFailure = React.useCallback(async (error: unknown, title: string, description: string) => {
+    const partial = error instanceof UndoFailedError
+    const ownReason = partial || error instanceof VaultLockedError || error instanceof KeyChangeBlockedError
+    toast({
+      title: partial ? "Check your saved keys" : title,
+      description: ownReason ? error.message : description,
+      variant: "danger",
+      duration: ownReason ? 12_000 : undefined,
+    })
+    await refresh()
+  }, [refresh, toast])
+
+  /**
+   * The keys can change before this page shows it, for example when another tab
+   * was faster or reading them again failed. Nothing may be removed in that case.
+   */
+  const showsOldVault = async (): Promise<boolean> => {
+    if (globalVault.getStatus() === vaultStatus && globalVault.getLockedVault() === prompt.vault) return false
+    toast({
+      title: "Nothing was removed",
+      description: "Your saved keys changed before this page was updated. Check them and try again.",
+      variant: "warning",
+      duration: 12_000,
+    })
+    await syncVault(catalog)
+    return true
+  }
 
   // Auto-detect provider when typing or pasting into universal bar
   const handleUniversalInputChange = (val: string) => {
@@ -285,46 +389,43 @@ export function KeysManager() {
     }
   }
 
-  const handleUnlock = async () => {
-    try {
-      const keys = await globalVault.unlock(passphrase)
-      setSavedKeys(keys)
-      void verifyRestoredProviderKeys(keys, catalog)
-      setNeedsUnlock(false)
-      setUnlockError(null)
-      setPassphrase("")
-      toast({ title: "Saved keys migrated", description: "Your existing credentials are now stored locally without a vault passphrase.", variant: "success" })
-    } catch (e) {
-      setUnlockError(
-        e instanceof Error ? e.message : "Vault could not be unlocked. No saved data was changed.",
-      )
-    }
-  }
-
-  const handleForget = async () => {
-    invalidateVerificationGenerations(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
-    try {
-      await globalVault.clearAll()
-    } catch {
-      resetTestingStatuses(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
-      toast({
-        title: "Unable to remove saved keys",
-        description: "Browser storage rejected the deletion, so some keys may still be saved. Try again or clear browser/site data.",
-        variant: "danger",
-      })
-      return
-    }
-    setNeedsUnlock(false)
-    setUnlockError(null)
-    void clearProviderVerifications(TARGET_PROVIDERS.map((provider) => provider.id))
+  /** Drops the keys, typed keys and check results this page holds. */
+  const resetKeyState = () => {
     setSavedKeys({})
     setInputs({})
     setStatuses({})
     setVerifications({})
+    setSaveErrors({})
     setTavilyInput("")
     setUniversalInput("")
-    setPassphrase("")
-    toast({ title: "Keys forgotten", description: "All API keys removed from this device." })
+  }
+
+  const handleLock = async () => {
+    invalidateVerificationGenerations(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
+    await globalVault.lock()
+    resetKeyState()
+    setVaultStatus(globalVault.getStatus())
+    updatePrompt()
+  }
+
+  const handleForget = async () => {
+    if (await showsOldVault()) return
+    invalidateVerificationGenerations(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
+    try {
+      await globalVault.clearAll()
+    } catch (error) {
+      resetTestingStatuses(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
+      await reportVaultFailure(
+        error,
+        "Unable to remove saved keys",
+        "Browser storage rejected the deletion, so some keys may still be saved. Try again or clear browser/site data.",
+      )
+      return
+    }
+    void clearProviderVerifications(TARGET_PROVIDERS.map((provider) => provider.id))
+    resetKeyState()
+    await syncVault(catalog)
+    toast({ title: "Keys forgotten", description: "All API keys were removed from this browser. New keys are saved without a passphrase." })
   }
 
   const copyLink = async (url: string) => {
@@ -342,21 +443,16 @@ export function KeysManager() {
   const handleSaveTavily = async (customKey?: string): Promise<boolean> => {
     const rawKey = cleanPastedKey(customKey || tavilyInput || savedKeys["tavily"] || "")
     if (!rawKey) return false
-    if (!globalVault.isUnlocked()) {
-      setUnlockError("Restore your existing encrypted keys once before saving new keys.")
-      return false
-    }
+    if (!globalVault.isUnlocked()) await syncVault(catalog)
+    if (!globalVault.isUnlocked()) return false
     try {
       await globalVault.setKey("tavily", rawKey)
     } catch (e) {
-      toast({
-        title: "Couldn't save search key",
-        description: e instanceof Error ? e.message : "Storage unavailable.",
-        variant: "danger",
-      })
+      await reportVaultFailure(e, "Couldn't save search key", e instanceof Error ? e.message : "Storage unavailable.")
       return false
     }
     setSavedKeys((prev) => ({ ...prev, tavily: rawKey }))
+    void updateMessages()
     setTavilyInput("")
     toast({ title: "Search key saved", description: "Tavily key stored with your other keys.", variant: "success" })
     return true
@@ -365,10 +461,8 @@ export function KeysManager() {
   const handleSaveAndTest = async (providerId: string, customKey?: string): Promise<boolean> => {
     const rawKey = cleanPastedKey(customKey || inputs[providerId] || savedKeys[providerId] || "")
     if (!rawKey) return false
-    if (!globalVault.isUnlocked()) {
-      setUnlockError("Restore your existing encrypted keys once before saving new keys.")
-      return false
-    }
+    if (!globalVault.isUnlocked()) await syncVault(catalog)
+    if (!globalVault.isUnlocked()) return false
     const generation = nextVerificationGeneration(providerId)
     void isKeyFormatOk(providerId, rawKey)
     try {
@@ -377,7 +471,7 @@ export function KeysManager() {
       if (verificationGenerations.current[providerId] !== generation) return false
       const message = e instanceof Error ? e.message : "Storage unavailable."
       setSaveErrors((prev) => ({ ...prev, [providerId]: message }))
-      toast({ title: "Couldn't save key", description: message, variant: "danger" })
+      await reportVaultFailure(e, "Couldn't save key", message)
       return false
     }
     setSaveErrors((prev) => {
@@ -387,6 +481,7 @@ export function KeysManager() {
       return next
     })
     setSavedKeys((prev) => ({ ...prev, [providerId]: rawKey }))
+    void updateMessages()
     setInputs((prev) => ({ ...prev, [providerId]: "" }))
     setStatuses((prev) => ({ ...prev, [providerId]: "testing" }))
     setVerifications((prev) => {
@@ -458,14 +553,14 @@ export function KeysManager() {
     const generation = nextVerificationGeneration(providerId)
     try {
       await globalVault.removeKey(providerId)
-    } catch {
+    } catch (error) {
       if (verificationGenerations.current[providerId] !== generation) return
       resetTestingStatuses([providerId])
-      toast({
-        title: "Unable to remove key",
-        description: "Browser storage rejected the deletion, so this key may still be saved. Try again or clear browser/site data.",
-        variant: "danger",
-      })
+      await reportVaultFailure(
+        error,
+        "Unable to remove key",
+        "Browser storage rejected the deletion, so this key may still be saved. Try again or clear browser/site data.",
+      )
       return
     }
     if (verificationGenerations.current[providerId] !== generation) return
@@ -496,7 +591,8 @@ export function KeysManager() {
       return next
     })
     toast({ title: "Key removed", description: `${providerId} key removed. Other providers are unchanged.` })
-  }, [toast, nextVerificationGeneration])
+    void updateMessages()
+  }, [toast, nextVerificationGeneration, reportVaultFailure, updateMessages])
 
   useEffect(() => {
     if (!pendingDelete) return
@@ -516,16 +612,17 @@ export function KeysManager() {
 
   const handleClearAll = async () => {
     if (!confirm("Remove all saved keys from this browser? This cannot be undone.")) return
+    if (await showsOldVault()) return
     invalidateVerificationGenerations(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
     try {
       await globalVault.clearAll()
-    } catch {
+    } catch (error) {
       resetTestingStatuses(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
-      toast({
-        title: "Unable to clear saved keys",
-        description: "Browser storage rejected the deletion, so some keys may still be saved. Try again or clear browser/site data.",
-        variant: "danger",
-      })
+      await reportVaultFailure(
+        error,
+        "Unable to clear saved keys",
+        "Browser storage rejected the deletion, so some keys may still be saved. Try again or clear browser/site data.",
+      )
       return
     }
     // Browser credentials are cleared in both web and desktop modes. Remove
@@ -544,17 +641,17 @@ export function KeysManager() {
         resetTestingStatuses(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
       }
     }
-    setNeedsUnlock(false)
-    setUnlockError(null)
-    setSavedKeys({})
-    setInputs({})
-    setStatuses({})
-    setVerifications({})
-    setTavilyInput("")
-    setUniversalInput("")
-    setPassphrase("")
+    resetKeyState()
+    setVaultStatus(globalVault.getStatus())
+    setClearings((count) => count + 1)
+    void updateMessages()
     if (desktopStoreCleared) {
-      toast({ title: "Keys cleared", description: "Browser-stored keys were removed." })
+      toast({
+        title: "Keys cleared",
+        description: vaultStatus === "unlocked"
+          ? "Browser-stored keys were removed. New keys still use your passphrase."
+          : "Browser-stored keys were removed.",
+      })
     } else {
       toast({
         title: "Browser keys cleared; desktop store not confirmed",
@@ -571,7 +668,7 @@ export function KeysManager() {
       if (summary.unavailable) {
         toast({
           title: "Provider refresh unavailable",
-          description: "The provider catalog could not be loaded. Saved keys are unchanged; try again when the server is available.",
+          description: "The provider catalog or your saved keys could not be read. Saved keys are unchanged; try again later.",
           variant: "warning",
         })
         return
@@ -618,6 +715,16 @@ export function KeysManager() {
     [...rolesReady],
   )
 
+  // The unlock prompt had the focus and is gone now.
+  const vaultLocked = vaultStatus === "locked" || vaultStatus === "legacy"
+  const wasLocked = React.useRef(false)
+  useEffect(() => {
+    if (wasLocked.current && !vaultLocked && document.activeElement === document.body) {
+      document.getElementById("universal-key-input")?.focus()
+    }
+    wasLocked.current = vaultLocked
+  }, [vaultLocked])
+
   if (!vaultLoaded) {
     return (
       <div className="w-full space-y-8" aria-busy="true" aria-label="Loading saved keys and providers">
@@ -632,6 +739,29 @@ export function KeysManager() {
     )
   }
 
+  const vaultErrorMessage = vaultError ? (
+    <p role="alert" data-testid="vault-error" className="text-sm text-red-500">{vaultError}</p>
+  ) : vaultWarning && (
+    <p role="alert" data-testid="vault-warning" className="text-sm text-warning">{vaultWarning}</p>
+  )
+
+  if (vaultLocked) {
+    return (
+      <div className="w-full space-y-6">
+        {vaultErrorMessage}
+        <VaultUnlock
+          key={prompt.vault}
+          status={vaultStatus}
+          onChange={() => syncVault(catalog)}
+          onForget={handleForget}
+          replaced={prompt.replaced}
+          autoFocus
+        />
+      </div>
+    )
+  }
+
+  const encrypted = vaultStatus === "unlocked"
   const recommendedOrder = catalog?.recommended_order ?? providers.map((p) => p.id)
   const banner = minimumToStartBanner(readyFamilies.size, recommendedOrder)
 
@@ -664,7 +794,9 @@ export function KeysManager() {
           </div>
           {/* Retained in DOM for persistent vault test contract */}
           <p data-testid="persisted-banner" className="sr-only">
-            API keys are stored locally in this browser profile and survive refreshes. They are not passphrase-encrypted; anyone with access to this browser profile can access them.
+            {encrypted
+              ? "API keys are stored locally in this browser profile and encrypted with your passphrase. They need it again after a refresh."
+              : "API keys are stored locally in this browser profile and survive refreshes. They are not passphrase-encrypted; anyone with access to this browser profile can access them."}
           </p>
         </CardHeader>
       </Card>
@@ -679,7 +811,9 @@ export function KeysManager() {
                 Add API Key
               </CardTitle>
               <CardDescription className="text-xs text-muted-foreground mt-1">
-                Paste any API key — Assembly automatically detects the provider, displays its models and roles, and adds it to your active team. Keys stay in this browser profile without a separate password; they are not encrypted by Assembly, so protect your OS account and browser profile.
+                Paste any API key — Assembly automatically detects the provider, displays its models and roles, and adds it to your active team. {encrypted
+                  ? "Keys stay in this browser profile and are encrypted with your passphrase."
+                  : "Keys stay in this browser profile without a separate password; they are not encrypted by Assembly, so protect your OS account and browser profile."}
               </CardDescription>
             </div>
             <button
@@ -870,6 +1004,10 @@ export function KeysManager() {
         </CardContent>
       </Card>
 
+      {vaultStatus !== "loading" && (
+        <KeyProtection key={clearings} encrypted={encrypted} onChange={() => syncVault(catalog)} onLock={handleLock} />
+      )}
+
       {/* ─── ACTIVE TEAM ROSTER (Configured Providers) ─── */}
       <div className="space-y-4">
         <div className="flex items-center justify-between">
@@ -879,7 +1017,8 @@ export function KeysManager() {
               {activeProviderCount + (tavilySaved ? 1 : 0)} Active
             </span>
           </div>
-          {(activeProviderCount > 0 || tavilySaved) && (
+          {/* Keys that can't be read aren't listed, but they can still be removed. */}
+          {(activeProviderCount > 0 || tavilySaved || vaultError) && (
             <div className="flex items-center gap-2">
               <Button
                 type="button"
@@ -1228,23 +1367,7 @@ export function KeysManager() {
         </div>
       </div>
 
-      {vaultError && <p role="alert" data-testid="vault-error" className="text-sm text-red-500">{vaultError}</p>}
-      {needsUnlock && (
-        <div className="rounded-xl border border-border bg-card p-5 space-y-3 assembly-vault-card">
-          <div data-testid="unlock-prompt" className="space-y-3">
-            <div className="flex flex-col">
-              <span className="font-medium">Migrate existing saved keys</span>
-              <span className="text-xs text-muted-foreground">This one-time step is only for credentials saved by an older passphrase-protected vault. New keys no longer need a vault password. Enter your previous passphrase to migrate them locally, or choose Forget keys to remove the old encrypted data.</span>
-            </div>
-            <div className="flex gap-2">
-              <input type="password" placeholder="Vault passphrase" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoComplete="off" data-testid="unlock-passphrase" className="flex-1 rounded-md border border-border bg-muted/50 px-3 py-2 text-sm" />
-              <Button size="sm" onClick={() => void handleUnlock()} disabled={passphrase.length < 8} data-testid="unlock-submit">Unlock</Button>
-            </div>
-            {unlockError && <p data-testid="unlock-error" className="text-xs text-warning">{unlockError}</p>}
-            <Button variant="outline" size="sm" onClick={() => void handleForget()} data-testid="forget-keys">Forget keys</Button>
-          </div>
-        </div>
-      )}
+      {vaultErrorMessage}
       {/* Delete Confirmation Modal (Google AI Studio style) */}
       {pendingDelete && (
         <div
