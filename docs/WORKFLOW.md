@@ -230,7 +230,7 @@ Assembly supports exactly **one backend worker process** in every mode (local de
 
 ## 8. Progress events (backend → UI)
 
-The canonical backend event names and payload fields are defined in `src/api/events.py`. The table describes the `data` payload; `event_type`, `execution_id`, `seq`, `state` and `timestamp` belong to the event envelope, not the payload.
+The canonical backend event names and payload fields are defined in `src/api/events.py`. The table describes the `data` payload. The enclosing event also has `event_type`, `execution_id`, `seq`, `state` and `timestamp`. The envelope `state` is the execution lifecycle state at emission (section 2); `agent.status` additionally has its own `data.state` associated with the reported role or agent activity. Read these as separate fields, even when their values coincide.
 
 | Event | Payload (summary) |
 |---|---|
