@@ -1077,6 +1077,13 @@ describe("BrowserStorage lifecycle contracts", () => {
     })
   })
 
+  it("lists a run whose save has only just started", async () => {
+    const store = new BrowserStorage()
+    const saving = store.saveHistory({ ...baseRecord, answer: "", status: "running" })
+    expect((await store.listHistory()).map((item) => item.id)).toEqual([baseRecord.id])
+    await saving
+  })
+
   it("serializes concurrent saveHistory mutations without dropping updates", async () => {
     const store = new BrowserStorage()
     const createdAt = new Date().toISOString()
