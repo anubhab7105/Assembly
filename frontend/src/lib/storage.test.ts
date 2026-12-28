@@ -834,4 +834,120 @@ describe("BrowserStorage lifecycle contracts", () => {
     const all = await store.listHistory()
     expect(all.map((item) => item.id).sort()).toEqual(["concurrent-1", "concurrent-2"])
   })
+
+  it("remaps claim assessment citation numbers when malformed sources are removed", async () => {
+    const store = new BrowserStorage()
+    await store.saveHistory({
+      ...baseRecord,
+      id: "aligned-sources",
+      sources: [
+        { id: "bad", url: "javascript:alert(1)", title: "Bad" },
+        { id: "s2", url: "https://alpha.example/doc", title: "Alpha" },
+        { id: "s3", url: "https://beta.example/doc", title: "Beta" },
+      ],
+      claimAssessments: [
+        {
+          claim_id: "claim-1",
+          claim: "Removed source claim",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "not_assessed",
+          reason: "Unsafe URL.",
+          corroborated: false,
+        },
+        {
+          claim_id: "claim-2",
+          claim: "Supported claim",
+          source_id: "pool-2",
+          citation_number: 2,
+          status: "supported",
+          reason: "Alpha confirms.",
+          corroborated: false,
+        },
+        {
+          claim_id: "claim-3",
+          claim: "Contradicted claim",
+          source_id: "pool-3",
+          citation_number: 3,
+          status: "contradicted",
+          reason: "Beta contradicts.",
+          corroborated: false,
+        },
+      ],
+    })
+
+    const saved = await store.getHistory("aligned-sources")
+    expect(saved?.sources?.map((s) => s.url)).toEqual([
+      "https://alpha.example/doc",
+      "https://beta.example/doc",
+    ])
+    expect(saved?.claimAssessments).toEqual([
+      {
+        claim_id: "claim-2",
+        claim: "Supported claim",
+        source_id: "pool-2",
+        citation_number: 1,
+        status: "supported",
+        reason: "Alpha confirms.",
+        corroborated: false,
+      },
+      {
+        claim_id: "claim-3",
+        claim: "Contradicted claim",
+        source_id: "pool-3",
+        citation_number: 2,
+        status: "contradicted",
+        reason: "Beta contradicts.",
+        corroborated: false,
+      },
+    ])
+  })
+
+  it("preserves existing Phase 3 verification and claimAssessments when merging an older-format backup", async () => {
+    const store = new BrowserStorage()
+    const phase3Verification = {
+      agents: 3,
+      sources_cited: 1,
+      sources_verified: 1,
+      claims_supported: 1,
+      claims_contradicted: 0,
+      claims_insufficient: 0,
+      claims_not_assessed: 0,
+      claims_corroborated: 0,
+    }
+    const phase3Assessments = [
+      {
+        claim_id: "claim-1",
+        claim: "Verified fact",
+        source_id: "pool-1",
+        citation_number: 1,
+        status: "supported" as const,
+        reason: "Confirmed by source.",
+        corroborated: false,
+      },
+    ]
+    await store.saveHistory({
+      ...baseRecord,
+      sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+      verification: phase3Verification,
+      claimAssessments: phase3Assessments,
+    })
+
+    const legacyBackup = JSON.stringify({
+      version: 1,
+      history: [
+        {
+          ...baseRecord,
+          sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+          verification: { agents: 3, sources_verified: 0 },
+        },
+      ],
+      usage: [],
+    })
+
+    await store.importJSON(legacyBackup)
+    const merged = await store.getHistory("run-1")
+    expect(merged?.verification).toEqual(phase3Verification)
+    expect(merged?.claimAssessments).toEqual(phase3Assessments)
+  })
 })

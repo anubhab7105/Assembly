@@ -1454,4 +1454,35 @@ describe("useExecution hook", () => {
     expect(bounded?.some((item) => item.claim_id === "claim-99" && item.status === "contradicted")).toBe(true)
   })
 
+  it("truncates assessment claim and reason by Unicode code point without splitting surrogate pairs", () => {
+    const exactClaim = `${"x".repeat(499)}😀`
+    const overClaim = `${"x".repeat(500)}😀`
+    const exactReason = `${"r".repeat(199)}😀`
+    const overReason = `${"r".repeat(200)}😀`
+
+    const normalized = normalizeClaimAssessments([
+      {
+        claim_id: "claim-exact",
+        claim: exactClaim,
+        source_id: "pool-1",
+        citation_number: 1,
+        status: "supported",
+        reason: exactReason,
+      },
+      {
+        claim_id: "claim-over",
+        claim: overClaim,
+        source_id: "pool-2",
+        citation_number: 2,
+        status: "supported",
+        reason: overReason,
+      },
+    ])
+
+    expect(normalized?.[0]?.claim).toBe(exactClaim)
+    expect(normalized?.[0]?.reason).toBe(exactReason)
+    expect(normalized?.[1]?.claim).toBe("x".repeat(500))
+    expect(normalized?.[1]?.reason).toBe("r".repeat(200))
+  })
+
 })

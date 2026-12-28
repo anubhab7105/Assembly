@@ -375,6 +375,12 @@ const CLAIM_STATUS_PRIORITY: Record<ClaimAssessmentStatus, number> = {
   not_assessed: 3,
 }
 
+function truncateCodePoints(text: string, maxCodePoints: number): string {
+  const trimmed = text.trim()
+  const codePoints = Array.from(trimmed)
+  return codePoints.length <= maxCodePoints ? trimmed : codePoints.slice(0, maxCodePoints).join("")
+}
+
 /** Sanitize and bound claim-source assessments from live events or stored history. */
 export function normalizeClaimAssessments(
   value: unknown,
@@ -392,8 +398,8 @@ export function normalizeClaimAssessments(
       ? (rec.status as ClaimAssessmentStatus)
       : null
     if (!claimId || !sourceId || !status) continue
-    const claim = typeof rec.claim === "string" ? rec.claim.trim().slice(0, 500) : ""
-    const reason = typeof rec.reason === "string" ? rec.reason.trim().slice(0, 200) : ""
+    const claim = typeof rec.claim === "string" ? truncateCodePoints(rec.claim, 500) : ""
+    const reason = typeof rec.reason === "string" ? truncateCodePoints(rec.reason, 200) : ""
     const citationNumber =
       typeof rec.citation_number === "number" &&
       Number.isInteger(rec.citation_number) &&

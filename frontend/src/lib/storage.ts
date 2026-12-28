@@ -343,26 +343,36 @@ interface NormalizeHistoryOptions {
   isIncoming?: boolean
 }
 
-function normalizeSourcesList(raw: unknown): SourceData[] {
-  if (!Array.isArray(raw)) return []
-  return raw.flatMap((item): SourceData[] => {
-    if (!isRecord(item) || !isNonEmptyString(item.url) || item.url.length > 2048) return []
+function normalizeSourcesWithIndexMap(
+  raw: unknown,
+): { sources: SourceData[]; citationMap: Map<number, number> } {
+  const sources: SourceData[] = []
+  const citationMap = new Map<number, number>()
+  if (!Array.isArray(raw)) return { sources, citationMap }
+  raw.forEach((item, index) => {
+    if (!isRecord(item) || !isNonEmptyString(item.url) || item.url.length > 2048) return
 
     let parsedUrl: URL
     try {
       parsedUrl = new URL(item.url)
     } catch {
-      return []
+      return
     }
-    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return []
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return
 
     const source: SourceData = { url: item.url }
     if (typeof item.id === "string" && item.id.length > 0) source.id = item.id.slice(0, 120)
     if (typeof item.title === "string") source.title = item.title.slice(0, 1000)
     if (typeof item.snippet === "string") source.snippet = item.snippet.slice(0, 2000)
     if (typeof item.verified === "boolean") source.verified = item.verified
-    return [source]
+    sources.push(source)
+    citationMap.set(index + 1, sources.length)
   })
+  return { sources, citationMap }
+}
+
+function normalizeSourcesList(raw: unknown): SourceData[] {
+  return normalizeSourcesWithIndexMap(raw).sources
 }
 
 function normalizeTeamList(raw: unknown): HistoryTeamMember[] {
@@ -458,9 +468,22 @@ function normalizeHistory(
   if (normalizedVerification) {
     record.verification = normalizedVerification
   }
-  const normalizedClaimAssessments = normalizeClaimAssessments(value.claimAssessments)
-  if (normalizedClaimAssessments && normalizedClaimAssessments.length > 0) {
-    record.claimAssessments = normalizedClaimAssessments
+  const { sources: normalizedSources, citationMap } = normalizeSourcesWithIndexMap(value.sources)
+  const rawAssessments = normalizeClaimAssessments(value.claimAssessments)
+  if (rawAssessments && rawAssessments.length > 0) {
+    const alignedAssessments = Array.isArray(value.sources)
+      ? rawAssessments.flatMap((assessment): ClaimAssessmentData[] => {
+          if (assessment.citation_number === null || assessment.citation_number === undefined) {
+            return [assessment]
+          }
+          const remapped = citationMap.get(assessment.citation_number)
+          if (remapped === undefined) return []
+          return [{ ...assessment, citation_number: remapped }]
+        })
+      : rawAssessments
+    if (alignedAssessments.length > 0) {
+      record.claimAssessments = alignedAssessments
+    }
   }
   const consensusMetrics = normalizeConsensusMetrics(value.consensusMetrics)
   if (consensusMetrics) record.consensusMetrics = consensusMetrics
@@ -483,7 +506,6 @@ function normalizeHistory(
       ...(typeof item.resolved === "boolean" ? { resolved: item.resolved } : {}),
     }))
   }
-  const normalizedSources = normalizeSourcesList(value.sources)
   if (normalizedSources.length > 0) record.sources = normalizedSources
   if (Array.isArray(value.retrievedSources)) {
     const normalizedRetrieved = normalizeSourcesList(value.retrievedSources)
@@ -820,8 +842,22 @@ class BaseStorage implements StorageService {
   }
 }
 
+function hasPhase3Verification(verification: VerificationSummaryData | undefined): boolean {
+  return Boolean(
+    verification &&
+      (typeof verification.claims_supported === "number" ||
+        typeof verification.claims_contradicted === "number" ||
+        typeof verification.claims_insufficient === "number" ||
+        typeof verification.claims_not_assessed === "number"),
+  )
+}
+
 function hasRunMetrics(record: HistoryRecord): boolean {
-  return Boolean(record.consensusMetrics || record.critiqueActivity)
+  return Boolean(
+    record.consensusMetrics ||
+      record.critiqueActivity ||
+      (record.claimAssessments && record.claimAssessments.length > 0),
+  )
 }
 
 /** Write the history. If that fails, for example because storage is full, try once without run metrics. */
@@ -841,6 +877,7 @@ function withoutRunMetrics(record: HistoryRecord): HistoryRecord {
   const copy = { ...record }
   delete copy.consensusMetrics
   delete copy.critiqueActivity
+  delete copy.claimAssessments
   return copy
 }
 
@@ -874,6 +911,16 @@ function withStoredRunMetrics(backup: HistoryRecord, current: HistoryRecord): Hi
   const merged = { ...backup }
   if (!merged.consensusMetrics && current.consensusMetrics) merged.consensusMetrics = current.consensusMetrics
   if (!merged.critiqueActivity && current.critiqueActivity) merged.critiqueActivity = current.critiqueActivity
+  if (
+    (!merged.claimAssessments || merged.claimAssessments.length === 0) &&
+    current.claimAssessments &&
+    current.claimAssessments.length > 0
+  ) {
+    merged.claimAssessments = current.claimAssessments
+  }
+  if (!hasPhase3Verification(merged.verification) && hasPhase3Verification(current.verification)) {
+    merged.verification = { ...merged.verification, ...current.verification }
+  }
   return merged
 }
 
