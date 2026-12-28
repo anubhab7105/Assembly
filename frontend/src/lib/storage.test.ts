@@ -12,10 +12,12 @@ function setLocalStorage(options?: { blocked?: boolean; full?: boolean; failAt?:
       return local.get(key) ?? null
     },
     setItem: (key: string, value: string) => {
-      writeCount += 1
+      if (key !== "assembly:history-lock") writeCount += 1
       if (options?.blocked) throw new Error("localStorage blocked")
       if (options?.full) throw new Error("quota exceeded")
-      if (options?.failAt === writeCount) throw new Error("simulated one-off quota failure")
+      if (key !== "assembly:history-lock" && options?.failAt === writeCount) {
+        throw new Error("simulated one-off quota failure")
+      }
       local.set(key, value)
     },
     removeItem: (key: string) => {
@@ -803,8 +805,10 @@ describe("BrowserStorage lifecycle contracts", () => {
       let writes = 0
       window.localStorage.setItem = (key, value) => {
         // The history is written. Then the usage and the rollback both fail.
-        writes += 1
-        if (writes > 1) throw new DOMException("Full", "QuotaExceededError")
+        if (key !== "assembly:history-lock") {
+          writes += 1
+          if (writes > 1) throw new DOMException("Full", "QuotaExceededError")
+        }
         setItem(key, value)
       }
       const confirm = vi.fn(async () => true)
@@ -1108,5 +1112,139 @@ describe("BrowserStorage lifecycle contracts", () => {
 
     const all = await store.listHistory()
     expect(all.map((item) => item.id).sort()).toEqual(["concurrent-1", "concurrent-2"])
+  })
+
+  it("serializes two BrowserStorage instances sharing IndexedDB when Web Locks is unavailable", async () => {
+    vi.stubGlobal("navigator", {})
+    const values = new Map<string, unknown>()
+    const txModes: string[] = []
+    vi.stubGlobal("indexedDB", {
+      open: () => {
+        const req: { result?: unknown; onsuccess?: () => void } = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            transaction: (_store: string, mode: string) => {
+              txModes.push(mode)
+              const tx: { oncomplete?: () => void; onabort?: () => void; error?: Error } = {}
+              return Object.assign(tx, {
+                objectStore: () => ({
+                  get: (key: string) => {
+                    const rq: { result?: unknown; onsuccess?: () => void } = {}
+                    queueMicrotask(() => {
+                      rq.result = structuredClone(values.get(key))
+                      rq.onsuccess?.()
+                    })
+                    return rq
+                  },
+                  put: (value: unknown, key: string) => {
+                    queueMicrotask(() => {
+                      values.set(key, structuredClone(value))
+                      tx.oncomplete?.()
+                    })
+                  },
+                  delete: (key: string) => {
+                    queueMicrotask(() => {
+                      values.delete(key)
+                      tx.oncomplete?.()
+                    })
+                  },
+                }),
+                abort: () => tx.onabort?.(),
+              })
+            },
+            close: () => {},
+          },
+        }
+        queueMicrotask(() => req.onsuccess?.())
+        return req
+      },
+    })
+
+    const tabA = new BrowserStorage()
+    const tabB = new BrowserStorage()
+
+    await Promise.all([
+      tabA.saveHistory({ ...baseRecord, id: "tab-a-run" }),
+      tabB.saveHistory({ ...baseRecord, id: "tab-b-run" }),
+    ])
+    expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["tab-a-run", "tab-b-run"])
+    expect(txModes).toContain("readwrite")
+
+    // Delete from one tab while the other saves a new record.
+    await Promise.all([
+      tabA.deleteHistory("tab-a-run"),
+      tabB.saveHistory({ ...baseRecord, id: "tab-b-run-2" }),
+    ])
+    expect((await tabB.listHistory()).map((item) => item.id).sort()).toEqual(["tab-b-run", "tab-b-run-2"])
+
+    // Clearing in one tab and saving in another must never leave corrupt state.
+    await Promise.all([
+      tabA.clearHistory(),
+      tabB.saveHistory({ ...baseRecord, id: "after-clear" }),
+    ])
+    const afterClearIds = (await tabA.listHistory()).map((item) => item.id)
+    expect([[], ["after-clear"]]).toContainEqual(afterClearIds)
+
+    // Import confirmation runs outside the lock so another tab can save meanwhile,
+    // and revalidation inside the transaction prompts again before writing.
+    await tabA.clearHistory()
+    await tabA.saveHistory({ ...baseRecord, id: "existing" })
+    const backup = JSON.stringify({
+      version: 1,
+      history: [{ ...baseRecord, id: "imported-run" }],
+      usage: [],
+    })
+    const confirm = vi.fn(async () => {
+      if (confirm.mock.calls.length === 1) {
+        await tabB.saveHistory({ ...baseRecord, id: "imported-run", answer: "Saved by tab B." })
+      }
+      return true
+    })
+    await tabA.importJSON(backup, confirm)
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["existing", "imported-run"])
+    expect(local.has("assembly:history-lock")).toBe(false)
+  })
+
+  it("coordinates history mutations through navigator.locks when Web Locks is available", async () => {
+    const lockCalls: Array<{ name: string; mode: string }> = []
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: async <T>(
+          name: string,
+          options: { mode: string },
+          callback: () => Promise<T>,
+        ) => {
+          lockCalls.push({ name, mode: options.mode })
+          return callback()
+        },
+      },
+    })
+
+    const tabA = new BrowserStorage()
+    const tabB = new BrowserStorage()
+    await Promise.all([
+      tabA.saveHistory({ ...baseRecord, id: "wl-a" }),
+      tabB.saveHistory({ ...baseRecord, id: "wl-b" }),
+    ])
+    expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["wl-a", "wl-b"])
+    expect(lockCalls).toEqual([
+      { name: "assembly:history-lock", mode: "exclusive" },
+      { name: "assembly:history-lock", mode: "exclusive" },
+    ])
+    expect(local.has("assembly:history-lock")).toBe(false)
+  })
+
+  it("preserves concurrent saves and releases the localStorage lease lock when IndexedDB and Web Locks are unavailable", async () => {
+    vi.stubGlobal("navigator", {})
+    const tabA = new BrowserStorage()
+    const tabB = new BrowserStorage()
+
+    await Promise.all([
+      tabA.saveHistory({ ...baseRecord, id: "ls-a" }),
+      tabB.saveHistory({ ...baseRecord, id: "ls-b" }),
+    ])
+    expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["ls-a", "ls-b"])
+    expect(local.has("assembly:history-lock")).toBe(false)
   })
 })

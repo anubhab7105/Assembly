@@ -144,6 +144,184 @@ export interface StorageService {
 
 const DB_NAME = "assembly"
 const STORE = "kv"
+const HISTORY_LOCK_NAME = "assembly:history-lock"
+const HISTORY_LOCK_TTL_MS = 10_000
+const HISTORY_LOCK_MAX_WAIT_MS = 5_000
+
+// Shared across all storage instances in this JS realm so listHistory() waits
+// for in-flight saves and concurrent callers serialize even without Web Locks.
+let sharedHistoryLock: Promise<void> = Promise.resolve()
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function createLockToken(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID()
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+function getLocalStorageSafely(): Storage | null {
+  try {
+    if (typeof window === "undefined") return null
+    return window.localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+function isLeaseExpired(raw: string | null, now: number): boolean {
+  if (!raw) return true
+  try {
+    const parsed = JSON.parse(raw) as { expiresAt?: unknown }
+    return typeof parsed.expiresAt !== "number" || parsed.expiresAt <= now
+  } catch {
+    return true
+  }
+}
+
+async function withLocalStorageHistoryLock<T>(operation: () => Promise<T>): Promise<T> {
+  const local = getLocalStorageSafely()
+  if (!local) return operation()
+
+  const token = createLockToken()
+  const deadline = Date.now() + HISTORY_LOCK_MAX_WAIT_MS
+  let acquired = false
+
+  while (Date.now() < deadline) {
+    try {
+      const current = local.getItem(HISTORY_LOCK_NAME)
+      if (isLeaseExpired(current, Date.now())) {
+        const lease = JSON.stringify({ token, expiresAt: Date.now() + HISTORY_LOCK_TTL_MS })
+        local.setItem(HISTORY_LOCK_NAME, lease)
+        // Brief re-check reduces simultaneous-write collisions across tabs.
+        await delay(10 + Math.floor(Math.random() * 15))
+        const confirmed = local.getItem(HISTORY_LOCK_NAME)
+        if (confirmed === lease) {
+          acquired = true
+          break
+        }
+        continue
+      }
+    } catch {
+      // Blocked or full localStorage must not prevent IndexedDB transactions
+      // or mask the underlying write error on the actual data key.
+      return operation()
+    }
+    await delay(15 + Math.floor(Math.random() * 20))
+  }
+
+  try {
+    return await operation()
+  } finally {
+    if (acquired) {
+      try {
+        const raw = local.getItem(HISTORY_LOCK_NAME)
+        if (raw) {
+          const parsed = JSON.parse(raw) as { token?: unknown }
+          if (parsed.token === token) local.removeItem(HISTORY_LOCK_NAME)
+        }
+      } catch {
+        // Best-effort lease release; expiresAt clears stale locks.
+      }
+    }
+  }
+}
+
+async function withCrossTabHistoryLock<T>(operation: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined
+  if (locks && typeof locks.request === "function") {
+    return (await locks.request(HISTORY_LOCK_NAME, { mode: "exclusive" }, async () => operation())) as T
+  }
+  return withLocalStorageHistoryLock(operation)
+}
+
+/**
+ * Run a read-modify-write against IndexedDB in a single readwrite transaction
+ * so tabs are serialized by IndexedDB itself even when Web Locks is absent.
+ * Avoids `await` inside the open transaction so it cannot auto-commit early.
+ */
+async function idbReadWriteKeys<T>(
+  keys: readonly string[],
+  apply: (
+    values: Record<string, unknown>,
+    store: IDBObjectStore,
+  ) => { write?: Array<[string, unknown]>; result: T },
+): Promise<T> {
+  const db = await idb()
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      let settled = false
+      let tx: IDBTransaction
+      let result!: T
+      const fail = (error: unknown) => {
+        if (!settled) {
+          settled = true
+          reject(error)
+        }
+      }
+      try {
+        tx = db.transaction(STORE, "readwrite")
+        const store = tx.objectStore(STORE)
+        const values: Record<string, unknown> = {}
+        let remaining = keys.length
+        const finishReads = () => {
+          let outcome: { write?: Array<[string, unknown]>; result: T }
+          try {
+            outcome = apply(values, store)
+          } catch (error) {
+            try {
+              tx.abort?.()
+            } catch {
+              // Ignore abort errors on mock transactions.
+            }
+            fail(error)
+            return
+          }
+          result = outcome.result
+          const writes = outcome.write ?? []
+          if (writes.length === 0) {
+            if (!settled) {
+              settled = true
+              resolve(result)
+            }
+            return
+          }
+          for (const [key, value] of writes) {
+            store.put(value, key)
+          }
+        }
+        tx.oncomplete = () => {
+          if (!settled) {
+            settled = true
+            resolve(result)
+          }
+        }
+        tx.onerror = () => fail(tx.error ?? new Error("IndexedDB transaction failed"))
+        tx.onabort = () => fail(tx.error ?? new Error("IndexedDB transaction aborted"))
+        if (remaining === 0) {
+          finishReads()
+          return
+        }
+        for (const key of keys) {
+          const rq = store.get(key)
+          rq.onsuccess = () => {
+            values[key] = rq.result ?? null
+            remaining -= 1
+            if (remaining === 0) finishReads()
+          }
+          rq.onerror = () => fail(rq.error ?? new Error("IndexedDB read failed"))
+        }
+      } catch (error) {
+        fail(error)
+      }
+    })
+  } finally {
+    db.close?.()
+  }
+}
 
 export class StorageError extends Error {
   constructor(operation: string) {
@@ -658,11 +836,12 @@ function parseImport(text: string): { history: HistoryRecord[]; usage: UsageReco
 }
 
 class BaseStorage implements StorageService {
-  private historyLock: Promise<void> = Promise.resolve()
-
   private withHistoryLock<T>(operation: () => Promise<T>): Promise<T> {
-    const run = this.historyLock.then(operation, operation)
-    this.historyLock = run.then(
+    const run = sharedHistoryLock.then(
+      () => withCrossTabHistoryLock(operation),
+      () => withCrossTabHistoryLock(operation),
+    )
+    sharedHistoryLock = run.then(
       () => undefined,
       () => undefined,
     )
@@ -671,7 +850,7 @@ class BaseStorage implements StorageService {
 
   async listHistory(): Promise<HistoryRecord[]> {
     // The entry of a run that has just started may still be on its way into storage.
-    await this.historyLock
+    await sharedHistoryLock
     const items = (await idbGet<unknown>("history", true)) ?? []
     if (!Array.isArray(items)) return []
     return items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
@@ -693,20 +872,56 @@ class BaseStorage implements StorageService {
     const normalized = normalizeHistory(record, { isIncoming: true })
     if (!normalized) throw new Error("Invalid history record. Nothing was saved.")
     await this.withHistoryLock(async () => {
-      const items = (await idbGet<unknown>("history")) ?? []
-      const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
-      const others = existing.filter((h) => h.id !== normalized.id)
-      const usage = await this.getUsage()
-      const next = fitToSizeLimit(
-        [normalized, ...others].slice(0, MAX_HISTORY),
-        usage,
-        new Set([normalized.id]),
-      )
-      if (!next) {
-        throw new Error(
-          `History exceeds maximum backup storage limit of ${MAX_BACKUP_IMPORT_MIB} MiB. Nothing was saved.`
+      const computeNext = (items: unknown, usageItems: unknown): HistoryRecord[] => {
+        const existing = Array.isArray(items)
+          ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
+          : []
+        const usage = Array.isArray(usageItems)
+          ? usageItems.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
+          : []
+        const others = existing.filter((h) => h.id !== normalized.id)
+        const next = fitToSizeLimit(
+          [normalized, ...others].slice(0, MAX_HISTORY),
+          usage,
+          new Set([normalized.id]),
         )
+        if (!next) {
+          throw new Error(
+            `History exceeds maximum backup storage limit of ${MAX_BACKUP_IMPORT_MIB} MiB. Nothing was saved.`
+          )
+        }
+        return next
       }
+
+      if (typeof indexedDB !== "undefined") {
+        let stripMetrics = false
+        let lastNext: HistoryRecord[] = []
+        for (;;) {
+          try {
+            await idbReadWriteKeys(["history", "usage"], (values) => {
+              const next = computeNext(values.history, values.usage)
+              lastNext = next
+              const candidate = stripMetrics ? next.map(withoutRunMetrics) : next
+              return { write: [["history", candidate]], result: undefined }
+            })
+            return
+          } catch (error) {
+            if (error instanceof Error && error.message.includes("maximum backup storage limit")) {
+              throw error
+            }
+            if (!stripMetrics && lastNext.some(hasRunMetrics)) {
+              stripMetrics = true
+              continue
+            }
+            if (await idbReadable("history")) throw storageError("save data", error)
+            break
+          }
+        }
+      }
+
+      const items = (await idbGet<unknown>("history")) ?? []
+      const usage = await this.getUsage()
+      const next = computeNext(items, usage)
       await writeWithRoom(next, (history) => idbSet("history", history))
     })
     notifyHistoryChange()
@@ -714,6 +929,20 @@ class BaseStorage implements StorageService {
 
   async deleteHistory(id: string): Promise<void> {
     await this.withHistoryLock(async () => {
+      if (typeof indexedDB !== "undefined") {
+        try {
+          await idbReadWriteKeys(["history"], (values) => {
+            const items = values.history ?? []
+            const existing = Array.isArray(items)
+              ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
+              : []
+            return { write: [["history", existing.filter((h) => h.id !== id)]], result: undefined }
+          })
+          return
+        } catch (error) {
+          if (await idbReadable("history")) throw storageError("delete data", error)
+        }
+      }
       const items = (await idbGet<unknown>("history")) ?? []
       const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
       await idbSet("history", existing.filter((h) => h.id !== id))
@@ -816,6 +1045,36 @@ class BaseStorage implements StorageService {
       }
 
       const merged = await this.withHistoryLock(async () => {
+        if (typeof indexedDB !== "undefined") {
+          let plannedHistory: HistoryRecord[] = []
+          try {
+            return await idbReadWriteKeys<ImportSummary | null>(["history", "usage"], (values) => {
+              const { history, usage, summary, effect } = planImportFromRaw(
+                values.history ?? [],
+                values.usage ?? [],
+                data,
+                withMetrics,
+              )
+              plannedHistory = history
+              // The history changed while the question was open: ask again.
+              if (confirmed && !sameEffect(confirmed, effect)) return { result: null }
+              return {
+                write: [
+                  ["history", history],
+                  ["usage", usage],
+                ],
+                result: summary,
+              }
+            })
+          } catch (error) {
+            if (error instanceof Error && error.message.includes("together exceed")) throw error
+            if (await idbReadable("history")) {
+              if (!plannedHistory.some(hasRunMetrics)) throw storageError("import history", error)
+              withMetrics = false
+              return null
+            }
+          }
+        }
         const { history, usage, summary, effect } = await planImport(data, withMetrics)
         // The history changed while the question was open: ask again.
         if (confirmed && !sameEffect(confirmed, effect)) return null
@@ -849,18 +1108,18 @@ function sameEffect(a: ImportEffect, b: ImportEffect): boolean {
     && JSON.stringify(item.replaces) === JSON.stringify(b[index].replaces))
 }
 
-/** Merge a validated import with the saved data, without writing anything. */
-async function planImport(
+/** Merge a validated import with raw saved data synchronously (safe inside an IDB transaction). */
+function planImportFromRaw(
+  currentHistory: unknown,
+  currentUsage: unknown,
   data: { history: HistoryRecord[]; usage: UsageRecord[] },
   withMetrics: boolean,
-): Promise<{
+): {
   history: HistoryRecord[]
   usage: UsageRecord[]
   summary: ImportSummary
   effect: ImportEffect
-}> {
-  const currentHistory = (await idbGet<unknown>("history")) ?? []
-  const currentUsage = (await idbGet<unknown>("usage")) ?? []
+} {
 
   const history = Array.isArray(currentHistory)
     ? currentHistory.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
@@ -922,6 +1181,21 @@ async function planImport(
     effect.push({ outcome: "metricsRemoved", id: item.id })
   })
   return { history: nextHistory, usage: nextUsage, summary, effect }
+}
+
+/** Merge a validated import with the saved data, without writing anything. */
+async function planImport(
+  data: { history: HistoryRecord[]; usage: UsageRecord[] },
+  withMetrics: boolean,
+): Promise<{
+  history: HistoryRecord[]
+  usage: UsageRecord[]
+  summary: ImportSummary
+  effect: ImportEffect
+}> {
+  const currentHistory = (await idbGet<unknown>("history")) ?? []
+  const currentUsage = (await idbGet<unknown>("usage")) ?? []
+  return planImportFromRaw(currentHistory, currentUsage, data, withMetrics)
 }
 
 function hasRunMetrics(record: HistoryRecord): boolean {
