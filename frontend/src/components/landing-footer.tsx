@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { BrandOrbMark } from "@/components/brand-orb-mark";
 import { ArrowUpRight } from "lucide-react";
+import { ASSEMBLY_REPOSITORY } from "@/lib/public-site";
 
 export function LandingFooter() {
   const scrollToTop = () => {
@@ -77,7 +78,7 @@ export function LandingFooter() {
               </li>
               <li>
                 <Link href="/#get-started" className="assembly-rich-footer-link">
-                  Brand orbs orbit
+                  Intro animation
                 </Link>
               </li>
               <li>
@@ -89,6 +90,17 @@ export function LandingFooter() {
                 <Link href="/contributors" className="assembly-rich-footer-link">
                   Contributors
                 </Link>
+              </li>
+              <li>
+                <a
+                  href={ASSEMBLY_REPOSITORY}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="assembly-rich-footer-link"
+                >
+                  GitHub repository
+                  <ArrowUpRight className="size-3" aria-hidden="true" />
+                </a>
               </li>
             </ul>
           </div>
@@ -113,8 +125,8 @@ export function LandingFooter() {
                 </Link>
               </li>
               <li>
-                <Link href="/get-started" className="assembly-rich-footer-link">
-                  Local Key Vault
+                <Link href="/privacy" className="assembly-rich-footer-link">
+                  Browser Key Storage
                 </Link>
               </li>
             </ul>
