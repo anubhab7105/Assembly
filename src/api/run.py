@@ -437,6 +437,17 @@ async def _execute_run(
                     "usage": usage,
                 }
             )
+        elif result_status == "cancelled":
+            # Stopped by the user, so there is no failure to explain.
+            await entry.queue.put(
+                {
+                    "event_type": "run.finished",
+                    "run_id": run_id,
+                    "status": result_status,
+                    "usage": usage,
+                    "stage": stage_holder["stage"],
+                }
+            )
         else:
             # The orchestrator settled without an exception but did not
             # complete (e.g. status "failed"): emit safe diagnostics so the
@@ -444,7 +455,7 @@ async def _execute_run(
             stage = stage_holder["stage"]
             code = "execution_failed"
             logger.error(
-                f"Run     │ {run_id} failed stage={stage} code={code} "
+                f"Run     │ {run_id[:8]}... failed stage={stage} code={code} "
                 f"events={stage_holder['events']} status={result_status}"
             )
             await entry.queue.put(
@@ -469,13 +480,13 @@ async def _execute_run(
             }
         )
     except Exception as exc:  # noqa: BLE001 — run must finish as an event, not a crash
-        # Safe diagnostics only: run ID, stage, exception class, sanitized
+        # Safe diagnostics only: start of the run ID, stage, exception class, sanitized
         # code. Never log keys, bodies, auth headers, or the raw message.
         stage = stage_holder["stage"]
         error_class = type(exc).__name__[:64]
         code = _failure_code_for(exc)
         logger.error(
-            f"Run     │ {run_id} failed stage={stage} "
+            f"Run     │ {run_id[:8]}... failed stage={stage} "
             f"error={error_class} code={code} events={stage_holder['events']}"
         )
         await entry.queue.put(
@@ -502,6 +513,28 @@ async def _execute_run(
         provider_keys.clear()
         if search_keys is not None:
             search_keys.clear()
+
+
+@router.post("/{run_id}/cancel")
+async def cancel_run(run_id: str, request: Request) -> JSONResponse:
+    """Cancel a run but leave its stream open, so the last events still arrive.
+
+    Closing the stream also cancels the run, but loses what was not sent yet,
+    such as the outcome of a critique that had just ended. The ID is only known
+    to the client that started the run.
+    """
+    ip = client_ip(request)
+    # Before the lookup, so that a right guess after too many wrong ones fails
+    # too. If this refuses a real Stop, the browser closes the stream instead.
+    await check_rate_limit(
+        f"ip:{ip}", "stop_run", settings.rate_limit_invalid_per_min_per_ip, 60
+    )
+    entry = _runs.get(run_id)
+    if entry is None or entry.ip != ip:
+        return JSONResponse(status_code=404, content={"detail": "Run not found."})
+    if entry.task is not None and not entry.task.done():
+        _finish_stream_entry(entry)
+    return JSONResponse(status_code=202, content={"status": "cancelling"})
 
 
 @router.post("", response_class=StreamingResponse)
@@ -604,25 +637,48 @@ async def start_run(req: RunRequest, request: Request):
         )
     allowed, pins = ctx.allowed, ctx.pins
 
+    # Compute the diversity snapshot once so the gate verdict, 400 detail,
+    # and run.started payload cannot diverge.
+    has_diversity_gate = callable(getattr(ctx.router, "diversity_gate", None))
+    run_diversity = diversity_payload(ctx.router, allowed)
+    if has_diversity_gate:
+        raw_count = run_diversity.get("families_count", 0)
+        fam_count = (
+            raw_count
+            if isinstance(raw_count, int) and not isinstance(raw_count, bool)
+            else 0
+        )
+        blocked = (
+            run_diversity.get("level") == "BLOCKED" or fam_count < MINIMUM_FAMILIES
+        )
+    else:
+        blocked = _diversity_is_blocked(ctx.router, allowed)
+
     # No usable model family: refuse before streaming or spending quota.
-    if _diversity_is_blocked(ctx.router, allowed):
+    if blocked:
         if ctx.quota_snapshot_token is not None:
             get_limiter().reset_usage_snapshot(ctx.quota_snapshot_token)
             ctx.quota_snapshot_token = None
         await ctx.aclose()
+        gate_reasons = run_diversity.get("reasons")
+        gate_detail = (
+            str(gate_reasons[0])
+            if isinstance(gate_reasons, list) and gate_reasons and gate_reasons[0]
+            else ""
+        )
+        detail = (
+            "Not enough usable solver/critic model families. Add tested keys with fresh quota configuration "
+            + f"for at least {MINIMUM_FAMILIES} distinct families; three are recommended."
+        )
+        if gate_detail:
+            detail += f" {gate_detail}"
+        if ctx.provider_issues:
+            detail += " Provider readiness: " + "; ".join(ctx.provider_issues[:4])
         return JSONResponse(
             status_code=400,
             content={
                 "code": BLOCKED_CODE,
-                "detail": (
-                    "Not enough usable solver/critic model families. Add tested keys with fresh quota configuration "
-                    + f"for at least {MINIMUM_FAMILIES} distinct families; three are recommended."
-                    + (
-                        (" Provider readiness: " + "; ".join(ctx.provider_issues[:4]))
-                        if ctx.provider_issues
-                        else ""
-                    )
-                ),
+                "detail": detail,
                 "minimum_families": MINIMUM_FAMILIES,
             },
         )
@@ -742,8 +798,7 @@ async def start_run(req: RunRequest, request: Request):
         await ctx.aclose()
         return rejection
 
-    # Family-diversity gate for this run's keys + selection (metadata only).
-    run_diversity = diversity_payload(ctx.router, allowed)
+    # Reuse the diversity snapshot computed above for run.started (metadata only).
 
     await entry.queue.put(
         {

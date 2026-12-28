@@ -17,14 +17,13 @@ vi.mock("@/lib/api-client", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/key-vault", () => ({
-  KEYS_STORE_KEY: "assembly:keys",
+vi.mock("@/lib/key-vault", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/key-vault")>()),
   globalVault: {
-    allKeys: vi.fn().mockResolvedValue({}),
+    initialize: vi.fn(),
     getKey: vi.fn(),
     setKey: vi.fn(),
     isUnlocked: vi.fn().mockReturnValue(true),
-    hasLegacyEncrypted: vi.fn().mockResolvedValue(false),
   },
 }))
 
@@ -52,7 +51,7 @@ const catalogFixture = {
 describe("ModelsPage", () => {
   beforeEach(() => {
     vi.mocked(ApiClient.catalog).mockResolvedValue(catalogFixture as never)
-    vi.mocked(globalVault.allKeys).mockResolvedValue({})
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "passwordless" })
     delete (window as Window & { ASSEMBLY_APP_MODE?: string }).ASSEMBLY_APP_MODE
   })
 

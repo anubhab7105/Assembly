@@ -1,5 +1,11 @@
 import type { SourceData, ActivityFeedEntry } from "./events"
 import {
+  normalizeConsensusMetrics,
+  normalizeCritiqueActivityList,
+  type ConsensusMetrics,
+  type CritiqueActivity,
+} from "./run-metrics"
+import {
   MAX_ATTACHMENT_FILE_BYTES,
   MAX_ATTACHMENT_TOTAL_BYTES,
 } from "./attachments"
@@ -69,6 +75,10 @@ export interface HistoryRecord {
     disagreements_resolved?: number
     sources_verified?: number
   }
+  /** Backend consensus values from the final evaluation; omitted when not recorded. */
+  consensusMetrics?: ConsensusMetrics
+  /** Critique calls per round. `[]` means none ran; omitted when not recorded. */
+  critiqueActivity?: CritiqueActivity[]
   /** Disagreements captured during the live run; omitted for legacy histories. */
   disagreements?: Array<{ id: string; agent_id: string; issue: string; resolved?: boolean }>
   /** Final cited sources, retained for reopening a completed investigation. */
@@ -96,6 +106,24 @@ export interface UsageRecord {
   tokens: number
 }
 
+/** What an import does to the saved history, counted in runs of the imported file. */
+export interface ImportSummary {
+  /** Runs that are not saved yet. */
+  added: number
+  /** Saved runs that the file's copy replaces. */
+  replaced: number
+  /** Saved runs that stay, because the file only has an unfinished copy. */
+  kept: number
+  /** New runs beyond the ``MAX_HISTORY`` limit. */
+  leftOut: number
+  /** New and saved runs that lose their metrics because there is no room for them. */
+  metricsRemoved: number
+  /** Usage totals of the file beyond the ``MAX_USAGE`` limit. */
+  usageLeftOut: number
+}
+
+export type ConfirmImport = (summary: ImportSummary) => Promise<boolean>
+
 export interface StorageService {
   listHistory(): Promise<HistoryRecord[]>
   getHistory(id: string): Promise<HistoryRecord | null>
@@ -107,7 +135,11 @@ export interface StorageService {
   getUsage(): Promise<UsageRecord[]>
   setUsage(entries: UsageRecord[]): Promise<void>
   exportJSON(): Promise<string>
-  importJSON(text: string): Promise<void>
+  /**
+   * Validate a history export and merge it. ``confirm`` is asked before anything
+   * is written. Resolves to what was merged, or null when it was declined.
+   */
+  importJSON(text: string, confirm?: ConfirmImport): Promise<ImportSummary | null>
 }
 
 const DB_NAME = "assembly"
@@ -117,6 +149,14 @@ export class StorageError extends Error {
   constructor(operation: string) {
     super(`Couldn't ${operation} on this device: browser storage is unavailable or full. Your existing saved data was not intentionally replaced.`)
     this.name = "StorageError"
+  }
+}
+
+/** An import failed halfway, and the saved data could not be put back. */
+class RollbackError extends StorageError {
+  constructor() {
+    super("import history")
+    this.message = "Import failed and storage rollback could not be confirmed. Do not clear site data; retry after freeing browser storage."
   }
 }
 
@@ -143,17 +183,29 @@ function storageError(operation: string, cause: unknown): StorageError {
   return error
 }
 
+async function idbRead<T>(key: string): Promise<T | null> {
+  const db = await idb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, "readonly")
+    const rq = tx.objectStore(STORE).get(key)
+    rq.onsuccess = () => resolve((rq.result as T) ?? null)
+    rq.onerror = () => reject(rq.error ?? new Error("IndexedDB read failed"))
+    tx.onabort = () => reject(tx.error ?? new Error("IndexedDB read aborted"))
+  })
+}
+
+/**
+ * Whether IndexedDB can still be read. Reads prefer it, so a change made only
+ * in localStorage would then stay hidden behind the older value.
+ */
+function idbReadable(key: string): Promise<boolean> {
+  return idbRead(key).then(() => true, () => false)
+}
+
 async function idbGet<T>(key: string, requireFallback = false): Promise<T | null> {
   let idbError: unknown
   try {
-    const db = await idb()
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, "readonly")
-      const rq = tx.objectStore(STORE).get(key)
-      rq.onsuccess = () => resolve((rq.result as T) ?? null)
-      rq.onerror = () => reject(rq.error ?? new Error("IndexedDB read failed"))
-      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB read aborted"))
-    })
+    return await idbRead<T>(key)
   } catch (error) {
     idbError = error
   }
@@ -187,6 +239,7 @@ async function idbSet(key: string, value: unknown): Promise<void> {
     })
     return
   } catch (idbError) {
+    if (await idbReadable(key)) throw storageError("save data", idbError)
     try {
       if (typeof window === "undefined") throw new Error("Browser storage is unavailable")
       window.localStorage.setItem(`assembly:${key}`, JSON.stringify(value))
@@ -201,8 +254,8 @@ async function idbSet(key: string, value: unknown): Promise<void> {
 
 /**
  * Persist imported history and usage together. IndexedDB commits both keys
- * in one transaction; the localStorage fallback snapshots both old values
- * and rolls back if either write fails.
+ * in one transaction; the localStorage fallback puts the old history back
+ * if the usage cannot be written after it.
  */
 async function idbSetImportState(history: HistoryRecord[], usage: UsageRecord[]): Promise<void> {
   let db: IDBDatabase
@@ -215,29 +268,23 @@ async function idbSetImportState(history: HistoryRecord[], usage: UsageRecord[])
       const historyKey = "assembly:history"
       const usageKey = "assembly:usage"
       const previousHistory = local.getItem(historyKey)
-      const previousUsage = local.getItem(usageKey)
 
+      // A write that fails leaves its old value, so only the first one can need a rollback.
+      local.setItem(historyKey, JSON.stringify(history))
       try {
-        local.setItem(historyKey, JSON.stringify(history))
         local.setItem(usageKey, JSON.stringify(usage))
       } catch (writeError) {
         try {
           if (previousHistory === null) local.removeItem(historyKey)
           else local.setItem(historyKey, previousHistory)
-          if (previousUsage === null) local.removeItem(usageKey)
-          else local.setItem(usageKey, previousUsage)
         } catch {
-          throw new Error("Import failed and storage rollback could not be confirmed. Do not clear site data; retry after freeing browser storage.")
+          throw new RollbackError()
         }
         throw writeError
       }
       return
     } catch (fallbackError) {
-      const error = storageError("import history", fallbackError)
-      if (fallbackError instanceof Error && fallbackError.message.includes("rollback could not be confirmed")) {
-        error.message = fallbackError.message
-      }
-      throw error
+      throw fallbackError instanceof RollbackError ? fallbackError : storageError("import history", fallbackError)
     }
   }
 
@@ -281,6 +328,7 @@ async function idbDel(key: string, fallbackValue?: unknown): Promise<void> {
   } catch (error) {
     idbError = error
   }
+  if (await idbReadable(key)) throw storageError("delete data", idbError)
 
   try {
     if (typeof window === "undefined") throw new Error("Browser storage is unavailable")
@@ -357,7 +405,8 @@ function normalizeTeamList(raw: unknown): HistoryTeamMember[] {
   })
 }
 
-function normalizeFeedList(raw: unknown): ActivityFeedEntry[] {
+/** An entry without a time gets the run's, so that reading a run twice gives the same result. */
+function normalizeFeedList(raw: unknown, runTime: string): ActivityFeedEntry[] {
   if (!Array.isArray(raw)) return []
   const validTypes = ["info", "success", "warning", "error"] as const
   return raw.slice(0, 50).flatMap((item): ActivityFeedEntry[] => {
@@ -368,7 +417,7 @@ function normalizeFeedList(raw: unknown): ActivityFeedEntry[] {
       : "info"
     return [{
       id: item.id.slice(0, 80),
-      timestamp: typeof item.timestamp === "string" ? item.timestamp.slice(0, 64) : new Date().toISOString(),
+      timestamp: (typeof item.timestamp === "string" ? item.timestamp : runTime).slice(0, 64),
       message: item.message.slice(0, 500),
       type,
     }]
@@ -447,6 +496,10 @@ function normalizeHistory(
         : {}),
     }
   }
+  const consensusMetrics = normalizeConsensusMetrics(value.consensusMetrics)
+  if (consensusMetrics) record.consensusMetrics = consensusMetrics
+  const critiqueActivity = normalizeCritiqueActivityList(value.critiqueActivity)
+  if (critiqueActivity) record.critiqueActivity = critiqueActivity
   if (
     Array.isArray(value.disagreements) &&
     value.disagreements.every((item) =>
@@ -474,7 +527,7 @@ function normalizeHistory(
   }
   const normalizedTeam = normalizeTeamList(value.team)
   if (normalizedTeam.length > 0) record.team = normalizedTeam
-  const normalizedFeed = normalizeFeedList(value.feed)
+  const normalizedFeed = normalizeFeedList(value.feed, value.created_at)
   if (normalizedFeed.length > 0) record.feed = normalizedFeed
   if (Array.isArray(value.attachments)) {
     let totalAttachmentBytes = 0
@@ -588,8 +641,9 @@ function validateImportPayload(raw: unknown): { history: HistoryRecord[]; usage:
     })
   })
   return {
-    history: [...historyById.values()].slice(0, MAX_HISTORY),
-    usage: [...usageByKey.values()].slice(0, MAX_USAGE),
+    // Not limited here: the import counts what does not fit.
+    history: [...historyById.values()],
+    usage: [...usageByKey.values()],
   }
 }
 
@@ -598,7 +652,7 @@ function parseImport(text: string): { history: HistoryRecord[]; usage: UsageReco
   try {
     raw = JSON.parse(text)
   } catch {
-    throw new Error("Import file isn't valid JSON. No saved data was changed.")
+    throw new Error("This file is damaged or isn't valid JSON. Choose the file you exported from Assembly. No saved data was changed.")
   }
   return validateImportPayload(raw)
 }
@@ -616,6 +670,8 @@ class BaseStorage implements StorageService {
   }
 
   async listHistory(): Promise<HistoryRecord[]> {
+    // The entry of a run that has just started may still be on its way into storage.
+    await this.historyLock
     const items = (await idbGet<unknown>("history", true)) ?? []
     if (!Array.isArray(items)) return []
     return items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
@@ -639,15 +695,19 @@ class BaseStorage implements StorageService {
     await this.withHistoryLock(async () => {
       const items = (await idbGet<unknown>("history")) ?? []
       const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
-      const next = [normalized, ...existing.filter((h) => h.id !== normalized.id)].slice(0, MAX_HISTORY)
+      const others = existing.filter((h) => h.id !== normalized.id)
       const usage = await this.getUsage()
-      const serializedBytes = calculateBackupSerializedBytes(next, usage)
-      if (serializedBytes > MAX_BACKUP_EXPORT_BYTES) {
+      const next = fitToSizeLimit(
+        [normalized, ...others].slice(0, MAX_HISTORY),
+        usage,
+        new Set([normalized.id]),
+      )
+      if (!next) {
         throw new Error(
           `History exceeds maximum backup storage limit of ${MAX_BACKUP_IMPORT_MIB} MiB. Nothing was saved.`
         )
       }
-      await idbSet("history", next)
+      await writeWithRoom(next, (history) => idbSet("history", history))
     })
     notifyHistoryChange()
   }
@@ -686,7 +746,8 @@ class BaseStorage implements StorageService {
 
   async setUsage(entries: UsageRecord[]): Promise<void> {
     const valid = entries.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
-    await idbSet("usage", valid.slice(0, MAX_USAGE))
+    // An import merges usage too, so it must not run in between.
+    await this.withHistoryLock(() => idbSet("usage", valid.slice(0, MAX_USAGE)))
   }
 
   /**
@@ -712,7 +773,7 @@ class BaseStorage implements StorageService {
  * Rejects external imports over 5 MiB while allowing bounded valid version-1
  * Assembly backups up to MAX_BACKUP_IMPORT_BYTES.
  */
-  async importJSON(text: string): Promise<void> {
+  async importJSON(text: string, confirm?: ConfirmImport): Promise<ImportSummary | null> {
     const size = new TextEncoder().encode(text).byteLength
 
     if (size > MAX_BACKUP_IMPORT_BYTES) {
@@ -742,52 +803,188 @@ class BaseStorage implements StorageService {
       data = parseImport(text)
     }
 
-    await this.withHistoryLock(async () => {
-      const currentHistory = (await idbGet<unknown>("history")) ?? []
-      const currentUsage = (await idbGet<unknown>("usage")) ?? []
-
-      const history = Array.isArray(currentHistory)
-        ? currentHistory.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
-        : []
-
-      const usage = Array.isArray(currentUsage)
-        ? currentUsage.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
-        : []
-
-      const mergedHistory = new Map(history.map((item) => [item.id, item]))
-
-      for (const item of data.history) {
-        mergedHistory.set(item.id, item)
+    let withMetrics = true
+    let confirmed: ImportEffect | null = null
+    for (;;) {
+      // Asked without the lock, so a run that finishes meanwhile can be saved.
+      if (confirm) {
+        const { summary, effect } = await planImport(data, withMetrics)
+        if (!confirmed || !sameEffect(confirmed, effect)) {
+          if (!(await confirm(summary))) return null
+          confirmed = effect
+        }
       }
 
-      const mergedUsage = new Map(
-        usage.map((item) => [`${item.provider}\u0000${item.model}`, item])
-      )
-
-      for (const item of data.usage) {
-        const key = `${item.provider}\u0000${item.model}`
-        const current = mergedUsage.get(key)
-
-        mergedUsage.set(key, current ? {
-          ...item,
-          count: Math.max(current.count, item.count),
-          tokens: Math.max(current.tokens, item.tokens),
-        } : item)
+      const merged = await this.withHistoryLock(async () => {
+        const { history, usage, summary, effect } = await planImport(data, withMetrics)
+        // The history changed while the question was open: ask again.
+        if (confirmed && !sameEffect(confirmed, effect)) return null
+        try {
+          await idbSetImportState(history, usage)
+          return summary
+        } catch (error) {
+          // The new history may be saved already, so show it with the error.
+          if (error instanceof RollbackError) notifyHistoryChange()
+          if (error instanceof RollbackError || !history.some(hasRunMetrics)) throw error
+          // Storage may be full. Metrics are only given up after asking again.
+          withMetrics = false
+          return null
+        }
+      })
+      if (merged) {
+        notifyHistoryChange()
+        return merged
       }
-
-      const nextHistory = [...mergedHistory.values()].slice(0, MAX_HISTORY)
-      const nextUsage = [...mergedUsage.values()].slice(0, MAX_USAGE)
-      const serializedBytes = calculateBackupSerializedBytes(nextHistory, nextUsage)
-      if (serializedBytes > MAX_BACKUP_EXPORT_BYTES) {
-        throw new Error(
-          `History backup is too large. Maximum allowed backup size is ${MAX_BACKUP_IMPORT_MIB} MiB. No saved data was changed.`
-        )
-      }
-
-      // Preserve unrelated local history and settings.
-      await idbSetImportState(nextHistory, nextUsage)
-    })
+    }
   }
+}
+
+/** What an import does to each run and usage total, with the saved run that it replaces. */
+type ImportEffect = Array<{ outcome: keyof ImportSummary; id: string; replaces?: HistoryRecord }>
+
+/** Equal counts are not enough: other runs may be affected, or a replaced run may have a newer answer. */
+function sameEffect(a: ImportEffect, b: ImportEffect): boolean {
+  return a.length === b.length && a.every((item, index) =>
+    item.outcome === b[index].outcome && item.id === b[index].id
+    && JSON.stringify(item.replaces) === JSON.stringify(b[index].replaces))
+}
+
+/** Merge a validated import with the saved data, without writing anything. */
+async function planImport(
+  data: { history: HistoryRecord[]; usage: UsageRecord[] },
+  withMetrics: boolean,
+): Promise<{
+  history: HistoryRecord[]
+  usage: UsageRecord[]
+  summary: ImportSummary
+  effect: ImportEffect
+}> {
+  const currentHistory = (await idbGet<unknown>("history")) ?? []
+  const currentUsage = (await idbGet<unknown>("usage")) ?? []
+
+  const history = Array.isArray(currentHistory)
+    ? currentHistory.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
+    : []
+
+  const usage = Array.isArray(currentUsage)
+    ? currentUsage.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
+    : []
+
+  const mergedHistory = new Map(history.map((item) => [item.id, item]))
+  const summary: ImportSummary = { added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0, usageLeftOut: 0 }
+  const effect: ImportEffect = []
+
+  const imported = new Set<string>()
+  for (const item of data.history) {
+    const current = mergedHistory.get(item.id)
+    // Saved runs come first, so the limit only ever leaves out new ones.
+    const outcome = current
+      ? (isOlderCopy(item, current) ? "kept" : "replaced")
+      : (mergedHistory.size >= MAX_HISTORY ? "leftOut" : "added")
+    summary[outcome] += 1
+    effect.push({ outcome, id: item.id, ...(outcome === "replaced" ? { replaces: current } : {}) })
+    if (outcome === "kept" || outcome === "leftOut") continue
+    mergedHistory.set(item.id, current ? withStoredRunMetrics(item, current) : item)
+    imported.add(item.id)
+  }
+
+  const mergedUsage = new Map(
+    usage.map((item) => [`${item.provider}\u0000${item.model}`, item])
+  )
+
+  for (const item of data.usage) {
+    const key = `${item.provider}\u0000${item.model}`
+    const current = mergedUsage.get(key)
+
+    mergedUsage.set(key, current ? {
+      ...item,
+      count: Math.max(current.count, item.count),
+      tokens: Math.max(current.tokens, item.tokens),
+    } : item)
+  }
+
+  // Saved totals come first here too.
+  const nextUsage = [...mergedUsage.values()].slice(0, MAX_USAGE)
+  for (const key of [...mergedUsage.keys()].slice(MAX_USAGE)) {
+    summary.usageLeftOut += 1
+    effect.push({ outcome: "usageLeftOut", id: key })
+  }
+  const merged = [...mergedHistory.values()].slice(0, MAX_HISTORY)
+  const nextHistory = fitToSizeLimit(withMetrics ? merged : merged.map(withoutRunMetrics), nextUsage, imported)
+  if (!nextHistory) {
+    throw new Error(
+      `This backup and your saved history together exceed ${MAX_BACKUP_IMPORT_MIB} MiB. No saved data was changed. Export your current history to keep a copy, delete runs you no longer need, then import again.`
+    )
+  }
+  merged.forEach((item, index) => {
+    if (!hasRunMetrics(item) || hasRunMetrics(nextHistory[index])) return
+    summary.metricsRemoved += 1
+    effect.push({ outcome: "metricsRemoved", id: item.id })
+  })
+  return { history: nextHistory, usage: nextUsage, summary, effect }
+}
+
+function hasRunMetrics(record: HistoryRecord): boolean {
+  return Boolean(record.consensusMetrics || record.critiqueActivity)
+}
+
+/** Write the history. If that fails, for example because storage is full, try once without run metrics. */
+async function writeWithRoom(
+  history: HistoryRecord[],
+  write: (history: HistoryRecord[]) => Promise<void>,
+): Promise<void> {
+  try {
+    await write(history)
+  } catch (error) {
+    if (!history.some(hasRunMetrics)) throw error
+    await write(history.map(withoutRunMetrics))
+  }
+}
+
+function withoutRunMetrics(record: HistoryRecord): HistoryRecord {
+  const copy = { ...record }
+  delete copy.consensusMetrics
+  delete copy.critiqueActivity
+  return copy
+}
+
+/**
+ * Fit the history into the size limit, or return null when it cannot fit.
+ *
+ * Run metrics are supplementary, so they must never cost the user an answer:
+ * those of the incoming runs are left out first, then those of all runs.
+ */
+function fitToSizeLimit(
+  items: HistoryRecord[],
+  usage: UsageRecord[],
+  incoming: ReadonlySet<string>,
+): HistoryRecord[] | null {
+  const candidates = [items]
+  if (items.some((item) => incoming.has(item.id) && hasRunMetrics(item))) {
+    candidates.push(items.map((item) => (incoming.has(item.id) ? withoutRunMetrics(item) : item)))
+  }
+  if (items.some((item) => !incoming.has(item.id) && hasRunMetrics(item))) {
+    candidates.push(items.map(withoutRunMetrics))
+  }
+  // Measuring serializes the whole history, so stop at the first that fits.
+  return candidates.find(
+    (candidate) => calculateBackupSerializedBytes(candidate, usage) <= MAX_BACKUP_EXPORT_BYTES,
+  ) ?? null
+}
+
+/** Keep the stored metrics when a backup from an older version has none for the same answer. */
+function withStoredRunMetrics(backup: HistoryRecord, current: HistoryRecord): HistoryRecord {
+  if (backup.answer !== current.answer) return backup
+  const merged = { ...backup }
+  if (!merged.consensusMetrics && current.consensusMetrics) merged.consensusMetrics = current.consensusMetrics
+  if (!merged.critiqueActivity && current.critiqueActivity) merged.critiqueActivity = current.critiqueActivity
+  return merged
+}
+
+/** True when a backup holds a run from before it finished in this browser. */
+function isOlderCopy(backup: HistoryRecord, current: HistoryRecord): boolean {
+  if (current.answer.trim() && !backup.answer.trim()) return true
+  return backup.status === "running" && current.status !== "running"
 }
 
 export class BrowserStorage extends BaseStorage { }

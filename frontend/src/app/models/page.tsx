@@ -7,23 +7,9 @@ import {
   recordProviderVerification,
   startProviderVerificationScheduler,
 } from "@/lib/provider-verification-scheduler"
-import { get } from "idb-keyval"
 import { isDesktopTauriRuntime } from "@/lib/desktop-auth"
 import { env } from "@/lib/env"
-import { globalVault, KEYS_STORE_KEY } from "@/lib/key-vault"
-
-const LS_FALLBACK_KEY = "assembly:keys_local_v4"
-
-async function hasExistingLocalKeyStore(): Promise<boolean> {
-  try {
-    if (typeof indexedDB !== "undefined" && (await get<unknown>(KEYS_STORE_KEY)) !== undefined) {
-      return true
-    }
-    return typeof window !== "undefined" && Boolean(window.localStorage.getItem(LS_FALLBACK_KEY))
-  } catch {
-    return false
-  }
-}
+import { globalVault, watchSavedKeys, type VaultStatus } from "@/lib/key-vault"
 import { useToast } from "@/components/ui/toast"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
@@ -46,6 +32,13 @@ const PROVIDER_LABEL: Record<string, string> = {
   together: "Together AI",
   hyperbolic: "Hyperbolic",
   tavily: "Tavily Search",
+}
+
+/** Why a key can't be saved yet, by the state of the saved keys. */
+const SETTINGS_STEP: Partial<Record<VaultStatus, string>> = {
+  loading: "Your saved keys couldn't be read, so this key wasn't saved. Open Settings to see why.",
+  locked: "Your saved keys are locked. Unlock them in Settings before saving new provider keys.",
+  legacy: "Open Settings to migrate or forget your existing encrypted keys before saving new provider keys.",
 }
 
 function providerLabel(id: string) {
@@ -73,6 +66,7 @@ export default function ModelsPage() {
   )
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [savedKeys, setSavedKeys] = useState<Record<string, string>>({})
+  const [vaultStatus, setVaultStatus] = useState<VaultStatus>("loading")
   const [loading, setLoading] = useState(true)
   const [provider, setProvider] = useState<CatalogProvider | null>(null)
   const [keyInput, setKeyInput] = useState("")
@@ -80,16 +74,20 @@ export default function ModelsPage() {
   const [message, setMessage] = useState<string | null>(null)
   const [messageTone, setMessageTone] = useState<"success" | "warning" | "danger">("success")
 
+  const syncVault = useCallback(async (options?: { move: boolean }): Promise<VaultStatus> => {
+    const vault = await globalVault.initialize(options).catch(() => null)
+    const status = vault?.status ?? "loading"
+    setSavedKeys(vault?.keys ?? {})
+    setVaultStatus(status)
+    return status
+  }, [])
+
   const load = useCallback(async () => {
     setLoading(true)
-    const [nextCatalog, keys] = await Promise.all([
-      ApiClient.catalog().catch(() => null),
-      globalVault.allKeys().catch(() => ({}) as Record<string, string>),
-    ])
+    const [nextCatalog] = await Promise.all([ApiClient.catalog().catch(() => null), syncVault()])
     setCatalog(nextCatalog)
-    setSavedKeys(keys)
     setLoading(false)
-  }, [])
+  }, [syncVault])
 
   useEffect(() => {
     let active = true
@@ -101,6 +99,8 @@ export default function ModelsPage() {
       active = false
     }
   }, [load])
+
+  useEffect(() => watchSavedKeys(() => void syncVault({ move: false })), [syncVault])
 
   const providers = catalog?.providers.filter((item) => item.enabled) ?? []
   const connected = providers.filter((item) => !!savedKeys[item.id]).length
@@ -127,16 +127,11 @@ export default function ModelsPage() {
     const key = keyInput.replace(/[\u200B-\u200D\uFEFF]/g, "").trim()
     setTesting(true)
     setMessage(null)
-    if (!globalVault.isUnlocked()) {
-      const hasLocalStore = await hasExistingLocalKeyStore()
-      const requiresLegacyMigration = !hasLocalStore && (await globalVault.hasLegacyEncrypted().catch(() => false))
+    const settingsStep = SETTINGS_STEP[await syncVault()]
+    if (settingsStep) {
       setTesting(false)
       setMessageTone("warning")
-      setMessage(
-        requiresLegacyMigration
-          ? "Open Settings to migrate or forget your existing encrypted keys before saving new provider keys."
-          : "Open Settings to initialize local key storage before saving provider keys.",
-      )
+      setMessage(settingsStep)
       return
     }
     try {
@@ -229,7 +224,7 @@ export default function ModelsPage() {
 
           {!loading && catalog && (
             <div className="cin-run-summary" aria-live="polite">
-              <span>{connected} connected</span>
+              <span>{vaultStatus === "locked" || vaultStatus === "legacy" ? "Saved keys are locked" : `${connected} connected`}</span>
               <span>
                 {families} famil{families === 1 ? "y" : "ies"} available
               </span>
@@ -348,7 +343,7 @@ export default function ModelsPage() {
               <p>
                 {desktopMode
                   ? "Desktop key management is not yet available. Browser-profile key storage is disabled in desktop mode until Windows Credential Manager / OS keyring integration is completed in issue #93. Use the supported local web workspace to configure provider keys today."
-                  : "There is no shared operator key and no billing path. A provider's limits are checked before it can join a run, and saved keys are stored locally in this browser profile (IndexedDB with a localStorage fallback) without application-level encryption, then sent transiently to the configured backend for tests and runs."}
+                  : "There is no shared operator key and no billing path. A provider's limits are checked before it can join a run, and saved keys are stored locally in this browser profile (IndexedDB with a localStorage fallback) as readable text unless you add a passphrase, then sent transiently to the configured backend for tests and runs."}
               </p>
             </div>
             <div className="flex flex-wrap gap-3">
@@ -371,7 +366,7 @@ export default function ModelsPage() {
             <DialogHeader>
               <DialogTitle>Add {provider ? providerLabel(provider.id) : "provider"} key</DialogTitle>
               <DialogDescription>
-                Stored locally in this browser profile without application-level encryption. Sent to the
+                Stored locally in this browser profile as readable text unless you added a passphrase. Sent to the
                 configured backend and provider only for tests and runs; never written to the backend
                 database, disk, or logs.
               </DialogDescription>

@@ -627,3 +627,11 @@ async def test_orchestrator_runs_adversarial_strike() -> None:
         e["data"]["decision"] for e in events if e["event_type"] == "consensus.updated"
     }
     assert decisions <= {FINALIZE, DEBATE, ADVERSARIAL, FORCE_FINALIZE}
+    # The strike is counted as a critique, under its own kind (#182).
+    completed = next(e for e in events if e["event_type"] == "execution.completed")
+    strikes = [
+        c for c in completed["data"]["critique_activity"] if c["kind"] == "adversarial"
+    ]
+    assert [(c["attempted"], c["completed"], c["failed"]) for c in strikes] == [
+        (1, 1, 0)
+    ]

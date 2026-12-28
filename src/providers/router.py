@@ -14,6 +14,7 @@ Runs are gated on distinct usable solver/critic families: >=3 OK, 2 WARN, fewer 
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, SecretStr
@@ -25,7 +26,11 @@ from src.providers.base import AIProvider
 from src.providers.config import (
     LimitsNotFilledError,
     ModelsConfig,
+    ProviderSpec,
+    classify_provider_limits_state,
+    format_metadata_exclusion_summary,
     load_models_config,
+    provider_limits_issue,
     validate_provider_limits,
 )
 from src.providers.quota import fingerprint_key, get_limiter
@@ -37,6 +42,7 @@ MIN_AFFORDABLE_CALLS = 2  # a routed provider should afford solve + critique
 
 # Family-diversity gate (PRD FR-10, D3): one constant, no scattered literals.
 # >= OK → run; == WARN_AT → run with visible warning; fewer than WARN_AT → BLOCKED.
+CORE_DIVERSITY_ROLES: frozenset[str] = frozenset({"solver", "critic"})
 FAMILY_GATE_THRESHOLDS: dict[str, int] = {"ok": 3, "warn": 2}
 MIN_FAMILIES_TO_START = FAMILY_GATE_THRESHOLDS["warn"]
 
@@ -284,27 +290,79 @@ class ModelRouter:
         except Exception:  # noqa: BLE001 — status hints must never break routing
             return 0.0
 
+    @staticmethod
+    def _provider_is_routable(
+        provider_id: str, spec: ProviderSpec, *, today: date | None = None
+    ) -> bool:
+        """True when an enabled provider has models and passes the quota metadata guard."""
+        return (
+            spec.enabled
+            and bool(spec.models)
+            and provider_limits_issue(provider_id, spec, today=today) is None
+        )
+
+    def _metadata_excluded_providers(
+        self,
+        *,
+        ready_families: set[str] | None = None,
+        required_roles: set[str] | None = None,
+        allowed_models: set[str] | None = None,
+        today: date | None = None,
+    ) -> dict[str, list[str]]:
+        """Enabled providers excluded by quota metadata, grouped by state."""
+        current_date = today or date.today()
+        excluded: dict[str, list[str]] = {}
+        ready = ready_families or set()
+        roles = required_roles if required_roles is not None else CORE_DIVERSITY_ROLES
+        for provider_id, spec in self.config.providers.items():
+            if not spec.enabled:
+                continue
+            issue = provider_limits_issue(provider_id, spec, today=current_date)
+            if issue is None:
+                continue
+            candidate_models = [
+                model
+                for model in spec.models
+                if not allowed_models or model.id in allowed_models
+            ]
+            if required_roles is not None:
+                relevant = any(
+                    roles.intersection(model.roles) for model in candidate_models
+                )
+            else:
+                relevant = any(
+                    CORE_DIVERSITY_ROLES.intersection(model.roles)
+                    and model.family not in ready
+                    for model in candidate_models
+                )
+            if not relevant:
+                continue
+            state = classify_provider_limits_state(spec, issue, today=current_date)
+            excluded.setdefault(state, []).append(provider_id)
+        return excluded
+
     def _suggest_families(
-        self, ready: list[str], allowed: set[str] | None = None
+        self,
+        ready: list[str],
+        allowed: set[str] | None = None,
+        *,
+        today: date | None = None,
     ) -> str:
-        """Actionable fix hint distinguishing cooldown/quota/selection from missing keys."""
+        """Actionable fix hint distinguishing cooldown/quota/selection/metadata gaps."""
+        current_date = today or date.today()
         unconfigured: list[str] = []
         cooling_down: list[str] = []
         exhausted: list[str] = []
         deselected: list[str] = []
         seen_configured: set[str] = set()
         for provider_id, spec in self.config.providers.items():
-            if not spec.enabled:
-                continue
-            try:
-                validate_provider_limits(provider_id, spec)
-            except LimitsNotFilledError:
+            if not self._provider_is_routable(provider_id, spec, today=current_date):
                 continue
             has_key = provider_id in self._providers
             for model in spec.models:
                 if model.family in ready:
                     continue
-                if not {"solver", "critic"}.intersection(model.roles):
+                if not CORE_DIVERSITY_ROLES.intersection(model.roles):
                     continue
                 if not has_key:
                     if model.family not in unconfigured:
@@ -323,6 +381,18 @@ class ModelRouter:
                     elif model.family not in exhausted:
                         exhausted.append(model.family)
         unconfigured = [f for f in unconfigured if f not in seen_configured]
+        excluded_summary = format_metadata_exclusion_summary(
+            self._metadata_excluded_providers(
+                ready_families=set(ready),
+                allowed_models=allowed,
+                today=current_date,
+            )
+        )
+        metadata_note = (
+            f" Quota metadata excluded — {excluded_summary}."
+            if excluded_summary
+            else ""
+        )
         key_hint = (
             f"add a {' / '.join(unconfigured[:2])} key"
             if unconfigured
@@ -333,29 +403,47 @@ class ModelRouter:
             verb = "is" if len(cooling_down) == 1 else "are"
             return (
                 f"{names} {verb} cooling down after a rate limit "
-                f"(retry shortly, or {key_hint} to reach 3 families)."
+                f"(retry shortly, or {key_hint} to reach 3 families)." + metadata_note
             )
         if exhausted:
             names = ", ".join(exhausted[:2])
             return (
                 f"{names} daily quota is exhausted "
-                f"(wait for reset, or {key_hint} to reach 3 families)."
+                f"(wait for reset, or {key_hint} to reach 3 families)." + metadata_note
             )
         if deselected:
             names = ", ".join(deselected[:2])
-            return f"Re-enable {names} in model selection to reach 3 families."
+            return (
+                f"Re-enable {names} in model selection to reach 3 families."
+                + metadata_note
+            )
         if unconfigured:
-            return f"Add a {' / '.join(unconfigured[:2])} key to reach 3 families."
+            return (
+                f"Add a {' / '.join(unconfigured[:2])} key to reach 3 families."
+                + metadata_note
+            )
+        if excluded_summary:
+            return (
+                "No additional fresh providers are available; update verified "
+                f"quota metadata in models.yaml to add model families ({excluded_summary}). "
+                "Each provider also needs a saved API key."
+            )
         return "Add another provider key to reach 3 families."
 
-    def diversity_gate(self, allowed_models: set[str] | None = None) -> DiversityGate:
+    def diversity_gate(
+        self,
+        allowed_models: set[str] | None = None,
+        *,
+        today: date | None = None,
+    ) -> DiversityGate:
         """Count DISTINCT usable families right now (PRD D3).
 
         Usable means: provider enabled, key present (in this router),
-        limits filled (else the provider never joined this router), model
-        not in cooldown/exhausted, and inside the user's model selection
-        when one is given. The same family on two providers counts once.
+        limits fresh and filled, model not in cooldown/exhausted, and inside
+        the user's model selection when one is given. The same family on two
+        providers counts once.
         """
+        current_date = today if today is not None else date.today()
         allowed = set(allowed_models) if allowed_models else set()
         families: list[str] = []
         usable_providers: set[str] = set()
@@ -365,12 +453,14 @@ class ModelRouter:
                 spec = self.config.providers[provider_id]
             except KeyError:
                 continue
+            if not self._provider_is_routable(provider_id, spec, today=current_date):
+                continue
             for model in spec.models:
                 if allowed and model.id not in allowed:
                     continue
                 if not self._usable_model(provider_id, model.id):
                     continue
-                core_roles = {"solver", "critic"}.intersection(model.roles)
+                core_roles = CORE_DIVERSITY_ROLES.intersection(model.roles)
                 if not core_roles:
                     continue
                 usable_providers.add(provider_id)
@@ -380,13 +470,26 @@ class ModelRouter:
         ok_at = FAMILY_GATE_THRESHOLDS["ok"]
         warn_at = FAMILY_GATE_THRESHOLDS["warn"]
         count = len(families)
-        missing_roles = {"solver", "critic"} - roles_ready
+        missing_roles = CORE_DIVERSITY_ROLES - roles_ready
         if missing_roles:
             level = "BLOCKED"
+            excluded_summary = format_metadata_exclusion_summary(
+                self._metadata_excluded_providers(
+                    required_roles=missing_roles,
+                    allowed_models=allowed,
+                    today=current_date,
+                )
+            )
+            metadata_note = (
+                f" Quota metadata excluded — {excluded_summary}."
+                if excluded_summary
+                else ""
+            )
             reasons = [
                 "No usable model is available for the required "
                 + " and ".join(sorted(missing_roles))
                 + " role(s). Check saved API keys, verified quota limits, and model selection."
+                + metadata_note
             ]
         elif count >= ok_at:
             level = "OK"
@@ -398,15 +501,15 @@ class ModelRouter:
             reasons = [
                 f"Only {count} distinct solver/critic model families ready ({', '.join(families)}): "
                 "independent reasoning is weakened. "
-                + self._suggest_families(families, allowed)
+                + self._suggest_families(families, allowed, today=current_date)
             ]
         else:
             level = "BLOCKED"
             reasons = [
-                f"Only {count} distinct solver/critic model family"
-                f"{' is' if count == 1 else 'ies are'} ready ({', '.join(families) or 'none'}). "
+                f"Only {count} distinct solver/critic model "
+                f"{'family is' if count == 1 else 'families are'} ready ({', '.join(families) or 'none'}). "
                 "Assembly requires at least 2 distinct usable model families to run. "
-                + self._suggest_families(families, allowed)
+                + self._suggest_families(families, allowed, today=current_date)
             ]
         return DiversityGate(
             level=level,
@@ -417,9 +520,9 @@ class ModelRouter:
             reasons=reasons,
         )
 
-    def _enforce_minimum(self) -> None:
+    def _enforce_minimum(self, *, today: date | None = None) -> None:
         """Require two distinct usable solver/critic families before routing a team."""
-        gate = self.diversity_gate()
+        gate = self.diversity_gate(today=today)
         if gate.level == "BLOCKED" or gate.families_count < MIN_FAMILIES_TO_START:
             raise RuntimeError(
                 "Assembly requires at least 2 distinct usable model families. "
@@ -457,14 +560,16 @@ class ModelRouter:
             return True
         return any(self._usable_model(provider_id, model.id) for model in models)
 
-    def _affordable(self, time_budget_minutes: int) -> dict[str, bool]:
+    def _affordable(
+        self, time_budget_minutes: int, *, today: date | None = None
+    ) -> dict[str, bool]:
         """Providers able to afford a solve+critique pair for this budget.
 
         A missing or failed estimate is not evidence of available capacity;
         providers excluded by the quota metadata guard never reach this path.
         """
         try:
-            estimate = self.capacity_estimate(time_budget_minutes)
+            estimate = self.capacity_estimate(time_budget_minutes, today=today)
         except Exception:  # noqa: BLE001 — unknown capacity must not be called available
             return {pid: False for pid in self._providers}
         per_provider = estimate.get("per_provider", {})
@@ -473,11 +578,16 @@ class ModelRouter:
             for pid, calls in per_provider.items()
         }
 
-    def _role_models(self, role: str) -> list[tuple[str, str, str]]:
+    def _role_models(
+        self, role: str, *, today: date | None = None
+    ) -> list[tuple[str, str, str]]:
         """All (provider, model, family) offering a role, in catalog order."""
+        current_date = today if today is not None else date.today()
         candidates = []
         for provider_id, spec in self.config.providers.items():
             if provider_id not in self._providers:
+                continue
+            if not self._provider_is_routable(provider_id, spec, today=current_date):
                 continue
             for model in spec.models:
                 if role in model.roles:
@@ -489,6 +599,8 @@ class ModelRouter:
         role: str,
         time_budget_minutes: int = 5,
         allowed_families: list[str] | None = None,
+        *,
+        today: date | None = None,
     ) -> list[tuple[str, str, str]]:
         """Usable candidates: live, role-matching, unexhausted, affordable.
 
@@ -498,11 +610,13 @@ class ModelRouter:
         an empty pin-filtered pool is returned as-is so the caller can
         raise PinViolationError instead of substituting silently.
         """
-        affordable = self._affordable(time_budget_minutes)
+        current_date = today if today is not None else date.today()
+        affordable = self._affordable(time_budget_minutes, today=current_date)
+        role_models = self._role_models(role, today=current_date)
         usable = [
             (pid, mid, fam)
-            for pid, mid, fam in self._role_models(role)
-            if self._usable_model(pid, mid) and affordable.get(pid, True)
+            for pid, mid, fam in role_models
+            if self._usable_model(pid, mid) and affordable.get(pid, False)
         ]
         if allowed_families is not None:
             usable = [c for c in usable if c[2] in allowed_families]
@@ -510,7 +624,7 @@ class ModelRouter:
             return usable
         fallback = [
             (pid, mid, fam)
-            for pid, mid, fam in self._role_models(role)
+            for pid, mid, fam in role_models
             if self._usable_model(pid, mid)
         ]
         if allowed_families is not None:
@@ -521,7 +635,9 @@ class ModelRouter:
             )
         return fallback
 
-    def capacity_estimate(self, time_budget_minutes: int = 3) -> dict[str, object]:
+    def capacity_estimate(
+        self, time_budget_minutes: int = 3, *, today: date | None = None
+    ) -> dict[str, object]:
         """Affordable calls per provider for the planner (WORKFLOW capacity rule).
 
         Per quota bucket: calls_now = min(rpm × minutes, rpd remaining,
@@ -530,15 +646,21 @@ class ModelRouter:
         share one bucket and are counted once). Unknown limits yield None
         (unlimited-for-planning, not zero).
         """
+        current_date = today if today is not None else date.today()
         per_provider: dict[str, int | None] = {}
         for provider_id in self._providers:
+            spec = self.config.providers.get(provider_id)
+            if spec is None or not self._provider_is_routable(
+                provider_id, spec, today=current_date
+            ):
+                continue
             fingerprint = self._fingerprints.get(provider_id)
             if fingerprint is None:
                 per_provider[provider_id] = None
                 continue
             try:
                 buckets: dict[str, dict[str, Any]] = {}
-                for model in self.config.providers[provider_id].models:
+                for model in spec.models:
                     remaining = self._limiter.remaining(
                         provider_id, fingerprint, model.id
                     )
@@ -580,11 +702,16 @@ class ModelRouter:
         first model). Counts only — fingerprints and raw keys never leave
         the router. Unknown limits stay None (unlimited-for-planning).
         """
+        today = date.today()
         snapshot: list[dict[str, Any]] = []
         for provider_id in self._providers:
             try:
                 spec = self.config.providers.get(provider_id)
-                models = spec.models if spec is not None else []
+                if spec is None or not self._provider_is_routable(
+                    provider_id, spec, today=today
+                ):
+                    continue
+                models = spec.models
                 fingerprint = self._fingerprints.get(provider_id)
                 seen_buckets: set[str] = set()
                 for model in models:
@@ -624,26 +751,13 @@ class ModelRouter:
                             "cooldown_seconds": cooldown_seconds,
                         }
                     )
-                if not models:
-                    snapshot.append(
-                        {
-                            "provider": provider_id,
-                            "model": "",
-                            "scope": "model",
-                            "rpm_limit": None,
-                            "rpd_remaining": None,
-                            "tpm_limit": None,
-                            "tpd_remaining": None,
-                            "cooldown_seconds": 0.0,
-                        }
-                    )
             except Exception:  # noqa: BLE001, S110 — quota must never break planning
                 pass
         return snapshot
 
-    def available_families(self) -> list[str]:
+    def available_families(self, *, today: date | None = None) -> list[str]:
         """Distinct live solver/critic families, respecting model quota state."""
-        return list(self.diversity_gate().families_ready)
+        return list(self.diversity_gate(today=today).families_ready)
 
     def route_team(
         self,
@@ -663,7 +777,8 @@ class ModelRouter:
           those families; a role with zero pinned candidates raises
           PinViolationError instead of substituting silently.
         """
-        self._enforce_minimum()
+        today = date.today()
+        self._enforce_minimum(today=today)
         allowed = normalize_allowed_families(allowed_families)
         specs = [
             {
@@ -672,7 +787,7 @@ class ModelRouter:
             }
             for member in team
         ]
-        available = self.available_families()
+        available = self.available_families(today=today)
         warnings: list[str] = []
         degraded = False
         if len(available) == 2:
@@ -694,12 +809,14 @@ class ModelRouter:
         for index in order:
             agent_type = specs[index]["agent_type"]
             forbid = set(solver_families) if agent_type == "critic" else set()
-            candidates = self._candidates(agent_type, time_budget_minutes, allowed)
+            candidates = self._candidates(
+                agent_type, time_budget_minutes, allowed, today=today
+            )
             decision = self._pick(agent_type, candidates, used_families, forbid)
             if decision is None:
                 if allowed is not None:
                     raise pin_error_for_role(agent_type, allowed)
-                decision = self._last_resort(agent_type)
+                decision = self._last_resort(agent_type, today=today)
                 warnings.append(
                     f"No usable {agent_type} model available; "
                     f"fell back to {decision.provider_name}/{decision.model}."
@@ -777,18 +894,27 @@ class ModelRouter:
             reason=reason,
         )
 
-    def _last_resort(self, agent_type: str) -> RoutingDecision:
-        """First model of the first live provider (catalog order)."""
-        provider_id = next(iter(self._providers))
-        model_id = self.config.providers[provider_id].models[0].id
-        return RoutingDecision(
-            provider=self._providers[provider_id],
-            model=model_id,
-            provider_name=provider_id,
-            family=self._family_of(provider_id, model_id),
-            role=agent_type,
-            reason="last resort: first live model",
-        )
+    def _last_resort(
+        self, agent_type: str, *, today: date | None = None
+    ) -> RoutingDecision:
+        """First model of the first live routable provider (catalog order)."""
+        current_date = today if today is not None else date.today()
+        for provider_id in self._providers:
+            spec = self.config.providers.get(provider_id)
+            if spec is None or not self._provider_is_routable(
+                provider_id, spec, today=current_date
+            ):
+                continue
+            model_id = spec.models[0].id
+            return RoutingDecision(
+                provider=self._providers[provider_id],
+                model=model_id,
+                provider_name=provider_id,
+                family=self._family_of(provider_id, model_id),
+                role=agent_type,
+                reason="last resort: first live model",
+            )
+        raise RuntimeError("No routable model provider is available.")
 
     def _model_load(self, provider_id: str, model_id: str) -> float:
         """Normalized utilization (0..1+) of this model bucket; lower is better.
@@ -904,14 +1030,20 @@ class ModelRouter:
         """
         if not self._providers:
             raise RuntimeError("No usable model providers are available for routing.")
+        today = date.today()
         allowed = normalize_allowed_families(allowed_families)
 
+        prefer_spec = (
+            self.config.providers.get(prefer_provider) if prefer_provider else None
+        )
         if (
             prefer_provider
             and prefer_provider in self._providers
+            and prefer_spec is not None
             and self._usable(prefer_provider)
+            and self._provider_is_routable(prefer_provider, prefer_spec, today=today)
         ):
-            spec = self.config.providers[prefer_provider]
+            spec = prefer_spec
             model = next(
                 (m for m in spec.models if agent_type in m.roles),
                 spec.models[0] if spec.models else None,
@@ -921,8 +1053,8 @@ class ModelRouter:
                 and (allowed is None or model.family in allowed)
                 and self._usable_model(prefer_provider, model.id)
             ):
-                affordable = self._affordable(time_budget_minutes)
-                if affordable.get(prefer_provider, True):
+                affordable = self._affordable(time_budget_minutes, today=today)
+                if affordable.get(prefer_provider, False):
                     return RoutingDecision(
                         provider=self._providers[prefer_provider],
                         model=model.id,
@@ -932,7 +1064,9 @@ class ModelRouter:
                         reason=f"requested provider offers {agent_type}",
                     )
 
-        candidates = self._candidates(agent_type, time_budget_minutes, allowed)
+        candidates = self._candidates(
+            agent_type, time_budget_minutes, allowed, today=today
+        )
         if candidates:
             provider_id, model_id, family = candidates[0]
             return RoutingDecision(
@@ -945,7 +1079,7 @@ class ModelRouter:
             )
         if allowed is not None:
             raise pin_error_for_role(agent_type, allowed)
-        decision = self._last_resort(agent_type)
+        decision = self._last_resort(agent_type, today=today)
         logger.warning(f"Router  │ {decision.reason} for {agent_type}")
         return decision
 
@@ -953,9 +1087,10 @@ class ModelRouter:
         self, allowed_families: list[str] | None = None
     ) -> RoutingDecision:
         """Route specifically for the Planner (cheap classification call)."""
-        self._enforce_minimum()
+        today = date.today()
+        self._enforce_minimum(today=today)
         allowed = normalize_allowed_families(allowed_families)
-        candidates = self._candidates("planner", allowed_families=allowed)
+        candidates = self._candidates("planner", allowed_families=allowed, today=today)
         if candidates:
             provider_id, model_id, family = candidates[0]
             return RoutingDecision(
@@ -968,6 +1103,6 @@ class ModelRouter:
             )
         if allowed is not None:
             raise pin_error_for_role("planner", allowed)
-        decision = self._last_resort("planner")
+        decision = self._last_resort("planner", today=today)
         logger.warning(f"Router  │ {decision.reason} for planner")
         return decision

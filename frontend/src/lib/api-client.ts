@@ -184,6 +184,8 @@ export class ApiClient {
       selection: ModelSelection
       usage: UsageEntry[]
       signal?: AbortSignal
+      /** Called right before the request, once the desktop app has its ticket. If it throws, nothing is sent. */
+      beforeSend?: () => void
     },
     onEvent: (event: RunStreamEvent) => void
   ): Promise<{
@@ -205,6 +207,7 @@ export class ApiClient {
       streamUrl = `${grant.apiUrl}/api/run`
       extraHeaders["X-Assembly-Token"] = runTicket
     }
+    args.beforeSend?.()
     const response = await fetch(streamUrl, {
       method: "POST",
       headers: this.headers(extraHeaders),
@@ -248,7 +251,11 @@ export class ApiClient {
     let errorClass: string | undefined
     let message: string | undefined
     for (;;) {
-      const { done, value } = await reader.read()
+      const { done, value } = await reader.read().catch((error: unknown) => {
+        // The run has ended: closing a stream that hangs here loses nothing.
+        if (finished) return { done: true, value: undefined }
+        throw error
+      })
       if (done) break
       buffer += decoder.decode(value, { stream: true })
       const parts = buffer.split("\n\n")
@@ -276,6 +283,19 @@ export class ApiClient {
       )
     }
     return { status, usage, stage, errorCode, errorClass, message }
+  }
+
+  /** Cancel a streamed run without closing its stream, so its last events still arrive. */
+  static async cancelRun(runId: string): Promise<void> {
+    if (isDesktopTauriRuntime()) {
+      await desktopBackendRequest({ op: "run_cancel", run_id: runId })
+      return
+    }
+    const response = await fetch(`${env.apiUrl}/api/run/${encodeURIComponent(runId)}/cancel`, {
+      method: "POST",
+      headers: this.headers(),
+    })
+    if (!response.ok) throw new Error(`Cancel failed: ${response.status}`)
   }
 
   static async cancelExecution(id: string): Promise<{ status: string }> {

@@ -11,11 +11,13 @@ This is the core of Assembly (PRD Section 9.2).
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
+from functools import partial
 from urllib.parse import urlsplit
 
 from src.agents.base_agent import (
     AgentOutput,
     FAILED_POSITION,
+    BaseAgent,
     is_successful_output,
     AgentValidationError,
 )
@@ -87,6 +89,20 @@ def cap_label_for_degraded(label: str, degraded: bool) -> str:
     return label
 
 
+# Longest wait for the progress callback to deliver one event, so that it
+# cannot use up the time reserved for synthesis. The desktop callback has its
+# own shorter limit per socket; this is the backstop.
+PROGRESS_SEND_SECONDS = 3.0
+
+
+def uses_no_sources_blend(
+    report: ConsensusReport, *, needs_research: bool, has_sources: bool
+) -> bool:
+    """True when the final score leaves evidence out of the weighted formula."""
+    evidence_quality = float((report.factors or {}).get("evidence_quality", 0.0) or 0.0)
+    return not (needs_research or has_sources or evidence_quality > 0.0)
+
+
 def effective_consensus_score(
     report: ConsensusReport,
     *,
@@ -101,11 +117,12 @@ def effective_consensus_score(
     (Moderate). Blend confidence, agreement, and contradiction-freedom instead,
     while capping low-confidence runs so uncertain teams stay in Low.
     """
-    factors = report.factors or {}
-    evidence_quality = float(factors.get("evidence_quality", 0.0) or 0.0)
-    if needs_research or has_sources or evidence_quality > 0.0:
+    if not uses_no_sources_blend(
+        report, needs_research=needs_research, has_sources=has_sources
+    ):
         return report.score
 
+    factors = report.factors or {}
     conf = float(factors.get("calibrated_confidence", report.average_confidence) or 0.0)
     agree = float(factors.get("agreement", 0.0) or 0.0)
     contra_free = 1.0 - float(factors.get("contradiction_ratio", 0.0) or 0.0)
@@ -556,7 +573,8 @@ class Orchestrator:
         an expired deadline instead falls through to synthesis with
         whatever positions exist.
         """
-        logger.info(f"═══ EXECUTION START: {execution_id} ═══")
+        # Logs show only the start of the ID: a web run's full ID can cancel it.
+        logger.info(f"═══ EXECUTION START: {execution_id[:8]}... ═══")
         logger.info(f"Question chars: {len(question)}")
         logger.info(f"Budget: {time_budget_minutes} minutes")
         if allowed_families is not None:
@@ -675,6 +693,32 @@ class Orchestrator:
             state_machine.transition(state)
             return await emit_event(event_type, payload)
 
+        # Latest counts per (round, kind); the finished event replaces the
+        # started one, so the completion summary holds one entry per round.
+        critique_activity: dict[tuple[int, str], dict] = {}
+
+        async def emit_critique_activity(
+            round_number: int, kind: str, counts: dict[str, int]
+        ) -> None:
+            """critique.activity: real agent-to-agent critique calls."""
+            entry = {"round": round_number, "kind": kind, **counts}
+            critique_activity[(round_number, kind)] = entry
+            await emit_event(ProgressEventType.CRITIQUE_ACTIVITY, entry)
+
+        def consensus_breakdown(report: ConsensusReport) -> dict:
+            """Engine factors plus the weights that were applied to them."""
+            weights = consensus_engine.config
+            return {
+                "factors": report.factors or None,
+                "weights": {
+                    "agreement": weights.w_agreement,
+                    "confidence": weights.w_confidence,
+                    "evidence": weights.w_evidence,
+                    "contradiction": weights.w_contradiction,
+                    "stability": weights.w_stability,
+                },
+            }
+
         async def emit_consensus(report, round_number: int) -> None:
             """consensus.updated + timer.tick + disagreement deltas, in order."""
             nonlocal open_disagreement_keys, quota_warned, disagreements_resolved
@@ -682,6 +726,7 @@ class Orchestrator:
                 ProgressEventType.CONSENSUS_UPDATED,
                 {
                     "score": report.score,
+                    **consensus_breakdown(report),
                     "new_info_rate": report.new_info_rate,
                     "decision": report.decision,
                     "reason": report.reason,
@@ -1295,6 +1340,11 @@ class Orchestrator:
                             agent_manager,
                             timeout_s=deadline.timeout_for_call(),
                             attachment_context=attachment_context,
+                            on_critique_activity=partial(
+                                emit_critique_activity,
+                                round_number,
+                                "adversarial",
+                            ),
                         )
                     except TimeoutError:
                         logger.warning(
@@ -1377,31 +1427,34 @@ class Orchestrator:
                     (consensus_result.factors or {}).get("contradiction_ratio", 0.0)
                     or 0.0
                 )
-                outputs = await debate_manager.run_debate_round(
-                    agents=agents,
-                    current_outputs=outputs,
-                    question=question,
-                    round_number=round_number,
-                    timeout_s=deadline.timeout_for_call(),
-                    attachment_context=attachment_context,
-                )
-                budget.record_debate_round()
 
                 # Debate critiques bypass the manager retry path, so record
-                # this round's transport failures here (carry-forwards with
-                # failed_round == round_number) for the breaker, per-run
-                # and cross-run alike.
-                agents_by_id = {a.agent_id: a for a in agents}
-                for o in outputs:
-                    if o.failed_round == round_number:
-                        failed_agent = agents_by_id.get(o.agent_id)
-                        if failed_agent is not None:
-                            agent_manager.breaker.record_failure(
-                                failed_agent.model, failed_agent.agent_type
-                            )
-                            cross_run_health().record_failure(
-                                failed_agent.model, failed_agent.agent_type
-                            )
+                # this round's transport failures here for the breaker,
+                # per-run and cross-run alike.
+                def record_agent_failure(agent: BaseAgent) -> None:
+                    agent_manager.breaker.record_failure(agent.model, agent.agent_type)
+                    cross_run_health().record_failure(agent.model, agent.agent_type)
+
+                try:
+                    outputs = await debate_manager.run_debate_round(
+                        agents=agents,
+                        current_outputs=outputs,
+                        question=question,
+                        round_number=round_number,
+                        timeout_s=deadline.timeout_for_call(),
+                        attachment_context=attachment_context,
+                        on_critique_activity=partial(
+                            emit_critique_activity, round_number, "debate"
+                        ),
+                        on_agent_failed=record_agent_failure,
+                    )
+                    budget.record_debate_round()
+                finally:
+                    # Also when cancelled, so calls that had already ended keep
+                    # their outcome instead of the started event's zeros.
+                    await emit_critique_activity(
+                        round_number, "debate", debate_manager.last_critique_activity
+                    )
                 await emit_breaker_trips()
 
                 # Aggregate token usage from debate round (fresh calls only;
@@ -1545,11 +1598,19 @@ class Orchestrator:
                 needs_research=bool(plan.needs_research),
                 has_sources=has_team_sources,
             )
-            if abs(final_consensus_score - consensus_result.score) >= 1e-4:
+            # Decided by the formula used, not by whether the number changed:
+            # both formulas can give the same score.
+            if uses_no_sources_blend(
+                consensus_result,
+                needs_research=bool(plan.needs_research),
+                has_sources=has_team_sources,
+            ):
                 await emit_event(
                     ProgressEventType.CONSENSUS_UPDATED,
                     {
                         "score": final_consensus_score,
+                        **consensus_breakdown(consensus_result),
+                        "score_basis": "no_sources",
                         "new_info_rate": consensus_result.new_info_rate,
                         "decision": consensus_result.decision,
                         "reason": consensus_result.reason,
@@ -1866,6 +1927,7 @@ class Orchestrator:
                         "disagreements_resolved"
                     ),
                     "verification": result.verification,
+                    "critique_activity": list(critique_activity.values()),
                     "degraded": result.degraded,
                     "warnings": result.warnings,
                     "missing_roles": result.missing_roles,
@@ -1873,7 +1935,7 @@ class Orchestrator:
             )
 
             logger.info(
-                f"═══ EXECUTION COMPLETE: {execution_id} ═══\n"
+                f"═══ EXECUTION COMPLETE: {execution_id[:8]}... ═══\n"
                 f"    Consensus: {final_consensus_score:.0%}\n"
                 f"    Agents: {len(agents)}\n"
                 f"    Debate rounds: {round_number}\n"
@@ -1894,7 +1956,7 @@ class Orchestrator:
             # the failure path (workspace + per-request keys) but re-raise
             # so the bench records a PinViolation instead of a generic
             # failure. Unreachable in production (pins are bench-only).
-            logger.error(f"═══ EXECUTION PIN-VIOLATION: {execution_id} ═══")
+            logger.error(f"═══ EXECUTION PIN-VIOLATION: {execution_id[:8]}... ═══")
             workspace.cleanup(execution_id)
             if key_store is not None:
                 key_store.clear()
@@ -1902,7 +1964,7 @@ class Orchestrator:
         except asyncio.CancelledError:
             # User cancellation (API cancel endpoint or deadline flag):
             # no new work, keys wiped, state CANCELLED from anywhere.
-            logger.info(f"═══ EXECUTION CANCELLED: {execution_id} ═══")
+            logger.info(f"═══ EXECUTION CANCELLED: {execution_id[:8]}... ═══")
             try:
                 if not state_machine.terminal:
                     state_machine.transition(ExecState.CANCELLED)
@@ -1937,8 +1999,8 @@ class Orchestrator:
             # Server side keeps the full (masked) error; clients get a
             # generic message — exception text may carry provider details.
             logger.error(
-                "═══ EXECUTION FAILED: %s (error_type=%s) ═══",
-                execution_id,
+                "═══ EXECUTION FAILED: %s... (error_type=%s) ═══",
+                execution_id[:8],
                 type(e).__name__,
             )
             await emit_event(
@@ -2045,6 +2107,7 @@ class Orchestrator:
         agent_manager=None,
         timeout_s: float | None = None,
         attachment_context: str = "",
+        on_critique_activity: Callable[[dict[str, int]], Awaitable[None]] | None = None,
     ):
         """One WORKFLOW 5b strike: a different-family critic attacks the consensus.
 
@@ -2079,8 +2142,47 @@ class Orchestrator:
                 "assuming the consensus is wrong",
             },
         )
+
+        # The strike reviews peers' answers; with none there is no critique.
+        has_peers = any(
+            o.agent_id != critic.agent_id and _output_succeeded(o) for o in outputs
+        )
+
+        async def report_critique(completed: int = 0, failed: int = 0) -> None:
+            if on_critique_activity is not None and has_peers:
+                await on_critique_activity(
+                    {
+                        "attempted": 1,
+                        "completed": completed,
+                        "failed": failed,
+                        "independent_reruns": 0,
+                    }
+                )
+
+        # Runs alongside the strike: the critic's call has begun by the time the
+        # attempt is reported, and it never waits for event delivery.
+        started = asyncio.create_task(report_critique())
+
+        async def report_outcome(completed: int = 0, failed: int = 0) -> None:
+            # The started event comes first, but delivery is best effort: a
+            # blocked subscriber must not hold up recovery or synthesis.
+            try:
+                await asyncio.wait({started}, timeout=PROGRESS_SEND_SECONDS)
+            finally:
+                # Also when the run is cancelled during the wait: the strike has
+                # ended, so its outcome is still reported before the run closes.
+                started.cancel()
+                try:
+                    async with asyncio.timeout(PROGRESS_SEND_SECONDS):
+                        await report_critique(completed=completed, failed=failed)
+                except TimeoutError:
+                    logger.warning(
+                        "Orchestrator │ Critique outcome not delivered in time; "
+                        "continuing"
+                    )
+
         try:
-            if timeout_s is None:
+            async with asyncio.timeout(timeout_s):
                 new_outputs, report = await consensus_engine.adversarial_round(
                     critic,
                     question,
@@ -2090,20 +2192,10 @@ class Orchestrator:
                     quota_ok=not budget.is_token_limited(),
                     planned_agent_count=len(agents),
                 )
-            else:
-                async with asyncio.timeout(timeout_s):
-                    new_outputs, report = await consensus_engine.adversarial_round(
-                        critic,
-                        question,
-                        outputs,
-                        round_number,
-                        time_for_round=budget.has_time_for_debate(),
-                        quota_ok=not budget.is_token_limited(),
-                        planned_agent_count=len(agents),
-                    )
         except TimeoutError:
             # Let the caller route directly to synthesis; falling back to a
             # normal debate round here could consume the reserved final window.
+            await report_outcome(failed=1)
             raise
         except Exception as e:  # noqa: BLE001 — a failed strike must not kill the run
             logger.error(
@@ -2118,21 +2210,37 @@ class Orchestrator:
                         critic.model, critic.agent_type
                     )
                     cross_run_health().record_failure(critic.model, critic.agent_type)
+            # After the failure is recorded, so a cancelled send cannot lose it.
+            await report_outcome(failed=1)
             return None
-        challenge = next(
-            (o for o in new_outputs if o.agent_id == critic.agent_id), None
-        )
-        return new_outputs, report, challenge
+        else:
+            challenge = next(
+                (o for o in new_outputs if o.agent_id == critic.agent_id), None
+            )
+            if _output_succeeded(challenge):
+                await report_outcome(completed=1)
+            else:
+                await report_outcome(failed=1)
+            return new_outputs, report, challenge
+        finally:
+            # Only still pending when the run was cancelled.
+            started.cancel()
+            await asyncio.gather(started, return_exceptions=True)
 
     async def _send_event(
         self,
         callback: Callable[[dict], Awaitable[None]] | None,
         event: dict,
     ):
-        """Forward a recorder-built wire event to the frontend callback."""
+        """Forward a recorder-built wire event to the frontend callback.
+
+        Bounded by ``PROGRESS_SEND_SECONDS`` so a stalled subscriber delays
+        the run briefly instead of blocking it.
+        """
         if callback:
             try:
-                await callback(event)
+                async with asyncio.timeout(PROGRESS_SEND_SECONDS):
+                    await callback(event)
             except Exception as e:  # noqa: BLE001 — a broken callback must not kill the run
                 logger.error(
                     "Orchestrator │ Progress callback failed (type=%s)",

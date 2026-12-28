@@ -45,7 +45,7 @@ Both `desktop/public/` and `desktop/src-tauri/binaries/` are gitignored generate
 - **Data Directory**: The application data, including the `assembly.db` SQLite database (which stores conversation history and execution records), is located at:
   `%LOCALAPPDATA%\Assembly\Assembly\assembly.db`
   *(e.g., `C:\Users\<username>\AppData\Local\Assembly\Assembly\assembly.db`)*
-- **API Keys**: The supported **browser** workspace stores new keys in the local browser profile using IndexedDB with a localStorage fallback, without application-level encryption or a passphrase. In **desktop mode**, Settings (`/settings`) and `/models` key management are **temporarily gated off** (displaying an explanatory notice) so browser-profile key storage and OS-keyring bulk deletion are not exposed until [#93](https://github.com/anubhab7105/Assembly/issues/93) integrates Windows Credential Manager (`src/core/keystore.py`). Do not expect Credential Manager entries until `#93` lands and is verified on a clean Windows VM.
+- **API Keys**: The supported **browser** workspace stores new keys in the local browser profile using IndexedDB with a localStorage fallback, by default without application-level encryption or a passphrase. The user can add a passphrase in Settings to encrypt them. In **desktop mode**, Settings (`/settings`) and `/models` key management are **temporarily gated off** (displaying an explanatory notice) so browser-profile key storage and OS-keyring bulk deletion are not exposed until [#93](https://github.com/anubhab7105/Assembly/issues/93) integrates Windows Credential Manager (`src/core/keystore.py`). Do not expect Credential Manager entries until `#93` lands and is verified on a clean Windows VM.
 - **Logs**:
   - The Python sidecar logs its output to standard output (`stdout`). 
   - If the backend fails to start, the splash screen will capture the logs and provide a "Show Logs" link for debugging.
@@ -56,7 +56,7 @@ Both `desktop/public/` and `desktop/src-tauri/binaries/` are gitignored generate
 When uninstalling the application via "Add or Remove Programs":
 - **Application Files**: The installed binaries and frontend assets in `C:\Program Files\Assembly` will be removed.
 - **History & Data**: Two separate stores exist. The backend SQLite database (`%LOCALAPPDATA%\Assembly\Assembly\assembly.db`) stores backend execution records and is **retained** by default on uninstall. However, the **History UI** (`DesktopStorage` in `frontend/src/lib/storage.ts`) reads and exports from client-side **WebView profile storage** (IndexedDB / `localStorage`), **not** from SQLite. Clearing or losing the WebView profile clears the History UI even when `assembly.db` remains — export History from the History view before clearing the WebView profile.
-- **API Keys**: The browser workspace stores new keys as unencrypted local browser-profile values. Desktop Settings/Models key management is temporarily gated off until `#93` integrates Windows Credential Manager; Credential Manager entries should only be expected for keys explicitly written through the keyring adapter.
+- **API Keys**: The browser workspace stores new keys as local browser-profile values, unencrypted unless the user adds a passphrase. Desktop Settings/Models key management is temporarily gated off until `#93` integrates Windows Credential Manager; Credential Manager entries should only be expected for keys explicitly written through the keyring adapter.
 
 ## SmartScreen and Code Signing
 

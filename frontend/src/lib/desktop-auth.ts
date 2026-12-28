@@ -61,6 +61,7 @@ export type DesktopOperation =
   | { op: "keys_clear" }
   | { op: "keys_test"; body: Record<string, unknown> }
   | { op: "execution_cancel"; execution_id: string }
+  | { op: "run_cancel"; run_id: string }
 
 const LOOPBACK_URL_RE = /^http:\/\/127\.0\.0\.1:(\d{1,5})$/
 const EXECUTION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
