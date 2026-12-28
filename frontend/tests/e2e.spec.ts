@@ -391,6 +391,75 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
   })
 
 
+  for (const [place, path, label, buttonName] of [
+    ["history page", "/history", "Import Assembly history JSON", "Import"],
+    ["sidebar", "/chat", "Import history JSON file", "Import history"],
+  ]) {
+    test(`importing from the ${place} asks first, and cancelling changes nothing`, async ({ page }) => {
+      const run = (id: string, question: string) => ({
+        id, question, answer: "Imported answer.", status: "completed", created_at: "2026-12-01T10:00:00.000Z", minutes: 5,
+      })
+      const choose = (name: string, content: string) =>
+        page.getByLabel(label).setInputFiles({ name, mimeType: "application/json", buffer: Buffer.from(content) })
+      const backup = JSON.stringify({ version: 1, history: [run("a", "First imported?"), run("b", "Second imported?")], usage: [] })
+      const imported = page.getByText("First imported?").first()
+      const dialog = page.getByRole("dialog", { name: "Import this history file?" })
+      const showRuns = async () => {
+        await expect(page.getByRole("button", { name: /^Import/ }).first()).toBeVisible({ timeout: 15000 })
+        // The sidebar's list is folded at first.
+        if (place === "sidebar") await page.locator("button[aria-expanded=false]", { hasText: "History" }).click()
+      }
+
+      // Records the size of everything that is read as text.
+      await page.addInitScript(() => {
+        const reads: number[] = []
+        const text = Blob.prototype.text
+        Blob.prototype.text = function () {
+          reads.push(this.size)
+          return text.call(this)
+        }
+        Object.assign(window, { reads })
+      })
+      await page.goto(path)
+      await showRuns()
+      // Shown once the page is interactive; a file chosen earlier is not noticed.
+      await expect(page.getByText(/No saved investigations|Nothing|No runs/i).first()).toBeVisible()
+      const button = page.getByRole("button", { name: buttonName, exact: true })
+      await button.focus()
+      await choose("history.json", backup)
+      await expect(dialog).toContainText("This file has 2 runs. 2 will be merged")
+      await dialog.getByRole("button", { name: "Cancel" }).click()
+      await expect(dialog).toHaveCount(0)
+      await expect(button).toBeFocused()
+      await page.reload()
+      await showRuns()
+      await expect(page.getByText(/No saved investigations|Nothing|No runs/i).first()).toBeVisible()
+      await expect(imported).toHaveCount(0)
+
+      const tooLarge = 6 * 1024 * 1024
+      await choose("large.json", JSON.stringify({ notes: "x".repeat(tooLarge) }))
+      await expect(page.getByText(/too large to import/)).toBeVisible()
+      await expect(dialog).toHaveCount(0)
+      const reads = await page.evaluate(() => (window as unknown as { reads: number[] }).reads)
+      expect(Math.max(...reads)).toBeLessThan(tooLarge)
+
+      await choose("history.json", "{nope")
+      await expect(page.getByText(/isn't valid JSON/)).toBeVisible()
+      await expect(dialog).toHaveCount(0)
+
+      // The same file can be chosen again.
+      await button.focus()
+      await choose("history.json", backup)
+      await dialog.getByRole("button", { name: "Import 2 runs" }).click()
+      await expect(page.getByText("2 runs added.")).toBeVisible()
+      await expect(button).toBeFocused()
+      await expect(imported).toBeVisible()
+      await page.reload()
+      await showRuns()
+      await expect(imported).toBeVisible()
+    })
+  }
+
   test("supported attachments show a removable chip before a run", async ({ page }) => {
     await page.goto("/chat")
 

@@ -257,6 +257,8 @@ export class ApiClient {
       selection: ModelSelection
       usage: UsageEntry[]
       signal?: AbortSignal
+      /** Called right before the request, once the desktop app has its ticket. If it throws, nothing is sent. */
+      beforeSend?: () => void
     },
     onEvent: (event: RunStreamEvent) => void
   ): Promise<{
@@ -278,6 +280,7 @@ export class ApiClient {
       streamUrl = `${grant.apiUrl}/api/run`
       extraHeaders["X-Assembly-Token"] = runTicket
     }
+    args.beforeSend?.()
     const response = await fetch(streamUrl, {
       method: "POST",
       headers: this.headers(extraHeaders),
