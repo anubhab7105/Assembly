@@ -533,7 +533,9 @@ export function summarizeEvidenceState(
     totalAssessments,
   }
 
-  if (sourcesCited === 0 && totalAssessments === 0) {
+  const explicitlyNoExternalSources =
+    verification?.sources_cited === 0 || verification?.external_sources_used === false
+  if (explicitlyNoExternalSources && sourcesCited === 0 && totalAssessments === 0) {
     return {
       ...base,
       tone: "none",
@@ -596,6 +598,9 @@ export function summarizeEvidenceState(
     ...base,
     tone: "not_assessed",
     shortLabel: "Not assessed",
-    detail: "Claim-level support has not been assessed for these cited sources.",
+    detail:
+      sourcesCited > 0
+        ? "Claim-level support has not been assessed for these cited sources."
+        : "Claim-level support has not been assessed for this run.",
   }
 }

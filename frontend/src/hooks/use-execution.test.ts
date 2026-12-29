@@ -1485,4 +1485,30 @@ describe("useExecution hook", () => {
     expect(normalized?.[1]?.reason).toBe("r".repeat(200))
   })
 
+  it("keeps legacy records with missing source metadata as Not assessed and reserves No external sources for explicit zero", () => {
+    const legacyNoSourcesField = executionStateFromHistory({
+      id: "hist_legacy_no_sources",
+      question: "Legacy Q",
+      answer: "Answer citing [1].\n\n### Sources\n1. [Doc](https://old.example/doc)",
+      status: "completed",
+      created_at: new Date().toISOString(),
+      minutes: 5,
+    })
+    const legacySummary = summarizeEvidenceState(
+      legacyNoSourcesField.summary?.verification,
+      legacyNoSourcesField.claimAssessments,
+      legacyNoSourcesField.sources.length,
+    )
+    expect(legacySummary.tone).toBe("not_assessed")
+    expect(legacySummary.shortLabel).toBe("Not assessed")
+
+    const explicitZero = summarizeEvidenceState(
+      { sources_cited: 0, external_sources_used: false },
+      [],
+      0,
+    )
+    expect(explicitZero.tone).toBe("none")
+    expect(explicitZero.shortLabel).toBe("No external sources")
+  })
+
 })
