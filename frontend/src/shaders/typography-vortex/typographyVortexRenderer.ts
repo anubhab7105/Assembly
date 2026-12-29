@@ -1,3 +1,5 @@
+import { startVisibleLoop } from "@/lib/visible-loop";
+
 export type TypographyVortexMode = "dark" | "light";
 
 export type TypographyVortexOptions = {
@@ -90,9 +92,6 @@ export function createTypographyVortexRenderer(
   let lastAmbientSpawn = 0;
   let lastTime = 0;
   let stateFrame = 0;
-  let frame = 0;
-  let visible = true;
-  let stopped = false;
   let renderSignature = "";
 
   const buildRings = () => {
@@ -157,6 +156,14 @@ export function createTypographyVortexRenderer(
         fontSize: 8 + random() * 6,
       });
     }
+  };
+
+  const prepareRings = () => {
+    const options = getOptions();
+    const signature = `${options.mode}|${options.phrase}|${options.ringGrowth}|${options.opacity}|${width}|${height}`;
+    if (signature === renderSignature) return;
+    renderSignature = signature;
+    buildRings();
   };
 
   const resize = () => {
@@ -318,11 +325,7 @@ export function createTypographyVortexRenderer(
   const draw = (time: number) => {
     const options = getOptions();
     const isLight = resolveMode(options.mode) === "light";
-    const signature = `${options.mode}|${options.phrase}|${options.ringGrowth}|${options.opacity}|${width}|${height}`;
-    if (signature !== renderSignature) {
-      renderSignature = signature;
-      buildRings();
-    }
+    prepareRings();
     context.clearRect(0, 0, width, height);
     context.fillStyle = isLight ? "#eef1f6" : "#000000";
     context.fillRect(0, 0, width, height);
@@ -433,10 +436,6 @@ export function createTypographyVortexRenderer(
     }
   };
 
-  const animate = (time: number) => {
-    draw(time);
-    frame = visible && !document.hidden ? requestAnimationFrame(animate) : 0;
-  };
   const locatePointer = (event: PointerEvent) => {
     const bounds = host.getBoundingClientRect();
     pointer.x = clamp(event.clientX - bounds.left, 0, bounds.width);
@@ -458,31 +457,18 @@ export function createTypographyVortexRenderer(
     }
     host.dataset.suctionState = "active";
   };
-  const onVisibility = () => {
-    if (!document.hidden && visible && !frame) frame = requestAnimationFrame(animate);
-  };
   const resizeObserver = new ResizeObserver(resize);
-  const intersectionObserver = new IntersectionObserver((entries) => {
-    // One can still arrive after disconnect().
-    if (stopped) return;
-    // After a slow frame several entries arrive together. Only the last one is up to date.
-    visible = entries[entries.length - 1].isIntersecting;
-    if (visible && !frame && !document.hidden) frame = requestAnimationFrame(animate);
-    if (!visible && frame) {
-      cancelAnimationFrame(frame);
-      frame = 0;
-    }
-  });
 
   host.addEventListener("pointerenter", locatePointer);
   host.addEventListener("pointermove", locatePointer);
   host.addEventListener("pointerleave", onPointerLeave);
   host.addEventListener("pointerdown", onPointerDown);
-  document.addEventListener("visibilitychange", onVisibility);
   resizeObserver.observe(host);
-  intersectionObserver.observe(host);
   resize();
-  frame = requestAnimationFrame(animate);
+  // The rings take the longest, so they are ready before the reader arrives. The canvas itself is
+  // only painted while it can be seen.
+  prepareRings();
+  const stopLoop = startVisibleLoop(host, (_elapsedMs, now) => draw(now));
 
   // If the font of the rings isn't there yet, draw them again when it is.
   if (document.fonts && !document.fonts.check(TYPOGRAPHY_VORTEX_FONT)) {
@@ -490,14 +476,11 @@ export function createTypographyVortexRenderer(
   }
 
   return () => {
-    stopped = true;
-    if (frame) cancelAnimationFrame(frame);
+    stopLoop();
     resizeObserver.disconnect();
-    intersectionObserver.disconnect();
     host.removeEventListener("pointerenter", locatePointer);
     host.removeEventListener("pointermove", locatePointer);
     host.removeEventListener("pointerleave", onPointerLeave);
     host.removeEventListener("pointerdown", onPointerDown);
-    document.removeEventListener("visibilitychange", onVisibility);
   };
 }

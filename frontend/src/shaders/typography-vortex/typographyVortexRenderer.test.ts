@@ -42,16 +42,18 @@ afterEach(() => {
   restoreBrowser()
 })
 
-function startVortex(width = 412, height = 500) {
+function startVortex({ width = 412, height = 500, seen = true } = {}) {
   const host = document.createElement("div")
   const canvas = document.createElement("canvas")
   const size = { left: 0, top: 0, width, height }
   host.getBoundingClientRect = () => size as DOMRect
   stop = createTypographyVortexRenderer(host, canvas, () => TYPOGRAPHY_VORTEX_DEFAULTS)
+  const observer = observerOf(host)
+  if (seen) observer.send(true)
   return {
-    host,
     canvas,
     size,
+    observer,
     pictures: () => drawing.paints(canvas),
     /** The page's canvas, the layer and one canvas per ring. */
     canvases: () => drawing.canvases().length,
@@ -59,11 +61,25 @@ function startVortex(width = 412, height = 500) {
 }
 
 describe("typography vortex", () => {
+  it("paints nothing before it can be seen, but has its rings ready", () => {
+    const vortex = startVortex({ seen: false })
+    const built = vortex.canvases()
+    expect(built).toBeGreaterThan(5)
+    expect(frames.waiting).toBe(0)
+    vortex.observer.send(false)
+    frames.run()
+    expect(vortex.pictures()).toBe(0)
+
+    vortex.observer.send(true)
+    frames.run()
+    expect(vortex.pictures()).toBe(1)
+    expect(vortex.canvases()).toBe(built)
+  })
+
   it("draws its rings once at the start, and again only for a new size", () => {
     const vortex = startVortex()
     frames.run()
     const built = vortex.canvases()
-    expect(built).toBeGreaterThan(5)
 
     reportSize()
     frames.run()
@@ -101,12 +117,11 @@ describe("typography vortex", () => {
     expect(load).toHaveBeenCalledTimes(more)
   })
 
-  it("stops off screen, in a hidden tab and after the clean-up", () => {
-    const observer = observerOf(startVortex().host)
+  it("drops the waiting frame off screen, in a hidden tab and after the clean-up", () => {
+    const { observer } = startVortex()
     frames.run()
     expect(frames.waiting).toBe(1)
     setTabHidden(true)
-    frames.run()
     expect(frames.waiting).toBe(0)
     setTabHidden(false)
     expect(frames.waiting).toBe(1)
@@ -120,21 +135,19 @@ describe("typography vortex", () => {
   })
 
   it("has at least one pixel in a box without a size", () => {
-    const { canvas } = startVortex(0, 0)
+    const { canvas } = startVortex({ width: 0, height: 0 })
     expect([canvas.width, canvas.height]).toEqual([1, 1])
   })
 
-  it("keeps moving when the reader arrives during a slow frame", () => {
-    const vortex = startVortex()
-    frames.run()
+  it("starts when the reader arrives during a slow frame", () => {
+    const vortex = startVortex({ seen: false })
     // The first report, from before the reader arrived, is delivered together with the second.
-    observerOf(vortex.host).send(false, true)
-    const before = vortex.pictures()
+    vortex.observer.send(false, true)
     frames.run()
-    expect(vortex.pictures()).toBe(before + 1)
+    expect(vortex.pictures()).toBe(1)
 
-    observerOf(vortex.host).send(true, false)
+    vortex.observer.send(true, false)
     frames.run()
-    expect(vortex.pictures()).toBe(before + 1)
+    expect(vortex.pictures()).toBe(1)
   })
 })
