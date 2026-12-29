@@ -204,12 +204,39 @@ const AUTHORED_SURFACE_DENSITY = "var dpr = Math.min(1.5, window.devicePixelRati
 const AUTHORED_CARD_INK = "var INK  = '20,19,16';";
 const AUTHORED_FIGURE_INK = "var INK  = '226,228,233';";
 const AUTHORED_OUTLINE = "var lines = polylines(D_OPENAI, 0.05);";
+const AUTHORED_NEXT_FRAME = "    requestAnimationFrame(frame);\n  }";
+const AUTHORED_FIRST_FRAME = "\n  requestAnimationFrame(frame);\n";
+
+// The sandbox keeps the page out of this frame, so the loop in it has to pause by itself. An
+// observer without a root also notices from in here when the whole frame is scrolled out of view.
+const PAUSING_LOOP = `
+  var waiting = 0, onScreen = !window.IntersectionObserver;
+  function updateLoop(){
+    var runs = onScreen && !document.hidden;
+    if (runs && !waiting) waiting = requestAnimationFrame(frame);
+    if (!runs && waiting){ cancelAnimationFrame(waiting); waiting = 0; }
+  }
+  if (!onScreen) new IntersectionObserver(function(entries){
+    onScreen = entries[entries.length-1].isIntersecting;   // the last one is up to date
+    updateLoop();
+  }).observe(document.documentElement);
+  document.addEventListener('visibilitychange', updateLoop);
+  updateLoop();
+`;
 
 function replaceRequired(source: string, authored: string, focused: string) {
   if (!source.includes(authored)) {
     throw new Error(`Text path source adapter could not find: ${authored}`);
   }
   return source.replace(authored, focused);
+}
+
+function pausingSource(source: string) {
+  return replaceRequired(
+    replaceRequired(source, AUTHORED_NEXT_FRAME, "    waiting = requestAnimationFrame(frame);\n  }"),
+    AUTHORED_FIRST_FRAME,
+    PAUSING_LOOP,
+  );
 }
 
 function framelessCardSource(source: string, mode: "dark" | "light") {
@@ -259,7 +286,7 @@ function focusedDocument(definition: StudyDefinition, mode: "dark" | "light", tr
     ? replaceRequired(source, AUTHORED_OUTLINE, "var lines = [];")
     : source;
 
-  return focusedSource
+  return pausingSource(focusedSource)
     .replace(/<title>[\s\S]*?<\/title>/i, `<title>${definition.title} — ThreeUI</title>`)
     .replace("</head>", `${focusStyles(definition, mode, transparent)}\n</head>`);
 }
