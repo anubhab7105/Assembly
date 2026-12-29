@@ -22,6 +22,7 @@ from src.orchestration.consensus import (
     ConsensusEngine,
 )
 from src.orchestration.orchestrator import Orchestrator
+from src.providers.base import ProviderResponse
 from src.providers.mock_provider import MockProvider
 
 
@@ -761,11 +762,10 @@ class _UnusableAdversarialProvider(MockProvider):
         model: str,
         temperature: float = 0.2,
         max_tokens: int = 2048,
-    ):
+    ) -> ProviderResponse:
         import json
 
         from src.agents.base_agent import FAILED_POSITION
-        from src.providers.base import ProviderResponse
 
         last_user = next(
             (m.content for m in reversed(messages) if m.role == "user"), ""

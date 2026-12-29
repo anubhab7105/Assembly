@@ -1490,7 +1490,9 @@ async def test_partial_debate_cancellation_preserves_completed_agent_outcome(
         await blocker.wait()
         raise AssertionError("unreachable")
 
-    async def _wrapping_run_debate(self: DebateManager, *args: Any, **kwargs: Any):
+    async def _wrapping_run_debate(
+        self: DebateManager, *args: Any, **kwargs: Any
+    ) -> list[AgentOutput]:
         orig_cb = kwargs.get("on_agent_settled")
 
         def _cb(agent: Any, outcome: Any) -> None:
