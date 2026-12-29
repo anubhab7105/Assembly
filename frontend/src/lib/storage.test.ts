@@ -1283,4 +1283,114 @@ describe("BrowserStorage lifecycle contracts", () => {
       local.delete("assembly:history-lock")
     }
   })
+
+  it("rejects localStorage fallback mutations when indexedDB is defined but unusable and another tab holds a lease", async () => {
+    vi.stubGlobal("navigator", {})
+    vi.stubGlobal("indexedDB", {
+      open: () => {
+        const req: { error?: Error; onerror?: () => void } = {
+          error: new Error("IndexedDB blocked"),
+        }
+        queueMicrotask(() => req.onerror?.())
+        return req
+      },
+    })
+
+    local.set("assembly:history", JSON.stringify([{ ...baseRecord, id: "existing" }]))
+    local.set(
+      "assembly:history-lock",
+      JSON.stringify({ token: "other-tab", expiresAt: Number.MAX_SAFE_INTEGER }),
+    )
+
+    const realNow = Date.now
+    let now = 1_000
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      now += 6_000
+      return now
+    })
+
+    const tab = new BrowserStorage()
+    const backup = JSON.stringify({
+      version: 1,
+      history: [{ ...baseRecord, id: "imported" }],
+      usage: [],
+    })
+    try {
+      await expect(tab.saveHistory({ ...baseRecord, id: "blocked-save" })).rejects.toBeInstanceOf(StorageError)
+      await expect(tab.deleteHistory("existing")).rejects.toBeInstanceOf(StorageError)
+      await expect(tab.clearHistory()).rejects.toBeInstanceOf(StorageError)
+      await expect(tab.importJSON(backup)).rejects.toBeInstanceOf(StorageError)
+      expect((await tab.listHistory()).map((item) => item.id)).toEqual(["existing"])
+    } finally {
+      Date.now = realNow
+      local.delete("assembly:history-lock")
+    }
+  })
+
+  it("deterministically serializes independent modules when paused between reading and writing history", async () => {
+    vi.stubGlobal("navigator", {})
+
+    let releasePause!: () => void
+    const pauseGate = new Promise<void>((resolve) => {
+      releasePause = resolve
+    })
+    let markTabAPaused!: () => void
+    const tabAPaused = new Promise<void>((resolve) => {
+      markTabAPaused = resolve
+    })
+
+    // Reject IndexedDB opens so tabs fall back to localStorage, and deterministically
+    // pause Tab A's fallback read-modify-write right after it reads "assembly:history"
+    // (on the open() call inside getUsage()).
+    let openCount = 0
+    vi.stubGlobal("indexedDB", {
+      open: () => {
+        openCount += 1
+        const current = openCount
+        const req: { error?: Error; onerror?: () => void } = {
+          error: new Error("IndexedDB unavailable"),
+        }
+        if (current === 4) {
+          markTabAPaused()
+          void pauseGate.then(() => req.onerror?.())
+        } else {
+          queueMicrotask(() => req.onerror?.())
+        }
+        return req
+      },
+    })
+
+    vi.resetModules()
+    const modA = await import("./storage")
+    vi.resetModules()
+    const modB = await import("./storage")
+    const tabA = new modA.BrowserStorage()
+    const tabB = new modB.BrowserStorage()
+
+    const readEvents: string[] = []
+    const origGetItem = window.localStorage.getItem
+    window.localStorage.getItem = (key: string) => {
+      if (key === "assembly:history") readEvents.push(key)
+      return origGetItem(key)
+    }
+
+    try {
+      const saveA = tabA.saveHistory({ ...baseRecord, id: "det-a" })
+      await tabAPaused
+      expect(readEvents).toHaveLength(1)
+
+      const saveB = tabB.saveHistory({ ...baseRecord, id: "det-b" })
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      // Tab B must still be waiting on Tab A's lease instead of reading stale history.
+      expect(readEvents).toHaveLength(1)
+
+      releasePause()
+      await Promise.all([saveA, saveB])
+      expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["det-a", "det-b"])
+      expect(local.has("assembly:history-lock")).toBe(false)
+    } finally {
+      window.localStorage.getItem = origGetItem
+      local.delete("assembly:history-lock")
+    }
+  })
 })

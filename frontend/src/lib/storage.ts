@@ -182,16 +182,27 @@ function isLeaseExpired(raw: string | null, now: number): boolean {
   }
 }
 
+type CrossTabLockState = {
+  acquired: boolean
+  error?: Error
+}
+
+/**
+ * Best-effort cooperative lease stored in localStorage when Web Locks is
+ * unavailable. Limitation: if a tab pauses or stalls past HISTORY_LOCK_TTL_MS,
+ * another tab can treat the lease as expired and take over. Callers must only
+ * use non-transactional localStorage mutations when `lockState.acquired` is true.
+ */
 async function withLocalStorageHistoryLock<T>(
-  operation: () => Promise<T>,
-  allowUnlockedFallback: boolean,
+  operation: (lockState: CrossTabLockState) => Promise<T>,
 ): Promise<T> {
   const local = getLocalStorageSafely()
-  if (!local) return operation()
+  if (!local) return operation({ acquired: true })
 
   const token = createLockToken()
   const deadline = Date.now() + HISTORY_LOCK_MAX_WAIT_MS
   let acquired = false
+  let lockError: Error | undefined
 
   while (Date.now() < deadline) {
     try {
@@ -208,23 +219,21 @@ async function withLocalStorageHistoryLock<T>(
         }
         continue
       }
-    } catch {
-      // Blocked or full localStorage must not prevent IndexedDB transactions
-      // or mask the underlying write error on the actual data key.
-      return operation()
+    } catch (error) {
+      // Blocked or full localStorage must not prevent IndexedDB transactions,
+      // but non-transactional localStorage fallback mutations must not proceed unlocked.
+      lockError = error instanceof Error ? error : new Error("localStorage history lock is unavailable.")
+      break
     }
     await delay(15 + Math.floor(Math.random() * 20))
   }
 
-  if (!acquired && !allowUnlockedFallback) {
-    throw storageError(
-      "save data",
-      new Error("Timed out waiting for another tab to release the history lock."),
-    )
+  if (!acquired && !lockError) {
+    lockError = new Error("Timed out waiting for another tab to release the history lock.")
   }
 
   try {
-    return await operation()
+    return await operation({ acquired, error: lockError })
   } finally {
     if (acquired) {
       try {
@@ -240,15 +249,27 @@ async function withLocalStorageHistoryLock<T>(
   }
 }
 
-async function withCrossTabHistoryLock<T>(operation: () => Promise<T>): Promise<T> {
+async function withCrossTabHistoryLock<T>(
+  operation: (lockState: CrossTabLockState) => Promise<T>,
+): Promise<T> {
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined
   if (locks && typeof locks.request === "function") {
-    return (await locks.request(HISTORY_LOCK_NAME, { mode: "exclusive" }, async () => operation())) as T
+    return (await locks.request(
+      HISTORY_LOCK_NAME,
+      { mode: "exclusive" },
+      async () => operation({ acquired: true }),
+    )) as T
   }
-  // When IndexedDB is available, its single readwrite transaction still serializes
-  // tabs even if the cooperative localStorage lease times out.
-  const allowUnlockedFallback = typeof indexedDB !== "undefined"
-  return withLocalStorageHistoryLock(operation, allowUnlockedFallback)
+  return withLocalStorageHistoryLock(operation)
+}
+
+function assertLocalStorageLock(operation: string, lockState: CrossTabLockState): void {
+  if (!lockState.acquired) {
+    throw storageError(
+      operation,
+      lockState.error ?? new Error("Timed out waiting for another tab to release the history lock."),
+    )
+  }
 }
 
 /**
@@ -418,7 +439,11 @@ async function idbGet<T>(key: string, requireFallback = false): Promise<T | null
   }
 }
 
-async function idbSet(key: string, value: unknown): Promise<void> {
+async function idbSet(
+  key: string,
+  value: unknown,
+  beforeLocalFallback?: () => void,
+): Promise<void> {
   try {
     const db = await idb()
     await new Promise<void>((resolve, reject) => {
@@ -431,6 +456,7 @@ async function idbSet(key: string, value: unknown): Promise<void> {
     return
   } catch (idbError) {
     if (await idbReadable(key)) throw storageError("save data", idbError)
+    beforeLocalFallback?.()
     try {
       if (typeof window === "undefined") throw new Error("Browser storage is unavailable")
       window.localStorage.setItem(`assembly:${key}`, JSON.stringify(value))
@@ -504,7 +530,11 @@ async function idbSetImportState(history: HistoryRecord[], usage: UsageRecord[])
   }
 }
 
-async function idbDel(key: string, fallbackValue?: unknown): Promise<void> {
+async function idbDel(
+  key: string,
+  fallbackValue?: unknown,
+  beforeLocalFallback?: () => void,
+): Promise<void> {
   let idbError: unknown
   try {
     const db = await idb()
@@ -520,6 +550,7 @@ async function idbDel(key: string, fallbackValue?: unknown): Promise<void> {
     idbError = error
   }
   if (await idbReadable(key)) throw storageError("delete data", idbError)
+  beforeLocalFallback?.()
 
   try {
     if (typeof window === "undefined") throw new Error("Browser storage is unavailable")
@@ -849,7 +880,9 @@ function parseImport(text: string): { history: HistoryRecord[]; usage: UsageReco
 }
 
 class BaseStorage implements StorageService {
-  private withHistoryLock<T>(operation: () => Promise<T>): Promise<T> {
+  private withHistoryLock<T>(
+    operation: (lockState: CrossTabLockState) => Promise<T>,
+  ): Promise<T> {
     const run = sharedHistoryLock.then(
       () => withCrossTabHistoryLock(operation),
       () => withCrossTabHistoryLock(operation),
@@ -884,7 +917,7 @@ class BaseStorage implements StorageService {
     }
     const normalized = normalizeHistory(record, { isIncoming: true })
     if (!normalized) throw new Error("Invalid history record. Nothing was saved.")
-    await this.withHistoryLock(async () => {
+    await this.withHistoryLock(async (lockState) => {
       const computeNext = (items: unknown, usageItems: unknown): HistoryRecord[] => {
         const existing = Array.isArray(items)
           ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
@@ -932,6 +965,7 @@ class BaseStorage implements StorageService {
         }
       }
 
+      assertLocalStorageLock("save data", lockState)
       const items = (await idbGet<unknown>("history")) ?? []
       const usage = await this.getUsage()
       const next = computeNext(items, usage)
@@ -941,7 +975,7 @@ class BaseStorage implements StorageService {
   }
 
   async deleteHistory(id: string): Promise<void> {
-    await this.withHistoryLock(async () => {
+    await this.withHistoryLock(async (lockState) => {
       if (typeof indexedDB !== "undefined") {
         try {
           await idbReadWriteKeys(["history"], (values) => {
@@ -956,6 +990,7 @@ class BaseStorage implements StorageService {
           if (await idbReadable("history")) throw storageError("delete data", error)
         }
       }
+      assertLocalStorageLock("delete data", lockState)
       const items = (await idbGet<unknown>("history")) ?? []
       const existing = Array.isArray(items) ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null) : []
       await idbSet("history", existing.filter((h) => h.id !== id))
@@ -964,8 +999,8 @@ class BaseStorage implements StorageService {
   }
 
   async clearHistory(): Promise<void> {
-    await this.withHistoryLock(async () => {
-      await idbDel("history", [])
+    await this.withHistoryLock(async (lockState) => {
+      await idbDel("history", [], () => assertLocalStorageLock("delete data", lockState))
     })
     notifyHistoryChange()
   }
@@ -989,7 +1024,9 @@ class BaseStorage implements StorageService {
   async setUsage(entries: UsageRecord[]): Promise<void> {
     const valid = entries.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
     // An import merges usage too, so it must not run in between.
-    await this.withHistoryLock(() => idbSet("usage", valid.slice(0, MAX_USAGE)))
+    await this.withHistoryLock((lockState) =>
+      idbSet("usage", valid.slice(0, MAX_USAGE), () => assertLocalStorageLock("save data", lockState)),
+    )
   }
 
   /**
@@ -1057,7 +1094,7 @@ class BaseStorage implements StorageService {
         }
       }
 
-      const merged = await this.withHistoryLock(async () => {
+      const merged = await this.withHistoryLock(async (lockState) => {
         if (typeof indexedDB !== "undefined") {
           let plannedHistory: HistoryRecord[] = []
           try {
@@ -1088,6 +1125,7 @@ class BaseStorage implements StorageService {
             }
           }
         }
+        assertLocalStorageLock("import history", lockState)
         const { history, usage, summary, effect } = await planImport(data, withMetrics)
         // The history changed while the question was open: ask again.
         if (confirmed && !sameEffect(confirmed, effect)) return null
