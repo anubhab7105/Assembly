@@ -61,6 +61,9 @@ class DebateManager:
         # Critique counts of the latest round, for the caller to report. After a
         # cancelled round they cover the calls that had already ended.
         self.last_critique_activity: dict[str, int] = {}
+        # Non-exception unusable outputs from the latest round, kept separate
+        # from carry-forward positions so callers account for their tokens once.
+        self.last_failed_outputs: list[AgentOutput] = []
 
     async def run_debate_round(
         self,
@@ -152,6 +155,7 @@ class DebateManager:
             "independent_reruns": len(agents) - attempted,
         }
         self.last_critique_activity = activity
+        self.last_failed_outputs = []
         tasks = []
         for agent, others_raw in zip(agents, peer_outputs, strict=True):
             if others_raw:
@@ -279,8 +283,8 @@ class DebateManager:
         # Collect valid results
         updated_outputs = []
         for i, result in enumerate(results):
-            if isinstance(result, Exception) or not is_successful_output(result):
-                if isinstance(result, Exception):
+            if isinstance(result, BaseException) or not is_successful_output(result):
+                if isinstance(result, BaseException):
                     logger.error(
                         "Debate  │ Agent %s failed (type=%s)",
                         agents[i].agent_id,
@@ -292,6 +296,7 @@ class DebateManager:
                         agents[i].agent_id,
                         getattr(result, "outcome", "unknown"),
                     )
+                    self.last_failed_outputs.append(result)
                 # Keep the agent's previous output, marked as failed
                 prev = output_map.get(agents[i].agent_id)
                 if prev:

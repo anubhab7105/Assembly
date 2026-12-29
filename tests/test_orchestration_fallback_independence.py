@@ -1375,6 +1375,7 @@ async def test_debate_round_treats_non_exception_failed_output_as_failure() -> N
         provider="pa",
         model="m-a",
         family="gemini",
+        tokens_used=80,
         outcome="primary_success",
     )
     failed_return = AgentOutput(
@@ -1385,6 +1386,9 @@ async def test_debate_round_treats_non_exception_failed_output_as_failure() -> N
         provider="pa",
         model="m-a",
         family="gemini",
+        tokens_used=250,
+        input_tokens=150,
+        output_tokens=100,
         outcome="failed",
     )
 
@@ -1400,6 +1404,8 @@ async def test_debate_round_treats_non_exception_failed_output_as_failure() -> N
     assert updated[0] is prev
     assert updated[0].position == "Round 1 valid answer"
     assert updated[0].failed_round == 2
+    assert updated[0].tokens_used == 80
+    assert debate.last_failed_outputs == [failed_return]
     publish.assert_not_awaited()
 
     with patch("src.orchestration.debate.workspace.publish", publish):
@@ -1408,6 +1414,7 @@ async def test_debate_round_treats_non_exception_failed_output_as_failure() -> N
     assert sentinel[0].position == FAILED_POSITION
     assert sentinel[0].failed_round == 2
     assert sentinel[0].outcome == "failed"
+    assert debate.last_failed_outputs == [failed_return]
     publish.assert_not_awaited()
 
 

@@ -38,9 +38,10 @@ class _BadValidationProvider:
 
 
 class _HangingFallbackProvider:
-    provider_name = "pc"
-
-    def __init__(self, *, inner_timeout: bool = False) -> None:
+    def __init__(
+        self, *, inner_timeout: bool = False, provider_name: str = "pc"
+    ) -> None:
+        self.provider_name = provider_name
         self._inner_timeout = inner_timeout
 
     async def generate(
@@ -101,9 +102,12 @@ class _TwoStepFallbackRouter:
         exclude_models: set[tuple[str, str]] | None = None,
     ) -> RoutingDecision | None:
         excluded = set(exclude_models or ())
-        if ("pc", "m-fallback-c") not in excluded:
+        if (self._fallback_c.provider_name, self._fallback_c.model) not in excluded:
             return self._fallback_c
-        if ("pd", "m-replacement-d") not in excluded:
+        if (
+            self._replacement_d.provider_name,
+            self._replacement_d.model,
+        ) not in excluded:
             return self._replacement_d
         return None
 
@@ -166,6 +170,60 @@ async def test_attempt_cap_interrupting_validation_fallback_does_not_charge_cros
         assert out.position == "ok"
         assert manager.breaker.failure_count("m-fallback-c", "solver") == 1
         assert cross_run_health()._failures.get(("m-fallback-c", "solver"), 0) == 0
+    finally:
+        cross_run_health().reset()
+
+
+async def test_attempt_cap_interrupting_primary_charges_cross_run_health(
+    monkeypatch: Any,
+) -> None:
+    """When attempt_cap expires while the primary model hangs, both the
+    per-run breaker and cross_run_health() record the primary failure."""
+    primary_a = RoutingDecision(
+        provider=_HangingFallbackProvider(inner_timeout=False, provider_name="pa"),  # type: ignore[arg-type]
+        model="m-primary-a",
+        provider_name="pa",
+        family="llama",
+        role="solver",
+        reason="primary",
+    )
+    replacement_d = RoutingDecision(
+        provider=_GoodReplacementProvider(),  # type: ignore[arg-type]
+        model="m-replacement-d",
+        provider_name="pd",
+        family="gemini",
+        role="solver",
+        reason="retry replacement",
+    )
+    router = _TwoStepFallbackRouter(replacement_d, replacement_d)
+    agent = SolverAgent(
+        agent_id="solver_1",
+        provider=primary_a.provider,
+        model=primary_a.model,
+        role_description="solve",
+        router=router,  # type: ignore[arg-type]
+        routing=primary_a,
+        family=primary_a.family,
+    )
+    manager = AgentManager(router=router, execution_id="exec-cap-primary")  # type: ignore[arg-type]
+    manager.agents[agent.agent_id] = agent
+    manager._decisions[agent.agent_id] = primary_a
+
+    real_timeout = asyncio.timeout
+
+    def _short_cap(delay: float | None) -> Any:
+        # Shrink only attempt_cap (<=18.0s); keep outer timeout_s=30.0s intact.
+        if delay is not None and delay < 25.0:
+            return real_timeout(0.05)
+        return real_timeout(delay)
+
+    monkeypatch.setattr(asyncio, "timeout", _short_cap)
+    cross_run_health().reset()
+    try:
+        out = await manager._run_with_retry(agent, "question", timeout_s=30.0)
+        assert out.position == "ok"
+        assert manager.breaker.failure_count("m-primary-a", "solver") == 1
+        assert cross_run_health()._failures.get(("m-primary-a", "solver")) == 1
     finally:
         cross_run_health().reset()
 
@@ -299,8 +357,10 @@ async def test_debate_unusable_reply_does_not_charge_cross_run_health(
     from src.providers.errors import ProviderDown
 
     breaker_failures: list[str] = []
+    critique_calls: list[str] = []
 
     async def _critique(self: BaseAgent, *args: Any, **kwargs: Any) -> AgentOutput:
+        critique_calls.append(self.agent_id)
         if transport_error:
             raise ProviderDown("pa", "503 unavailable")
         return AgentOutput(
@@ -345,6 +405,7 @@ async def test_debate_unusable_reply_does_not_charge_cross_run_health(
         time_budget_minutes=3,
     )
 
+    assert critique_calls
     assert bool(breaker_failures) is transport_error
     assert bool(cross_run_health()._failures) is transport_error
 

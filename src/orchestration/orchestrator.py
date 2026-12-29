@@ -1563,10 +1563,19 @@ class Orchestrator:
 
                 # Aggregate token usage from debate round (fresh calls only;
                 # carry-forwards with failed_round == round_number reuse stale
-                # output and must not double-count tokens).
+                # output and must not double-count tokens). Unusable replies
+                # from this round are tracked separately so their tokens count
+                # once without attributing them to providers_used.
                 fresh = [o for o in outputs if o.failed_round != round_number]
+                failed_debate = list(
+                    getattr(debate_manager, "last_failed_outputs", []) or []
+                )
+                if hasattr(debate_manager, "last_failed_outputs"):
+                    debate_manager.last_failed_outputs = []
                 providers_used = _refresh_providers_used(fresh)
-                round_tokens = sum(o.tokens_used for o in fresh)
+                round_tokens = sum(o.tokens_used for o in fresh) + sum(
+                    o.tokens_used for o in failed_debate
+                )
                 total_tokens += round_tokens
                 budget.record_tokens(round_tokens)
                 for o in fresh:
@@ -1583,6 +1592,21 @@ class Orchestrator:
                         o.tokens_used,
                         round_number,
                         ok=_output_succeeded(o),
+                    )
+                for o in failed_debate:
+                    _record_call(
+                        "debate",
+                        o.agent_type or "solver",
+                        o.agent_id,
+                        o.provider,
+                        o.model,
+                        o.family,
+                        o.input_tokens,
+                        o.output_tokens,
+                        o.reasoning_tokens,
+                        o.tokens_used,
+                        round_number,
+                        ok=False,
                     )
 
                 # Re-evaluate consensus (valid outputs only)

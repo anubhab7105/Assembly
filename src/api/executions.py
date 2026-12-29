@@ -594,9 +594,19 @@ async def _deliver_to_ws(
 # ═════════════════════════════════════════════════════════════════════
 
 
+_AGENT_RUN_STATUS_BY_OUTCOME = {
+    "primary_success": "completed",
+    "fallback_success": "completed",
+    "failed": "failed",
+    "not_run": "not_run",
+}
+
+
 def _persist_agent_runs(db, execution_id: str, routing: list) -> None:
     """Store one AgentRun row per agent: model/provider names only, never keys."""
     for entry in routing or []:
+        outcome = str(entry.get("attempt_outcome") or "").strip()
+        status = _AGENT_RUN_STATUS_BY_OUTCOME.get(outcome, "completed")
         db.add(
             AgentRun(
                 execution_id=execution_id,
@@ -604,7 +614,7 @@ def _persist_agent_runs(db, execution_id: str, routing: list) -> None:
                 role_description=entry.get("role_description", ""),
                 model=entry.get("model", ""),
                 provider=entry.get("provider_name", ""),
-                status="completed",
+                status=status,
             )
         )
 

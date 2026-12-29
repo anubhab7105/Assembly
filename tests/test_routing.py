@@ -273,6 +273,50 @@ def test_agent_run_persistence_helper() -> None:
     db.close()
 
 
+def test_agent_run_persistence_maps_attempt_outcome_to_status() -> None:
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine)()
+    entries = [
+        {
+            "agent_type": "solver",
+            "model": "m1",
+            "provider_name": "pa",
+            "attempt_outcome": "primary_success",
+        },
+        {
+            "agent_type": "solver",
+            "model": "m2",
+            "provider_name": "pb",
+            "attempt_outcome": "fallback_success",
+        },
+        {
+            "agent_type": "critic",
+            "model": "m3",
+            "provider_name": "pc",
+            "attempt_outcome": "failed",
+        },
+        {
+            "agent_type": "critic",
+            "model": "m4",
+            "provider_name": "pd",
+            "attempt_outcome": "not_run",
+        },
+        {"agent_type": "solver", "model": "m5", "provider_name": "pe"},
+    ]
+    _persist_agent_runs(db, "exec-status", entries)
+    db.commit()
+    rows = {r.model: r.status for r in db.query(AgentRun).all()}
+    assert rows == {
+        "m1": "completed",
+        "m2": "completed",
+        "m3": "failed",
+        "m4": "not_run",
+        "m5": "completed",
+    }
+    db.close()
+
+
 async def test_retry_on_rate_limit_uses_fallback_provider() -> None:
     failing = MockProvider(provider_name="mock-a")
     healthy = MockProvider(provider_name="mock-b")

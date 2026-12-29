@@ -1535,3 +1535,101 @@ async def test_partial_debate_cancellation_preserves_completed_agent_outcome(
         assert pending_entry["provenance_source"] == "historical_completed"
         assert pending_entry["model"]
         assert pending_entry["provider_name"]
+
+
+async def test_debate_unusable_reply_records_tokens_and_budget(
+    orchestrator: Orchestrator,
+) -> None:
+    """Unusable debate replies record tokens and a single failed call-log entry."""
+    from unittest.mock import patch
+
+    from src.agents.base_agent import FAILED_POSITION, AgentOutput, BaseAgent
+    from src.orchestration.consensus import ConsensusReport
+
+    unusable_id: str | None = None
+
+    async def _critique(self: BaseAgent, *args: Any, **kwargs: Any) -> AgentOutput:
+        nonlocal unusable_id
+        prov_name = getattr(getattr(self, "provider", None), "provider_name", "pa")
+        if unusable_id is None:
+            unusable_id = self.agent_id
+            return AgentOutput(
+                agent_id=self.agent_id,
+                agent_type=self.agent_type,
+                position=FAILED_POSITION,
+                reasoning_summary="empty output",
+                confidence=0.1,
+                family=self.family,
+                provider=prov_name,
+                model=self.model,
+                input_tokens=40_000,
+                output_tokens=6_000,
+                tokens_used=46_000,
+                outcome="failed",
+            )
+        return AgentOutput(
+            agent_id=self.agent_id,
+            agent_type=self.agent_type,
+            position=f"Valid critique from {self.agent_id}",
+            reasoning_summary="valid",
+            confidence=0.8,
+            family=self.family,
+            provider=prov_name,
+            model=self.model,
+            input_tokens=60,
+            output_tokens=40,
+            tokens_used=100,
+            outcome="primary_success",
+        )
+
+    def _evaluate(
+        outputs: Any,
+        round_number: int = 0,
+        force_finalize: bool = False,
+        quota_ok: bool = True,
+        **kwargs: Any,
+    ) -> ConsensusReport:
+        decision = "FINALIZE" if (force_finalize or not quota_ok) else "DEBATE"
+        return ConsensusReport(
+            score=0.3,
+            decision=decision,
+            reason="budget check" if decision == "FINALIZE" else "open disagreement",
+            factors={"agreement": 0.5, "contradiction_ratio": 0.5},
+            open_disagreements=[
+                {"agent_id": "agent_01", "disagrees_with": ["agent_02"]}
+            ],
+            new_info_rate=1.0,
+            agreement_count=0,
+            disagreement_count=1,
+            average_confidence=0.6,
+            round_number=round_number,
+        )
+
+    with (
+        patch.object(BaseAgent, "critique", _critique),
+        patch(
+            "src.orchestration.consensus.ConsensusEngine.evaluate",
+            side_effect=_evaluate,
+        ),
+    ):
+        result = await orchestrator.execute(
+            execution_id="test-exec-debate-unusable-tokens",
+            question="Should we adopt microservices or a modular monolith?",
+            time_budget_minutes=3,
+        )
+
+    assert result.status == "completed"
+    assert unusable_id is not None
+    failed_calls = [
+        c
+        for c in result.call_log
+        if c["stage"] == "debate" and c["agent_id"] == unusable_id
+    ]
+    assert len(failed_calls) == 1
+    assert failed_calls[0]["ok"] is False
+    assert failed_calls[0]["input_tokens"] == 40_000
+    assert failed_calls[0]["output_tokens"] == 6_000
+    assert failed_calls[0]["total_tokens"] == 46_000
+    assert result.total_tokens == sum(c["total_tokens"] for c in result.call_log)
+    # Round 1 is initial solve; round 2 is the single debate round that hit the 45k budget cap.
+    assert result.debate_rounds == 2
