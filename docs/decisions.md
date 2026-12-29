@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-28 — Issue #234: one social image, Twitter tags derived from Open Graph
+
+- Context: Next.js merges metadata shallowly, so a page that sets `openGraph` replaces the root `openGraph`, image included. The public child pages set their own through `publicPageMetadata()`. The root `twitter` block also gave every page the same title and description.
+- Decision: `SOCIAL_IMAGE` in `frontend/src/lib/public-site.ts` is the one definition of the image, used by both the root layout and `publicPageMetadata()`. The root `twitter` object sets only the card type, and Next.js fills the title, description and image from each page's Open Graph values.
+- Consequences: A new page that sets its own `openGraph` without `publicPageMetadata()` has to include the image itself. The public-site tests check it for the listed public pages only. A later root `twitter.title` or `twitter.description` would override the per-page values again.
+
 ## 2026-12-26 — Issue #192: Stage Next.js static export at Tauri root and externalize inline scripts under strict CSP
 
 - Context: `desktop/package.json` copied raw `../frontend` (including source files and `node_modules/`) into `desktop/public/frontend` and invoked PyInstaller inline without validating either artifact or `tauri.conf.json`. Once the real `frontend/out/` export was staged under `/frontend/index.html`, root-relative `/_next/...` and `/theme-bootstrap.js` URLs 404'd and Next.js inline hydration scripts were blocked by `#92`'s `script-src 'self'; style-src 'self';` CSP, producing an unstyled launch.
