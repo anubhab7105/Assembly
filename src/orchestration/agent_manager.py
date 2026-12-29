@@ -523,7 +523,9 @@ class AgentManager:
                 else None
             )
             extra_exclude_names = (
-                {failed_model} if failed_model != agent.model else None
+                {failed_model}
+                if not failed_provider and failed_model != agent.model
+                else None
             )
             fallback = self._fallback_skipping_open(
                 decision,

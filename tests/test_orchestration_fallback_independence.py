@@ -1981,6 +1981,162 @@ async def test_run_with_retry_excludes_failed_validation_fallback_model() -> Non
         cross_run_health().reset()
 
 
+async def test_run_with_retry_scopes_failed_fallback_exclusion_to_provider_model_pair() -> (
+    None
+):
+    """Known failed_provider excludes only (provider, model); unknown falls back to model name."""
+    from src.orchestration.agent_manager import AgentManager
+    from src.orchestration.circuit_breaker import cross_run_health
+    from src.providers.base import ProviderResponse
+    from src.providers.errors import RateLimited
+    from src.providers.mock_provider import MockProvider
+
+    class _InvalidJsonProvider(MockProvider):
+        async def generate(self, *args: Any, **kwargs: Any) -> ProviderResponse:
+            return ProviderResponse(
+                content="not valid json",
+                model="m-primary-a",
+                provider="pa",
+                input_tokens=1,
+                output_tokens=1,
+                total_tokens=2,
+            )
+
+    class _RateLimitedFallbackProvider(MockProvider):
+        def __init__(self, provider_name: str) -> None:
+            super().__init__(provider_name=provider_name)
+            self.calls = 0
+
+        async def generate(self, *args: Any, **kwargs: Any) -> ProviderResponse:
+            self.calls += 1
+            raise RateLimited(self.provider_name or "unknown", "rate limited")
+
+    class _HealthySharedModelProvider(MockProvider):
+        def __init__(self, provider_name: str) -> None:
+            super().__init__(provider_name=provider_name)
+            self.calls = 0
+
+        async def generate(self, *args: Any, **kwargs: Any) -> ProviderResponse:
+            self.calls += 1
+            return ProviderResponse(
+                content=(
+                    '{"position":"ok","reasoning_summary":"good","confidence":0.8,'
+                    '"evidence":[],"supports":[],"disagrees_with":[],'
+                    '"remaining_uncertainty":[]}'
+                ),
+                model="m-shared",
+                provider=self.provider_name,
+                input_tokens=1,
+                output_tokens=1,
+                total_tokens=2,
+            )
+
+    class _ChainRouter:
+        def __init__(self, candidates: list[Any]) -> None:
+            self._candidates = candidates
+            self.seen_excludes: list[set[tuple[str, str]]] = []
+
+        def fallback_for(
+            self,
+            decision: Any,
+            error: Exception,
+            *,
+            exclude_models: Any = None,
+            **_kwargs: Any,
+        ) -> Any:
+            excluded = set(exclude_models or ())
+            self.seen_excludes.append(excluded)
+            for cand in self._candidates:
+                if (cand.provider_name, cand.model) not in excluded:
+                    return cand
+            return None
+
+    def _make_decisions(
+        failed_provider_name: str,
+    ) -> tuple[
+        Any, Any, Any, _RateLimitedFallbackProvider, _HealthySharedModelProvider
+    ]:
+        p_c = _RateLimitedFallbackProvider(provider_name=failed_provider_name)
+        p_d = _HealthySharedModelProvider(provider_name="pd")
+        d_a = SimpleNamespace(
+            provider=_InvalidJsonProvider(provider_name="pa"),
+            provider_name="pa",
+            model="m-primary-a",
+            family="gemini",
+            role="solver",
+            reason="primary",
+        )
+        d_c = SimpleNamespace(
+            provider=p_c,
+            provider_name=failed_provider_name,
+            model="m-shared",
+            family="llama",
+            role="solver",
+            reason="validation-fallback",
+        )
+        d_d = SimpleNamespace(
+            provider=p_d,
+            provider_name="pd",
+            model="m-shared",
+            family="llama",
+            role="solver",
+            reason="retry-fallback",
+        )
+        return d_a, d_c, d_d, p_c, p_d
+
+    try:
+        # Case 1: Known failed_provider ("pc") -> same model on healthy "pd" succeeds.
+        cross_run_health().reset()
+        d_a, d_c, d_d, p_c, p_d = _make_decisions("pc")
+        router = _ChainRouter([d_c, d_d])
+        manager = AgentManager(router, "exec-pair-scope-ok")
+        agent = manager._instantiate(
+            {"agent_type": "solver", "role_description": "s"},
+            d_a,
+            agent_id="agent_01",
+        )
+        out = await manager._run_with_retry(agent, "Q?")
+        assert out.provider == "pd"
+        assert out.model == "m-shared"
+        assert out.outcome == "fallback_success"
+        assert p_c.calls == 1
+        assert p_d.calls == 1
+        assert ("pc", "m-shared") in router.seen_excludes[-1]
+
+        # Case 2: Breaker check preserved -> open breaker for ("m-shared", "solver") blocks "pd".
+        cross_run_health().reset()
+        d_a2, d_c2, d_d2, p_c2, p_d2 = _make_decisions("pc")
+        router2 = _ChainRouter([d_c2, d_d2])
+        manager2 = AgentManager(router2, "exec-pair-scope-breaker")
+        manager2.breaker.record_failure("m-shared", "solver")
+        agent2 = manager2._instantiate(
+            {"agent_type": "solver", "role_description": "s"},
+            d_a2,
+            agent_id="agent_01",
+        )
+        with pytest.raises(RateLimited):
+            await manager2._run_with_retry(agent2, "Q?")
+        assert p_c2.calls == 1
+        assert p_d2.calls == 0
+
+        # Case 3: Unknown failed_provider ("") -> excludes "m-shared" across providers.
+        cross_run_health().reset()
+        d_a3, d_c3, d_d3, p_c3, p_d3 = _make_decisions("")
+        router3 = _ChainRouter([d_c3, d_d3])
+        manager3 = AgentManager(router3, "exec-pair-scope-unknown")
+        agent3 = manager3._instantiate(
+            {"agent_type": "solver", "role_description": "s"},
+            d_a3,
+            agent_id="agent_01",
+        )
+        with pytest.raises(RateLimited):
+            await manager3._run_with_retry(agent3, "Q?")
+        assert p_c3.calls == 1
+        assert p_d3.calls == 0
+    finally:
+        cross_run_health().reset()
+
+
 @pytest.mark.parametrize("has_peers", [False, True])
 async def test_debate_round_early_cancel_with_settled_callback_no_unawaited_warning(
     has_peers: bool,
