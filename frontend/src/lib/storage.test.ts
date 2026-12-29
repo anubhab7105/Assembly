@@ -1203,7 +1203,9 @@ describe("BrowserStorage lifecycle contracts", () => {
     await tabA.importJSON(backup, confirm)
     expect(confirm).toHaveBeenCalledTimes(2)
     expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["existing", "imported-run"])
-    expect(local.has("assembly:history-lock")).toBe(false)
+    const releasedIdb = local.get("assembly:history-lock")
+    expect(releasedIdb).toBeDefined()
+    expect(JSON.parse(releasedIdb!).expiresAt).toBe("0".repeat(16))
   })
 
   it("coordinates history mutations through navigator.locks when Web Locks is available", async () => {
@@ -1245,7 +1247,9 @@ describe("BrowserStorage lifecycle contracts", () => {
       tabB.saveHistory({ ...baseRecord, id: "ls-b" }),
     ])
     expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["ls-a", "ls-b"])
-    expect(local.has("assembly:history-lock")).toBe(false)
+    const released = local.get("assembly:history-lock")
+    expect(released).toBeDefined()
+    expect(JSON.parse(released!).expiresAt).toBe("0".repeat(16))
   })
 
   it("coordinates independent module contexts through the localStorage lease lock and rejects on timeout", async () => {
@@ -1264,7 +1268,9 @@ describe("BrowserStorage lifecycle contracts", () => {
       tabB.saveHistory({ ...baseRecord, id: "iso-b" }),
     ])
     expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["iso-a", "iso-b"])
-    expect(local.has("assembly:history-lock")).toBe(false)
+    const releasedIso = local.get("assembly:history-lock")
+    expect(releasedIso).toBeDefined()
+    expect(JSON.parse(releasedIso!).expiresAt).toBe("0".repeat(16))
 
     // When another tab holds an unexpired lease past the wait deadline, do not
     // run the non-transactional localStorage fallback unlocked.
@@ -1387,9 +1393,46 @@ describe("BrowserStorage lifecycle contracts", () => {
       releasePause()
       await Promise.all([saveA, saveB])
       expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["det-a", "det-b"])
-      expect(local.has("assembly:history-lock")).toBe(false)
+      const releasedDet = local.get("assembly:history-lock")
+      expect(releasedDet).toBeDefined()
+      expect(JSON.parse(releasedDet!).expiresAt).toBe("0".repeat(16))
     } finally {
       window.localStorage.getItem = origGetItem
+      local.delete("assembly:history-lock")
+    }
+  })
+
+  it("reuses the reserved fixed-width lease slot when full and explains quota failure without one", async () => {
+    vi.stubGlobal("navigator", {})
+    const tab = new BrowserStorage()
+
+    // First save provisions the fixed-width lease slot.
+    await tab.saveHistory({ ...baseRecord, id: "quota-keep" })
+    const slotLength = local.get("assembly:history-lock")?.length ?? 0
+    expect(slotLength).toBeGreaterThan(0)
+
+    // Simulate quota exhaustion: rejecting any new key or growing an existing key.
+    const origSetItem = window.localStorage.setItem
+    window.localStorage.setItem = (key: string, value: string) => {
+      const current = local.get(key)
+      if (current === undefined || value.length > current.length) {
+        const err = new Error("Quota exceeded")
+        err.name = "QuotaExceededError"
+        throw err
+      }
+      origSetItem(key, value)
+    }
+
+    try {
+      await tab.deleteHistory("quota-keep")
+      expect(await tab.listHistory()).toEqual([])
+      expect(local.get("assembly:history-lock")?.length).toBe(slotLength)
+
+      // Without a reserved slot on an already-full store, never proceed unlocked.
+      local.delete("assembly:history-lock")
+      await expect(tab.deleteHistory("quota-keep")).rejects.toThrow(/Free some browser storage/i)
+    } finally {
+      window.localStorage.setItem = origSetItem
       local.delete("assembly:history-lock")
     }
   })

@@ -147,6 +147,25 @@ const STORE = "kv"
 const HISTORY_LOCK_NAME = "assembly:history-lock"
 const HISTORY_LOCK_TTL_MS = 10_000
 const HISTORY_LOCK_MAX_WAIT_MS = 5_000
+const HISTORY_LOCK_TOKEN_LENGTH = 36
+const HISTORY_LOCK_EXPIRY_LENGTH = 16
+
+function serializeLease(token: string, expiresAt: number): string {
+  const fixedToken = token.slice(0, HISTORY_LOCK_TOKEN_LENGTH).padEnd(HISTORY_LOCK_TOKEN_LENGTH, "_")
+  const fixedExpiry = String(Math.max(0, Math.floor(expiresAt)))
+    .slice(-HISTORY_LOCK_EXPIRY_LENGTH)
+    .padStart(HISTORY_LOCK_EXPIRY_LENGTH, "0")
+  return JSON.stringify({ token: fixedToken, expiresAt: fixedExpiry })
+}
+
+const HISTORY_LOCK_RELEASED_VALUE = serializeLease("", 0)
+
+function isQuotaExceededError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === "QuotaExceededError" || error.name === "NS_ERROR_DOM_QUOTA_REACHED")
+  )
+}
 
 // Shared across all storage instances in this JS realm so listHistory() waits
 // for in-flight saves and concurrent callers serialize even without Web Locks.
@@ -176,7 +195,13 @@ function isLeaseExpired(raw: string | null, now: number): boolean {
   if (!raw) return true
   try {
     const parsed = JSON.parse(raw) as { expiresAt?: unknown }
-    return typeof parsed.expiresAt !== "number" || parsed.expiresAt <= now
+    const expiry =
+      typeof parsed.expiresAt === "number"
+        ? parsed.expiresAt
+        : typeof parsed.expiresAt === "string" && /^\d+$/.test(parsed.expiresAt)
+          ? Number(parsed.expiresAt)
+          : NaN
+    return !Number.isFinite(expiry) || expiry <= now
   } catch {
     return true
   }
@@ -189,9 +214,11 @@ type CrossTabLockState = {
 
 /**
  * Best-effort cooperative lease stored in localStorage when Web Locks is
- * unavailable. Limitation: if a tab pauses or stalls past HISTORY_LOCK_TTL_MS,
- * another tab can treat the lease as expired and take over. Callers must only
- * use non-transactional localStorage mutations when `lockState.acquired` is true.
+ * unavailable. Uses a fixed-width reusable slot overwritten on release so a
+ * quota-full store can still coordinate deletes and smaller saves. Limitation:
+ * if a tab pauses or stalls past HISTORY_LOCK_TTL_MS, another tab can treat
+ * the lease as expired and take over. Callers must only use non-transactional
+ * localStorage mutations when `lockState.acquired` is true.
  */
 async function withLocalStorageHistoryLock<T>(
   operation: (lockState: CrossTabLockState) => Promise<T>,
@@ -200,6 +227,7 @@ async function withLocalStorageHistoryLock<T>(
   if (!local) return operation({ acquired: true })
 
   const token = createLockToken()
+  const fixedToken = token.slice(0, HISTORY_LOCK_TOKEN_LENGTH).padEnd(HISTORY_LOCK_TOKEN_LENGTH, "_")
   const deadline = Date.now() + HISTORY_LOCK_MAX_WAIT_MS
   let acquired = false
   let lockError: Error | undefined
@@ -208,7 +236,7 @@ async function withLocalStorageHistoryLock<T>(
     try {
       const current = local.getItem(HISTORY_LOCK_NAME)
       if (isLeaseExpired(current, Date.now())) {
-        const lease = JSON.stringify({ token, expiresAt: Date.now() + HISTORY_LOCK_TTL_MS })
+        const lease = serializeLease(fixedToken, Date.now() + HISTORY_LOCK_TTL_MS)
         local.setItem(HISTORY_LOCK_NAME, lease)
         // Brief re-check reduces simultaneous-write collisions across tabs.
         await delay(10 + Math.floor(Math.random() * 15))
@@ -240,7 +268,11 @@ async function withLocalStorageHistoryLock<T>(
         const raw = local.getItem(HISTORY_LOCK_NAME)
         if (raw) {
           const parsed = JSON.parse(raw) as { token?: unknown }
-          if (parsed.token === token) local.removeItem(HISTORY_LOCK_NAME)
+          if (parsed.token === fixedToken) {
+            // Overwrite with a same-width expired slot rather than removing the key
+            // so capacity remains reserved for later deletes or smaller saves.
+            local.setItem(HISTORY_LOCK_NAME, HISTORY_LOCK_RELEASED_VALUE)
+          }
         }
       } catch {
         // Best-effort lease release; expiresAt clears stale locks.
@@ -265,9 +297,13 @@ async function withCrossTabHistoryLock<T>(
 
 function assertLocalStorageLock(operation: string, lockState: CrossTabLockState): void {
   if (!lockState.acquired) {
+    const message = isQuotaExceededError(lockState.error)
+      ? "Browser storage is full, so the history lock couldn't be saved. Free some browser storage and try again."
+      : undefined
     throw storageError(
       operation,
       lockState.error ?? new Error("Timed out waiting for another tab to release the history lock."),
+      message,
     )
   }
 }
@@ -358,8 +394,11 @@ async function idbReadWriteKeys<T>(
 }
 
 export class StorageError extends Error {
-  constructor(operation: string) {
-    super(`Couldn't ${operation} on this device: browser storage is unavailable or full. Your existing saved data was not intentionally replaced.`)
+  constructor(operation: string, message?: string) {
+    super(
+      message ??
+        `Couldn't ${operation} on this device: browser storage is unavailable or full. Your existing saved data was not intentionally replaced.`,
+    )
     this.name = "StorageError"
   }
 }
@@ -389,8 +428,8 @@ function idb(): Promise<IDBDatabase> {
   })
 }
 
-function storageError(operation: string, cause: unknown): StorageError {
-  const error = new StorageError(operation)
+function storageError(operation: string, cause: unknown, message?: string): StorageError {
+  const error = new StorageError(operation, message)
   if (cause instanceof Error) error.cause = cause
   return error
 }
