@@ -1192,4 +1192,54 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     await act(async () => {});
     expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
   });
+
+  it("re-checks strictly on the 24-hour receipt-age gate even when calendar and expiry are still current", async () => {
+    // Isolated regression test for the receipt-age branch
+    // (Date.now() - receivedAt >= intervalMs): next_midnight_utc sits a
+    // week ahead and all enabled rows are fresh with unexpired evidence,
+    // so neither the calendar boundary nor evidence expiry can trigger
+    // this re-fetch.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-23T12:00:00Z"));
+    const longLivedSnapshot: FreshnessReport = {
+      ...fixture,
+      checked_at: "2026-12-23T12:00:00Z",
+      classified_on: "2026-12-23",
+      next_midnight_utc: "2026-12-30T00:00:00Z",
+      stale_providers: [],
+      providers: fixture.providers.map((provider) => ({
+        ...provider,
+        state: "fresh",
+        routable: true,
+        issue: null,
+        quota_last_verified: "2026-12-23",
+        expires_on: "2027-01-06",
+      })),
+    };
+    vi.mocked(ApiClient.freshness).mockResolvedValue(longLivedSnapshot);
+
+    render(<ProviderFreshnessReport />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    // 23h 59m 59s after receipt: still below the 24h sweep interval, so
+    // focus must not re-fetch.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(24 * 3_600_000 - 1_000);
+    });
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => {});
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+
+    // Exactly 24h after receipt: the receipt-age gate alone triggers a
+    // re-check while next_midnight_utc and expires_on remain in the future.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => {});
+    expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+  });
 });

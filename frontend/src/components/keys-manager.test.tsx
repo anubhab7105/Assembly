@@ -871,4 +871,14 @@ describe("Passphrase protection in Settings", () => {
     expect(screen.queryByText(/clear browser\/site data/)).toBeNull();
     vi.unstubAllGlobals();
   });
+
+  it("removes hidden overlay contract controls from keyboard tab order when not under automation", async () => {
+    renderManager();
+    const card = await screen.findByTestId("provider-card-groq");
+    const controls = card.querySelectorAll("button, input, summary");
+    expect(controls.length).toBeGreaterThan(0);
+    for (const control of controls) {
+      expect(control.getAttribute("tabindex")).toBe("-1");
+    }
+  });
 });

@@ -212,8 +212,12 @@ export class ApiClient {
    * promise settles on abort while the late IPC completion is discarded by
    * the component's request-generation guard.
    */
-  static freshness(signal?: AbortSignal): Promise<FreshnessReport> {
+  static async freshness(signal?: AbortSignal): Promise<FreshnessReport> {
     if (isDesktopTauriRuntime()) {
+      // Check before initiating the IPC op: Rust owns the HTTP call and
+      // cannot cancel it once started, so an already-aborted signal must
+      // reject without ever calling desktopBackendRequest.
+      throwIfAborted(signal)
       return raceWithAbort(
         desktopBackendRequest<FreshnessReport>({ op: "providers_freshness" }),
         signal,

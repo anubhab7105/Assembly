@@ -79,11 +79,15 @@ const ALL_SELECTABLE_PROVIDERS = TARGET_PROVIDERS
 // The fixed "testing contracts" overlay (see the invisible wrapper near the
 // bottom of the component) is intentionally non-interactive for real users:
 // its wrapper uses pointerEvents "none" so it can never intercept taps
-// (Retry on <400px viewports). Automation tools (Playwright and friends set
-// navigator.webdriver) still need to fill/click the contract inputs, so
-// those elements re-enable pointer events only under automation.
+// (Retry on <400px viewports), and its focusable controls use tabIndex -1
+// so keyboard users never tab through invisible elements. Automation tools
+// (Playwright and friends set navigator.webdriver) still need to fill/click
+// the contract inputs, so those elements stay focusable and re-enable
+// pointer events only under automation.
 const E2E_POINTER_EVENTS: "auto" | "none" =
   typeof navigator !== "undefined" && navigator.webdriver ? "auto" : "none"
+const E2E_TAB_INDEX: number | undefined =
+  E2E_POINTER_EVENTS === "none" ? -1 : undefined
 
 const KEY_STATUS_LABEL: Record<KeyStatus, string> = {
   unknown: "Not tested",
@@ -1287,6 +1291,7 @@ export function KeysManager() {
                     <span className="font-semibold text-xs text-foreground">{provider.name}</span>
                     <button
                       type="button"
+                      tabIndex={E2E_TAB_INDEX}
                       onClick={() => {
                         setSelectedProviderId(provider.id)
                         const el = document.getElementById("universal-key-input")
@@ -1307,6 +1312,7 @@ export function KeysManager() {
                       onChange={(e) => setInputs((prev) => ({ ...prev, [provider.id]: e.target.value }))}
                       autoComplete="off"
                       spellCheck="false"
+                      tabIndex={E2E_TAB_INDEX}
                       style={{ pointerEvents: E2E_POINTER_EVENTS }}
                       className="w-full rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-mono"
                     />
@@ -1332,6 +1338,7 @@ export function KeysManager() {
                   <Button
                     variant="default"
                     size="sm"
+                    tabIndex={E2E_TAB_INDEX}
                     style={{ pointerEvents: E2E_POINTER_EVENTS }}
                     className="h-6 text-[11px] px-2.5"
                     disabled={!inputs[provider.id] || st === "testing"}
@@ -1353,13 +1360,14 @@ export function KeysManager() {
 
                 {/* Retained in DOM for contract & testing specifications */}
                 <details data-testid={`stepper-${provider.id}`} className="sr-only">
-                  <summary>How to get a key</summary>
+                  <summary tabIndex={E2E_TAB_INDEX}>How to get a key</summary>
                   <ol>{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
                   <p data-testid={`signup-note-${provider.id}`}>{signupNote}</p>
                 </details>
                 <button
                   type="button"
                   data-testid={`copy-link-${provider.id}`}
+                  tabIndex={E2E_TAB_INDEX}
                   className="sr-only"
                   onClick={() => catProv?.key_url && void copyLink(catProv.key_url)}
                 >
