@@ -44,6 +44,14 @@ class AgentValidationError(Exception):
     Callers (manager, debate) convert this into error/carry-forward output.
     """
 
+    def __init__(
+        self,
+        *args: Any,
+        output: "AgentOutput | None" = None,
+    ) -> None:
+        super().__init__(*args)
+        self.output = output
+
 
 class EvidenceItem(BaseModel):
     """One verifiable claim plus where it came from."""

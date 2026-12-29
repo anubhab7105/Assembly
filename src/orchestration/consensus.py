@@ -323,7 +323,10 @@ class ConsensusEngine:
         )
         challenge = await challenge_fn(question, others, round_number)
         if not is_successful_output(challenge):
-            raise AgentValidationError("adversarial challenge produced unusable output")
+            raise AgentValidationError(
+                "adversarial challenge produced unusable output",
+                output=challenge,
+            )
         updated = [challenge if o.agent_id == critic.agent_id else o for o in outputs]
         if all(o.agent_id != critic.agent_id for o in outputs):
             updated.append(challenge)

@@ -1356,6 +1356,26 @@ class Orchestrator:
                     adversarial_done = True
                     # The strike is a targeted round: EVALUATING → DEBATING.
                     state_machine.transition(ExecState.DEBATING)
+
+                    def _record_adversarial_usage(challenge: AgentOutput) -> None:
+                        nonlocal total_tokens
+                        total_tokens += challenge.tokens_used
+                        budget.record_tokens(challenge.tokens_used)
+                        _record_call(
+                            "adversarial",
+                            challenge.agent_type or "critic",
+                            challenge.agent_id,
+                            challenge.provider,
+                            challenge.model,
+                            challenge.family,
+                            challenge.input_tokens,
+                            challenge.output_tokens,
+                            challenge.reasoning_tokens,
+                            challenge.tokens_used,
+                            round_number,
+                            ok=_output_succeeded(challenge),
+                        )
+
                     try:
                         challenged = await self._run_adversarial_round(
                             consensus_engine,
@@ -1373,6 +1393,7 @@ class Orchestrator:
                                 round_number,
                                 "adversarial",
                             ),
+                            on_failed_output=_record_adversarial_usage,
                         )
                     except TimeoutError:
                         logger.warning(
@@ -1387,26 +1408,22 @@ class Orchestrator:
                         if challenge is not None:
                             agent_manager.sync_round_outputs([challenge])
                             providers_used = _refresh_providers_used([challenge])
-                            total_tokens += challenge.tokens_used
-                            budget.record_tokens(challenge.tokens_used)
-                            _record_call(
-                                "adversarial",
-                                challenge.agent_type or "critic",
-                                challenge.agent_id,
-                                challenge.provider,
-                                challenge.model,
-                                challenge.family,
-                                challenge.input_tokens,
-                                challenge.output_tokens,
-                                challenge.reasoning_tokens,
-                                challenge.tokens_used,
-                                round_number,
-                                ok=_output_succeeded(challenge),
-                            )
+                            _record_adversarial_usage(challenge)
                         budget.record_debate_round()
                         state_machine.transition(ExecState.EVALUATING)
                         await emit_consensus(consensus_result, round_number)
                         continue
+                    if (
+                        not budget.can_debate()
+                        or budget.should_force_synthesis()
+                        or deadline.should_synthesize_now()
+                    ):
+                        logger.info(
+                            "Exec    │ Budget or deadline reached after adversarial "
+                            "strike; proceeding to synthesis"
+                        )
+                        state_machine.transition(ExecState.EVALUATING)
+                        break
                     # No eligible critic (or the strike failed):
                     # fall through to a normal debate round (already in
                     # DEBATING when the strike was attempted).
@@ -2237,6 +2254,7 @@ class Orchestrator:
         timeout_s: float | None = None,
         attachment_context: str = "",
         on_critique_activity: Callable[[dict[str, int]], Awaitable[None]] | None = None,
+        on_failed_output: Callable[[AgentOutput], None] | None = None,
     ):
         """One WORKFLOW 5b strike: a different-family critic attacks the consensus.
 
@@ -2351,6 +2369,9 @@ class Orchestrator:
             )
             _clear_inflight()
             _record_outcome("failed")
+            failed_output = e.output if isinstance(e, AgentValidationError) else None
+            if failed_output is not None and on_failed_output is not None:
+                on_failed_output(failed_output)
             if agent_manager is not None:
                 from src.orchestration.agent_manager import RETRYABLE_ERRORS
                 from src.orchestration.circuit_breaker import cross_run_health
