@@ -2,6 +2,12 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-28 — Issue #234: one social image, Twitter tags derived from Open Graph
+
+- Context: Next.js merges metadata shallowly, so a page that sets `openGraph` replaces the root `openGraph`, image included. The public child pages set their own through `publicPageMetadata()`. The root `twitter` block also gave every page the same title and description.
+- Decision: `SOCIAL_IMAGE` in `frontend/src/lib/public-site.ts` is the one definition of the image, used by both the root layout and `publicPageMetadata()`. The root `twitter` object sets only the card type, and Next.js fills the title, description and image from each page's Open Graph values.
+- Consequences: A new page that sets its own `openGraph` without `publicPageMetadata()` has to include the image itself. The public-site tests check it for the listed public pages only. A later root `twitter.title` or `twitter.description` would override the per-page values again.
+
 ## 2026-12-27 — Issue #181 (Phase 3): surface claim-level verification counts and assessments across events, history, and UI
 
 - Context: Phase 1 (PR #202) and Phase 2 (PR #216) implemented backend-owned claim-source verification and independent-domain corroboration, but `ExecutionCompletedPayload` only carried the original `VerificationSummary` keys, `storage.ts` rejected extended `verification` keys, and the UI still displayed a static `Not assessed` pill.
