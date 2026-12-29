@@ -880,5 +880,36 @@ describe("Passphrase protection in Settings", () => {
     for (const control of controls) {
       expect(control.getAttribute("tabindex")).toBe("-1");
     }
+    const input = card.querySelector<HTMLInputElement>("#key-groq");
+    expect(input?.style.pointerEvents).toBe("none");
+  });
+
+  it("keeps hidden overlay contract controls focusable and clickable under WebDriver after hydration", async () => {
+    const original = Object.getOwnPropertyDescriptor(window.navigator, "webdriver");
+    Object.defineProperty(window.navigator, "webdriver", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      renderManager();
+      const card = await screen.findByTestId("provider-card-groq");
+      const controls = card.querySelectorAll("button, input, summary");
+      expect(controls.length).toBeGreaterThan(0);
+      for (const control of controls) {
+        expect(control.getAttribute("tabindex")).toBeNull();
+      }
+      const input = card.querySelector<HTMLInputElement>("#key-groq");
+      const saveButton = Array.from(card.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Save & Test"),
+      );
+      expect(input?.style.pointerEvents).toBe("auto");
+      expect(saveButton?.style.pointerEvents).toBe("auto");
+    } finally {
+      if (original) {
+        Object.defineProperty(window.navigator, "webdriver", original);
+      } else {
+        delete (window.navigator as { webdriver?: boolean }).webdriver;
+      }
+    }
   });
 });

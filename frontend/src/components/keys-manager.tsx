@@ -83,11 +83,13 @@ const ALL_SELECTABLE_PROVIDERS = TARGET_PROVIDERS
 // so keyboard users never tab through invisible elements. Automation tools
 // (Playwright and friends set navigator.webdriver) still need to fill/click
 // the contract inputs, so those elements stay focusable and re-enable
-// pointer events only under automation.
-const E2E_POINTER_EVENTS: "auto" | "none" =
-  typeof navigator !== "undefined" && navigator.webdriver ? "auto" : "none"
-const E2E_TAB_INDEX: number | undefined =
-  E2E_POINTER_EVENTS === "none" ? -1 : undefined
+// pointer events only under automation. Resolved via useSyncExternalStore so
+// SSR/prerender emits false consistently and hydration switches cleanly on
+// the client (no module-level navigator mismatch).
+const subscribeWebDriver = () => () => {}
+const getClientWebDriver = () =>
+  typeof navigator !== "undefined" && Boolean(navigator.webdriver)
+const getServerWebDriver = () => false
 
 const KEY_STATUS_LABEL: Record<KeyStatus, string> = {
   unknown: "Not tested",
@@ -112,6 +114,13 @@ function maskKey(key: string): string {
 export function KeysManager() {
   const { toast } = useToast()
   const desktopMode = env.NEXT_PUBLIC_APP_MODE === "desktop"
+  const isWebDriver = React.useSyncExternalStore(
+    subscribeWebDriver,
+    getClientWebDriver,
+    getServerWebDriver,
+  )
+  const e2ePointerEvents: "auto" | "none" = isWebDriver ? "auto" : "none"
+  const e2eTabIndex: number | undefined = isWebDriver ? undefined : -1
 
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [inputs, setInputs] = useState<Record<string, string>>({})
@@ -1291,7 +1300,7 @@ export function KeysManager() {
                     <span className="font-semibold text-xs text-foreground">{provider.name}</span>
                     <button
                       type="button"
-                      tabIndex={E2E_TAB_INDEX}
+                      tabIndex={e2eTabIndex}
                       onClick={() => {
                         setSelectedProviderId(provider.id)
                         const el = document.getElementById("universal-key-input")
@@ -1312,8 +1321,8 @@ export function KeysManager() {
                       onChange={(e) => setInputs((prev) => ({ ...prev, [provider.id]: e.target.value }))}
                       autoComplete="off"
                       spellCheck="false"
-                      tabIndex={E2E_TAB_INDEX}
-                      style={{ pointerEvents: E2E_POINTER_EVENTS }}
+                      tabIndex={e2eTabIndex}
+                      style={{ pointerEvents: e2ePointerEvents }}
                       className="w-full rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-mono"
                     />
                   </div>
@@ -1338,8 +1347,8 @@ export function KeysManager() {
                   <Button
                     variant="default"
                     size="sm"
-                    tabIndex={E2E_TAB_INDEX}
-                    style={{ pointerEvents: E2E_POINTER_EVENTS }}
+                    tabIndex={e2eTabIndex}
+                    style={{ pointerEvents: e2ePointerEvents }}
                     className="h-6 text-[11px] px-2.5"
                     disabled={!inputs[provider.id] || st === "testing"}
                     onClick={() => handleSaveAndTest(provider.id)}
@@ -1360,14 +1369,14 @@ export function KeysManager() {
 
                 {/* Retained in DOM for contract & testing specifications */}
                 <details data-testid={`stepper-${provider.id}`} className="sr-only">
-                  <summary tabIndex={E2E_TAB_INDEX}>How to get a key</summary>
+                  <summary tabIndex={e2eTabIndex}>How to get a key</summary>
                   <ol>{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
                   <p data-testid={`signup-note-${provider.id}`}>{signupNote}</p>
                 </details>
                 <button
                   type="button"
                   data-testid={`copy-link-${provider.id}`}
-                  tabIndex={E2E_TAB_INDEX}
+                  tabIndex={e2eTabIndex}
                   className="sr-only"
                   onClick={() => catProv?.key_url && void copyLink(catProv.key_url)}
                 >
