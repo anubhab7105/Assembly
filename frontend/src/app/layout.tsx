@@ -1,6 +1,6 @@
 import type { Metadata } from "next"
 import { Inter, JetBrains_Mono } from "next/font/google"
-import { PRODUCTION_ORIGIN } from "@/lib/public-site"
+import { PRODUCTION_ORIGIN, SOCIAL_IMAGE } from "@/lib/public-site"
 import "./globals.css"
 import "./chat-design.css"
 import "./cinematic.css"
@@ -25,8 +25,7 @@ export const metadata: Metadata = {
     template: "%s | Assembly",
   },
   description:
-    "Assembly is a local-first multi-agent AI workspace for independent first passes, structured disagreement, optional research, and synthesis with sources and uncertainty where available. BYOK, no Assembly account required.",
-  keywords: ["AI agents", "research", "consensus", "multi-agent", "LLM", "BYOK"],
+    "Assembly is a local-first, bring-your-own-key (BYOK) workspace where AI agents answer independently, challenge each other, and synthesize one result.",
   alternates: {
     canonical: "/",
   },
@@ -41,13 +40,10 @@ export const metadata: Metadata = {
     url: "/",
     siteName: "Assembly",
     type: "website",
+    images: [SOCIAL_IMAGE],
   },
-  twitter: {
-    card: "summary",
-    title: "Assembly: one hard question, one cited answer",
-    description:
-      "A local-first multi-agent workspace for comparing responses and challenging assumptions.",
-  },
+  // Next fills the Twitter title, description and image from each page's openGraph.
+  twitter: { card: "summary_large_image" },
   icons: {
     icon: [
       { url: "/favicon.ico", sizes: "any" },
