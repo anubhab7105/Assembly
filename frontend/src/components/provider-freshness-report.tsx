@@ -448,7 +448,9 @@ export function ProviderFreshnessReport() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void load()}
+            onClick={() => {
+              if (!pending.current) void load()
+            }}
           >
             Retry
           </Button>

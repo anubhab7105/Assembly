@@ -1069,39 +1069,65 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
   });
 
-  it("coalesces verification events behind an in-flight desktop request instead of stacking a concurrent op", async () => {
-    // CodeRabbit review 6514132986: in the Tauri runtime an abort cannot
-    // cancel the underlying HTTP op (Rust owns the call), so a
-    // verification event arriving while a desktop request is pending
-    // must not start a second concurrent backend operation — events
+  it("coalesces verification events and ignores Retry clicks behind an in-flight desktop request instead of stacking a concurrent op", async () => {
+    // CodeRabbit review 6514132986 + Retry guard (discussion_r5082441520):
+    // in the Tauri runtime an abort cannot cancel the underlying HTTP op
+    // (Rust owns the call), so neither verification events nor repeated
+    // Retry clicks arriving while a desktop request is pending may start
+    // a second concurrent backend operation — verification events
     // coalesce into exactly one trailing refresh that runs when the
     // in-flight request settles.
     vi.mocked(isDesktopTauriRuntime).mockReturnValue(true);
-    let release: ((value: FreshnessReport) => void) | undefined;
-    vi.mocked(ApiClient.freshness).mockImplementation(
-      () =>
-        new Promise<FreshnessReport>((resolve) => {
-          release = resolve;
-        }),
-    );
+    let call = 0;
+    let releaseSecond: ((value: FreshnessReport) => void) | undefined;
+    let releaseThird: ((value: FreshnessReport) => void) | undefined;
+    vi.mocked(ApiClient.freshness).mockImplementation(() => {
+      call += 1;
+      if (call === 1) return Promise.reject(new Error("offline"));
+      if (call === 2) {
+        return new Promise<FreshnessReport>((resolve) => {
+          releaseSecond = resolve;
+        });
+      }
+      return new Promise<FreshnessReport>((resolve) => {
+        releaseThird = resolve;
+      });
+    });
     try {
       render(<ProviderFreshnessReport />);
-      await waitFor(() => {
-        expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
-      });
-
-      // Two verification events while the desktop request is in
-      // flight: both coalesce — no concurrent second request.
-      window.dispatchEvent(new Event(PROVIDER_VERIFICATION_EVENT));
-      window.dispatchEvent(new Event(PROVIDER_VERIFICATION_EVENT));
-      await act(async () => {});
+      // First load fails so the unavailable card and Retry button are visible.
+      const retry = await screen.findByRole("button", { name: "Retry" });
       expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
 
-      // The in-flight request settles: exactly one trailing refresh
-      // runs, not one per coalesced event.
-      release?.(fixture);
+      // Clicking Retry starts the second (in-flight) desktop request.
+      act(() => {
+        retry.click();
+      });
+      await waitFor(() => {
+        expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+      });
+
+      // Repeated Retry clicks and two verification events while the
+      // desktop request is in flight: Retry is ignored and the events
+      // coalesce — no concurrent backend operation starts.
+      act(() => {
+        retry.click();
+        window.dispatchEvent(new Event(PROVIDER_VERIFICATION_EVENT));
+        window.dispatchEvent(new Event(PROVIDER_VERIFICATION_EVENT));
+        retry.click();
+      });
       await act(async () => {});
       expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+
+      // The in-flight request settles: exactly one trailing refresh
+      // runs for the coalesced verification events (not per event/click).
+      releaseSecond?.(fixture);
+      await waitFor(() => {
+        expect(ApiClient.freshness).toHaveBeenCalledTimes(3);
+      });
+      releaseThird?.(fixture);
+      await act(async () => {});
+      expect(ApiClient.freshness).toHaveBeenCalledTimes(3);
     } finally {
       vi.mocked(isDesktopTauriRuntime).mockReturnValue(false);
     }
