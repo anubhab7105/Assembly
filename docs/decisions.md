@@ -6,17 +6,17 @@ Append-only log of significant technical and product decisions.
 
 - Context: With Lighthouse's mobile settings, the landing page blocked the main thread for more than three seconds in total while it loaded. Most of that came from one line in the frame of the globe. It measures a logo outline in 5,656 steps, for a figure that is hidden. The orbit ring, the dotted "A" marks, the control list and the step tabs also ran all the time, wherever the reader was on the page, and so did the wordmark in the last section once it had started.
 - Decision:
-  - `TextPathStudies.tsx` leaves that line out of the page it builds, except when the figure with the outline is the one that is shown. The files in `sources/` stay as they are, and no script is added to the frame.
+  - `TextPathStudies.tsx` leaves that line out of the page it builds, except when the figure with the outline is the one that is shown. It also changes the loop in that page, so that it stops while the frame is off screen or the tab is hidden. The sandbox keeps the site out of the frame, so the frame has to do this itself. The files in `sources/` stay as they are, and the frame gets no second script.
   - `frontend/src/lib/visible-loop.ts` pauses these animations while their element is off screen or the tab is hidden. The ring, the list and the wordmark go on where they stopped. The wordmark follows its whole section, because on a phone its intro starts before the word itself is on screen. The browser does the watching, so no package was needed.
-  - The vortex and the globe are built when their section is within 600 px of the screen, or when its intro starts. They stay after that, unless reduced motion is turned on. The vortex already paused by itself.
+  - The vortex and the globe are built when their section is within 600 px of the screen, or when its intro starts. They stay after that, unless reduced motion is turned on. The vortex prepares its rings as soon as it is built, because they take the longest. It paints only while it can be seen, with the same helper as the others.
   - A ring of up to 360 px counts as small. Up to a page width of 900 px, which covers phones, it gets at most 320 px. A small ring repaints its logos in turns, four at a time, in buffers of 256 px instead of 512 px. It still moves on every frame. A larger ring is drawn as before.
   - The control list takes the part of a step that the browser rounds away into the next one. Before, its speed depended on the screen. In Chromium and Firefox, on a screen with a density of 1, it moved at nearly twice the intended speed at 60 Hz, and not at all at 75 Hz and more. It also waits while somebody scrolls it.
   - Reduced motion works as before. The ring and the control list now also follow a change of the setting while the page is open.
 - Consequences:
-  - The vortex and the globe are no longer built during the page load, unless the page opens there. It happens when the reader gets near, in tasks of about 0.3 seconds in total on the slowed-down phone profile.
+  - The vortex and the globe are no longer built during the page load, unless the page opens there. It happens when the reader gets near. The longest tasks for that are one or two of 50 to 70 ms on the slowed-down phone profile.
   - Their section is still the most expensive one while it is in view, because both draw on every frame.
-  - The frame of the globe has no pause of its own. Off screen, Chromium stops it, Firefox draws it about once per second and WebKit about every ten seconds.
-  - A new animation should use `visible-loop.ts` too. `frontend/tests/landing-motion.spec.ts` checks the ring, the header and footer marks, the wordmark, the vortex and the control list. A new one has to be added there.
+  - An animation in a frame of its own has to pause in its own code, because not every browser stops it off screen. Chromium does. Before this change, Firefox still drew the globe on every frame while it was up to a few hundred pixels below the screen, and about once per second further away. WebKit drew it about every ten seconds.
+  - A new animation should use `visible-loop.ts` too. `frontend/tests/landing-motion.spec.ts` checks the ring, the header and footer marks, the wordmark, the vortex, the globe and the control list. A new one has to be added there.
 
 ## 2026-12-28 — Issue #234: one social image, Twitter tags derived from Open Graph
 
