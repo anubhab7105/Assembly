@@ -637,12 +637,11 @@ describe("Passphrase protection in Settings", () => {
     renderManager();
     await waitFor(() => expect(screen.getByTestId("test-result-groq").textContent).toContain("Testing"));
     const detail = { providerId: "groq", keyFingerprint: "fingerprint", status: "unknown" };
-    // "Testing" can show a moment before the page has registered the key, and it ignores
-    // an event for a key it doesn't know. So send it until the page has heard it.
-    await waitFor(async () => {
-      await act(async () => { window.dispatchEvent(new CustomEvent(PROVIDER_VERIFICATION_EVENT, { detail })); });
-      expect(screen.queryByText(/Testing/)).toBeNull();
-    });
+    // "Testing" can show a moment before the page's effects have registered the key, and it
+    // ignores an event for a key it doesn't know. Let them finish, then send the event once.
+    await act(async () => {});
+    await act(async () => { window.dispatchEvent(new CustomEvent(PROVIDER_VERIFICATION_EVENT, { detail })); });
+    await waitFor(() => expect(screen.queryByText(/Testing/)).toBeNull());
   });
 
   it("gives the reason when a key can't be removed because localStorage can't be read", async () => {
