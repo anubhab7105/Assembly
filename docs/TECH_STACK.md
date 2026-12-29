@@ -187,7 +187,7 @@ You are a security student; make this a visible feature.
 
 | Rule | Implementation |
 |---|---|
-| Desktop keys do not traverse the hosted Assembly backend | The experimental Tauri app gates Settings key management off until #93 integrates `keyring`. Desktop Chat only reads keys already saved in the WebView's IndexedDB/localStorage and sends them to the local backend over loopback |
+| Desktop keys do not traverse the hosted Assembly backend | The experimental Tauri app gates Settings key management off until #93 integrates `keyring`. Desktop Chat only reads readable keys already saved in the WebView's IndexedDB/localStorage and sends them to the local backend over loopback |
 | No plain-text key files | Use `keyring` (Windows Credential Manager); never `.env` for user keys |
 | Web key retention vs. backend handling | By default, new browser keys persist as unencrypted local profile values in IndexedDB/localStorage. Same-origin JavaScript or anyone with access to the browser profile/OS account may be able to read them. A passphrase added in Settings encrypts them; same-origin JavaScript can still read them while they are unlocked. Encrypted records from older versions can be migrated with the old passphrase once. Submitted keys are sent to the configured local or remote backend for preflight, key-test and run requests; the Assembly application uses them transiently and does not write them to its database or disk. Hosting providers may have separate operational logs. |
 | Never in logs, errors or database | A logging filter masks anything that looks like a key; stored execution records contain provider and model names only |
