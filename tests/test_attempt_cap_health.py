@@ -455,3 +455,73 @@ async def test_debate_validation_error_does_not_charge_cross_run_health(
 
     assert breaker_failures
     assert not cross_run_health()._failures
+
+
+@pytest.mark.parametrize("provider_timeout", [False, True])
+async def test_adversarial_timeout_cross_run_health_distinguishes_deadline(
+    provider_timeout: bool,
+) -> None:
+    """Provider timeouts in _run_adversarial_round charge cross_run_health();
+    outer asyncio.timeout expiry does not."""
+    from types import SimpleNamespace
+
+    from src.orchestration.budget_controller import BudgetController
+
+    solver_out = AgentOutput(
+        agent_id="agent_01",
+        agent_type="solver",
+        position="Answer A.",
+        reasoning_summary="r",
+        confidence=0.9,
+        family="llama",
+        provider="p1",
+        model="m-solver",
+        outcome="primary_success",
+    )
+    recorded_outcomes: list[tuple[str, str]] = []
+    cleared: list[tuple[str, str]] = []
+
+    async def _challenge(*args: Any, **kwargs: Any) -> AgentOutput:
+        if provider_timeout:
+            critic._last_attempted_model = "m-critic-actual"
+            raise TimeoutError("provider timeout")
+        await asyncio.sleep(30)
+        raise AssertionError("unreachable")
+
+    critic = SimpleNamespace(
+        agent_id="agent_02",
+        agent_type="critic",
+        model="m-critic",
+        family="qwen",
+        _last_attempted_model="m-critic",
+        adversarial_challenge=_challenge,
+    )
+    agent_manager = SimpleNamespace(
+        record_attempt_outcome=lambda aid, outcome: recorded_outcomes.append(
+            (aid, outcome)
+        ),
+        _clear_inflight_fallback=lambda role, aid: cleared.append((role, aid)),
+    )
+
+    async def _noop_emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    with pytest.raises(TimeoutError):
+        await Orchestrator()._run_adversarial_round(
+            ConsensusEngine(),
+            [critic],
+            "Which answer?",
+            [solver_out],
+            1,
+            BudgetController(3),
+            _noop_emit,
+            agent_manager=agent_manager,
+            timeout_s=5.0 if provider_timeout else 0.05,
+        )
+
+    assert recorded_outcomes == [("agent_02", "failed")]
+    assert cleared == [("critic", "agent_02")]
+    if provider_timeout:
+        assert cross_run_health()._failures == {("m-critic-actual", "critic"): 1}
+    else:
+        assert not cross_run_health()._failures

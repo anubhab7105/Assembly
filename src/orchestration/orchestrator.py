@@ -1417,6 +1417,7 @@ class Orchestrator:
                         not budget.can_debate()
                         or budget.should_force_synthesis()
                         or deadline.should_synthesize_now()
+                        or not deadline.can_start_round(AGENT_CALL_SECONDS)
                     ):
                         logger.info(
                             "Exec    │ Budget or deadline reached after adversarial "
@@ -2369,8 +2370,9 @@ class Orchestrator:
             if callable(record):
                 record(critic.agent_id, outcome)
 
+        deadline_cm = asyncio.timeout(timeout_s)
         try:
-            async with asyncio.timeout(timeout_s):
+            async with deadline_cm:
                 adv_result = await consensus_engine.adversarial_round(
                     critic,
                     question,
@@ -2383,6 +2385,13 @@ class Orchestrator:
         except TimeoutError:
             _clear_inflight()
             _record_outcome("failed")
+            if agent_manager is not None and not deadline_cm.expired():
+                from src.orchestration.circuit_breaker import cross_run_health
+
+                failed_model = (
+                    getattr(critic, "_last_attempted_model", None) or critic.model
+                )
+                cross_run_health().record_failure(failed_model, critic.agent_type)
             # Let the caller route directly to synthesis; falling back to a
             # normal debate round here could consume the reserved final window.
             await report_outcome(failed=1)

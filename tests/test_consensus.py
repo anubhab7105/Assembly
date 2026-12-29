@@ -6,6 +6,7 @@ exact stopping conditions, the adversarial round, and report shape.
 All LLM calls go through MockProvider (offline).
 """
 
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
@@ -750,11 +751,13 @@ class _UnusableAdversarialProvider(MockProvider):
         input_tokens: int,
         output_tokens: int,
         total_tokens: int,
+        on_adversarial: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(provider_name=provider_name)
         self._adv_input_tokens = input_tokens
         self._adv_output_tokens = output_tokens
         self._adv_total_tokens = total_tokens
+        self._on_adversarial = on_adversarial
 
     async def generate(
         self,
@@ -771,6 +774,8 @@ class _UnusableAdversarialProvider(MockProvider):
             (m.content for m in reversed(messages) if m.role == "user"), ""
         )
         if "ADVERSARIAL CHALLENGE" in last_user:
+            if self._on_adversarial is not None:
+                self._on_adversarial()
             self.calls.append(
                 {
                     "model": model,
@@ -805,7 +810,10 @@ class _UnusableAdversarialProvider(MockProvider):
 
 
 def _setup_unusable_adversarial_router(
-    input_tokens: int, output_tokens: int, total_tokens: int
+    input_tokens: int,
+    output_tokens: int,
+    total_tokens: int,
+    on_adversarial: Callable[[], None] | None = None,
 ) -> _FamilyRouter:
     solver_script = {
         "position": "Answer A.",
@@ -851,6 +859,7 @@ def _setup_unusable_adversarial_router(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         total_tokens=total_tokens,
+        on_adversarial=on_adversarial,
     )
     router._providers["mock-s"]._scripts.update(
         {
@@ -933,4 +942,42 @@ async def test_unusable_adversarial_reply_respects_token_budget_threshold() -> N
     assert not any(c["stage"] == "debate" for c in result.call_log)
     assert result.debate_rounds == 1
     assert result.total_tokens >= 46_000
+    assert result.total_tokens == sum(c["total_tokens"] for c in result.call_log)
+
+
+async def test_unusable_adversarial_reply_respects_round_launch_gate() -> None:
+    from src.orchestration.capacity import AGENT_CALL_SECONDS
+    from src.orchestration.time_controller import Deadline, FakeClock
+
+    clock = FakeClock()
+    deadline = Deadline(budget_seconds=180.0, clock=clock)
+
+    def _consume_time_below_round_estimate() -> None:
+        clock.advance(
+            deadline.budget_seconds - (deadline.synth_reserve + AGENT_CALL_SECONDS / 2)
+        )
+
+    router = _setup_unusable_adversarial_router(
+        input_tokens=400,
+        output_tokens=100,
+        total_tokens=500,
+        on_adversarial=_consume_time_below_round_estimate,
+    )
+    orch = Orchestrator()
+    orch.router = router
+
+    result = await orch.execute(
+        execution_id="test-unusable-adv-round-gate",
+        question="Which answer?",
+        time_budget_minutes=3,
+        deadline=deadline,
+    )
+    assert result.status == "completed"
+    assert not deadline.should_synthesize_now()
+    assert not deadline.can_start_round(AGENT_CALL_SECONDS)
+    adv_calls = [c for c in result.call_log if c["stage"] == "adversarial"]
+    assert len(adv_calls) == 1
+    assert adv_calls[0]["ok"] is False
+    assert not any(c["stage"] == "debate" for c in result.call_log)
+    assert result.debate_rounds == 1
     assert result.total_tokens == sum(c["total_tokens"] for c in result.call_log)
