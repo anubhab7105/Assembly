@@ -18,6 +18,12 @@ Append-only log of significant technical and product decisions.
   - The frame of the globe has no pause of its own. Off screen, Chromium stops it, Firefox draws it about once per second and WebKit about every ten seconds.
   - A new animation should use `visible-loop.ts` too. `frontend/tests/landing-motion.spec.ts` checks the ring, the header and footer marks, the wordmark, the vortex and the control list. A new one has to be added there.
 
+## 2026-12-28 — Issue #234: one social image, Twitter tags derived from Open Graph
+
+- Context: Next.js merges metadata shallowly, so a page that sets `openGraph` replaces the root `openGraph`, image included. The public child pages set their own through `publicPageMetadata()`. The root `twitter` block also gave every page the same title and description.
+- Decision: `SOCIAL_IMAGE` in `frontend/src/lib/public-site.ts` is the one definition of the image, used by both the root layout and `publicPageMetadata()`. The root `twitter` object sets only the card type, and Next.js fills the title, description and image from each page's Open Graph values.
+- Consequences: A new page that sets its own `openGraph` without `publicPageMetadata()` has to include the image itself. The public-site tests check it for the listed public pages only. A later root `twitter.title` or `twitter.description` would override the per-page values again.
+
 ## 2026-12-26 — Issue #186: optional passphrase protection for saved browser keys
 
 - Context: Since PR #156, Settings saves provider and search keys as readable text in the browser profile. [Issue #186](https://github.com/anubhab7105/Assembly/issues/186) asked for that choice to be reviewed. With test keys in Chromium, Firefox and WebKit, a saved key could be recovered from the profile files. Another project served on the same address and port could read it too, because the browser treats both as the same site. The maintainer approved the decision below in the issue.

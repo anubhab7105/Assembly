@@ -86,16 +86,19 @@ export function AssemblyHeroExperience() {
         <section id="intro" className="assembly-hero-section">
           <div className="section-stage">
             <div className="intro-bottom-left rv rv-del-3">
-              <div className="intro-unleash">Multi-Agent AI Orchestration Platform</div>
-              <div className="headline-boxes">
-                <h1 className="hero-slogan-title">
-                  <span className="headline-box machines">Let intelligence</span>
-                  <span className="headline-plain-text">
-                    challenge<br />
-                    itself.
+              <h1>
+                <span className="intro-unleash">Local-First Multi-Agent AI Workspace</span>
+                <span className="sr-only">: </span>
+                <span className="headline-boxes">
+                  <span className="hero-slogan-title">
+                    <span className="headline-box machines">Let intelligence</span>{" "}
+                    <span className="headline-plain-text">
+                      challenge{" "}<br />
+                      itself.
+                    </span>
                   </span>
-                </h1>
-              </div>
+                </span>
+              </h1>
               <div className="intro-desc">
                 <p>
                   Assembly is a local-first multi-agent workspace. Agents make independent first attempts, compare results, challenge assumptions, and gather evidence when research is appropriate. A final synthesis includes sources and uncertainty where available.
