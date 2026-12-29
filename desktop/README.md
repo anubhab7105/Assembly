@@ -43,7 +43,7 @@ Use the web frontend plus FastAPI backend described in the
 `desktop/scripts/prepare-artifacts.mjs` connects the real build outputs to Tauri and fails loudly when any artifact is missing or invalid:
 
 - **Frontend export:** `frontend/out/` (must contain non-empty `index.html` and non-empty `_next/`, never raw source or `node_modules/`) → staged cleanly to `desktop/public/` (invalidated before validation; partial output removed on failure) with executable inline JS `<script>` tags extracted to deterministic `/_next/static/desktop-inline-<hash>.js` files so Next.js hydrates under `#92`'s `script-src 'self'` CSP, and root-relative local HTML asset references (`script[src]`, `link[href]` for stylesheet/preload/icon, and `img[src]`) verified (CSS `url(...)` references are not scanned) → copied by Vite into `desktop/dist/` (`frontendDist: "../dist"`). The splash screen builds from `desktop/splash.html` (`app.windows[0].url = "splash.html"`) and redirects to `/` once the sidecar reports ready.
-- **Backend sidecar:** `dist/assembly_backend.exe` (previous file deleted before rebuilding from `assembly_backend.spec`) → validated as a non-empty Windows x64 PE executable (`Machine === 0x8664`) → staged to `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe` (matching `externalBin: ["binaries/backend"]`).
+- **Backend sidecar:** `dist/assembly_backend.exe` (previous file deleted before rebuilding from `assembly_backend.spec`) → partial output removed if the build fails → validated as a non-empty Windows x64 PE executable (`Machine === 0x8664`) → staged to `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe` (matching `externalBin: ["binaries/backend"]`).
 
 Both staged directories (`desktop/public/` and `desktop/src-tauri/binaries/`) are gitignored. **Concurrent build or staging commands in the same checkout are unsupported** — run one build at a time.
 
@@ -78,14 +78,15 @@ npm.cmd run build:backend
 npm.cmd run tauri dev
 ```
 
-Only `npm run tauri build` produces an MSI/NSIS package.
+Only `npm run tauri build` produces the MSI and NSIS installers.
 
 ### Known limitations (why desktop remains experimental)
 
+- **No in-app navigation yet:** the app opens on the public homepage, which has no link to Chat, History, Models, or Settings. History export is therefore blocked too.
 - **Desktop key management is temporarily gated:** Settings (`/settings`, including direct navigation) and key-saving in `/models` display an explanatory notice and do not write to the WebView profile or invoke OS keyring bulk deletion until [#93](https://github.com/anubhab7105/Assembly/issues/93) integrates Windows Credential Manager / OS keyring storage (including separate/explicit confirmation for OS clear and save/clear concurrency handling).
 - Sidecar/keyring/IPC integration remains incomplete on `main` (closed PRs #99 and #107 were not merged; current desktop auth scaffolding lives in `desktop/src-tauri/src/desktop_auth.rs`).
 - Clean isolated Windows VM verification is deferred to the parent release gate in [#19](https://github.com/anubhab7105/Assembly/issues/19) (local Windows 11 host verification only so far).
-- Inline HTML `style="..."` attributes elsewhere in the app may still be ignored under `#92`'s `style-src 'self';` CSP (all CSS stylesheets load cleanly from `/_next/static/chunks/*.css`, and the hidden provider-card container in `KeysManager` uses stylesheet classes instead of inline styles); strict CSP is intentionally not weakened.
+- Inline HTML `style="..."` attributes elsewhere in the app may still be ignored under `#92`'s `style-src 'self';` CSP (all CSS stylesheets load cleanly from `/_next/static/chunks/*.css`, and the hidden provider-card container in `KeysManager` uses stylesheet classes instead of inline styles); strict CSP is intentionally not weakened. The same CSP blocks the inline script and styles inside the decorative homepage globe, so it shows as a white circle with unstyled text.
 
 ## Release status
 
