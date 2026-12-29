@@ -2370,9 +2370,9 @@ class Orchestrator:
             if callable(record):
                 record(critic.agent_id, outcome)
 
-        deadline_cm = asyncio.timeout(timeout_s)
+        deadline_cm: asyncio.Timeout | None = None
         try:
-            async with deadline_cm:
+            async with asyncio.timeout(timeout_s) as deadline_cm:
                 adv_result = await consensus_engine.adversarial_round(
                     critic,
                     question,
@@ -2385,7 +2385,11 @@ class Orchestrator:
         except TimeoutError:
             _clear_inflight()
             _record_outcome("failed")
-            if agent_manager is not None and not deadline_cm.expired():
+            if (
+                agent_manager is not None
+                and deadline_cm is not None
+                and not deadline_cm.expired()
+            ):
                 from src.orchestration.circuit_breaker import cross_run_health
 
                 failed_model = (
