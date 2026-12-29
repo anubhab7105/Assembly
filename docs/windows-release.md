@@ -79,7 +79,7 @@ Use this checklist to verify a release build on a clean Windows VM:
 
 - [ ] **Install**: Copy the generated `.msi` file to the VM. Run the installer. Acknowledge the SmartScreen prompt (More info -> Run anyway). Confirm the installation finishes successfully.
 - [ ] **Launch**: Open the application from the Start Menu. Verify the splash screen appears, connects to the backend, and loads the main frontend UI.
-- [ ] **Settings gate**: Open `/settings` directly (and from navigation) and verify it displays *"Desktop key management is not yet available"* referencing `#93`, without allowing WebView key saving or OS keyring bulk deletion.
+- [ ] *(Blocked: the packaged app has no link to Settings yet)* **Settings gate**: Open Settings and verify it displays *"Desktop key management is not yet available"* referencing `#93`, without allowing WebView key saving or OS keyring bulk deletion.
 - [ ] **Restart**: Close the application window completely. Reopen it from the Start Menu to ensure the backend starts up correctly a second time.
 - [ ] *(Deferred until `#93` provides OS keyring credential setup)* **Add Keys**: In Settings, add disposable test keys for providers that cover at least two model families, the minimum for a run, and verify each key tests successfully.
 - [ ] *(Deferred until `#93`)* **Run Execution**: Start a conversation that triggers a multi-agent execution (ensure it takes ~3 minutes to complete). Verify that the agents can communicate, debate, and resolve the final consensus.

@@ -183,6 +183,41 @@ test("buildBackend removes stale built and staged outputs before prerequisite ch
   assert.equal(fs.existsSync(sidecarPath), false);
 });
 
+test("buildBackend removes partial output when PyInstaller fails", (t) => {
+  const repoRoot = makeTempRepo(t);
+  const builtPath = path.join(repoRoot, "dist", "assembly_backend.exe");
+  const attemptedPath = path.join(repoRoot, "pyinstaller-ran");
+  writeFile(path.join(repoRoot, "assembly_backend.spec"));
+  writeFile(path.join(repoRoot, "partial.exe"), makeFakePe());
+
+  // A stand-in PyInstaller that leaves an executable with a valid header behind, then fails.
+  const fakeModules = path.join(repoRoot, "fake-modules");
+  writeFile(path.join(fakeModules, "PyInstaller", "__init__.py"), "");
+  writeFile(
+    path.join(fakeModules, "PyInstaller", "__main__.py"),
+    [
+      "import os, shutil, sys",
+      "if '--version' in sys.argv:",
+      "    sys.exit(0)",
+      "os.makedirs('dist', exist_ok=True)",
+      "shutil.copyfile('partial.exe', os.path.join('dist', 'assembly_backend.exe'))",
+      "open('pyinstaller-ran', 'w').close()",
+      "sys.exit(3)",
+    ].join("\n"),
+  );
+  const previousPythonPath = process.env.PYTHONPATH;
+  process.env.PYTHONPATH = fakeModules;
+  t.after(() => {
+    if (previousPythonPath === undefined) delete process.env.PYTHONPATH;
+    else process.env.PYTHONPATH = previousPythonPath;
+  });
+
+  assert.throws(() => buildBackend({ repoRoot }), /failed with exit code 3/);
+  assert.equal(fs.existsSync(attemptedPath), true);
+  assert.equal(fs.existsSync(builtPath), false);
+  assert.throws(() => stageBackend({ repoRoot }), /Missing PyInstaller backend executable/);
+});
+
 test("stageFrontend invalidates previous staged output on validation or copy failure", (t) => {
   const repoRoot = makeTempRepo(t);
   writeValidFrontendExport(repoRoot);

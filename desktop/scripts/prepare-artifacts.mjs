@@ -584,7 +584,13 @@ export function buildBackend({
   }
 
   const { command, argsPrefix } = findPyInstallerCommand(repoRoot);
-  runChecked(command, [...argsPrefix, "--noconfirm", specPath], { cwd: repoRoot });
+  try {
+    runChecked(command, [...argsPrefix, "--noconfirm", specPath], { cwd: repoRoot });
+  } catch (error) {
+    // A failed build can leave a partial executable that a later copy-backend would accept.
+    fs.rmSync(builtPath, { force: true });
+    throw error;
+  }
   return stageBackend({ repoRoot, targetTriple });
 }
 
