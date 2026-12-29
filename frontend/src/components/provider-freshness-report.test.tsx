@@ -1242,4 +1242,49 @@ describe("ProviderFreshnessReport (issue #39 phase 4)", () => {
     await act(async () => {});
     expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
   });
+
+  it("still re-checks after a backward wall-clock jump using monotonic elapsed time", async () => {
+    // CodeRabbit review (discussion_r5083578679): a backward NTP/clock
+    // correction after receipt must not make elapsed time appear shorter
+    // for either the calendar-boundary or receipt-age check. Also covers
+    // receivedAt === 0 as a valid monotonic reading (null is the sentinel).
+    const startWall = Date.parse("2026-12-23T20:00:00Z");
+    const perfSpy = vi.spyOn(performance, "now").mockReturnValue(0);
+    const dateSpy = vi.spyOn(Date, "now").mockReturnValue(startWall);
+    try {
+      const snapshot: FreshnessReport = {
+        ...fixture,
+        checked_at: "2026-12-23T20:00:00Z",
+        classified_on: "2026-12-23",
+        next_midnight_utc: "2026-12-24T00:00:00Z",
+        stale_providers: [],
+        providers: fixture.providers.map((provider) => ({
+          ...provider,
+          state: "fresh",
+          routable: true,
+          issue: null,
+          quota_last_verified: "2026-12-23",
+          expires_on: "2027-01-06",
+        })),
+      };
+      vi.mocked(ApiClient.freshness).mockResolvedValue(snapshot);
+
+      render(<ProviderFreshnessReport />);
+      await waitFor(() => {
+        expect(ApiClient.freshness).toHaveBeenCalledTimes(1);
+      });
+
+      // Rewind the browser wall clock back 6h while monotonic time
+      // advances 4h to the server's midnight boundary.
+      dateSpy.mockReturnValue(startWall - 6 * 3_600_000);
+      perfSpy.mockReturnValue(4 * 3_600_000);
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => {
+        expect(ApiClient.freshness).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      dateSpy.mockRestore();
+      perfSpy.mockRestore();
+    }
+  });
 });

@@ -120,22 +120,29 @@ function backendToday(report: FreshnessReport, checked: number): number | null {
  * Used only while the view is visible: no polling loop of our own
  * (issue #39: reuse the backend lifecycle).
  */
+function monotonicNow(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now()
+}
+
 function snapshotOutdated(
   report: FreshnessReport | null,
-  receivedAt: number,
+  receivedAt: number | null,
 ): boolean {
   if (!report) return true
-  if (!receivedAt) return true
+  if (receivedAt === null) return true
   const checked = new Date(report.checked_at).getTime()
   if (Number.isNaN(checked)) return true
   const intervalMs =
     Math.max(1, report.scheduler.refresh_interval_hours) * 3_600_000
-  if (Date.now() - receivedAt >= intervalMs) return true
+  const elapsedMs = Math.max(0, monotonicNow() - receivedAt)
+  if (elapsedMs >= intervalMs) return true
   // Server-anchored clock: checked_at comes from the backend's clock
-  // and the elapsed time since local receipt is measured with the same
-  // browser clock, so browser clock skew cancels out as a same-clock
-  // difference (the browser wall clock itself is never trusted).
-  const serverNow = checked + (Date.now() - receivedAt)
+  // and elapsed time since receipt is measured monotonically, so both
+  // constant browser clock skew and backward wall-clock corrections
+  // (e.g. NTP adjustments) cannot underestimate elapsed time.
+  const serverNow = checked + elapsedMs
   if (report.next_midnight_utc) {
     const nextMidnight = Date.parse(report.next_midnight_utc)
     if (!Number.isNaN(nextMidnight)) {
@@ -278,11 +285,11 @@ export function ProviderFreshnessReport() {
   // Latest report for the activity listeners — reading state inside a
   // window event handler would close over a stale snapshot.
   const reportRef = useRef<FreshnessReport | null>(null)
-  // Local wall-clock time the current snapshot was received at (ms).
-  // Snapshot age for the re-check gate is measured from this, not the
-  // server's checked_at clock (CodeRabbit review): it is the clock the
-  // user is actually experiencing.
-  const receivedAt = useRef(0)
+  // Monotonic reading when the current snapshot was received (ms), or
+  // null before any snapshot has landed. Used for both receipt-age and
+  // server-anchored boundary checks so backward wall-clock corrections
+  // cannot underestimate elapsed time (CodeRabbit review).
+  const receivedAt = useRef<number | null>(null)
   // In-flight request flag for the activity handlers (focus /
   // visibilitychange / tick): while a fetch is pending, activity events
   // must not stack a duplicate request on top of it.
@@ -340,7 +347,7 @@ export function ProviderFreshnessReport() {
       const data = await ApiClient.freshness(controller.signal)
       if (request !== generation.current) return
       reportRef.current = data
-      receivedAt.current = Date.now()
+      receivedAt.current = monotonicNow()
       setReport(data)
       setFailed(false)
     } catch {
@@ -351,7 +358,7 @@ export function ProviderFreshnessReport() {
       // unavailable state below (with a manual retry) rather than
       // blocking the keys UI — issue #39 keeps network failures visible.
       reportRef.current = null
-      receivedAt.current = 0
+      receivedAt.current = null
       setFailed(true)
     } finally {
       window.clearTimeout(deadline)
