@@ -161,13 +161,54 @@ test("stageFrontend decodes character references in asset paths", (t) => {
   assert.throws(() => stageFrontend({ repoRoot }), /missing&/);
 });
 
-test("buildFrontend removes stale staged output before failing", (t) => {
+test("buildFrontend removes stale exported and staged outputs before prerequisite checks", (t) => {
   const repoRoot = makeTempRepo(t);
+  const exportDir = writeValidFrontendExport(repoRoot);
   const stagedIndex = path.join(getStagedFrontendDir(repoRoot), "index.html");
   writeFile(stagedIndex, "<html>stale</html>");
 
   assert.throws(() => buildFrontend({ repoRoot }), /Missing frontend dependencies/);
   assert.equal(fs.existsSync(getStagedFrontendDir(repoRoot)), false);
+  assert.equal(fs.existsSync(exportDir), false);
+});
+
+test("buildFrontend removes the partial export when the build fails", (t) => {
+  const repoRoot = makeTempRepo(t);
+  const exportDir = path.join(repoRoot, "frontend", "out");
+  const attemptedPath = path.join(repoRoot, "frontend", "build-ran");
+  const exitCodePath = path.join(repoRoot, "frontend", "exit-code");
+  fs.mkdirSync(path.join(repoRoot, "frontend", "node_modules"), { recursive: true });
+
+  // A stand-in npm that writes an export with every required file, then exits with the given code.
+  const fakeNpm = path.join(repoRoot, "fake-npm.cjs");
+  writeFile(
+    fakeNpm,
+    [
+      "const fs = require('node:fs');",
+      "fs.mkdirSync('out/_next', { recursive: true });",
+      "fs.writeFileSync('out/_next/app.js', 'ok');",
+      "fs.writeFileSync('out/index.html', '<html></html>');",
+      "fs.writeFileSync('build-ran', '');",
+      "process.exit(Number(fs.readFileSync('exit-code', 'utf8')));",
+    ].join("\n"),
+  );
+  const previousNpm = process.env.npm_execpath;
+  process.env.npm_execpath = fakeNpm;
+  t.after(() => {
+    if (previousNpm === undefined) delete process.env.npm_execpath;
+    else process.env.npm_execpath = previousNpm;
+  });
+
+  writeFile(exitCodePath, "3");
+  assert.throws(() => buildFrontend({ repoRoot }), /failed with exit code 3/);
+  assert.equal(fs.existsSync(attemptedPath), true);
+  assert.equal(fs.existsSync(exportDir), false);
+  assert.throws(() => stageFrontend({ repoRoot }), /Missing Next\.js static export/);
+
+  // The same export is staged when the build succeeds.
+  writeFile(exitCodePath, "0");
+  assert.equal(buildFrontend({ repoRoot }), getStagedFrontendDir(repoRoot));
+  assert.equal(fs.existsSync(path.join(exportDir, "index.html")), true);
 });
 
 test("buildBackend removes stale built and staged outputs before prerequisite checks", (t) => {

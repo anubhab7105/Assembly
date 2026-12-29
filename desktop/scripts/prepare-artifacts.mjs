@@ -499,7 +499,10 @@ export function buildFrontend({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
     getStagedFrontendDir(repoRoot),
     "Staged frontend directory",
   );
+  const exportDir = assertInside(frontendDir, getFrontendExportDir(repoRoot), "Next.js static export directory");
+  // Remove previous exported and staged outputs before prerequisite checks so any failed run leaves no stale export behind.
   fs.rmSync(stagedDir, { recursive: true, force: true });
+  fs.rmSync(exportDir, { recursive: true, force: true });
 
   const nodeModulesDir = path.join(frontendDir, "node_modules");
   if (!fs.existsSync(nodeModulesDir)) {
@@ -515,14 +518,20 @@ export function buildFrontend({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
     );
   }
 
-  runChecked(process.execPath, [npmCli, "run", "build"], {
-    cwd: frontendDir,
-    env: {
-      ...process.env,
-      NEXT_PUBLIC_ASSEMBLY_LOCAL: "true",
-      NEXT_PUBLIC_APP_MODE: "desktop",
-    },
-  });
+  try {
+    runChecked(process.execPath, [npmCli, "run", "build"], {
+      cwd: frontendDir,
+      env: {
+        ...process.env,
+        NEXT_PUBLIC_ASSEMBLY_LOCAL: "true",
+        NEXT_PUBLIC_APP_MODE: "desktop",
+      },
+    });
+  } catch (error) {
+    // A failed build can leave a partial export that a later copy-frontend would accept.
+    fs.rmSync(exportDir, { recursive: true, force: true });
+    throw error;
+  }
   return stageFrontend({ repoRoot });
 }
 

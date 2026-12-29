@@ -183,7 +183,7 @@ D8 consequences, stated honestly: no cross-device sync. Web history lives in the
 | R1 — stateless website | Deployed frontend + stateless backend (D8). This is the deploy target. | Yes: R1 readiness gates the web release. |
 | R2 — Windows desktop app | Tauri shell + bundled backend (track R2, separate release). | No: R2 is not a gate for the web deploy. |
 
-R2 open pre-release items (verified in the repo): `desktop/src/` is scaffold only (`main.ts`, `styles.css`, `assets/` — the Next.js build is not wired in); `productName` is still `tauri-app` (`desktop/src-tauri/tauri.conf.json`); no installer artifact exists under `desktop/`; no clean-VM install test has been recorded. See `docs/windows-release.md` for the build and checklist procedure.
+R2 open pre-release items: desktop key management is unavailable and the sidecar/keyring/IPC work is incomplete ([#93](https://github.com/anubhab7105/Assembly/issues/93)); the app has no link from its homepage to the workspace pages; the installers are unsigned; and no clean-VM install test has been recorded ([#19](https://github.com/anubhab7105/Assembly/issues/19)). The Tauri build does package the Next.js export and the backend sidecar under the Assembly name. See `docs/windows-release.md` for the build and checklist procedure.
 
 Details and rationale are in the companion document TECH\_STACK.md.
 
