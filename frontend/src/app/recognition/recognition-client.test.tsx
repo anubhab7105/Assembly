@@ -367,7 +367,7 @@ describe("certificate badge design", () => {
         "CONTRIBUTOR",
         "For making Assembly better through meaningful, merged contributions",
         "GitHub: alice",
-        "No. of PR(s) Merged: " + merged,
+        "Merged Pull Requests to Repo: " + merged,
         "Merged Pull Requests: anubhab7105/Assembly",
         "SCAN TO VERIFY",
         "This recognition is presented to",
