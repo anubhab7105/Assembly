@@ -7,6 +7,7 @@ import {
   BadgeCheck,
   GitBranch,
   ShieldCheck,
+  Linkedin,
 } from "lucide-react";
 import {
   getContributorRecognitionTier,
@@ -27,6 +28,12 @@ type Profile = {
 type Verification = {
   profile: Profile;
   merged: number;
+};
+
+type BadgeRender = {
+  canvas: HTMLCanvasElement;
+  filename: string;
+  verifyUrl: string;
 };
 
 async function verifyGitHub(login: string): Promise<Verification> {
@@ -201,11 +208,11 @@ function drawMedallion(
   context.restore();
 }
 
-async function downloadBadge(
+function renderBadge(
   data: Verification,
   name: string,
   tier: ContributorRecognitionTier,
-) {
+): BadgeRender {
   const { profile, merged } = data;
   const currentTier = getContributorRecognitionTier(merged);
   if (!currentTier || currentTier.id !== tier.id) {
@@ -346,20 +353,87 @@ async function downloadBadge(
   context.fillStyle = tier.color;
   context.fillRect(154, 1128, 118, 4);
 
-  const blob = await new Promise<Blob>((resolve, reject) => {
+  return {
+    canvas,
+    filename: `assembly-${tier.id}-contributor-${profile.login}.png`,
+    verifyUrl: verifyUrl.toString(),
+  };
+}
+
+
+
+
+async function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(
       (value) => value ? resolve(value) : reject(new Error("Could not create PNG.")),
       "image/png",
     );
   });
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [metadata, encoded] = dataUrl.split(",");
+  if (!metadata || !encoded) throw new Error("Could not prepare the badge image for sharing.");
+  const mimeType = metadata.match(/^data:(.*?);base64$/)?.[1] ?? "image/png";
+  const binary = window.atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+function downloadBadgeFile(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `assembly-${tier.id}-contributor-${profile.login}.png`;
+  anchor.download = filename;
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function createLinkedInCaption(
+  data: Verification,
+  tier: ContributorRecognitionTier,
+  verifyUrl: string,
+): string {
+  return [
+    `Proud to share that I’ve earned the ${tier.name} Contributor badge for my work on Assembly, with ${data.merged} merged pull requests into main.`,
+    "",
+    "Thank you to @Anubhab Das, the creator of Assembly, and @Assembly for building an open-source community where contributions matter.",
+    "",
+    "Anubhab Das: https://www.linkedin.com/in/anubhab7105/",
+    "Assembly: https://www.linkedin.com/company/getassembly/",
+    "",
+    `Verify my badge: ${verifyUrl}`,
+    "",
+    "#OpenSource #Assembly #OpenSourceContributors",
+  ].join("\\n");
+}
+
+function continueWithLinkedIn(
+  blob: Blob,
+  filename: string,
+  verifyUrl: string,
+  caption: string,
+  setShareError: (message: string) => void,
+) {
+  downloadBadgeFile(blob, filename);
+  const shareUrl = new URL("https://www.linkedin.com/sharing/share-offsite/");
+  shareUrl.searchParams.set("url", verifyUrl);
+
+  const openLinkedIn = () => window.location.assign(shareUrl.toString());
+  if (navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(caption).then(openLinkedIn).catch(() => {
+      setShareError("The badge was downloaded, but the caption could not be copied automatically. Paste the prepared caption into LinkedIn before posting.");
+      openLinkedIn();
+    });
+  } else {
+    setShareError("The badge was downloaded. This browser cannot copy the caption automatically; add the caption manually in LinkedIn.");
+    openLinkedIn();
+  }
+}
 
 export function RecognitionClient() {
   const [login, setLogin] = useState("");
@@ -369,6 +443,8 @@ export function RecognitionClient() {
   const [error, setError] = useState("");
   const [downloadError, setDownloadError] = useState("");
   const [isDownloading, setIsDownloading] = useState(false);
+  const [isSharing, setIsSharing] = useState(false);
+  const [shareError, setShareError] = useState("");
 
   const currentTier = useMemo(
     () => getContributorRecognitionTier(result?.merged ?? 0),
@@ -396,7 +472,10 @@ export function RecognitionClient() {
       if (!refreshedTier) {
         throw new Error("No qualifying merged pull requests were found. Check again after your next merged contribution.");
       }
-      await downloadBadge(refreshed, selectedName, refreshedTier);
+      const rendered = renderBadge(refreshed, selectedName, refreshedTier);
+      const blob = await canvasToBlob(rendered.canvas);
+      if (requestId !== verificationRequestRef.current) return;
+      downloadBadgeFile(blob, rendered.filename);
     } catch (cause) {
       if (requestId === verificationRequestRef.current) {
         setDownloadError(cause instanceof Error ? cause.message : "PNG download failed.");
@@ -406,6 +485,56 @@ export function RecognitionClient() {
     }
   }
 
+
+  function handleShare() {
+    if (!result || !currentTier) return;
+    setShareError("");
+
+    let rendered: BadgeRender;
+    let blob: Blob;
+    try {
+      // Render synchronously so the native share call still runs within the button's user gesture.
+      rendered = renderBadge(result, name.trim() || result.profile.login, currentTier);
+      blob = dataUrlToBlob(rendered.canvas.toDataURL("image/png"));
+    } catch (cause) {
+      setShareError(cause instanceof Error ? cause.message : "Could not prepare the badge for sharing.");
+      return;
+    }
+
+    const caption = createLinkedInCaption(result, currentTier, rendered.verifyUrl);
+    const file = new File([blob], rendered.filename, { type: "image/png" });
+    const shareData: ShareData = {
+      files: [file],
+      title: `My ${currentTier.name} Assembly contributor badge`,
+      text: caption,
+    };
+
+    if (
+      typeof navigator.share === "function" &&
+      typeof navigator.canShare === "function" &&
+      navigator.canShare({ files: [file] })
+    ) {
+      setIsSharing(true);
+      try {
+        void navigator.share(shareData).then(() => {
+          setIsSharing(false);
+        }).catch((cause: unknown) => {
+          setIsSharing(false);
+          if (cause instanceof Error && cause.name === "AbortError") return;
+          continueWithLinkedIn(blob, rendered.filename, rendered.verifyUrl, caption, setShareError);
+        });
+      } catch (cause) {
+        setIsSharing(false);
+        if (!(cause instanceof Error && cause.name === "AbortError")) {
+          continueWithLinkedIn(blob, rendered.filename, rendered.verifyUrl, caption, setShareError);
+        }
+      }
+      return;
+    }
+
+    continueWithLinkedIn(blob, rendered.filename, rendered.verifyUrl, caption, setShareError);
+  }
+
   async function handleVerify(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const requestId = ++verificationRequestRef.current;
@@ -413,6 +542,7 @@ export function RecognitionClient() {
     setError("");
     setResult(null);
     setDownloadError("");
+    setShareError("");
     try {
       const verified = await verifyGitHub(login.trim().replace(/^@/, ""));
       if (requestId !== verificationRequestRef.current) return;
@@ -510,16 +640,33 @@ export function RecognitionClient() {
                   required
                 />
               </div>
-              <button
-                className="recognition-download"
-                type="button"
-                disabled={isDownloading}
-                onClick={() => void handleDownload()}
-              >
-                <ArrowDownToLine size={18} aria-hidden="true" />
-                {isDownloading ? "Rechecking current contributions…" : `Download my ${currentTier.name} badge`}
-              </button>
+              <div className="recognition-actions">
+                <button
+                  className="recognition-download"
+                  type="button"
+                  disabled={isDownloading || isSharing}
+                  onClick={() => void handleDownload()}
+                >
+                  <ArrowDownToLine size={18} aria-hidden="true" />
+                  {isDownloading ? "Rechecking current contributions…" : `Download my ${currentTier.name} badge`}
+                </button>
+                <button
+                  className="recognition-share"
+                  type="button"
+                  disabled={isDownloading || isSharing}
+                  onClick={handleShare}
+                >
+                  <Linkedin size={18} aria-hidden="true" />
+                  {isSharing ? "Opening share options…" : "Share badge on LinkedIn"}
+                </button>
+              </div>
               {downloadError && <p className="recognition-error" role="alert">{downloadError}</p>}
+              {shareError && <p className="recognition-error" role="alert">{shareError}</p>}
+              <p className="recognition-share-help">
+                On supported devices, the share sheet sends the badge image and caption together.
+                Otherwise, the PNG is downloaded and the caption is copied before LinkedIn opens.
+                Choose both LinkedIn @mention suggestions to turn the included names into clickable tags.
+              </p>
             </div>
           )}
 
