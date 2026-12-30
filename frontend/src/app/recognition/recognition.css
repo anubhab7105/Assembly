@@ -1,0 +1,51 @@
+.assembly-recognition-page{min-height:100vh;overflow-x:clip;background:#000;color:#f0ede6;font-family:"Schibsted Grotesk",-apple-system,BlinkMacSystemFont,sans-serif}
+.assembly-recognition-page .assembly-landing-header:not(.is-scrolled) .assembly-wordmark{color:#fff!important}
+.recognition-hero{padding:150px 24px 82px;text-align:center;border-bottom:1px solid rgba(255,255,255,.08);background:radial-gradient(ellipse at 50% 0%,rgba(234,162,33,.17),transparent 58%),#000}
+.recognition-eyebrow{display:inline-block;margin-bottom:16px;color:#eaa221;font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase}
+.recognition-hero h1{margin:0;color:#fff;font-size:clamp(3rem,7vw,6.2rem);font-weight:600;letter-spacing:-.065em;line-height:.98}
+.recognition-hero h1 em{color:#eaa221;font-family:Georgia,serif;font-weight:500}
+.recognition-hero>p{max-width:680px;margin:26px auto 0;color:rgba(240,237,230,.68);font-size:1.08rem;line-height:1.7}
+.recognition-content{padding:76px 24px 96px;background:#08090a}
+.recognition-container{width:min(100%,920px);margin:auto}
+.recognition-section-heading{text-align:center;margin-bottom:36px}
+.recognition-section-heading h2,.recognition-achievements h2{margin:0;color:#fff;font-size:clamp(2rem,4vw,3rem);letter-spacing:-.05em}
+.recognition-section-heading h2 span{color:#eaa221}
+.recognition-section-heading>p{max-width:640px;margin:14px auto;color:rgba(240,237,230,.65);line-height:1.7}
+.recognition-workspace{display:grid;gap:18px}
+.recognition-panel{padding:28px;border:1px solid rgba(255,255,255,.12);border-radius:18px;background:linear-gradient(145deg,rgba(255,255,255,.05),rgba(255,255,255,.015))}
+.recognition-panel>label,.recognition-field label{display:block;margin-bottom:9px;color:#e9e5dc;font-size:.88rem;font-weight:650}
+.recognition-input-wrap{display:flex;align-items:center;gap:12px;padding:0 15px;border:1px solid rgba(255,255,255,.18);border-radius:10px;background:#101112;color:#eaa221}
+.recognition-input-wrap input{width:100%;min-height:48px;border:0;background:transparent;color:#fff;outline:none}
+.recognition-field input,.recognition-field select{width:100%;min-height:46px;padding:0 13px;border:1px solid rgba(255,255,255,.18);border-radius:9px;background:#101112;color:#fff}
+.recognition-help{margin:10px 0 18px;color:rgba(240,237,230,.58);font-size:.82rem;line-height:1.6}
+.recognition-primary,.recognition-tier button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 18px;border:1px solid #eaa221;border-radius:999px;background:#eaa221;color:#111;font-size:.86rem;font-weight:700;cursor:pointer}
+.recognition-primary:disabled{opacity:.55;cursor:not-allowed}
+.recognition-error{color:#ff9c8f;font-size:.88rem;line-height:1.6}
+.recognition-profile{display:flex;align-items:center;gap:14px}
+.recognition-profile img{width:64px;height:64px;border:2px solid #eaa221;border-radius:50%}
+.recognition-profile>div{display:grid;gap:3px}
+.recognition-profile strong{color:#fff}
+.recognition-profile span,.recognition-profile a{display:flex;align-items:center;gap:4px;color:rgba(240,237,230,.6);font-size:.8rem}
+.recognition-profile a{color:#eaa221;text-decoration:none}
+.recognition-count{display:flex;align-items:baseline;gap:10px;margin:22px 0;padding:16px;border-radius:12px;background:rgba(234,162,33,.07)}
+.recognition-count strong{color:#eaa221;font-size:2rem;font-variant-numeric:tabular-nums}
+.recognition-count span{color:rgba(240,237,230,.7);font-size:.86rem}
+.recognition-field{margin:16px 0}
+.recognition-disclaimer{display:flex;align-items:flex-start;gap:8px;margin:18px 0;color:rgba(240,237,230,.58);font-size:.78rem;line-height:1.6}
+.recognition-disclaimer svg{flex:0 0 auto;color:#eaa221}
+.recognition-results h2{margin:24px 0 12px;color:#fff;font-size:1.2rem}
+.recognition-tier-list{display:grid;gap:10px}
+.recognition-tier{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:15px;border:1px solid rgba(255,255,255,.1);border-radius:12px}
+.recognition-tier>div{display:flex;align-items:center;gap:11px}
+.recognition-tier>div>svg{color:#eaa221}
+.recognition-tier>div>div{display:grid;gap:3px}
+.recognition-tier strong{color:#fff;font-size:.9rem}
+.recognition-tier span{color:rgba(240,237,230,.58);font-size:.76rem}
+.recognition-tier button{min-height:38px;padding:0 13px;font-size:.76rem;white-space:nowrap}
+.recognition-maintainer-note{margin:0;color:rgba(240,237,230,.52);font-size:.78rem;line-height:1.6}
+.recognition-achievements{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:50px}
+.recognition-achievements h2{grid-column:1/-1;margin-bottom:8px}
+.recognition-achievements>div{display:grid;gap:6px;padding:18px;border:1px solid rgba(255,255,255,.1);border-radius:12px;background:rgba(255,255,255,.025)}
+.recognition-achievements strong{color:#fff;font-size:.9rem}
+.recognition-achievements span{color:rgba(240,237,230,.58);font-size:.78rem}
+@media(max-width:620px){.recognition-hero{padding:124px 20px 66px}.recognition-content{padding:58px 18px 72px}.recognition-panel{padding:20px}.recognition-tier{align-items:flex-start;flex-direction:column}.recognition-tier button{width:100%}.recognition-achievements{grid-template-columns:1fr}}

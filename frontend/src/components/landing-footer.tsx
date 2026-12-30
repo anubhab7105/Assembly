@@ -92,6 +92,11 @@ export function LandingFooter() {
                 </Link>
               </li>
               <li>
+                <Link href="/recognition" className="assembly-rich-footer-link">
+                  Contributor recognition
+                </Link>
+              </li>
+              <li>
                 <a
                   href={ASSEMBLY_REPOSITORY}
                   target="_blank"
