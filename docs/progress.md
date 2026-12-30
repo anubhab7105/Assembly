@@ -48,6 +48,16 @@
 - **Docs (`docs/RESEARCH_CITATION_TESTING.md`, `docs/WORKFLOW.md`, `docs/decisions.md`, `docs/progress.md`)**: Documented Phase 2 guarantees, corroboration rules, and bounded-excerpt scope limitations.
 - **Validation**: `ruff format --check .` and `ruff check .` clean; `scripts/export_event_schema.py --check` up to date; `pytest -m "not live" -q` reported `997 passed, 1 skipped` (4 unrelated pre-existing environment/sandbox failures: `test_exe.py` missing `dist\assembly_backend.exe`, `test_desktop.py` subprocess without inherited `PYTHONPATH`, and `test_key_handling.py` sandbox HTTP policy returning `auth_error` instead of `unreachable`). Live provider run skipped for this phase because no real provider keys are configured in this session; default CI verification uses deterministic mocked fixtures.
 
+## 2026-12-26 — Benchmark follow-up (split from PR #214): fix answered-family accounting in `bench/run_assembly.py`
+
+- **Answered families**: `_answered_families()` now follows the call log's `ok` flag, so successful calls without token telemetry count and failed calls do not. Legacy entries without `ok` still need `total_tokens > 0`. A non-empty call log with no success returns `[]` instead of falling back to routing.
+- **Failed synthesis (`src/orchestration/orchestrator.py`)**: the synthesis fallback was logged as `ok=True`. It is now logged as `ok=False`, so a failed synthesis never counts as answered, with or without tokens.
+- **Saved rows**: `run_all()` no longer writes assigned families into `method["families"]` when every call failed; `bench/grade.py` reads that field as the families that answered.
+- **Pins**: `--pin-team` without `--pin-families` no longer pins the assigned families when nothing answered the first question; the run stays unpinned until a question has an answering family. A pinned question whose calls all failed now sleeps and retries when its errors or warnings carry a quota signal, and the recorded `PinViolation` says that the pinned families did not answer instead of reporting an outside family. Provider rate limits that the orchestrator reports only as a generic failure are still recorded without a retry, as before.
+- **Deferred**: assignment-aware reporting (routed and missing-pinned families after a reroute) waits until #237/#240 lands, because `main` does not produce that metadata yet.
+- **Not changed (same on `main`)**: automatic pins are not checked for role coverage, so if only some roles answered the first question, later questions can end in `PinViolation`. A resumed `--pin-team` run also chooses new automatic pins. Pass `--pin-families` to avoid both.
+- **Validation**: Regression tests in `tests/test_bench_assembly.py`, including runs of the real `Orchestrator` with mock providers. `ruff check .` and `ruff format --check .` clean; `pytest -m "not live" -q` reported 1111 passed, 3 skipped. No real-key run was made, because the change is covered offline with mock providers.
+
 ## 2026-12-20 - PR #205: sync the current main and recheck public-site metadata
 
 - Merged upstream main, including PR #208's Vite fix. Both frontend dependency files now require Vite `^8.3.7`; the lock resolves Vite `8.3.7`, keeps root PostCSS `8.5.23`, and uses Vite's nested PostCSS `8.5.35`.

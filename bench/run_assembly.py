@@ -9,10 +9,11 @@ forms a temporary team, runs independent solving → debate → consensus
 → synthesis, and returns a final answer with sources and consensus score.
 
 --pin-team fixes model families for the whole run (benchmark integrity):
-the first question's answering families become the pins (or --pin-families
-when given). Later questions whose answering families fall outside the
-pins are NOT silently accepted with substituted families — the runner
-sleeps until the quota window resets and retries the same question.
+the answering families of the first question that any family answered
+become the pins (or --pin-families when given). Later questions whose
+answering families fall outside the pins are NOT silently accepted with
+substituted families — the runner sleeps until the quota window resets
+and retries the same question.
 Each result row records which families actually answered (from the
 per-call log, successful calls only) plus the routed and pinned sets.
 
@@ -79,8 +80,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--pin-families",
         default=None,
         help="Comma-separated families to pin (e.g. gemini,qwen,gpt-oss). "
-        "Implies --pin-team. Without it, the first question's answering "
-        "families become the pins.",
+        "Implies --pin-team. Without it, the answering families of the first "
+        "question that any family answered become the pins.",
     )
     parser.add_argument(
         "--pin-max-wait-seconds",
@@ -101,10 +102,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _answered_families(result: object) -> list[str]:
-    """Distinct families with at least one successful LLM call (total > 0).
+    """Distinct families with at least one successful LLM call.
 
-    Reads the orchestrator call log (stage/role/provider/model/counts);
-    falls back to routing info when the log is empty (old replays).
+    Reads the orchestrator call log: the ``ok`` flag decides, because providers
+    may omit token usage; legacy entries without ``ok`` need total_tokens > 0.
+    Falls back to routing info only when the log is empty (old replays).
     """
     call_log = list(getattr(result, "call_log", None) or [])
     answered: set[str] = set()
@@ -116,9 +118,9 @@ def _answered_families(result: object) -> list[str]:
             total = int(entry.get("total_tokens", 0) or 0)
         except (TypeError, ValueError):
             total = 0
-        if family and family != "unknown" and total > 0:
+        if family and family != "unknown" and entry.get("ok", total > 0):
             answered.add(family)
-    if answered:
+    if call_log:
         return sorted(answered)
     routed = [
         str(e.get("family", "unknown"))
@@ -329,7 +331,10 @@ async def run_all(args: argparse.Namespace, run_id: str) -> list[BenchResult]:
             raise SystemExit("ABORT: --pin-families parsed to no families.")
         print(f"Pinned families (from --pin-families): {', '.join(pinned)}")
     elif pin_team:
-        print("Pinned families: auto (first question's answering families)")
+        print(
+            "Pinned families: auto (answering families of the first question "
+            "that any family answered)"
+        )
     max_wait = _check_pin_wait(getattr(args, "pin_max_wait_seconds", 3600.0))
     max_retries = int(getattr(args, "pin_max_retries", 3) or 0)
     if pin_team and pinned:
@@ -468,9 +473,12 @@ async def run_all(args: argparse.Namespace, run_id: str) -> list[BenchResult]:
             if not pin_team:
                 break
             if pinned is None:
-                pinned = list(answered or routed)
+                # Nothing answered: stay unpinned so the next question sets them.
+                pinned = list(answered) or None
                 if pinned:
                     print(f"Pinned families (from {item.id}): {', '.join(pinned)}")
+                else:
+                    print(f"Pinned families: none yet (no family answered {item.id})")
                 break
             outside = [fam for fam in answered if fam not in pinned]
             missing_pinned = [
@@ -480,14 +488,21 @@ async def run_all(args: argparse.Namespace, run_id: str) -> list[BenchResult]:
             needs_retry = bool(outside) or (bool(missing_pinned) and quota_hit)
             if not needs_retry:
                 break
+            if outside:
+                reason = (
+                    f"answering families {sorted(answered)} fall outside pins {pinned}"
+                )
+            else:
+                reason = (
+                    f"pinned families {sorted(missing_pinned)} did not answer (quota)"
+                )
             if attempts > max_retries:
                 errors.append(
                     {
                         "phase": "pin-team",
                         "type": "PinViolation",
                         "message": (
-                            f"answering families {sorted(answered)} fall outside "
-                            f"pins {pinned} (routed {sorted(routed)}); "
+                            f"{reason} (routed {sorted(routed)}); "
                             f"max retries ({max_retries}) hit — recording "
                             "actual families instead of substituting silently."
                         ),
@@ -503,8 +518,7 @@ async def run_all(args: argparse.Namespace, run_id: str) -> list[BenchResult]:
                         "phase": "pin-team",
                         "type": "PinViolation",
                         "message": (
-                            f"answering families {sorted(answered)} fall outside "
-                            f"pins {pinned}; quota reset needs {wait:.0f}s > "
+                            f"{reason}; quota reset needs {wait:.0f}s > "
                             f"--pin-max-wait-seconds {max_wait:.0f}s — recording "
                             "actual families instead of waiting."
                         ),
@@ -513,14 +527,12 @@ async def run_all(args: argparse.Namespace, run_id: str) -> list[BenchResult]:
                 break
             wait_line = _pin_wait_line(_cooling_providers(router), wait)
             print(
-                f"PIN VIOLATION on {item.id} (attempt {attempts}): answered "
-                f"{sorted(answered)} outside pins {pinned} "
+                f"PIN VIOLATION on {item.id} (attempt {attempts}): {reason} "
                 f"(routed {sorted(routed)}); {wait_line} instead of "
                 "substituting."
             )
             logger.warning(
-                f"Bench   │ pin-team violation on {item.id}: answered "
-                f"{sorted(answered)} vs pins {pinned}; {wait_line} "
+                f"Bench   │ pin-team violation on {item.id}: {reason}; {wait_line} "
                 f"(attempt {attempts})"
             )
             await asyncio.sleep(wait)
@@ -530,7 +542,7 @@ async def run_all(args: argparse.Namespace, run_id: str) -> list[BenchResult]:
             "name": "assembly",
             "tier_minutes": args.tier,
             "providers": sorted(set(providers_used)),
-            "families": answered or sorted(set(routed)),
+            "families": answered,
             "answered_families": answered,
             "routed_families": sorted(set(routed)),
             "agent_count": team_size,
