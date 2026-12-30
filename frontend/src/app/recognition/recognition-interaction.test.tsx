@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { RecognitionContributionBackdrop } from "./recognition-contribution-backdrop";
 import { RecognitionNoteButton } from "./recognition-note-button";
 import { startVisibleLoop } from "@/lib/visible-loop";
@@ -65,9 +65,41 @@ afterEach(() => {
   }
   originalMatchMedia = undefined;
   motionListeners.clear();
+  vi.useRealTimers();
 });
 
 describe("RecognitionContributionBackdrop", () => {
+
+  it("observes the containing contributors hero on /contributors", () => {
+    installMotionQuery(false);
+    const stop = vi.fn();
+    visibleLoopMock.mockReturnValueOnce(stop);
+
+    const gradient = { addColorStop: vi.fn() };
+    const context = new Proxy<Record<string, unknown>>({}, {
+      get(_target, property) {
+        if (property === "createRadialGradient") return vi.fn(() => gradient);
+        return vi.fn();
+      },
+    }) as unknown as CanvasRenderingContext2D;
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context);
+
+    const { container, unmount } = render(
+      <main className="assembly-contributors-page">
+        <section className="assembly-contributors-hero">
+          <RecognitionContributionBackdrop />
+        </section>
+      </main>,
+    );
+    const contributorsHero = container.querySelector(".assembly-contributors-hero");
+    expect(contributorsHero).not.toBeNull();
+    expect(visibleLoopMock).toHaveBeenCalledTimes(1);
+    expect(visibleLoopMock).toHaveBeenCalledWith(contributorsHero, expect.any(Function));
+
+    unmount();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
   it("tracks reduced-motion changes and watches the hero section visibility", () => {
     const setReducedMotion = installMotionQuery(false);
     const firstStop = vi.fn();
@@ -132,7 +164,8 @@ describe("RecognitionNoteButton", () => {
     expect(button.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("opens and closes the note on mouse hover", () => {
+  it("keeps the note open across the hover gap and dismisses after leaving the note", () => {
+    vi.useFakeTimers();
     render(<RecognitionNoteButton />);
     const button = screen.getByRole("button", {
       name: "How recognition badges are calculated",
@@ -144,6 +177,16 @@ describe("RecognitionNoteButton", () => {
     expect(button.getAttribute("aria-expanded")).toBe("true");
 
     fireEvent.pointerLeave(wrapper!, { pointerType: "mouse" });
+    act(() => vi.advanceTimersByTime(100));
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+
+    const note = screen.getByRole("region", { name: "Badge eligibility note" });
+    fireEvent.pointerEnter(note, { pointerType: "mouse" });
+    act(() => vi.advanceTimersByTime(250));
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.pointerLeave(note, { pointerType: "mouse" });
+    act(() => vi.advanceTimersByTime(250));
     expect(button.getAttribute("aria-expanded")).toBe("false");
   });
 });
