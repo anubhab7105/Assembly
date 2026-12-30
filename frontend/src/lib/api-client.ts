@@ -37,6 +37,61 @@ export interface Catalog {
   sensitive_signup_fallback?: string
 }
 
+/** Quota-metadata freshness shapes (GET /api/providers/freshness). */
+export interface ProviderVerificationCapabilities {
+  key_validation: boolean
+  model_discovery: boolean
+  quota_evidence: string
+  observable_quota_fields: string[]
+  manual_confirmation?: string | null
+}
+
+export interface FreshnessProvider {
+  provider_id: string
+  enabled: boolean
+  state: string
+  routable: boolean
+  quota_source?: string | null
+  quota_last_verified?: string | null
+  stale_after_days: number
+  expires_on?: string | null
+  issue?: string | null
+  capabilities: ProviderVerificationCapabilities
+}
+
+export interface FreshnessSchedulerStatus {
+  running: boolean
+  refresh_interval_hours: number
+  refresh_jitter: number
+  sweep_count: number
+  last_sweep_at?: string | null
+}
+
+export interface FreshnessReport {
+  checked_at: string
+  /** Server calendar date the states were classified with (ISO date) —
+   * the authoritative comparison date for expiry re-checks, never the
+   * browser's local clock. Optional so older cached snapshots keep
+   * rendering when it is absent. */
+  classified_on?: string | null
+  /** Absolute UTC instant (ISO 8601) of the server's first midnight
+   * after the snapshot's classification date — the boundary at which
+   * the backend's classification day flips past the classified day.
+   * Derived from classified_on (not the request clock) and resolved
+   * with the server's own timezone rules at the target instant
+   * (DST-safe), so the panel compares a server-anchored clock against
+   * this instant instead of re-deriving the boundary from a UTC
+   * offset that can go stale across a DST transition. A response that
+   * crossed the server's midnight mid-flight carries an
+   * already-passed boundary, meaning "re-check now". Optional so older
+   * cached snapshots keep rendering when it is absent (the component
+   * falls back to an elapsed estimate). */
+  next_midnight_utc?: string | null
+  stale_providers: string[]
+  providers: FreshnessProvider[]
+  scheduler: FreshnessSchedulerStatus
+}
+
 export interface KeyMetadataVerification {
   checked_at: string
   provider_enabled: boolean
@@ -149,6 +204,28 @@ export class ApiClient {
     return this.request<Catalog>("/api/catalog")
   }
 
+  /**
+   * GET /api/providers/freshness — quota-metadata freshness + capabilities.
+   * The optional signal cancels the underlying browser fetch. In the desktop
+   * runtime the Tauri IPC request cannot be cancelled mid-flight (Rust owns
+   * the HTTP call), so it is raced with the signal instead: the caller's
+   * promise settles on abort while the late IPC completion is discarded by
+   * the component's request-generation guard.
+   */
+  static async freshness(signal?: AbortSignal): Promise<FreshnessReport> {
+    if (isDesktopTauriRuntime()) {
+      // Check before initiating the IPC op: Rust owns the HTTP call and
+      // cannot cancel it once started, so an already-aborted signal must
+      // reject without ever calling desktopBackendRequest.
+      throwIfAborted(signal)
+      return raceWithAbort(
+        desktopBackendRequest<FreshnessReport>({ op: "providers_freshness" }),
+        signal,
+      )
+    }
+    return this.request<FreshnessReport>("/api/providers/freshness", { signal })
+  }
+
   static preflight(
     question: string,
     minutes: number,
@@ -184,6 +261,8 @@ export class ApiClient {
       selection: ModelSelection
       usage: UsageEntry[]
       signal?: AbortSignal
+      /** Called right before the request, once the desktop app has its ticket. If it throws, nothing is sent. */
+      beforeSend?: () => void
     },
     onEvent: (event: RunStreamEvent) => void
   ): Promise<{
@@ -205,6 +284,7 @@ export class ApiClient {
       streamUrl = `${grant.apiUrl}/api/run`
       extraHeaders["X-Assembly-Token"] = runTicket
     }
+    args.beforeSend?.()
     const response = await fetch(streamUrl, {
       method: "POST",
       headers: this.headers(extraHeaders),

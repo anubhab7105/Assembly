@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
+import { startVisibleLoop } from "@/lib/visible-loop";
 
 // Halftone dotted "A" mark circles [gx, gy, radius] from ThreeUI BrandOrbs "aura" specification
 const AURA_DOTS: readonly [number, number, number][] = [
@@ -130,7 +131,7 @@ export function BrandDottedAMark({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    let animId: number | null = null;
+    let stopLoop: (() => void) | null = null;
     const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const S = typeof size === "number" ? size : 32;
@@ -162,54 +163,38 @@ export function BrandDottedAMark({
       drawAura(ctx, S, time, getAccent(), S < 28);
     };
 
-    const render = (timeMs: number) => {
-      paint(timeMs / 1000);
-      animId = requestAnimationFrame(render);
+    // Some marks are out of view: the footer, or an app bar that CSS hides at this width.
+    const syncMotion = () => {
+      stopLoop?.();
+      stopLoop = motionPreference.matches
+        ? null
+        : startVisibleLoop(canvas, (_elapsedMs, now) => paint(now / 1000));
     };
 
+    const handleMotionPreferenceChange = () => {
+      if (motionPreference.matches) paint(0);
+      syncMotion();
+    };
+
+    // A mark that stands still or is out of view has to repaint when the theme changes.
     let themeObserver: MutationObserver | null = null;
-
-    const stopObservingTheme = () => {
-      themeObserver?.disconnect();
-      themeObserver = null;
-    };
-
-    const observeThemeWhileStatic = () => {
-      if (themeObserver || typeof MutationObserver === "undefined") return;
+    if (typeof MutationObserver !== "undefined") {
       themeObserver = new MutationObserver(() => paint(0));
       themeObserver.observe(document.documentElement, {
         attributes: true,
         attributeFilter: ["class"],
       });
-    };
-
-    const handleMotionPreferenceChange = () => {
-      if (animId !== null) {
-        cancelAnimationFrame(animId);
-        animId = null;
-      }
-      if (motionPreference.matches) {
-        paint(0);
-        observeThemeWhileStatic();
-      } else {
-        stopObservingTheme();
-        animId = requestAnimationFrame(render);
-      }
-    };
+    }
 
     // The logo remains visible as a static mark when motion is reduced.
     paint(0);
+    syncMotion();
     motionPreference.addEventListener("change", handleMotionPreferenceChange);
-    if (motionPreference.matches) {
-      observeThemeWhileStatic();
-    } else {
-      animId = requestAnimationFrame(render);
-    }
 
     return () => {
       motionPreference.removeEventListener("change", handleMotionPreferenceChange);
-      stopObservingTheme();
-      if (animId !== null) cancelAnimationFrame(animId);
+      themeObserver?.disconnect();
+      stopLoop?.();
     };
   }, [size, darkColor]);
 

@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import { createTypographyVortexRenderer } from "./typographyVortexRenderer";
 
+export { TYPOGRAPHY_VORTEX_FONT } from "./typographyVortexRenderer";
+
 export type TypographyVortexCanvasProps = {
   mode?: "dark" | "light";
   phrase?: string;
