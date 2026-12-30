@@ -6,7 +6,7 @@ import { Info } from "lucide-react";
 export function RecognitionNoteButton() {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
-  const dismissTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dismissTimeoutRef = useRef<number | null>(null);
   const popoverId = useId();
 
   function cancelPendingDismiss() {
