@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowUpRight,
@@ -285,9 +285,16 @@ async function downloadBadge(
   context.font = "27px Arial";
   context.fillText("This recognition is presented to", 152, 475);
 
+  const displayName = name.trim().slice(0, 48);
+  const maxNameWidth = 960; // Keeps the name clear of the medallion on the right.
+  let nameFontSize = 67;
   context.fillStyle = "#ffffff";
-  context.font = "700 67px Arial";
-  context.fillText(name.trim().slice(0, 38), 150, 585);
+  context.font = `700 ${nameFontSize}px Arial`;
+  while (context.measureText(displayName).width > maxNameWidth && nameFontSize > 20) {
+    nameFontSize = Math.max(20, nameFontSize - 1);
+    context.font = `700 ${nameFontSize}px Arial`;
+  }
+  context.fillText(displayName, 150, 585, maxNameWidth);
   context.fillStyle = tier.color;
   context.font = "700 29px Arial";
   context.fillText(`${tier.name.toUpperCase()} CONTRIBUTOR`, 154, 650);
@@ -368,20 +375,32 @@ export function RecognitionClient() {
     [result],
   );
 
+  const verificationRequestRef = useRef(0);
+
   async function handleDownload() {
     if (!result || !currentTier) return;
+    const requestId = verificationRequestRef.current;
+    const selectedAccountId = result.profile.id;
+    const selectedName = name.trim() || result.profile.login;
     setIsDownloading(true);
     setDownloadError("");
     try {
       const refreshed = await verifyGitHub(result.profile.login);
+      // A newer username lookup takes precedence over this background refresh.
+      if (requestId !== verificationRequestRef.current) return;
+      if (refreshed.profile.id !== selectedAccountId) {
+        throw new Error("The selected GitHub account changed. Check the profile again before downloading.");
+      }
       setResult(refreshed);
       const refreshedTier = getContributorRecognitionTier(refreshed.merged);
       if (!refreshedTier) {
         throw new Error("No qualifying merged pull requests were found. Check again after your next merged contribution.");
       }
-      await downloadBadge(refreshed, name.trim() || refreshed.profile.login, refreshedTier);
+      await downloadBadge(refreshed, selectedName, refreshedTier);
     } catch (cause) {
-      setDownloadError(cause instanceof Error ? cause.message : "PNG download failed.");
+      if (requestId === verificationRequestRef.current) {
+        setDownloadError(cause instanceof Error ? cause.message : "PNG download failed.");
+      }
     } finally {
       setIsDownloading(false);
     }
@@ -389,18 +408,22 @@ export function RecognitionClient() {
 
   async function handleVerify(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const requestId = ++verificationRequestRef.current;
     setLoading(true);
     setError("");
     setResult(null);
     setDownloadError("");
     try {
       const verified = await verifyGitHub(login.trim().replace(/^@/, ""));
+      if (requestId !== verificationRequestRef.current) return;
       setResult(verified);
       setName(verified.profile.name?.trim() || verified.profile.login);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not verify this GitHub profile.");
+      if (requestId === verificationRequestRef.current) {
+        setError(cause instanceof Error ? cause.message : "Could not verify this GitHub profile.");
+      }
     } finally {
-      setLoading(false);
+      if (requestId === verificationRequestRef.current) setLoading(false);
     }
   }
 

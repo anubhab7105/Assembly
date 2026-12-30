@@ -434,7 +434,7 @@
 }
 
 .recognition-input-wrap input::placeholder {
-  color: rgba(228, 238, 247, 0.35);
+  color: rgba(228, 238, 247, 0.65);
 }
 
 .recognition-help {
@@ -706,7 +706,7 @@
   align-items: flex-start;
   gap: 8px;
   margin: 16px 2px 0;
-  color: rgba(224, 235, 245, 0.45);
+  color: rgba(224, 235, 245, 0.65);
   font-size: 0.7rem;
   line-height: 1.6;
 }
@@ -727,7 +727,7 @@
 }
 
 .recognition-page-footer span {
-  color: rgba(224, 235, 245, 0.4);
+  color: rgba(224, 235, 245, 0.65);
   font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.14em;
@@ -950,7 +950,7 @@
   margin-top: 28px;
   padding-top: 18px;
   border-top: 1px solid rgba(224, 237, 249, 0.1);
-  color: rgba(224, 235, 245, 0.45);
+  color: rgba(224, 235, 245, 0.65);
   font-size: 0.74rem;
   line-height: 1.7;
 }
