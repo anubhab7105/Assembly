@@ -641,6 +641,7 @@ export function RecognitionClient() {
         return;
       }
 
+      setDownloadError("");
       downloadBadgeFile(blob, rendered.filename);
       setResult(refreshed);
       setSharePayload({ caption, composerUrl });
