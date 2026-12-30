@@ -75,7 +75,9 @@ function writeValidFrontendExport(repoRoot, extraFiles = {}) {
 
 test("stageFrontend copies frontend/out to desktop/public, externalizes inline scripts, and clears stale files", (t) => {
   const repoRoot = makeTempRepo(t);
-  writeValidFrontendExport(repoRoot, { "chat.html": "<html>chat</html>" });
+  writeValidFrontendExport(repoRoot, {
+    "chat.html": '<html><script type="module">globalThis.chat=1;</script>chat</html>',
+  });
   const stalePath = path.join(getStagedFrontendDir(repoRoot), "stale.txt");
   writeFile(stalePath, "old");
 
@@ -88,7 +90,10 @@ test("stageFrontend copies frontend/out to desktop/public, externalizes inline s
   const extractedPath = path.join(dest, inlineMatch[1].replace(/^\/+/, ""));
   assert.equal(fs.readFileSync(extractedPath, "utf8"), "globalThis.test=1;");
   assert.match(stagedHtml, /<script type="application\/ld\+json">\{"@type":"WebSite"\}<\/script>/);
-  assert.equal(fs.existsSync(path.join(dest, "chat.html")), true);
+  assert.match(
+    fs.readFileSync(path.join(dest, "chat.html"), "utf8"),
+    /<script type="module" src="\/_next\/static\/desktop-inline-[a-f0-9]{16}\.js"><\/script>/,
+  );
   assert.equal(fs.existsSync(path.join(dest, "_next", "static", "chunks", "app.js")), true);
 });
 
@@ -188,7 +193,8 @@ test("buildFrontend removes the partial export when the build fails", (t) => {
       "fs.mkdirSync('out/_next', { recursive: true });",
       "fs.writeFileSync('out/_next/app.js', 'ok');",
       "fs.writeFileSync('out/index.html', '<html></html>');",
-      "fs.writeFileSync('build-ran', '');",
+      "const { NEXT_PUBLIC_ASSEMBLY_LOCAL: local, NEXT_PUBLIC_APP_MODE: mode } = process.env;",
+      "fs.writeFileSync('build-ran', JSON.stringify({ args: process.argv.slice(2), local, mode }));",
       "process.exit(Number(fs.readFileSync('exit-code', 'utf8')));",
     ].join("\n"),
   );
@@ -209,6 +215,12 @@ test("buildFrontend removes the partial export when the build fails", (t) => {
   writeFile(exitCodePath, "0");
   assert.equal(buildFrontend({ repoRoot }), getStagedFrontendDir(repoRoot));
   assert.equal(fs.existsSync(path.join(exportDir, "index.html")), true);
+  // Without these flags the export would be the web app, which stores keys in the browser profile.
+  assert.deepEqual(JSON.parse(fs.readFileSync(attemptedPath, "utf8")), {
+    args: ["run", "build"],
+    local: "true",
+    mode: "desktop",
+  });
 });
 
 test("buildBackend removes stale built and staged outputs before prerequisite checks", (t) => {
@@ -271,11 +283,16 @@ test("stageFrontend invalidates previous staged output on validation or copy fai
   assert.equal(fs.existsSync(dest), false);
 
   // Post-copy missing asset failure must clean up partial desktop/public output.
-  writeValidFrontendExport(repoRoot, {
-    "broken.html": '<html><head><link rel="stylesheet" href="/_next/static/missing.css"></head></html>',
-  });
-  assert.throws(() => stageFrontend({ repoRoot }), /missing\.css/);
-  assert.equal(fs.existsSync(dest), false);
+  for (const [tag, missing] of [
+    ['<link rel="stylesheet" href="/_next/static/missing.css">', /missing\.css/],
+    ['<link rel="preload" href="/_next/static/missing.woff2">', /missing\.woff2/],
+    ['<link rel="icon" href="/missing.ico">', /missing\.ico/],
+    ['<script src="/_next/static/missing.js"></script>', /missing\.js/],
+  ]) {
+    writeValidFrontendExport(repoRoot, { "broken.html": `<html><head>${tag}</head></html>` });
+    assert.throws(() => stageFrontend({ repoRoot }), missing);
+    assert.equal(fs.existsSync(dest), false);
+  }
 });
 
 test("validateFrontendExport rejects missing export, missing index, empty index, raw source, and node_modules", (t) => {
@@ -430,6 +447,13 @@ test("verifyArtifacts validates config and both staged artifacts together", (t) 
   assert.equal(result.stagedFrontend, getStagedFrontendDir(repoRoot));
   assert.equal(result.sidecarPath, resolveSidecarPath(repoRoot));
   assert.equal(result.sidecarBytes, fakePe.length);
+
+  const inlinePage = path.join(result.stagedFrontend, "inline.html");
+  writeFile(inlinePage, "<html><script>globalThis.inline=1;</script></html>");
+  assert.throws(() => verifyArtifacts({ repoRoot }), /inline executable <script>/);
+  fs.rmSync(inlinePage);
+  writeValidTauriConfig(repoRoot, { build: { frontendDist: "../frontend" } });
+  assert.throws(() => verifyArtifacts({ repoRoot }), /frontendDist/);
 });
 
 test("parseArgs supports --target forms and rejects unknown flags", () => {

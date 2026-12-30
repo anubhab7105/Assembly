@@ -284,6 +284,46 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     expect(screen.queryByTestId("remove-groq")).toBeNull();
   });
 
+  it("clears a Tavily key that was saved before the clear started", async () => {
+    vi.mocked(globalVault.clearAll).mockResolvedValue(undefined);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    fireEvent.change(await screen.findByTestId("tavily-input"), { target: { value: "tvly-old-canary" } });
+    fireEvent.click(screen.getByTestId("tavily-save"));
+    await screen.findByLabelText("Remove Tavily key");
+
+    fireEvent.click(screen.getByTestId("clear-all-keys"));
+    expect(await screen.findByText("Browser-stored keys were removed.")).toBeDefined();
+    expect(screen.queryByLabelText("Remove Tavily key")).toBeNull();
+  });
+
+  it("keeps showing the newer Tavily key when an older save finishes last", async () => {
+    let resolveOlder!: () => void;
+    vi.mocked(globalVault.setKey)
+      .mockReturnValueOnce(new Promise<void>((resolve) => { resolveOlder = resolve; }))
+      .mockResolvedValueOnce(undefined);
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    const input = await screen.findByTestId("tavily-input");
+    fireEvent.change(input, { target: { value: "tvly-canary-aaaa" } });
+    fireEvent.click(screen.getByTestId("tavily-save"));
+    fireEvent.change(input, { target: { value: "tvly-canary-bbbb" } });
+    fireEvent.click(screen.getByTestId("tavily-save"));
+    await waitFor(() => expect(input.getAttribute("placeholder")).toMatch(/bbbb$/));
+
+    await act(async () => resolveOlder());
+    expect(input.getAttribute("placeholder")).toMatch(/bbbb$/);
+  });
+
   it("preserves a successful Tavily save when a later Tavily save fails", async () => {
     let resolveFirstSave!: () => void;
     let rejectSecondSave!: (err: Error) => void;
@@ -300,14 +340,17 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     );
 
     const input = await screen.findByTestId("tavily-input");
-    fireEvent.change(input, { target: { value: "tvly-first-canary" } });
+    fireEvent.change(input, { target: { value: "tvly-canary-aaaa" } });
     fireEvent.click(screen.getByTestId("tavily-save"));
-    fireEvent.change(input, { target: { value: "tvly-second-canary" } });
+    fireEvent.change(input, { target: { value: "tvly-canary-bbbb" } });
     fireEvent.click(screen.getByTestId("tavily-save"));
 
     rejectSecondSave(new Error("quota exceeded"));
     resolveFirstSave();
+    expect(await screen.findByText("quota exceeded")).toBeDefined();
     expect(await screen.findByText("1 Active")).toBeDefined();
+    // The placeholder shows the end of the saved key, so this is the first key and not the rejected one.
+    expect(input.getAttribute("placeholder")).toMatch(/aaaa$/);
     expect(screen.getByLabelText("Remove Tavily key")).toBeDefined();
   });
 
