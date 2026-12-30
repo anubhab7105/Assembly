@@ -489,6 +489,9 @@ export function RecognitionClient() {
     // File object through a URL, so the contributor attaches this file in LinkedIn.
     downloadBadgeFile(blob, rendered.filename);
 
+    // Request clipboard access during the original click gesture, then open LinkedIn.
+    const clipboardWrite = navigator.clipboard?.writeText(caption);
+
     // Start LinkedIn directly. Do not invoke the OS share sheet or other apps.
     const linkedinWindow = window.open(composerUrl, "_blank");
     if (linkedinWindow) {
@@ -498,10 +501,10 @@ export function RecognitionClient() {
       window.location.assign(composerUrl);
     }
 
-    // The caption is also copied as a fallback if LinkedIn ignores the
-    // undocumented composer text parameter or clipboard prefill is unavailable.
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(caption).catch(() => {
+    // Keep the caption in the clipboard as a fallback if LinkedIn ignores the
+    // composer text parameter or clipboard access is denied.
+    if (clipboardWrite) {
+      void clipboardWrite.catch(() => {
         setShareError(
           "LinkedIn opened and the badge was downloaded, but the caption could not be copied automatically. Paste the prepared caption into your LinkedIn post.",
         );
@@ -641,9 +644,9 @@ export function RecognitionClient() {
               {downloadError && <p className="recognition-error" role="alert">{downloadError}</p>}
               {shareError && <p className="recognition-error" role="alert">{shareError}</p>}
               <p className="recognition-share-help">
-                This opens LinkedIn only. Your badge PNG is downloaded and the caption is copied
-                for your post. Attach the downloaded PNG in LinkedIn before publishing. Select the
-                @mention suggestions for Anubhab and Assembly if you want clickable tags.
+                This opens LinkedIn directly, not the device share menu. Your badge PNG is
+                downloaded and the caption is copied; LinkedIn may prefill the caption, or you can
+                paste it. Attach the downloaded PNG and select the @mention suggestions before publishing.
               </p>
             </div>
           )}
