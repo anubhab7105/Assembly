@@ -18,7 +18,15 @@ export default defineConfig({
       "src/lib/run-outcome.test.ts",
       "src/lib/live-run.test.ts",
       "src/lib/desktop-auth.test.ts",
+      "src/lib/visible-loop.test.ts",
       "src/components/process-sidebar.test.tsx",
+      "src/components/assembly-control-draggable-list.test.tsx",
+      "src/components/assembly-hero-experience.test.tsx",
+      "src/components/brand-orb-mark.test.tsx",
+      "src/components/brand-orbs-orbit-engine.test.ts",
+      "src/components/text-intro-scene.test.tsx",
+      "src/shaders/text-path-studies/TextPathStudies.test.tsx",
+      "src/shaders/typography-vortex/typographyVortexRenderer.test.ts",
       "src/app/executions/external-links.test.tsx",
       "src/app/reduced-motion.test.ts",
     ],
@@ -26,6 +34,8 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
+      "@designcodeio/threeui/style.css": path.resolve(import.meta.dirname, "./src/shaders/threeui.css"),
+      "@designcodeio/threeui": path.resolve(import.meta.dirname, "./src/shaders/index.ts"),
     },
   },
 })
