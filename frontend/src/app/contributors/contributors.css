@@ -5,7 +5,7 @@
   --landing-max: 1440px;
   min-height: 100vh;
   overflow-x: clip;
-  background: #000;
+  background: #07111d;
   color: var(--contributors-text);
   font-family: "Schibsted Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
 }
@@ -17,13 +17,23 @@
 
 .assembly-contributors-hero {
   position: relative;
-  overflow: hidden;
-  padding: 150px 24px 84px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  display: grid;
+  min-height: 670px;
+  align-items: center;
+  padding: 148px max(12px, calc((100% - 1440px) / 2)) 92px;
+  background: transparent;
+  text-align: left;
+}
+
+.assembly-contributors-hero::after {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
   background:
-    radial-gradient(ellipse at 50% 0%, rgba(234, 162, 33, 0.18), transparent 58%),
-    #000;
-  text-align: center;
+    linear-gradient(180deg, rgba(7, 17, 29, 0.86) 0%, rgba(7, 17, 29, 0.22) 26%, rgba(7, 17, 29, 0.16) 100%),
+    linear-gradient(90deg, rgba(7, 17, 29, 0.88) 0%, rgba(7, 17, 29, 0.58) 28%, rgba(7, 17, 29, 0.12) 50%, rgba(7, 17, 29, 0.18) 100%);
+  content: "";
+  pointer-events: none;
 }
 
 .assembly-contributors-container {
@@ -31,6 +41,11 @@
   z-index: 1;
   width: min(100%, 1200px);
   margin: 0 auto;
+}
+
+.assembly-contributors-hero .assembly-contributors-container {
+  width: min(100%, 720px);
+  margin: 0;
 }
 
 .assembly-contributors-eyebrow {
@@ -46,32 +61,33 @@
 
 .assembly-contributors-hero h1 {
   margin: 0;
-  color: #fff;
-  font-size: clamp(3rem, 7vw, 6.2rem);
+  color: #f6f8fa;
+  font-size: clamp(3.5rem, 7vw, 7rem);
   font-weight: 600;
-  letter-spacing: -0.065em;
-  line-height: 0.98;
+  letter-spacing: -0.075em;
+  line-height: 0.91;
 }
 
 .assembly-contributors-hero h1 em {
-  color: var(--contributors-yellow);
+  color: #f6f8fa;
   font-family: Georgia, serif;
   font-weight: 500;
+  letter-spacing: -0.07em;
 }
 
 .assembly-contributors-lead {
-  max-width: 740px;
-  margin: 28px auto 0;
-  color: var(--contributors-muted);
-  font-size: clamp(1rem, 1.8vw, 1.2rem);
-  line-height: 1.75;
+  max-width: 610px;
+  margin: 30px 0 0;
+  color: rgba(231, 239, 247, 0.69);
+  font-size: clamp(1rem, 1.6vw, 1.13rem);
+  line-height: 1.8;
 }
 
 .assembly-contributors-stats {
   display: flex;
   justify-content: center;
   gap: clamp(36px, 8vw, 100px);
-  margin: 54px auto 0;
+  margin: 48px auto 0;
 }
 
 .assembly-contributors-stats > div {
@@ -102,8 +118,11 @@
 }
 
 .assembly-contributors-directory {
+  position: relative;
+  z-index: 2;
   padding: 76px 24px 92px;
-  background: #08090a;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  background: #000;
 }
 
 .assembly-contributors-section-heading {
@@ -277,6 +296,8 @@
 }
 
 .assembly-contributors-join {
+  position: relative;
+  z-index: 2;
   padding: 88px 24px 96px;
   background:
     radial-gradient(ellipse at 90% 100%, rgba(234, 162, 33, 0.12), transparent 44%),
@@ -353,9 +374,22 @@
   }
 }
 
+@media (max-width: 900px) {
+  .assembly-contributors-hero {
+    min-height: 560px;
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+}
+
 @media (max-width: 680px) {
   .assembly-contributors-hero {
-    padding: 124px 20px 68px;
+    min-height: 0;
+    padding: 124px 12px 48px;
+  }
+
+  .assembly-contributors-hero h1 {
+    font-size: clamp(3.2rem, 17vw, 5.2rem);
   }
 
   .assembly-contributors-stats {
@@ -406,21 +440,23 @@
   min-height: 82px;
   align-items: center;
   gap: 16px;
-  margin: 34px auto 0;
+  margin: 28px auto 0;
   padding: 14px 19px;
-  border: 1px solid rgba(234, 162, 33, 0.4);
+  border: 1px solid rgba(235, 227, 215, 0.72);
   border-radius: 16px;
-  background: linear-gradient(110deg, rgba(234, 162, 33, 0.11), rgba(234, 162, 33, 0.025));
-  color: #fff;
+  background: transparent;
+  color: #ebe3d7;
   text-align: left;
   text-decoration: none;
-  transition: transform 180ms ease, border-color 180ms ease, background 180ms ease;
+  transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease;
 }
 
-.assembly-contributors-recognition-link:hover {
-  transform: translateY(-3px);
-  border-color: rgba(234, 162, 33, 0.8);
-  background: rgba(234, 162, 33, 0.1);
+.assembly-contributors-recognition-link:hover,
+.assembly-contributors-recognition-link:focus-visible {
+  border-color: #ebe3d7;
+  background: #ebe3d7;
+  color: #0b1118;
+  outline: none;
 }
 
 .assembly-contributors-recognition-icon {
@@ -429,10 +465,11 @@
   height: 46px;
   flex: 0 0 46px;
   place-items: center;
-  border: 1px solid rgba(234, 162, 33, 0.45);
+  border: 1px solid rgba(235, 227, 215, 0.35);
   border-radius: 13px;
-  background: rgba(234, 162, 33, 0.1);
-  color: #eaa221;
+  background: transparent;
+  color: #ebe3d7;
+  transition: border-color 200ms ease, color 200ms ease;
 }
 
 .assembly-contributors-recognition-icon svg {
@@ -444,26 +481,52 @@
   display: grid;
   min-width: 0;
   flex: 1;
-  gap: 4px;
+  gap: 2px;
 }
 
 .assembly-contributors-recognition-link strong {
-  color: #fff;
-  font-size: 0.92rem;
-  font-weight: 700;
+  color: #ebe3d7;
+  font-size: 0.88rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  transition: color 200ms ease;
 }
 
 .assembly-contributors-recognition-link small {
-  color: rgba(240, 237, 230, 0.62);
-  font-size: 0.76rem;
-  line-height: 1.45;
+  color: rgba(235, 227, 215, 0.68);
+  font-size: 0.74rem;
+  line-height: 1.4;
+  transition: color 200ms ease;
 }
 
 .assembly-contributors-recognition-link > svg {
-  width: 18px;
-  height: 18px;
+  width: 14px;
+  height: 14px;
   flex: 0 0 auto;
-  color: #eaa221;
+  color: #ebe3d7;
+  transition: transform 180ms ease, color 200ms ease;
+}
+
+.assembly-contributors-recognition-link:hover .assembly-contributors-recognition-icon,
+.assembly-contributors-recognition-link:focus-visible .assembly-contributors-recognition-icon {
+  border-color: rgba(11, 17, 24, 0.25);
+  color: #0b1118;
+}
+
+.assembly-contributors-recognition-link:hover strong,
+.assembly-contributors-recognition-link:focus-visible strong {
+  color: #0b1118;
+}
+
+.assembly-contributors-recognition-link:hover small,
+.assembly-contributors-recognition-link:focus-visible small {
+  color: rgba(11, 17, 24, 0.74);
+}
+
+.assembly-contributors-recognition-link:hover > svg,
+.assembly-contributors-recognition-link:focus-visible > svg {
+  color: #0b1118;
+  transform: translate(2px, -2px);
 }
 
 @media (max-width: 680px) {

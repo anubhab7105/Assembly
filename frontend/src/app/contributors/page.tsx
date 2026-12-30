@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowUpRight, Award, GitPullRequest, Users } from "lucide-react";
 import { LandingHeader } from "@/components/landing-header";
 import { LandingFooter } from "@/components/landing-footer";
+import { RecognitionContributionBackdrop } from "@/app/recognition/recognition-contribution-backdrop";
 import { getAssemblyContributors } from "@/lib/github-contributors";
 import { ASSEMBLY_REPOSITORY, publicPageMetadata } from "@/lib/public-site";
 import "./contributors.css";
@@ -27,10 +28,8 @@ export default async function ContributorsPage() {
       <LandingHeader />
 
       <section className="assembly-contributors-hero">
+        <RecognitionContributionBackdrop />
         <div className="assembly-contributors-container">
-          <span className="assembly-contributors-eyebrow">
-            The people behind the project
-          </span>
           <h1>
             Built by many.
             <br />
@@ -41,28 +40,6 @@ export default async function ContributorsPage() {
             make the project better with every contribution. This page recognizes
             the people whose pull requests have made it into the project.
           </p>
-
-          <div className="assembly-contributors-stats" aria-label="Contribution statistics">
-            <div>
-              <Users aria-hidden="true" />
-              <strong>{contributors.length}</strong>
-              <span>contributors</span>
-            </div>
-            <div>
-              <GitPullRequest aria-hidden="true" />
-              <strong>{mergedPullRequests}</strong>
-              <span>merged pull requests</span>
-            </div>
-          </div>
-
-          <Link className="assembly-contributors-recognition-link" href="/recognition">
-            <span className="assembly-contributors-recognition-icon"><Award aria-hidden="true" /></span>
-            <span>
-              <strong>Get your recognition badge</strong>
-              <small>Celebrate the work you&apos;ve merged into Assembly.</small>
-            </span>
-            <ArrowUpRight aria-hidden="true" />
-          </Link>
         </div>
       </section>
 
@@ -70,7 +47,6 @@ export default async function ContributorsPage() {
         <div className="assembly-contributors-container">
           <div className="assembly-contributors-section-heading">
             <div>
-              <span className="assembly-contributors-eyebrow">Community directory</span>
               <h2>Meet the contributors<span>.</span></h2>
             </div>
             <a
@@ -137,6 +113,28 @@ export default async function ContributorsPage() {
               </p>
             </div>
           )}
+
+          <div className="assembly-contributors-stats" aria-label="Contribution statistics">
+            <div>
+              <Users aria-hidden="true" />
+              <strong>{contributors.length}</strong>
+              <span>contributors</span>
+            </div>
+            <div>
+              <GitPullRequest aria-hidden="true" />
+              <strong>{mergedPullRequests}</strong>
+              <span>merged pull requests</span>
+            </div>
+          </div>
+
+          <Link className="assembly-contributors-recognition-link" href="/recognition">
+            <span className="assembly-contributors-recognition-icon"><Award aria-hidden="true" /></span>
+            <span>
+              <strong>Get your recognition badge</strong>
+              <small>Celebrate the work you&apos;ve merged into Assembly.</small>
+            </span>
+            <ArrowUpRight aria-hidden="true" />
+          </Link>
         </div>
       </section>
 

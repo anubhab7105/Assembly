@@ -13,6 +13,7 @@ import {
   type ContributorRecognitionTier,
 } from "@/lib/contributor-recognition";
 import { drawRecognitionQr } from "@/lib/recognition-qr";
+import { RecognitionNoteButton } from "./recognition-note-button";
 
 const REPOSITORY = "anubhab7105/Assembly";
 
@@ -589,22 +590,21 @@ export function RecognitionClient() {
 
   return (
     <div className="recognition-workspace">
-      <form className="recognition-panel recognition-lookup" onSubmit={handleVerify}>
-        <div className="recognition-field-heading">
-          <span>01 / FIND YOUR CONTRIBUTIONS</span>
-          <ShieldCheck size={19} aria-hidden="true" />
-        </div>
+      <form className="recognition-lookup" onSubmit={handleVerify}>
         <label htmlFor="recognition-github">Your GitHub username</label>
-        <div className="recognition-input-wrap">
-          <GitBranch size={19} aria-hidden="true" />
-          <input
-            id="recognition-github"
-            value={login}
-            onChange={(event) => setLogin(event.target.value)}
-            placeholder="e.g. octocat"
-            autoComplete="username"
-            required
-          />
+        <div className="recognition-input-row">
+          <div className="recognition-input-wrap">
+            <GitBranch size={19} aria-hidden="true" />
+            <input
+              id="recognition-github"
+              value={login}
+              onChange={(event) => setLogin(event.target.value)}
+              placeholder="e.g. octocat"
+              autoComplete="username"
+              required
+            />
+          </div>
+          <RecognitionNoteButton />
         </div>
         <p className="recognition-help">
           We check public GitHub data for merged pull requests targeting Assembly&apos;s main branch.
