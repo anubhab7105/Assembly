@@ -922,6 +922,21 @@
   font-size: 0.78rem;
 }
 
+.recognition-linkedin-mark {
+  display: inline-grid;
+  width: 19px;
+  height: 19px;
+  flex: 0 0 19px;
+  place-items: center;
+  border-radius: 3px;
+  background: #0a66c2;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: -0.08em;
+  line-height: 1;
+}
+
 .recognition-share {
   display: inline-flex;
   width: 100%;
