@@ -145,40 +145,23 @@ function fillFacet(
   context.fill();
 }
 
-function drawDottedAssemblyMark(
-  context: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-) {
-  const columns = 9;
-  const rows = 9;
-  const columnGap = 6.2;
-  const rowGap = 6.1;
-  context.fillStyle = "#111827";
+let assemblyLogoPromise: Promise<HTMLImageElement> | null = null;
 
-  for (let row = 0; row < rows; row += 1) {
-    const halfWidth = (row + 1) * 0.46;
-    const left = Math.round((columns - 1) / 2 - halfWidth);
-    const right = Math.round((columns - 1) / 2 + halfWidth);
-
-    for (let column = left; column <= right; column += 1) {
-      const isEdge = column === left || column === right;
-      const isCrossbar = row === 5 && column >= left + 2 && column <= right - 2;
-      if (!isEdge && !isCrossbar) continue;
-
-      context.beginPath();
-      context.arc(
-        x + column * columnGap,
-        y + row * rowGap,
-        2.15,
-        0,
-        Math.PI * 2,
-      );
-      context.fill();
-    }
+function loadAssemblyLogo(): Promise<HTMLImageElement> {
+  if (!assemblyLogoPromise) {
+    assemblyLogoPromise = new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => {
+        assemblyLogoPromise = null;
+        reject(new Error("Could not load the Assembly logo for the certificate."));
+      };
+      image.src = "/assembly-dotted-a.png";
+    });
   }
-}
 
+  return assemblyLogoPromise;
+}
 function drawFivePointStar(
   context: CanvasRenderingContext2D,
   centerX: number,
@@ -320,11 +303,11 @@ function drawCertificateEmblem(
   }
 }
 
-function renderBadge(
+async function renderBadge(
   data: Verification,
   name: string,
   tier: ContributorRecognitionTier,
-): BadgeRender {
+): Promise<BadgeRender> {
   const { profile, merged } = data;
   const currentTier = getContributorRecognitionTier(merged);
   if (!currentTier || currentTier.id !== tier.id) {
@@ -343,6 +326,7 @@ function renderBadge(
   canvas.height = 1389;
   const context = canvas.getContext("2d");
   if (!context) throw new Error("PNG generation is not supported in this browser.");
+  const assemblyLogo = await loadAssemblyLogo();
 
   context.save();
   roundedRect(context, 0, 0, canvas.width, canvas.height, 36);
@@ -354,7 +338,7 @@ function renderBadge(
   context.fillStyle = "#eaf2fb";
   context.fillRect(0, 0, canvas.width, 760);
 
-  drawDottedAssemblyMark(context, 48, 42);
+  context.drawImage(assemblyLogo, 42, 30, 65, 65);
   context.fillStyle = "#101820";
   context.textAlign = "left";
   context.font = "700 42px Georgia, serif";
@@ -559,7 +543,7 @@ export function RecognitionClient() {
       if (!refreshedTier) {
         throw new Error("No qualifying merged pull requests were found. Check again after your next merged contribution.");
       }
-      const rendered = renderBadge(refreshed, selectedName, refreshedTier);
+      const rendered = await renderBadge(refreshed, selectedName, refreshedTier);
       const blob = await canvasToBlob(rendered.canvas);
       if (requestId !== verificationRequestRef.current) return;
       downloadBadgeFile(blob, rendered.filename);
@@ -613,7 +597,7 @@ export function RecognitionClient() {
         throw new Error("No qualifying merged pull requests were found. Check again after your next merged contribution.");
       }
 
-      const rendered = renderBadge(refreshed, selectedName, refreshedTier);
+      const rendered = await renderBadge(refreshed, selectedName, refreshedTier);
       const blob = await canvasToBlob(rendered.canvas);
       if (
         shareRequestId !== sharePreparationRef.current ||

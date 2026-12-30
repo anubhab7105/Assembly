@@ -41,6 +41,8 @@ const bob = {
 let cleanupBadgeEnvironment: (() => void) | null = null;
 let renderedBadgeSize: [number, number] | null = null;
 let renderedBadgeText: string[] = [];
+let renderedBadgeImageDraws = 0;
+let renderedBadgeLogoSource: string | null = null;
 
 function stubBadgeEnvironment() {
   const canvasPrototype = HTMLCanvasElement.prototype;
@@ -48,6 +50,21 @@ function stubBadgeEnvironment() {
   const originalToBlob = Object.getOwnPropertyDescriptor(canvasPrototype, "toBlob");
   const originalCreateObjectURL = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
   const originalAnchorClick = Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype, "click");
+  const originalImage = Object.getOwnPropertyDescriptor(globalThis, "Image");
+  class MockImage {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+
+    set src(value: string) {
+      renderedBadgeLogoSource = value;
+      queueMicrotask(() => this.onload?.());
+    }
+  }
+  Object.defineProperty(globalThis, "Image", {
+    configurable: true,
+    writable: true,
+    value: MockImage,
+  });
   const gradient = { addColorStop: vi.fn() };
   const context = new Proxy<Record<string, unknown>>({}, {
     get(_target, property) {
@@ -56,6 +73,7 @@ function stubBadgeEnvironment() {
       }
       if (property === "measureText") return vi.fn(() => ({ width: 800 }));
       if (property === "fillText") return vi.fn((text: string) => { renderedBadgeText.push(String(text)); });
+      if (property === "drawImage") return vi.fn(() => { renderedBadgeImageDraws += 1; });
       return vi.fn();
     },
   }) as unknown as CanvasRenderingContext2D;
@@ -92,6 +110,7 @@ function stubBadgeEnvironment() {
       [canvasPrototype, "toBlob", originalToBlob],
       [URL, "createObjectURL", originalCreateObjectURL],
       [HTMLAnchorElement.prototype, "click", originalAnchorClick],
+      [globalThis, "Image", originalImage],
     ] as const) {
       if (descriptor) Object.defineProperty(target, property, descriptor);
       else Reflect.deleteProperty(target, property);
@@ -298,6 +317,7 @@ describe("certificate badge design", () => {
     vi.restoreAllMocks();
     renderedBadgeSize = null;
     renderedBadgeText = [];
+    renderedBadgeImageDraws = 0;
   });
 
   afterEach(() => {
@@ -329,6 +349,8 @@ describe("certificate badge design", () => {
       fireEvent.click(downloadButton);
 
       await waitFor(() => expect(renderedBadgeSize).toEqual([1200, 1389]));
+      expect(renderedBadgeImageDraws).toBe(1);
+      expect(renderedBadgeLogoSource).toBe("/assembly-dotted-a.png");
       expect(renderedBadgeText).toEqual(expect.arrayContaining([
         "SSEMBLY",
         "Let intelligence challenge itself",
