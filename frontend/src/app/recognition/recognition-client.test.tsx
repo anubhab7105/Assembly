@@ -39,7 +39,6 @@ const bob = {
 };
 
 let cleanupBadgeEnvironment: (() => void) | null = null;
-let cleanupClipboard: (() => void) | null = null;
 let renderedBadgeSize: [number, number] | null = null;
 let renderedBadgeText: string[] = [];
 
@@ -126,8 +125,6 @@ describe("RecognitionClient lookup concurrency", () => {
   afterEach(() => {
     cleanupBadgeEnvironment?.();
     cleanupBadgeEnvironment = null;
-    cleanupClipboard?.();
-    cleanupClipboard = null;
     vi.unstubAllGlobals();
   });
 
@@ -164,7 +161,7 @@ describe("RecognitionClient lookup concurrency", () => {
     fireEvent.submit(lookupForm);
     expect(await screen.findByText("alice")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Download my Silver badge" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Prepare badge for LinkedIn" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Share on LinkedIn" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Download my Silver badge" }));
     await waitFor(() => expect(aliceSearches).toBe(2));
@@ -212,8 +209,6 @@ describe("LinkedIn recognition sharing", () => {
   afterEach(() => {
     cleanupBadgeEnvironment?.();
     cleanupBadgeEnvironment = null;
-    cleanupClipboard?.();
-    cleanupClipboard = null;
     vi.unstubAllGlobals();
   });
 
@@ -230,68 +225,71 @@ describe("LinkedIn recognition sharing", () => {
     );
 
     expect(caption).toContain(`with ${merged} merged ${noun} into main.`);
+    expect(caption).toContain("@Assembly");
+    expect(caption).not.toContain("Anubhab");
+    expect(caption).not.toContain("linkedin.com/in/anubhab7105");
   });
 
   it("shows the no-tier state when a share refresh finds zero merged pull requests", async () => {
     const { getContributionLookups } = mockAliceContributionCounts(1, 0);
+    const noTierPopup = {
+      opener: null,
+      closed: false,
+      location: { href: "" },
+      close: vi.fn(),
+    } as unknown as Window;
+    vi.spyOn(window, "open").mockReturnValue(noTierPopup);
 
     render(<RecognitionClient />);
     fireEvent.change(screen.getByLabelText("Your GitHub username"), {
       target: { value: "alice" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Prepare badge for LinkedIn" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Share on LinkedIn" }));
 
     expect(await screen.findByText("No merged pull requests were found for this account yet. Your Bronze recognition becomes available with your first merged PR.")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toMatch(/No qualifying merged pull requests were found/);
-    expect(screen.queryByRole("button", { name: "Prepare badge for LinkedIn" })).toBeNull();
+    expect(noTierPopup.close).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Share on LinkedIn" })).toBeNull();
     expect(getContributionLookups()).toBe(2);
   });
 
-  it.each(["unavailable", "rejected"] as const)(
-    "refreshes the badge count and waits for an explicit LinkedIn click when clipboard access is %s",
-    async (clipboardMode) => {
-      cleanupBadgeEnvironment = stubBadgeEnvironment();
-      const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-      Object.defineProperty(navigator, "clipboard", {
-        configurable: true,
-        value: clipboardMode === "rejected"
-          ? { writeText: vi.fn().mockRejectedValue(new Error("clipboard denied")) }
-          : undefined,
-      });
-      cleanupClipboard = () => {
-        if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
-        else Reflect.deleteProperty(navigator, "clipboard");
-      };
+  it("opens LinkedIn with the refreshed caption from the single Share on LinkedIn action", async () => {
+    cleanupBadgeEnvironment = stubBadgeEnvironment();
+    const { getContributionLookups } = mockAliceContributionCounts(1, 2);
+    const popupLocation = { href: "" };
+    const openedWindow = {
+      opener: null,
+      closed: false,
+      location: popupLocation,
+      close: vi.fn(),
+    } as unknown as Window;
+    const openLinkedIn = vi.spyOn(window, "open").mockReturnValue(openedWindow);
 
-      const { getContributionLookups } = mockAliceContributionCounts(1, 2);
-      const openedWindow = { opener: null } as unknown as Window;
-      const openLinkedIn = vi.spyOn(window, "open").mockReturnValue(openedWindow);
+    render(<RecognitionClient />);
+    fireEvent.change(screen.getByLabelText("Your GitHub username"), {
+      target: { value: "alice" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
+    const shareButton = await screen.findByRole("button", { name: "Share on LinkedIn" });
 
-      render(<RecognitionClient />);
-      fireEvent.change(screen.getByLabelText("Your GitHub username"), {
-        target: { value: "alice" },
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
-      fireEvent.click(await screen.findByRole("button", { name: "Prepare badge for LinkedIn" }));
+    expect(screen.queryByRole("button", { name: "Prepare badge for LinkedIn" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Continue to LinkedIn" })).toBeNull();
+    fireEvent.click(shareButton);
 
-      const continueButton = await screen.findByRole("button", { name: "Continue to LinkedIn" });
-      const caption = screen.getByLabelText("Prepared LinkedIn caption") as HTMLTextAreaElement;
+    expect(openLinkedIn).toHaveBeenCalledWith("about:blank", "_blank");
+    await waitFor(() => expect(popupLocation.href).not.toBe(""));
 
-      expect(caption.value).toContain("2 merged pull requests into main.");
-      expect(getContributionLookups()).toBe(2);
-      expect(screen.getByRole("alert").textContent).toMatch(
-        clipboardMode === "unavailable" ? /clipboard access is unavailable/ : /could not be copied automatically/,
-      );
-      expect(openLinkedIn).not.toHaveBeenCalled();
-
-      fireEvent.click(continueButton);
-      expect(openLinkedIn).toHaveBeenCalledTimes(1);
-      const composerUrl = new URL(String(openLinkedIn.mock.calls[0][0]));
-      expect(composerUrl.origin).toBe("https://www.linkedin.com");
-      expect(composerUrl.searchParams.get("text")).toContain("2 merged pull requests into main.");
-    },
-  );
+    const composerUrl = new URL(popupLocation.href);
+    const caption = composerUrl.searchParams.get("text") ?? "";
+    expect(composerUrl.origin).toBe("https://www.linkedin.com");
+    expect(caption).toContain("2 merged pull requests into main.");
+    expect(caption).toContain("@Assembly");
+    expect(caption).not.toContain("Anubhab");
+    expect(caption).not.toContain("linkedin.com/in/anubhab7105");
+    expect(screen.queryByLabelText("Prepared LinkedIn caption")).toBeNull();
+    expect(getContributionLookups()).toBe(2);
+  });
 });
 
 
