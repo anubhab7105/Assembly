@@ -232,63 +232,77 @@ function drawDiamondGem(
   tier: ContributorRecognitionTier,
 ) {
   const palette = certificatePalette(tier);
-  const left: [number, number] = [centerX - 156, centerY - 20];
-  const topLeft: [number, number] = [centerX - 90, centerY - 138];
-  const topInnerLeft: [number, number] = [centerX - 34, centerY - 138];
-  const topInnerRight: [number, number] = [centerX + 34, centerY - 138];
-  const topRight: [number, number] = [centerX + 90, centerY - 138];
-  const right: [number, number] = [centerX + 156, centerY - 20];
-  const point: [number, number] = [centerX, centerY + 138];
-  const center: [number, number] = [centerX, centerY - 20];
+  const topLeft: [number, number] = [centerX - 74, centerY - 88];
+  const tableLeft: [number, number] = [centerX - 36, centerY - 88];
+  const tableRight: [number, number] = [centerX + 36, centerY - 88];
+  const topRight: [number, number] = [centerX + 74, centerY - 88];
+  const left: [number, number] = [centerX - 126, centerY - 12];
+  const right: [number, number] = [centerX + 126, centerY - 12];
+  const girdleCenter: [number, number] = [centerX, centerY - 12];
+  const point: [number, number] = [centerX, centerY + 104];
 
+  // A compact brilliant-cut outline: flat table, sloped crown, and pointed pavilion.
   context.beginPath();
   context.moveTo(...left);
   context.lineTo(...topLeft);
-  context.lineTo(...topInnerLeft);
-  context.lineTo(...topInnerRight);
+  context.lineTo(...tableLeft);
+  context.lineTo(...tableRight);
   context.lineTo(...topRight);
   context.lineTo(...right);
   context.lineTo(...point);
   context.closePath();
 
-  const base = context.createLinearGradient(centerX - 156, centerY - 138, centerX + 156, centerY + 138);
+  const base = context.createLinearGradient(
+    centerX - 126,
+    centerY - 88,
+    centerX + 126,
+    centerY + 104,
+  );
   base.addColorStop(0, palette.light);
-  base.addColorStop(0.52, palette.mid);
+  base.addColorStop(0.48, palette.mid);
   base.addColorStop(1, palette.dark);
   context.fillStyle = base;
   context.fill();
 
-  fillFacet(context, [left, topLeft, center], palette.light, palette.mid);
-  fillFacet(context, [topLeft, topInnerLeft, center], "#8fe2ff", palette.shadow);
-  fillFacet(context, [topInnerLeft, topInnerRight, center], palette.light, palette.mid);
-  fillFacet(context, [topInnerRight, topRight, center], palette.mid, palette.dark);
-  fillFacet(context, [topRight, right, center], palette.light, palette.shadow);
-  fillFacet(context, [left, center, point], palette.mid, palette.dark);
-  fillFacet(context, [center, right, point], palette.shadow, palette.dark);
-  fillFacet(context, [topInnerLeft, topInnerRight, point], palette.mid, palette.shadow);
+  // Crown facets catch the light around the central table.
+  fillFacet(context, [left, topLeft, girdleCenter], palette.light, palette.mid);
+  fillFacet(context, [topLeft, tableLeft, girdleCenter], palette.light, palette.shadow);
+  fillFacet(context, [tableLeft, tableRight, girdleCenter], "#e9fbff", palette.mid);
+  fillFacet(context, [tableRight, topRight, girdleCenter], palette.mid, palette.shadow);
+  fillFacet(context, [topRight, right, girdleCenter], palette.light, palette.dark);
+
+  // Pavilion facets converge cleanly at the culet.
+  fillFacet(context, [left, girdleCenter, point], palette.mid, palette.dark);
+  fillFacet(context, [girdleCenter, right, point], palette.shadow, palette.dark);
+  fillFacet(context, [tableLeft, girdleCenter, point], palette.mid, palette.shadow);
+  fillFacet(context, [girdleCenter, tableRight, point], palette.light, palette.dark);
 
   context.beginPath();
   context.moveTo(...left);
   context.lineTo(...topLeft);
-  context.lineTo(...topInnerLeft);
-  context.lineTo(...topInnerRight);
+  context.lineTo(...tableLeft);
+  context.lineTo(...tableRight);
   context.lineTo(...topRight);
   context.lineTo(...right);
   context.lineTo(...point);
   context.closePath();
-  context.strokeStyle = "rgba(255, 255, 255, 0.62)";
-  context.lineWidth = 2;
+  context.strokeStyle = "rgba(255, 255, 255, 0.72)";
+  context.lineWidth = 1.8;
   context.stroke();
 
   context.beginPath();
-  context.moveTo(...topInnerLeft);
-  context.lineTo(...point);
-  context.moveTo(...topInnerRight);
-  context.lineTo(...point);
   context.moveTo(...left);
   context.lineTo(...right);
-  context.strokeStyle = "rgba(255, 255, 255, 0.48)";
-  context.lineWidth = 1.6;
+  context.moveTo(...tableLeft);
+  context.lineTo(...point);
+  context.moveTo(...tableRight);
+  context.lineTo(...point);
+  context.moveTo(...topLeft);
+  context.lineTo(...girdleCenter);
+  context.moveTo(...topRight);
+  context.lineTo(...girdleCenter);
+  context.strokeStyle = "rgba(255, 255, 255, 0.42)";
+  context.lineWidth = 1.25;
   context.stroke();
 }
 
@@ -298,8 +312,8 @@ function drawCertificateEmblem(
 ) {
   if (tier.id === "diamond") {
     context.save();
-    context.translate(600, 398);
-    context.scale(1.18, 1.35);
+    context.translate(600, 368);
+    context.scale(0.92, 0.92);
     context.translate(-600, -315);
     drawDiamondGem(context, 600, 315, tier);
     context.restore();
