@@ -2440,17 +2440,15 @@ class Orchestrator:
         except TimeoutError:
             _clear_inflight()
             _record_outcome("failed")
-            if (
-                agent_manager is not None
-                and deadline_cm is not None
-                and not deadline_cm.expired()
-            ):
-                from src.orchestration.circuit_breaker import cross_run_health
-
+            if agent_manager is not None:
                 failed_model = (
                     getattr(critic, "_last_attempted_model", None) or critic.model
                 )
-                cross_run_health().record_failure(failed_model, critic.agent_type)
+                agent_manager.breaker.record_failure(failed_model, critic.agent_type)
+                if deadline_cm is not None and not deadline_cm.expired():
+                    from src.orchestration.circuit_breaker import cross_run_health
+
+                    cross_run_health().record_failure(failed_model, critic.agent_type)
             # Let the caller route directly to synthesis; falling back to a
             # normal debate round here could consume the reserved final window.
             await report_outcome(failed=1)

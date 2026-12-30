@@ -169,7 +169,7 @@ async def test_attempt_cap_interrupting_validation_fallback_does_not_charge_cros
         out = await manager._run_with_retry(agent, "question", timeout_s=30.0)
         assert out.position == "ok"
         assert manager.breaker.failure_count("m-fallback-c", "solver") == 1
-        assert cross_run_health()._failures.get(("m-fallback-c", "solver"), 0) == 0
+        assert not cross_run_health()._failures
     finally:
         cross_run_health().reset()
 
@@ -461,8 +461,8 @@ async def test_debate_validation_error_does_not_charge_cross_run_health(
 async def test_adversarial_timeout_cross_run_health_distinguishes_deadline(
     provider_timeout: bool,
 ) -> None:
-    """Provider timeouts in _run_adversarial_round charge cross_run_health();
-    outer asyncio.timeout expiry does not."""
+    """Every _run_adversarial_round TimeoutError records on agent_manager.breaker;
+    only provider timeouts charge cross_run_health()."""
     from types import SimpleNamespace
 
     from src.orchestration.budget_controller import BudgetController
@@ -496,7 +496,9 @@ async def test_adversarial_timeout_cross_run_health_distinguishes_deadline(
         _last_attempted_model="m-critic",
         adversarial_challenge=_challenge,
     )
+    breaker = CircuitBreaker()
     agent_manager = SimpleNamespace(
+        breaker=breaker,
         record_attempt_outcome=lambda aid, outcome: recorded_outcomes.append(
             (aid, outcome)
         ),
@@ -506,22 +508,26 @@ async def test_adversarial_timeout_cross_run_health_distinguishes_deadline(
     async def _noop_emit(*args: Any, **kwargs: Any) -> None:
         return None
 
-    with pytest.raises(TimeoutError):
-        await Orchestrator()._run_adversarial_round(
-            ConsensusEngine(),
-            [critic],
-            "Which answer?",
-            [solver_out],
-            1,
-            BudgetController(3),
-            _noop_emit,
-            agent_manager=agent_manager,
-            timeout_s=5.0 if provider_timeout else 0.05,
-        )
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            await Orchestrator()._run_adversarial_round(
+                ConsensusEngine(),
+                [critic],
+                "Which answer?",
+                [solver_out],
+                1,
+                BudgetController(3),
+                _noop_emit,
+                agent_manager=agent_manager,
+                timeout_s=5.0 if provider_timeout else 0.05,
+            )
 
-    assert recorded_outcomes == [("agent_02", "failed")]
-    assert cleared == [("critic", "agent_02")]
+    expected_model = "m-critic-actual" if provider_timeout else "m-critic"
+    assert recorded_outcomes == [("agent_02", "failed"), ("agent_02", "failed")]
+    assert cleared == [("critic", "agent_02"), ("critic", "agent_02")]
+    assert breaker.failure_count(expected_model, "critic") == 2
+    assert breaker.trips == [{"model": expected_model, "role": "critic", "failures": 2}]
     if provider_timeout:
-        assert cross_run_health()._failures == {("m-critic-actual", "critic"): 1}
+        assert cross_run_health()._failures == {("m-critic-actual", "critic"): 2}
     else:
         assert not cross_run_health()._failures
