@@ -664,8 +664,8 @@ export function RecognitionClient() {
               {shareError && <p className="recognition-error" role="alert">{shareError}</p>}
               <p className="recognition-share-help">
                 On supported devices, the share sheet sends the badge image and caption together.
-                Otherwise, the PNG is downloaded and the caption is copied before LinkedIn opens.
-                Choose both LinkedIn @mention suggestions to turn the included names into clickable tags.
+                If file sharing is unavailable, the PNG is downloaded and the caption is copied where clipboard access is allowed.
+                Re-enter each @name in LinkedIn and select its suggestion to create a clickable mention.
               </p>
             </div>
           )}
