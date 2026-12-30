@@ -409,7 +409,7 @@ function createLinkedInCaption(
     `Verify my badge: ${verifyUrl}`,
     "",
     "#OpenSource #Assembly #OpenSourceContributors",
-  ].join("\\n");
+  ].join("\n");
 }
 
 function continueWithLinkedIn(
