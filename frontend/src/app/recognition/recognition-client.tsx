@@ -427,6 +427,7 @@ export function RecognitionClient() {
   const [downloadError, setDownloadError] = useState("");
   const [isDownloading, setIsDownloading] = useState(false);
   const [shareError, setShareError] = useState("");
+  const [shareCaption, setShareCaption] = useState("");
 
   const currentTier = useMemo(
     () => getContributorRecognitionTier(result?.merged ?? 0),
@@ -484,12 +485,22 @@ export function RecognitionClient() {
 
     const caption = createLinkedInCaption(result, currentTier, rendered.verifyUrl);
     const composerUrl = buildLinkedInComposerUrl(caption);
+    setShareCaption(caption);
 
     // Request clipboard access and open LinkedIn in the original click gesture.
-    const clipboardWrite = navigator.clipboard?.writeText(caption);
-    const linkedinWindow = window.open(composerUrl, "_blank");
-    if (linkedinWindow) {
-      linkedinWindow.opener = null;
+    let clipboardWrite: Promise<void> | undefined;
+    try {
+      clipboardWrite = navigator.clipboard?.writeText(caption);
+    } catch {
+      setShareError("LinkedIn opened, but clipboard access was unavailable. Copy the caption from the field below.");
+    }
+
+    let linkedinWindow: Window | null = null;
+    try {
+      linkedinWindow = window.open(composerUrl, "_blank");
+      if (linkedinWindow) linkedinWindow.opener = null;
+    } catch {
+      // Fall back to the current tab below if the browser blocks window.open.
     }
 
     // LinkedIn's browser composer cannot accept a local File object through a URL.
@@ -506,12 +517,12 @@ export function RecognitionClient() {
     if (clipboardWrite) {
       void clipboardWrite.catch(() => {
         setShareError(
-          "LinkedIn opened and the badge was downloaded, but the caption could not be copied automatically. Paste the prepared caption into your LinkedIn post.",
+          "LinkedIn opened and the badge was downloaded, but the caption could not be copied automatically. Copy it from the field below.",
         );
       });
     } else {
       setShareError(
-        "LinkedIn opened and the badge was downloaded. Copy the prepared caption below and paste it into your LinkedIn post.",
+        "LinkedIn opened and the badge was downloaded. Copy the caption from the field below and paste it into your LinkedIn post.",
       );
     }
   }
@@ -643,6 +654,18 @@ export function RecognitionClient() {
               </div>
               {downloadError && <p className="recognition-error" role="alert">{downloadError}</p>}
               {shareError && <p className="recognition-error" role="alert">{shareError}</p>}
+              {shareError && shareCaption && (
+                <div className="recognition-share-caption-fallback">
+                  <label htmlFor="recognition-share-caption">Prepared LinkedIn caption</label>
+                  <textarea
+                    id="recognition-share-caption"
+                    value={shareCaption}
+                    readOnly
+                    rows={6}
+                    onFocus={(event) => event.currentTarget.select()}
+                  />
+                </div>
+              )}
               <p className="recognition-share-help">
                 This opens LinkedIn directly, not the device share menu. Your badge PNG is
                 downloaded and the caption is copied; LinkedIn may prefill the caption, or you can
