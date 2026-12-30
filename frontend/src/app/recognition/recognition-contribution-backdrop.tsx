@@ -320,7 +320,7 @@ export function RecognitionContributionBackdrop() {
     };
     window.addEventListener("resize", handleResize);
 
-    const visibilityTarget = host.closest(".recognition-hero") ?? host;
+    const visibilityTarget = host.parentElement ?? host;
     let stopLoop: (() => void) | undefined;
 
     const startLoop = () => {
