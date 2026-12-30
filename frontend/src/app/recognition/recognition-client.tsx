@@ -297,9 +297,19 @@ function drawCertificateEmblem(
   tier: ContributorRecognitionTier,
 ) {
   if (tier.id === "diamond") {
+    context.save();
+    context.translate(600, 398);
+    context.scale(1.18, 1.35);
+    context.translate(-600, -315);
     drawDiamondGem(context, 600, 315, tier);
+    context.restore();
   } else {
+    context.save();
+    context.translate(600, 370);
+    context.scale(1.2, 1.15);
+    context.translate(-600, -315);
     drawFivePointStar(context, 600, 315, tier);
+    context.restore();
   }
 }
 
@@ -323,28 +333,29 @@ async function renderBadge(
   // The dimensions follow the portrait proportions of the supplied certificate.
   const canvas = document.createElement("canvas");
   canvas.width = 1200;
-  canvas.height = 1389;
+  canvas.height = 1470;
   const context = canvas.getContext("2d");
   if (!context) throw new Error("PNG generation is not supported in this browser.");
   const assemblyLogo = await loadAssemblyLogo();
 
   context.save();
-  roundedRect(context, 0, 0, canvas.width, canvas.height, 36);
+  roundedRect(context, 0, 0, canvas.width, canvas.height, 42);
   context.fillStyle = "#ffffff";
   context.fill();
   context.clip();
 
   // Pale-blue recognition header and clean white details area.
   context.fillStyle = "#eaf2fb";
-  context.fillRect(0, 0, canvas.width, 760);
+  context.fillRect(0, 0, canvas.width, 770);
 
-  context.drawImage(assemblyLogo, 42, 30, 65, 65);
+  // Match the larger dotted A and serif wordmark proportions in the reference.
+  context.drawImage(assemblyLogo, 42, 38, 88, 88);
   context.fillStyle = "#101820";
   context.textAlign = "left";
-  context.font = "700 42px Georgia, serif";
-  context.fillText("SSEMBLY", 112, 76);
+  context.font = "700 44px Georgia, serif";
+  context.fillText("SSEMBLY", 145, 96);
   context.font = "700 16px Arial, sans-serif";
-  context.fillText("Let intelligence challenge itself", 114, 101);
+  context.fillText("Let intelligence challenge itself", 148, 126);
 
   context.textAlign = "right";
   context.font = "700 16px Arial, sans-serif";
@@ -353,20 +364,20 @@ async function renderBadge(
   context.textAlign = "center";
   context.fillStyle = "#111827";
   context.font = "700 25px Arial, sans-serif";
-  context.fillText("A NOTE OF RECOGNITION", 600, 181);
+  context.fillText("A NOTE OF RECOGNITION", 600, 215);
 
   drawCertificateEmblem(context, tier);
 
   context.fillStyle = "#111111";
   context.font = "800 46px Arial, sans-serif";
-  context.fillText("CONTRIBUTION", 600, 493);
+  context.fillText("CONTRIBUTION", 600, 600);
 
   context.fillStyle = "#252a31";
   context.font = "italic 22px Arial, sans-serif";
   context.fillText(
     "For making Assembly better through meaningful, merged contributions",
     600,
-    538,
+    650,
     1080,
   );
 
@@ -374,22 +385,22 @@ async function renderBadge(
   context.textAlign = "left";
   context.fillStyle = "#111111";
   context.font = "700 23px Arial, sans-serif";
-  context.fillText("GitHub: " + profile.login, 52, 812);
+  context.fillText("GitHub: " + profile.login, 52, 842);
   context.fillText(
     "Issued: " + new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date()),
     52,
-    850,
+    882,
   );
-  context.fillText("No. of PR(s) Merged: " + merged, 52, 888);
-  context.fillText("Merged Pull Requests: anubhab7105/Assembly", 52, 926);
+  context.fillText("No. of PR(s) Merged: " + merged, 52, 922);
+  context.fillText("Merged Pull Requests: anubhab7105/Assembly", 52, 962);
 
-  const qrSize = 120;
+  const qrSize = 116;
   const qrX = 1020;
-  const qrY = 838;
+  const qrY = 852;
   context.textAlign = "center";
   context.fillStyle = "#111111";
   context.font = "700 17px Arial, sans-serif";
-  context.fillText("SCAN TO VERIFY", qrX + qrSize / 2, 821);
+  context.fillText("SCAN TO VERIFY", qrX + qrSize / 2, 835);
   drawRecognitionQr(context, verifyUrl.toString(), qrX, qrY, qrSize);
   context.strokeStyle = "#111111";
   context.lineWidth = 2;
@@ -398,54 +409,69 @@ async function renderBadge(
   context.textAlign = "center";
   context.fillStyle = "#111111";
   context.font = "700 25px Arial, sans-serif";
-  context.fillText("This recognition is presented to", 600, 1040);
+  context.fillText("This recognition is presented to", 600, 1112);
 
   const displayName = name.trim().slice(0, 48);
-  let nameFontSize = 76;
+  const nameFontFamily =
+    getComputedStyle(document.documentElement).getPropertyValue("--font-dancing-script").trim() ||
+    '"Dancing Script", cursive';
+  let nameFontSize = 94;
+  const nameFontWeight = 500;
+  if (document.fonts?.load) {
+    try {
+      await document.fonts.load(`${nameFontWeight} ${nameFontSize}px ${nameFontFamily}`, displayName);
+    } catch {
+      // Keep the cursive fallback available if the browser cannot load web fonts.
+    }
+  }
+
   context.fillStyle = "#080808";
   context.textAlign = "center";
-  context.font = "italic " + nameFontSize + 'px "Segoe Script", "Brush Script MT", cursive';
-  while (context.measureText(displayName).width > 1080 && nameFontSize > 34) {
+  context.font = `${nameFontWeight} ${nameFontSize}px ${nameFontFamily}`;
+  while (context.measureText(displayName).width > 1080 && nameFontSize > 38) {
     nameFontSize -= 1;
-    context.font = "italic " + nameFontSize + 'px "Segoe Script", "Brush Script MT", cursive';
+    context.font = `${nameFontWeight} ${nameFontSize}px ${nameFontFamily}`;
   }
-  context.fillText(displayName, 600, 1115, 1080);
+  context.fillText(displayName, 600, 1220, 1080);
 
   const palette = certificatePalette(tier);
   context.fillStyle = palette.mid;
   context.font = "700 25px Arial, sans-serif";
-  context.fillText(tier.name.toUpperCase() + " CONTRIBUTOR", 600, 1162);
+  context.fillText(tier.name.toUpperCase() + " CONTRIBUTOR", 600, 1272);
 
-  // The sweeping black footer and tier-coloured ribbon reproduce the PDF's lower edge.
+  // The reference uses a substantial tier-coloured sweep over a solid black footer.
   context.beginPath();
-  context.moveTo(0, 1205);
-  context.bezierCurveTo(260, 1260, 470, 1270, 710, 1275);
-  context.bezierCurveTo(930, 1280, 1090, 1227, 1200, 1187);
-  context.lineTo(1200, 1389);
-  context.lineTo(0, 1389);
+  context.moveTo(0, 1258);
+  context.bezierCurveTo(260, 1318, 470, 1360, 710, 1362);
+  context.bezierCurveTo(930, 1364, 1090, 1238, 1200, 1198);
+  context.lineTo(1200, 1470);
+  context.lineTo(0, 1470);
   context.closePath();
   context.fillStyle = "#050505";
   context.fill();
 
   context.beginPath();
-  context.moveTo(0, 1205);
-  context.bezierCurveTo(260, 1260, 470, 1270, 710, 1275);
-  context.bezierCurveTo(930, 1280, 1090, 1227, 1200, 1187);
-  context.strokeStyle = palette.mid;
-  context.lineWidth = 18;
-  context.stroke();
+  context.moveTo(0, 1258);
+  context.bezierCurveTo(260, 1318, 470, 1360, 710, 1362);
+  context.bezierCurveTo(930, 1364, 1090, 1238, 1200, 1198);
+  context.lineTo(1200, 1234);
+  context.bezierCurveTo(1090, 1275, 930, 1400, 710, 1400);
+  context.bezierCurveTo(470, 1398, 260, 1357, 0, 1298);
+  context.closePath();
+  context.fillStyle = palette.mid;
+  context.fill();
 
   context.beginPath();
-  context.moveTo(425, 1310);
-  context.bezierCurveTo(570, 1317, 725, 1330, 880, 1316);
-  context.strokeStyle = palette.dark;
-  context.lineWidth = 7;
+  context.moveTo(430, 1384);
+  context.bezierCurveTo(580, 1398, 730, 1406, 900, 1386);
+  context.strokeStyle = "#050505";
+  context.lineWidth = 12;
   context.stroke();
 
   context.restore();
 
   context.save();
-  roundedRect(context, 1, 1, canvas.width - 2, canvas.height - 2, 36);
+  roundedRect(context, 1, 1, canvas.width - 2, canvas.height - 2, 42);
   context.strokeStyle = "#dfe6ee";
   context.lineWidth = 2;
   context.stroke();
