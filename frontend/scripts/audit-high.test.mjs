@@ -17,7 +17,7 @@ const packageLock = JSON.parse(
 
 
 describe("vulnerable minimatch dependency remediation", () => {
-  it("locks both affected tooling chains to patched minimatch 11.0.10", () => {
+  it("locks both affected tooling chains to patched minimatch 11.0.25", () => {
     for (const path of [
       "node_modules/@ts-morph/common/node_modules/minimatch",
       "node_modules/@typescript-eslint/typescript-estree/node_modules/minimatch",
@@ -26,8 +26,14 @@ describe("vulnerable minimatch dependency remediation", () => {
     }
     assert.equal(
       packageLock.packages["node_modules/@isaacs/nonrecursive-glob-match"]?.version,
-      "1.1.0"
+      "1.1.13"
     );
+    for (const path of [
+      "node_modules/@ts-morph/common/node_modules/brace-expansion",
+      "node_modules/@typescript-eslint/typescript-estree/node_modules/brace-expansion",
+    ]) {
+      assert.equal(packageLock.packages[path]?.version, "5.1.6", path);
+    }
   });
 });
 
