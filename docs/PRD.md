@@ -46,7 +46,7 @@ Everything in the MVP exists to test and demonstrate this one hypothesis.
 1. **Win a live demo.** A judge types a hard question, watches the team work, and gets a visibly better, sourced answer.
 2. **Prove the hypothesis with numbers.** A small benchmark: Assembly vs. the best single free model.
 3. **Cost the user nothing.** Every feature works on free-tier keys.
-4. **Keep keys safe.** Submitted keys travel to the configured Assembly backend over loopback (local workspace or desktop shell) or HTTPS (remote backend); application code must not persist key values in its database or logs.
+4. **Keep keys safe.** Submitted keys travel to the configured Assembly backend: over loopback in the local workspace and the desktop shell, or to a remote backend, which must be configured with HTTPS (section 10). Application code must not persist key values in its database or logs.
 
 ### 3.2 Metrics
 
@@ -200,7 +200,7 @@ Details and rationale are in the companion document TECH\_STACK.md.
 
 - Keys never written to the database, logs, analytics or crash reports.
 - No user accounts, no user login tokens, no per-user data on a server (D8). The stateless `APP_MODE=web` backend has no database; desktop and development backends use SQLite on the user's machine. The only tokens belong to the desktop shell: its per-launch local token (`X-Assembly-Token`, `src/main.py`) and the short-lived, single-use tickets made with it (`src/core/desktop_auth.py`). They only stop other local programs from calling the backend.
-- The public website and a remote backend use HTTPS; the local workspace uses loopback HTTP. Keys are sent per request in headers or body, never in URLs.
+- The public website uses HTTPS, and the local workspace uses loopback HTTP. A remote backend must be configured with an `https://` URL; the frontend does not enforce it. Keys are sent per request in headers or body, never in URLs.
 - Prompt-injection awareness: web content is treated as untrusted data, never as instructions to agents.
 - Users are told which providers may retain or train on their inputs.
 
