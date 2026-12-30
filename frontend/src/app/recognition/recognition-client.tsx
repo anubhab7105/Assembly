@@ -312,7 +312,7 @@ function drawCertificateEmblem(
 ) {
   if (tier.id === "diamond") {
     context.save();
-    context.translate(600, 368);
+    context.translate(600, 398);
     context.scale(0.92, 0.92);
     context.translate(-600, -315);
     drawDiamondGem(context, 600, 315, tier);
