@@ -401,9 +401,11 @@ class RecordingRouter:
             pass
         return routing
 
-    def fallback_for(self, decision: Any, error: Exception) -> Any:
+    def fallback_for(
+        self, decision: Any, error: Exception, *args: Any, **kwargs: Any
+    ) -> Any:
         """Fall back through the inner router, wrapping the replacement."""
-        fallback = self._inner.fallback_for(decision, error)
+        fallback = self._inner.fallback_for(decision, error, *args, **kwargs)
         if fallback is None:
             return None
         return self._wrap(fallback)
@@ -458,6 +460,10 @@ class ReplayRouter:
     def remaining(self) -> int:
         """Recorded calls not yet consumed."""
         return len(self._queue)
+
+    def peek_record(self) -> dict[str, Any] | None:
+        """Return the next unconsumed recorded call without popping it."""
+        return self._queue[0] if self._queue else None
 
     def _next_name(self) -> str:
         name = self._names[self._cursor % len(self._names)]

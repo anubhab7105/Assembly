@@ -16,7 +16,8 @@ export const PROVIDER_VERIFICATION_POLL_INTERVAL_MS = 60 * 1000;
 export interface ProviderVerificationUpdate {
   providerId: string;
   keyFingerprint: string;
-  status: ProviderKeyStatus | "testing";
+  /** `unknown` ends `testing` when there is no result for this key. */
+  status: ProviderKeyStatus | "testing" | "unknown";
   verification?: KeyMetadataVerification;
 }
 
@@ -64,8 +65,16 @@ export async function recordProviderVerification(
   if (!await keyIsCurrent()) return false;
   const keyFingerprint = await getProviderKeyFingerprint(providerId, key);
   if (!keyFingerprint || !await keyIsCurrent()) return false;
-
-  await saveProviderVerification(providerId, key, result.status, result.verification);
+  // Each provider has one saved result. A late one must not replace the result for a
+  // key that another tab has saved in the meantime. If storage can't be read, the
+  // result is only shown.
+  const saved = await globalVault.whileSaved({ [providerId]: key }, () =>
+    saveProviderVerification(providerId, key, result.status, result.verification),
+  ).catch(() => null);
+  if (saved === false) {
+    publish({ providerId, keyFingerprint, status: "unknown" });
+    return false;
+  }
   // Recheck after the asynchronous write: a replacement or Forget may have
   // happened while storage was persisting the result.
   if (!await keyIsCurrent()) return false;
@@ -177,13 +186,23 @@ async function performRefresh(options: RefreshOptions): Promise<ProviderRefreshS
       }
 
       // Recheck immediately before dispatch so queued work does not send a key
-      // after the vault locks, the tab hides, or the saved credential changes.
-      if (!await isCurrentUnlockedKey(provider.id, key)) return;
-      publish({ providerId: provider.id, keyFingerprint, status: "testing" });
+      // after the vault locks, the tab hides, or any tab changes the saved credential.
+      // The request starts while no tab can change it. Other tabs don't have to wait for the answer.
+      const sent: { request?: ReturnType<typeof ApiClient.testKey> } = {};
+      const saved = await globalVault.whileSaved({ [provider.id]: key }, () => {
+        if (!isSchedulerActive()) return;
+        publish({ providerId: provider.id, keyFingerprint, status: "testing" });
+        summary.checked += 1;
+        sent.request = ApiClient.testKey(provider.id, key);
+        // It is awaited below. Until then, a failure must not count as unhandled.
+        sent.request.catch(() => undefined);
+      }).catch(() => null);
+      if (saved === null) summary.unavailable = true;
+      if (saved === false) publish({ providerId: provider.id, keyFingerprint, status: "unknown" });
+      if (!sent.request) return;
       let result: Awaited<ReturnType<typeof ApiClient.testKey>>;
       try {
-        summary.checked += 1;
-        result = await ApiClient.testKey(provider.id, key);
+        result = await sent.request;
       } catch {
         // A failure update is emitted only while the vault can still confirm
         // that this exact credential remains saved.

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
+import { watchVisible } from "@/lib/visible-loop";
 import { BrandOrbsOrbitCanvas } from "./brand-orbs-orbit-canvas";
 import "../app/assembly-hero-experience.css";
 
@@ -18,30 +19,36 @@ const PRODUCT_TABS = [
 
 export function AssemblyHeroExperience() {
   const rootRef = useRef<HTMLDivElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
   const [activeTab, setActiveTab] = useState(0);
 
-  // Pause automatic tab rotation when the user requests reduced motion.
+  // Rotate the tabs only while they can be seen, and not when the user requests reduced motion.
   // Manual tab selection remains available.
   useEffect(() => {
+    const tabs = tabsRef.current;
+    if (!tabs) return;
     const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
     let timer: ReturnType<typeof setInterval> | null = null;
+    let isVisible = false;
 
     const syncRotation = () => {
-      if (motionPreference.matches) {
-        if (timer !== null) clearInterval(timer);
-        timer = null;
-        return;
-      }
-      if (timer === null) {
+      if (timer !== null) clearInterval(timer);
+      timer = null;
+      if (motionPreference.matches) return;
+      if (isVisible) {
         timer = setInterval(() => {
           setActiveTab((prev) => (prev + 1) % PRODUCT_TABS.length);
         }, 2400);
       }
     };
 
-    syncRotation();
+    const stopWatching = watchVisible(tabs, (visible) => {
+      isVisible = visible;
+      syncRotation();
+    });
     motionPreference.addEventListener("change", syncRotation);
     return () => {
+      stopWatching();
       motionPreference.removeEventListener("change", syncRotation);
       if (timer !== null) clearInterval(timer);
     };
@@ -79,16 +86,19 @@ export function AssemblyHeroExperience() {
         <section id="intro" className="assembly-hero-section">
           <div className="section-stage">
             <div className="intro-bottom-left rv rv-del-3">
-              <div className="intro-unleash">Multi-Agent AI Orchestration Platform</div>
-              <div className="headline-boxes">
-                <h1 className="hero-slogan-title">
-                  <span className="headline-box machines">Let intelligence</span>
-                  <span className="headline-plain-text">
-                    challenge<br />
-                    itself.
+              <h1>
+                <span className="intro-unleash">Local-First Multi-Agent AI Workspace</span>
+                <span className="sr-only">: </span>
+                <span className="headline-boxes">
+                  <span className="hero-slogan-title">
+                    <span className="headline-box machines">Let intelligence</span>{" "}
+                    <span className="headline-plain-text">
+                      challenge{" "}<br />
+                      itself.
+                    </span>
                   </span>
-                </h1>
-              </div>
+                </span>
+              </h1>
               <div className="intro-desc">
                 <p>
                   Assembly is a local-first multi-agent workspace. Agents make independent first attempts, compare results, challenge assumptions, and gather evidence when research is appropriate. A final synthesis includes sources and uncertainty where available.
@@ -115,7 +125,7 @@ export function AssemblyHeroExperience() {
         {/* Section 2: Product — Centered Multi-Agent Consensus */}
         <section id="how-it-works" className="assembly-hero-section">
           <div className="section-stage">
-            <div className="product-carousel-wrap rv rv-del-1">
+            <div ref={tabsRef} className="product-carousel-wrap rv rv-del-1">
               <div
                 className="product-carousel-strip"
                 style={{ transform: `translateX(-${activeTab * 336}px)` }}

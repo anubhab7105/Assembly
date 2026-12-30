@@ -1,5 +1,16 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ApiClient } from "./api-client";
+import { desktopBackendRequest, isDesktopTauriRuntime } from "./desktop-auth";
+
+vi.mock("./desktop-auth", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./desktop-auth")>();
+  return {
+    ...actual,
+    isDesktopTauriRuntime: vi.fn((): boolean => false),
+    desktopBackendRequest: vi.fn(),
+  };
+});
 
 function mockFetchOnce(payload: unknown, ok = true, status = 200) {
   global.fetch = vi.fn().mockResolvedValue({
@@ -156,6 +167,29 @@ describe("ApiClient.startRunStream terminal handling", () => {
     expect(res.errorClass).toBe("RuntimeError");
   });
 
+  it.each([true, false])("handles a stream aborted when run.finished was received: %s", async (finished) => {
+    const events: object[] = [{ event_type: "execution.started" }];
+    if (finished) events.push({ event_type: "run.finished", status: "cancelled", usage: [] });
+    const chunks = events.map((event) => new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: {
+        getReader: () => ({
+          read: async () => {
+            const value = chunks.shift();
+            if (value) return { done: false, value };
+            throw new DOMException("The operation was aborted.", "AbortError");
+          },
+        }),
+      },
+    }) as unknown as typeof fetch;
+
+    const run = ApiClient.startRunStream(baseArgs, () => {});
+    if (finished) expect((await run).status).toBe("cancelled");
+    else await expect(run).rejects.toThrow(/aborted/);
+  });
+
   it("rejects a stream that closes without run.finished", async () => {
     mockStreamFetch([
       `data: ${JSON.stringify({ event_type: "execution.started" })}\n\n`,
@@ -170,5 +204,21 @@ describe("ApiClient.startRunStream terminal handling", () => {
     await expect(ApiClient.startRunStream(baseArgs, () => {})).rejects.toThrow(
       /no run\.finished/i,
     );
+  });
+});
+
+describe("ApiClient.freshness desktop abort", () => {
+  it("rejects without invoking desktopBackendRequest when signal is already aborted", async () => {
+    vi.mocked(isDesktopTauriRuntime).mockReturnValue(true);
+    const controller = new AbortController();
+    controller.abort(new DOMException("Already aborted.", "AbortError"));
+    try {
+      await expect(ApiClient.freshness(controller.signal)).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      expect(desktopBackendRequest).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(isDesktopTauriRuntime).mockReturnValue(false);
+    }
   });
 });

@@ -1,3 +1,5 @@
+import type { ConsensusFactors, ConsensusWeights, CritiqueActivity } from "./run-metrics"
+
 export type ProgressEventType =
   | "execution.started"
   | "run.started"
@@ -12,6 +14,7 @@ export type ProgressEventType =
   // Historical streams only. This event conveys no assessment of claim support.
   | "source.verified"
   | "consensus.updated"
+  | "critique.activity"
   | "quota.warning"
   | "timer.tick"
   | "synthesis.started"
@@ -71,8 +74,17 @@ export function citationMetadata(source: SourceData): SourceData {
 
 export interface ConsensusData {
   score: number
-  threshold: number
-  agreed: boolean
+  // Null when no valid answers were scored; absent in older events.
+  factors?: ConsensusFactors | null
+  weights?: ConsensusWeights | null
+  score_basis?: "weighted" | "no_sources"
+  new_info_rate?: number
+  decision?: string
+  reason?: string
+  round?: number
+  // Legacy fields (never sent by current backends).
+  threshold?: number
+  agreed?: boolean
 }
 
 export interface TimerData {
@@ -124,6 +136,8 @@ export interface ExecutionCompletedData {
     disagreements_resolved?: number
     sources_verified?: number
   }
+  /** `[]` means no critique round ran; absent or null means not recorded. */
+  critique_activity?: CritiqueActivity[] | null
   uncertainty_note?: string
   question?: string
   degraded?: boolean
@@ -149,6 +163,7 @@ export interface ProgressEvent extends BaseEvent {
     | DisagreementData
     | SourceData
     | ConsensusData
+    | CritiqueActivity
     | TimerData
     | ExecutionCompletedData
     | ExecutionFailedPartialData
@@ -221,6 +236,16 @@ export function normalizeDisagreement(data: unknown): DisagreementData | null {
   // `disagreement.resolved` in a later round matches its `disagreement.opened` record.
   const id = explicitId || `disagreement:${agent_id}:${issue}`
   return { id, agent_id, issue }
+}
+
+/** Add an opened disagreement. One that opens again after being resolved is reopened, not listed twice. */
+export function openDisagreement(
+  disagreements: DisagreementData[],
+  item: DisagreementData,
+): DisagreementData[] {
+  return disagreements.some((d) => d.id === item.id)
+    ? disagreements.map((d) => (d.id === item.id ? item : d))
+    : [...disagreements, item]
 }
 
 /**

@@ -94,6 +94,7 @@ pub struct DesktopApiResponse {
 pub enum DesktopOperation {
     Catalog,
     ProvidersStatus,
+    ProvidersFreshness,
     Preflight { body: serde_json::Value },
     KeysList,
     KeysSave { body: serde_json::Value },
@@ -101,6 +102,7 @@ pub enum DesktopOperation {
     KeysClear,
     KeysTest { body: serde_json::Value },
     ExecutionCancel { execution_id: String },
+    RunCancel { run_id: String },
 }
 
 #[derive(Debug, Clone)]
@@ -1800,6 +1802,12 @@ fn resolve_operation(
             None,
             DEFAULT_HTTP_TIMEOUT,
         )),
+        DesktopOperation::ProvidersFreshness => Ok((
+            "GET",
+            "/api/providers/freshness".to_string(),
+            None,
+            DEFAULT_HTTP_TIMEOUT,
+        )),
         DesktopOperation::Preflight { body } => Ok((
             "POST",
             "/api/preflight".to_string(),
@@ -1841,6 +1849,15 @@ fn resolve_operation(
             Ok((
                 "POST",
                 format!("/api/executions/{execution_id}/cancel"),
+                None,
+                DEFAULT_HTTP_TIMEOUT,
+            ))
+        }
+        DesktopOperation::RunCancel { run_id } => {
+            validate_identifier(&run_id, "run_id")?;
+            Ok((
+                "POST",
+                format!("/api/run/{run_id}/cancel"),
                 None,
                 DEFAULT_HTTP_TIMEOUT,
             ))
@@ -2502,6 +2519,21 @@ fn decode_chunked_body(input: &[u8]) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn run_cancel_is_allow_listed_and_validates_the_run_id() {
+        let (method, path, body, _) = resolve_operation(DesktopOperation::RunCancel {
+            run_id: "run-0123456789ab".to_string(),
+        })
+        .unwrap();
+        assert_eq!(method, "POST");
+        assert_eq!(path, "/api/run/run-0123456789ab/cancel");
+        assert!(body.is_none());
+        assert!(resolve_operation(DesktopOperation::RunCancel {
+            run_id: "../shutdown".to_string(),
+        })
+        .is_err());
+    }
 
     fn read_http_request(stream: &mut TcpStream) -> String {
         stream

@@ -9,6 +9,7 @@ when teams are large or debates run for many rounds.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from src.agents.base_agent import AgentOutput, BaseAgent, is_successful_output
@@ -47,6 +48,9 @@ class DebateManager:
         # ModelsConfig for per-recipient context budgets; None keeps the
         # legacy fixed caps (used by older call sites and unit tests).
         self._config = config
+        # Critique counts of the latest round, for the caller to report. After a
+        # cancelled round they cover the calls that had already ended.
+        self.last_critique_activity: dict[str, int] = {}
 
     async def run_debate_round(
         self,
@@ -57,6 +61,8 @@ class DebateManager:
         timeout_s: float | None = None,
         tracker: TaskTracker | None = None,
         attachment_context: str = "",
+        on_critique_activity: Callable[[dict[str, int]], Awaitable[None]] | None = None,
+        on_agent_failed: Callable[[BaseAgent], None] | None = None,
     ) -> list[AgentOutput]:
         """
         Run one debate round: all agents review each other's work in parallel.
@@ -69,6 +75,13 @@ class DebateManager:
             timeout_s: per-critique wall-clock bound (stragglers become
                 stale carry-forwards instead of hanging the run).
             tracker: task registry for bulk cancel + leak detection.
+            on_critique_activity: receives this round's critique counts
+                once the calls have started, and again when a call ends while
+                others are still running. The final counts are left in
+                ``last_critique_activity``.
+            on_agent_failed: called once for each agent whose call raised,
+                also when the round is cancelled after that failure. Calls
+                stopped by the cancellation itself are not failures.
 
         Returns:
             Updated list of AgentOutput after debate.
@@ -86,13 +99,26 @@ class DebateManager:
 
         # Each agent critiques all others IN PARALLEL, compressed to fit
         # THAT agent's own model context (per-recipient budgets).
-        tasks = []
-        for agent in agents:
-            others_raw = [
+        # Aligned with ``agents``. No peers means a solo re-run, which is not
+        # an agent-to-agent critique.
+        peer_outputs = [
+            [
                 o
                 for o in current_outputs
                 if o.agent_id != agent.agent_id and is_successful_output(o)
             ]
+            for agent in agents
+        ]
+        attempted = sum(1 for peers in peer_outputs if peers)
+        activity = {
+            "attempted": attempted,
+            "completed": 0,
+            "failed": 0,
+            "independent_reruns": len(agents) - attempted,
+        }
+        self.last_critique_activity = activity
+        tasks = []
+        for agent, others_raw in zip(agents, peer_outputs, strict=True):
             if others_raw:
                 per_other = self._per_other_chars(agent, len(others_raw))
                 others = self._compress_outputs(others_raw, per_other)
@@ -123,13 +149,70 @@ class DebateManager:
                 )
             )
 
+        def count_outcomes() -> None:
+            """Count the critiques that ended. Cancelled ones have no known outcome."""
+            ended = [
+                task
+                for peers, task in zip(peer_outputs, tasks, strict=True)
+                if peers and task.done() and not task.cancelled()
+            ]
+            activity["completed"] = sum(
+                1
+                for task in ended
+                if task.exception() is None and is_successful_output(task.result())
+            )
+            activity["failed"] = len(ended) - activity["completed"]
+
         # Run all critiques concurrently
         try:
+            if on_critique_activity is not None:
+                reported = dict(activity)
+                await on_critique_activity(reported)
+                # Stop in the web app closes the stream, so a client only keeps
+                # what it was sent before: report each outcome as it is known.
+                running = set(tasks)
+                while running:
+                    _, running = await asyncio.wait(
+                        running, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    count_outcomes()
+                    if running and activity != reported:
+                        reported = dict(activity)
+                        await on_critique_activity(reported)
             results = await asyncio.gather(*tasks, return_exceptions=True)
+        except asyncio.CancelledError:
+            # gather() cancels its tasks, but a cancellation during the
+            # reports above arrives before gather() owns them.
+            for task in tasks:
+                task.cancel()
+            await own_tracker.drain()
+            count_outcomes()
+            if on_agent_failed is not None:
+                for agent, task in zip(agents, tasks, strict=True):
+                    if not task.cancelled() and task.exception() is not None:
+                        on_agent_failed(agent)
+            raise
         finally:
             # No orphaned tasks: stragglers are awaited here even when this
             # task itself is cancelled (user cancel / deadline).
             await own_tracker.drain()
+
+        # A call can also fail without raising: agents may return the error
+        # placeholder, which is not a completed critique.
+        activity["completed"] = sum(
+            1
+            for peers, result in zip(peer_outputs, results, strict=True)
+            if peers
+            and not isinstance(result, BaseException)
+            and is_successful_output(result)
+        )
+        activity["failed"] = attempted - activity["completed"]
+
+        # Before anything below can be cancelled, so no failure is lost.
+        if on_agent_failed is not None:
+            for agent, result in zip(agents, results, strict=True):
+                if isinstance(result, Exception):
+                    on_agent_failed(agent)
 
         # Collect valid results
         updated_outputs = []

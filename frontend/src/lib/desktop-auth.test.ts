@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { ApiClient } from "./api-client"
 import {
@@ -99,6 +100,20 @@ describe("desktop-auth trust boundary", () => {
     expect("ASSEMBLY_TOKEN" in window).toBe(false)
     expect(localStorage.length).toBe(0)
     expect(sessionStorage.length).toBe(0)
+  })
+
+  it("stops a run through the desktop shell without a direct request", async () => {
+    window.ASSEMBLY_APP_MODE = "desktop"
+    const invokeMock = vi.fn(async () => ({ status: 202, status_text: "Accepted", body: "{}" }))
+    attachTauriInvoke(invokeMock)
+    const fetchSpy = vi.fn()
+    globalThis.fetch = fetchSpy as unknown as typeof fetch
+
+    await ApiClient.cancelRun("run-0123456789ab")
+    expect(invokeMock).toHaveBeenCalledWith("desktop_backend_request", {
+      operation: { op: "run_cancel", run_id: "run-0123456789ab" },
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 
   it("uses single-use scoped run_stream ticket only in header and scrubs errors", async () => {
@@ -233,6 +248,46 @@ describe("desktop-auth trust boundary", () => {
     await Promise.resolve()
 
     expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["sends the run after it", () => undefined, "stop here", 1],
+    ["sends nothing if it throws", () => { throw new Error("keys are locked") }, "keys are locked", 0],
+  ])("calls beforeSend once a run has its ticket, and %s", async (_case, work, reason, requests) => {
+    window.ASSEMBLY_APP_MODE = "desktop"
+    let resolveTicket!: (value: unknown) => void
+    attachTauriInvoke(vi.fn(() => new Promise((resolve) => { resolveTicket = resolve })))
+    const fetchSpy = vi.fn().mockRejectedValue(new Error("stop here"))
+    globalThis.fetch = fetchSpy as unknown as typeof fetch
+    const requestsBefore: number[] = []
+
+    const runPromise = ApiClient.startRunStream(
+      {
+        question: "Test?",
+        minutes: 3,
+        confirmedTier: 1,
+        providerKeys: {},
+        selection: { selected: [], pins: {} },
+        usage: [],
+        beforeSend: () => {
+          requestsBefore.push(fetchSpy.mock.calls.length)
+          work()
+        },
+      },
+      () => {}
+    )
+    await Promise.resolve()
+    expect(requestsBefore).toEqual([])
+
+    resolveTicket({
+      ticket: "run-ticket-000000000000000000000000",
+      expires_in: 30,
+      scope: "run_stream",
+      api_url: "http://127.0.0.1:45123",
+    })
+    await expect(runPromise).rejects.toThrow(reason)
+    expect(requestsBefore).toEqual([0])
+    expect(fetchSpy).toHaveBeenCalledTimes(requests)
   })
 
   it("rejects non-loopback backend URLs from IPC", async () => {

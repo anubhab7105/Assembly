@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { failureMessage, isPresentableRun } from "./run-outcome";
+import { failureMessage, isPresentableRun, withSaveResult } from "./run-outcome";
 
 describe("run-outcome guard", () => {
   it("presents only completed runs with a non-empty answer", () => {
@@ -35,5 +35,13 @@ describe("run-outcome guard", () => {
     expect(msg).toContain("no_usable_models");
     expect(msg).toMatch(/keys|quota/i);
     expect(failureMessage({ status: "cancelled" })).toMatch(/cancelled/i);
+  });
+
+  it("says that a run was saved only when it was", () => {
+    const failed = failureMessage({ status: "failed" });
+    expect(failed).not.toMatch(/saved/i);
+    expect(withSaveResult(failed, "failed", null)).toMatch(/was saved to history/);
+    expect(withSaveResult(failed, "failed", "Couldn't save data.")).toBe(`${failed} Couldn't save data.`);
+    expect(withSaveResult("Run cancelled.", "cancelled", null)).toBe("Run cancelled.");
   });
 });

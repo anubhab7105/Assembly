@@ -48,6 +48,15 @@ async def test_scripts_selected_by_role_markers() -> None:
     ]
 
 
+async def test_verify_claims_marker_selects_script() -> None:
+    provider = MockProvider()
+    reply = await provider.generate(
+        _messages("You are the Claim-Support Verifier on a team.")
+    )
+    assert json.loads(reply.content) == {"assessments": []}
+    assert [c["script_key"] for c in provider.calls] == ["verify_claims"]
+
+
 async def test_scripts_from_dict_override() -> None:
     provider = MockProvider(
         scripts={"solver": {"position": "Custom!", "confidence": 1.0}}
