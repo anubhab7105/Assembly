@@ -1006,6 +1006,26 @@ test.describe("Optional passphrase protection", () => {
     }
   })
 
+  test("desktop Chat without saved keys doesn't send the user to Settings", async ({ page }) => {
+    const webSources = async () => {
+      await page.getByRole("button", { name: "Add context" }).click()
+      await page.getByRole("menuitem", { name: /Web Sources/ }).click()
+    }
+    await page.goto("/chat")
+    await expect(page.getByText("Set up your provider keys in")).toBeVisible({ timeout: 10000 })
+    await webSources()
+    await expect(page.getByText("Add a Tavily key in Settings to activate web sources.")).toBeVisible()
+
+    await mockDesktopApp(page, "granted")
+    await page.reload()
+    await expect(page.getByTestId("desktop-keys-needed")).toContainText("#93", { timeout: 10000 })
+    await expect(page.getByText("Set up your provider keys in")).toHaveCount(0)
+    await expect(page.getByTestId("desktop-keys-locked")).toHaveCount(0)
+    await webSources()
+    await expect(page.getByText(/Web sources need a usable saved Tavily key.*#93/)).toBeVisible()
+    await expect(page.getByText("Add a Tavily key in Settings")).toHaveCount(0)
+  })
+
   test("an open Models page notices that another tab encrypted the keys", async ({ page, context }) => {
     await page.goto("/settings")
     await saveKey(page, "groq", CANARY_GROQ)

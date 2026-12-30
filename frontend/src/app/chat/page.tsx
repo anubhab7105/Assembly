@@ -177,6 +177,9 @@ function ChatGreetingHeadline({ isRevealed }: { isRevealed: boolean }) {
 
 const noopSubscribe = () => () => {}
 
+const DESKTOP_WEB_SOURCES_UNAVAILABLE =
+  "Web sources need a usable saved Tavily key, and desktop key management is not yet available (issue #93)."
+
 function ChatWorkspaceContent() {
   const searchParams = useSearchParams()
   const urlRunId = searchParams?.get("id") || null
@@ -1331,7 +1334,10 @@ function ChatWorkspaceContent() {
                     const hasTavily = Boolean(keys.tavily?.trim())
                     if (!hasTavily) {
                       setWebSourcesActive(false)
-                      setStatus(makeChatStatus("Add a Tavily key in Settings to activate web sources.", "error"))
+                      setStatus(makeChatStatus(
+                        desktopMode ? DESKTOP_WEB_SOURCES_UNAVAILABLE : "Add a Tavily key in Settings to activate web sources.",
+                        "error",
+                      ))
                     } else {
                       const nextState = !webSourcesActive
                       setWebSourcesActive(nextState)
@@ -1346,9 +1352,11 @@ function ChatWorkspaceContent() {
                     setStatus(makeChatStatus(
                       error instanceof KeyChangeBlockedError
                         ? error.message
-                        : vaultLocked
-                          ? "Unlock your saved keys to activate web sources."
-                          : "Add a Tavily key in Settings to activate web sources.",
+                        : desktopMode
+                          ? DESKTOP_WEB_SOURCES_UNAVAILABLE
+                          : vaultLocked
+                            ? "Unlock your saved keys to activate web sources."
+                            : "Add a Tavily key in Settings to activate web sources.",
                       "error",
                     ))
                   }
@@ -1508,6 +1516,12 @@ function ChatWorkspaceContent() {
                   Recheck availability
                 </Button>
               </div>
+            ) : desktopMode ? (
+              <p data-testid="desktop-keys-needed" className="text-xs font-medium text-warning leading-relaxed">
+                An investigation needs saved keys for at least two distinct usable families with solver and critic coverage, and
+                desktop key management is not yet available (issue #93). Use the supported local web workspace to run
+                investigations today.
+              </p>
             ) : (
               <p className="text-xs font-medium text-warning leading-relaxed">
                 Set up your provider keys in{" "}
