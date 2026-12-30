@@ -391,7 +391,7 @@ async function renderBadge(
     52,
     882,
   );
-  context.fillText("No. of PR(s) Merged: " + merged, 52, 922);
+  context.fillText("Merged Pull Requests to Repo: " + merged, 52, 922);
   context.fillText("Merged Pull Requests: anubhab7105/Assembly", 52, 962);
 
   const qrSize = 116;
