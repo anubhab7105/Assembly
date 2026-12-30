@@ -87,6 +87,7 @@ Only `npm run tauri build` produces the MSI and NSIS installers.
 - Sidecar/keyring/IPC integration remains incomplete on `main` (closed PRs #99 and #107 were not merged; current desktop auth scaffolding lives in `desktop/src-tauri/src/desktop_auth.rs`).
 - Clean isolated Windows VM verification is deferred to the parent release gate in [#19](https://github.com/anubhab7105/Assembly/issues/19) (local Windows 11 host verification only so far).
 - Inline HTML `style="..."` attributes elsewhere in the app may still be ignored under `#92`'s `style-src 'self';` CSP (all CSS stylesheets load cleanly from `/_next/static/chunks/*.css`, and the hidden provider-card container in `KeysManager` uses stylesheet classes instead of inline styles); strict CSP is intentionally not weakened. The same CSP blocks the inline script and styles inside the decorative homepage globe, so it shows as a white circle with unstyled text.
+- **Contributor avatars don't load:** `/contributors` links its avatars from GitHub, and the CSP's `img-src 'self' data:` blocks them. Names, usernames, and profile links still show.
 
 ## Release status
 
