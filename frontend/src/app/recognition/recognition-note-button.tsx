@@ -6,19 +6,45 @@ import { Info } from "lucide-react";
 export function RecognitionNoteButton() {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const dismissTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const popoverId = useId();
+
+  function cancelPendingDismiss() {
+    if (dismissTimeoutRef.current !== null) {
+      window.clearTimeout(dismissTimeoutRef.current);
+      dismissTimeoutRef.current = null;
+    }
+  }
+
+  function scheduleDismiss() {
+    cancelPendingDismiss();
+    dismissTimeoutRef.current = window.setTimeout(() => {
+      setOpen(false);
+      dismissTimeoutRef.current = null;
+    }, 250);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (dismissTimeoutRef.current !== null) {
+        window.clearTimeout(dismissTimeoutRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return undefined;
 
     function handlePointerDown(event: PointerEvent) {
       if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
+        cancelPendingDismiss();
         setOpen(false);
       }
     }
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
+        cancelPendingDismiss();
         setOpen(false);
       }
     }
@@ -36,10 +62,13 @@ export function RecognitionNoteButton() {
       className="recognition-info-wrap"
       ref={wrapRef}
       onPointerEnter={(event) => {
-        if (event.pointerType === "mouse") setOpen(true);
+        if (event.pointerType === "mouse") {
+          cancelPendingDismiss();
+          setOpen(true);
+        }
       }}
       onPointerLeave={(event) => {
-        if (event.pointerType === "mouse") setOpen(false);
+        if (event.pointerType === "mouse") scheduleDismiss();
       }}
     >
       <button
@@ -58,6 +87,12 @@ export function RecognitionNoteButton() {
         aria-label="Badge eligibility note"
         className={`recognition-info-popover${open ? " is-open" : ""}`}
         hidden={!open}
+        onPointerEnter={(event) => {
+          if (event.pointerType === "mouse") cancelPendingDismiss();
+        }}
+        onPointerLeave={(event) => {
+          if (event.pointerType === "mouse") scheduleDismiss();
+        }}
       >
         Your badge is based on the latest verified total of merged pull requests
         into Assembly&apos;s main branch. You can download one current level at a time.
