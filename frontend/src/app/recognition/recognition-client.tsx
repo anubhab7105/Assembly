@@ -501,9 +501,8 @@ export function createLinkedInCaption(
   return [
     `Proud to share that I’ve earned the ${tier.name} Contributor badge for my work on Assembly, with ${data.merged} merged ${mergedLabel} into main.`,
     "",
-    "Thank you to @Anubhab Das, the creator of Assembly, and @Assembly for building an open-source community where contributions matter.",
+    "Thank you to @Assembly for building an open-source community where contributions matter.",
     "",
-    "Anubhab Das: https://www.linkedin.com/in/anubhab7105/",
     "Assembly: https://www.linkedin.com/company/getassembly/",
     "",
     `Verify my badge: ${verifyUrl}`,
@@ -528,10 +527,6 @@ export function RecognitionClient() {
   const [downloadError, setDownloadError] = useState("");
   const [isDownloading, setIsDownloading] = useState(false);
   const [shareError, setShareError] = useState("");
-  const [sharePayload, setSharePayload] = useState<{
-    caption: string;
-    composerUrl: string;
-  } | null>(null);
   const [isPreparingShare, setIsPreparingShare] = useState(false);
 
   const currentTier = useMemo(
@@ -551,7 +546,7 @@ export function RecognitionClient() {
     setDownloadError("");
     sharePreparationRef.current += 1;
     setShareError("");
-    setSharePayload(null);
+
     try {
       const refreshed = await verifyGitHub(result.profile.login);
       // A newer username lookup takes precedence over this background refresh.
@@ -581,18 +576,26 @@ export function RecognitionClient() {
   async function handleShare() {
     if (!result || !currentTier || isPreparingShare || isDownloading) return;
 
+    // Open the tab synchronously during the click so the browser does not
+    // block navigation after the GitHub refresh and badge rendering finish.
+    let linkedinWindow: Window | null = null;
+    try {
+      linkedinWindow = window.open("about:blank", "_blank");
+      if (linkedinWindow) linkedinWindow.opener = null;
+    } catch {
+      // If the browser blocks a new tab, the current tab is used after preparation.
+    }
+
     const shareRequestId = ++sharePreparationRef.current;
     const verificationRequestId = verificationRequestRef.current;
     const selectedAccountId = result.profile.id;
     const selectedLogin = result.profile.login;
     const selectedName = name.trim() || selectedLogin;
+    let navigatedToLinkedIn = false;
     setIsPreparingShare(true);
     setShareError("");
-    setSharePayload(null);
 
     try {
-      // Prepare the badge and caption from a fresh GitHub count before asking
-      // the contributor to open LinkedIn in a separate user gesture.
       const refreshed = await verifyGitHub(selectedLogin);
       if (
         shareRequestId !== sharePreparationRef.current ||
@@ -604,7 +607,6 @@ export function RecognitionClient() {
         throw new Error("The selected GitHub account changed. Check the profile again before sharing.");
       }
 
-      setResult(refreshed);
       const refreshedTier = getContributorRecognitionTier(refreshed.merged);
       if (!refreshedTier) {
         throw new Error("No qualifying merged pull requests were found. Check again after your next merged contribution.");
@@ -621,31 +623,17 @@ export function RecognitionClient() {
 
       const caption = createLinkedInCaption(refreshed, refreshedTier, rendered.verifyUrl);
       const composerUrl = buildLinkedInComposerUrl(caption);
-      let clipboardError = "";
-
-      try {
-        const clipboard = navigator.clipboard;
-        if (!clipboard?.writeText) {
-          clipboardError = "The badge was refreshed and downloaded, but clipboard access is unavailable. Copy the caption below, then continue to LinkedIn.";
-        } else {
-          await clipboard.writeText(caption);
-        }
-      } catch {
-        clipboardError = "The badge was refreshed and downloaded, but the caption could not be copied automatically. Copy it from the field below, then continue to LinkedIn.";
-      }
-
-      if (
-        shareRequestId !== sharePreparationRef.current ||
-        verificationRequestId !== verificationRequestRef.current
-      ) {
-        return;
-      }
 
       setDownloadError("");
       downloadBadgeFile(blob, rendered.filename);
       setResult(refreshed);
-      setSharePayload({ caption, composerUrl });
-      setShareError(clipboardError);
+
+      if (linkedinWindow && !linkedinWindow.closed) {
+        linkedinWindow.location.href = composerUrl;
+      } else {
+        window.location.assign(composerUrl);
+      }
+      navigatedToLinkedIn = true;
     } catch (cause) {
       if (
         shareRequestId === sharePreparationRef.current &&
@@ -654,25 +642,10 @@ export function RecognitionClient() {
         setShareError(cause instanceof Error ? cause.message : "Could not prepare the badge for sharing.");
       }
     } finally {
+      if (!navigatedToLinkedIn && linkedinWindow && !linkedinWindow.closed) {
+        linkedinWindow.close();
+      }
       if (shareRequestId === sharePreparationRef.current) setIsPreparingShare(false);
-    }
-  }
-
-  function handleContinueToLinkedIn() {
-    if (!sharePayload) return;
-
-    // Keep the browser navigation in this explicit click handler so popup
-    // blockers can associate it with the contributor's user gesture.
-    let linkedinWindow: Window | null = null;
-    try {
-      linkedinWindow = window.open(sharePayload.composerUrl, "_blank");
-      if (linkedinWindow) linkedinWindow.opener = null;
-    } catch {
-      // Fall back to the current tab only after the contributor chooses Continue.
-    }
-
-    if (!linkedinWindow) {
-      window.location.assign(sharePayload.composerUrl);
     }
   }
 
@@ -681,7 +654,7 @@ export function RecognitionClient() {
     const requestId = ++verificationRequestRef.current;
     sharePreparationRef.current += 1;
     setIsPreparingShare(false);
-    setSharePayload(null);
+
     setLoading(true);
     setError("");
     setResult(null);
@@ -780,7 +753,7 @@ export function RecognitionClient() {
                   value={name}
                   onChange={(event) => {
                     setName(event.target.value);
-                    setSharePayload(null);
+
                     setShareError("");
                   }}
                   disabled={isPreparingShare}
@@ -805,35 +778,15 @@ export function RecognitionClient() {
                   onClick={() => void handleShare()}
                 >
                   <span className="recognition-linkedin-mark" aria-hidden="true">in</span>
-                  {isPreparingShare ? "Refreshing contributions…" : "Prepare badge for LinkedIn"}
+                  {isPreparingShare ? "Preparing and opening LinkedIn…" : "Share on LinkedIn"}
                 </button>
               </div>
               {downloadError && <p className="recognition-error" role="alert">{downloadError}</p>}
-              {sharePayload && (
-                <div className="recognition-share-caption-fallback">
-                  <label htmlFor="recognition-share-caption">Prepared LinkedIn caption</label>
-                  <textarea
-                    id="recognition-share-caption"
-                    value={sharePayload.caption}
-                    readOnly
-                    rows={6}
-                    onFocus={(event) => event.currentTarget.select()}
-                    onClick={(event) => event.currentTarget.select()}
-                  />
-                  <button
-                    className="recognition-share"
-                    type="button"
-                    onClick={handleContinueToLinkedIn}
-                  >
-                    Continue to LinkedIn <ArrowUpRight size={16} aria-hidden="true" />
-                  </button>
-                </div>
-              )}
               <p className="recognition-share-help">
-                Sharing re-checks your latest GitHub contribution count before preparing the badge.
-                The PNG is downloaded and the caption is copied when clipboard access allows it;
-                otherwise, copy it from the selectable field above. Choose Continue to LinkedIn
-                when you are ready, then attach the PNG and select LinkedIn&apos;s @mention suggestions.
+                Sharing re-checks your latest GitHub contribution count, downloads your badge,
+                and opens the LinkedIn post composer with the caption prefilled. Attach the
+                downloaded PNG in LinkedIn before publishing; LinkedIn may require selecting
+                its @mention suggestions.
               </p>
             </div>
           )}
