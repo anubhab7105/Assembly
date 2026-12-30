@@ -7,7 +7,6 @@ import {
   BadgeCheck,
   GitBranch,
   ShieldCheck,
-  Linkedin,
 } from "lucide-react";
 import {
   getContributorRecognitionTier,
@@ -656,7 +655,7 @@ export function RecognitionClient() {
                   disabled={isDownloading || isSharing}
                   onClick={handleShare}
                 >
-                  <Linkedin size={18} aria-hidden="true" />
+                  <span className="recognition-linkedin-mark" aria-hidden="true">in</span>
                   {isSharing ? "Opening share options…" : "Share badge on LinkedIn"}
                 </button>
               </div>
