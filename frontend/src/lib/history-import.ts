@@ -98,7 +98,7 @@ export function describeImport({ added, replaced, kept, leftOut, metricsRemoved,
   }
   if (metricsRemoved) {
     details.push(
-      `Not everything can be stored, so the score details and claim checks of ${runs(metricsRemoved)} will be removed. ` +
+      `Not everything can be stored, so any score details or claim checks of ${runs(metricsRemoved)} will be removed. ` +
       "Questions and answers stay."
     )
   }
@@ -108,7 +108,7 @@ export function describeImport({ added, replaced, kept, leftOut, metricsRemoved,
     added && `${runs(added)} added.`,
     replaced && `${runs(replaced)} replaced.`,
     leftOut && `${runs(leftOut)} didn't fit.`,
-    metricsRemoved && `To save space, the score details and claim checks of ${runs(metricsRemoved)} were removed.`,
+    metricsRemoved && `To save space, any score details or claim checks of ${runs(metricsRemoved)} were removed.`,
     usageLeftOut && `Usage totals of ${models} didn't fit.`,
   ]
   return {

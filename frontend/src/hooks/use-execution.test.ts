@@ -1509,6 +1509,32 @@ describe("useExecution hook", () => {
     )
     expect(explicitZero.tone).toBe("none")
     expect(explicitZero.shortLabel).toBe("No external sources")
+
+    // A retained contradicted assessment is never hidden by stale zero counters.
+    const contradictoryOverride = summarizeEvidenceState(
+      {
+        sources_cited: 1,
+        sources_verified: 1,
+        sources_contradicted: 0,
+        claims_supported: 1,
+        claims_contradicted: 0,
+      },
+      [
+        {
+          claim_id: "claim-1",
+          claim: "Contested claim",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "contradicted",
+          reason: "Source contradicts the claim.",
+          corroborated: false,
+        },
+      ],
+      1,
+    )
+    expect(contradictoryOverride.tone).toBe("contradicted")
+    expect(contradictoryOverride.shortLabel).toBe("Contradicted (1)")
+    expect(contradictoryOverride.sourcesContradicted).toBe(1)
   })
 
 })

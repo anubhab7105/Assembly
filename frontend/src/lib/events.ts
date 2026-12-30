@@ -492,19 +492,23 @@ export function summarizeEvidenceState(
     hasPhase3Outcomes && typeof verification?.sources_verified === "number"
       ? verification.sources_verified
       : supportedFromAssessments
-  const sourcesContradicted =
+  const sourcesContradicted = Math.max(
     typeof verification?.sources_contradicted === "number"
       ? verification.sources_contradicted
-      : contradictedFromAssessments
+      : 0,
+    contradictedFromAssessments,
+  )
 
   const claimsSupported =
     typeof verification?.claims_supported === "number"
       ? verification.claims_supported
       : assessments.filter((a) => a.status === "supported").length
-  const claimsContradicted =
+  const claimsContradicted = Math.max(
     typeof verification?.claims_contradicted === "number"
       ? verification.claims_contradicted
-      : assessments.filter((a) => a.status === "contradicted").length
+      : 0,
+    assessments.filter((a) => a.status === "contradicted").length,
+  )
   const claimsInsufficient =
     typeof verification?.claims_insufficient === "number"
       ? verification.claims_insufficient
