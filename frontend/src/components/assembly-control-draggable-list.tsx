@@ -8,6 +8,7 @@ import {
   Search,
   Timer,
 } from "lucide-react";
+import { startVisibleLoop } from "@/lib/visible-loop";
 
 export const CONTROL_ITEMS = [
   {
@@ -39,37 +40,50 @@ export function AssemblyControlDraggableList() {
   const startScrollTopRef = useRef(0);
   const [isDragging, setIsDragging] = useState(false);
 
-  // Continuous smooth auto-scrolling animation (seamlessly continues anytime user is not dragging)
+  // Smooth auto-scrolling while the list can be seen and the user is not dragging it
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      return;
-    }
+    const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let stopLoop: (() => void) | null = null;
+    let position = el.scrollTop;
+    let rest = 0;
 
-    let animationFrameId: number;
-    let lastTime = performance.now();
+    const autoScroll = (elapsedMs: number) => {
+      if (isDraggingRef.current) return;
 
-    const loop = (now: number) => {
-      const dt = Math.min(now - lastTime, 64);
-      lastTime = now;
-
-      if (!isDraggingRef.current) {
-        // Continuous upward auto-scroll speed (~32px per sec)
-        const scrollSpeed = 0.032;
-        el.scrollTop += scrollSpeed * dt;
-
-        const oneSetHeight = el.scrollHeight / 3;
-        if (el.scrollTop >= oneSetHeight) {
-          el.scrollTop -= oneSetHeight;
-        }
+      // Somebody scrolls it with a finger or the wheel. Go on when it stands still again.
+      if (el.scrollTop !== position) {
+        position = el.scrollTop;
+        return;
       }
 
-      animationFrameId = requestAnimationFrame(loop);
+      // Continuous upward auto-scroll speed (~32px per sec)
+      const scrollSpeed = 0.032;
+      const wanted = position + rest + scrollSpeed * Math.min(elapsedMs, 64);
+      el.scrollTop = wanted;
+      // Browsers round the position, and on a fast screen a step is too small to count. So take
+      // what is left into the next step, but not more than rounding can explain.
+      rest = Math.max(-1, Math.min(wanted - el.scrollTop, 3));
+
+      const oneSetHeight = el.scrollHeight / 3;
+      if (el.scrollTop >= oneSetHeight) {
+        el.scrollTop -= oneSetHeight;
+      }
+      position = el.scrollTop;
     };
 
-    animationFrameId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(animationFrameId);
+    const syncMotion = () => {
+      stopLoop?.();
+      stopLoop = motionPreference.matches ? null : startVisibleLoop(el, autoScroll);
+    };
+
+    syncMotion();
+    motionPreference.addEventListener("change", syncMotion);
+    return () => {
+      motionPreference.removeEventListener("change", syncMotion);
+      stopLoop?.();
+    };
   }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
