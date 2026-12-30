@@ -41,7 +41,7 @@ describe("recognition QR code", () => {
     );
     expect(matrix[0][0]).toBe(true);
     expect(matrix[3][3]).toBe(true);
-    expect(matrix[2][3]).toBe(false);
+    expect(matrix[3][1]).toBe(false);
     expect(matrix[0][48]).toBe(true);
     expect(matrix[48][0]).toBe(true);
   });
