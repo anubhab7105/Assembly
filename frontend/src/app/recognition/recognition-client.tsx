@@ -416,7 +416,10 @@ export function RecognitionClient() {
   const [downloadError, setDownloadError] = useState("");
   const [isDownloading, setIsDownloading] = useState(false);
   const [shareError, setShareError] = useState("");
-  const [sharePayload, setSharePayload] = useState<{ caption: string; composerUrl: string } | null>(null);
+  const [sharePayload, setSharePayload] = useState<{
+    caption: string;
+    composerUrl: string;
+  } | null>(null);
   const [isPreparingShare, setIsPreparingShare] = useState(false);
 
   const currentTier = useMemo(
