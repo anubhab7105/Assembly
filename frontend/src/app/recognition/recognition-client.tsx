@@ -411,27 +411,11 @@ function createLinkedInCaption(
   ].join("\n");
 }
 
-function continueWithLinkedIn(
-  blob: Blob,
-  filename: string,
-  verifyUrl: string,
-  caption: string,
-  setShareError: (message: string) => void,
-) {
-  downloadBadgeFile(blob, filename);
-  const shareUrl = new URL("https://www.linkedin.com/sharing/share-offsite/");
-  shareUrl.searchParams.set("url", verifyUrl);
-
-  const openLinkedIn = () => window.location.assign(shareUrl.toString());
-  if (navigator.clipboard?.writeText) {
-    void navigator.clipboard.writeText(caption).then(openLinkedIn).catch(() => {
-      setShareError("The badge was downloaded, but the caption could not be copied automatically. Paste the prepared caption into LinkedIn before posting.");
-      openLinkedIn();
-    });
-  } else {
-    setShareError("The badge was downloaded. This browser cannot copy the caption automatically; add the caption manually in LinkedIn.");
-    openLinkedIn();
-  }
+export function buildLinkedInComposerUrl(caption: string): string {
+  const composerUrl = new URL("https://www.linkedin.com/feed/");
+  composerUrl.searchParams.set("shareActive", "true");
+  composerUrl.searchParams.set("text", caption);
+  return composerUrl.toString();
 }
 
 export function RecognitionClient() {
@@ -442,7 +426,6 @@ export function RecognitionClient() {
   const [error, setError] = useState("");
   const [downloadError, setDownloadError] = useState("");
   const [isDownloading, setIsDownloading] = useState(false);
-  const [isSharing, setIsSharing] = useState(false);
   const [shareError, setShareError] = useState("");
 
   const currentTier = useMemo(
@@ -492,7 +475,6 @@ export function RecognitionClient() {
     let rendered: BadgeRender;
     let blob: Blob;
     try {
-      // Render synchronously so the native share call still runs within the button's user gesture.
       rendered = renderBadge(result, name.trim() || result.profile.login, currentTier);
       blob = dataUrlToBlob(rendered.canvas.toDataURL("image/png"));
     } catch (cause) {
@@ -501,37 +483,34 @@ export function RecognitionClient() {
     }
 
     const caption = createLinkedInCaption(result, currentTier, rendered.verifyUrl);
-    const file = new File([blob], rendered.filename, { type: "image/png" });
-    const shareData: ShareData = {
-      files: [file],
-      title: `My ${currentTier.name} Assembly contributor badge`,
-      text: caption,
-    };
+    const composerUrl = buildLinkedInComposerUrl(caption);
 
-    if (
-      typeof navigator.share === "function" &&
-      typeof navigator.canShare === "function" &&
-      navigator.canShare({ files: [file] })
-    ) {
-      setIsSharing(true);
-      try {
-        void navigator.share(shareData).then(() => {
-          setIsSharing(false);
-        }).catch((cause: unknown) => {
-          setIsSharing(false);
-          if (cause instanceof Error && cause.name === "AbortError") return;
-          continueWithLinkedIn(blob, rendered.filename, rendered.verifyUrl, caption, setShareError);
-        });
-      } catch (cause) {
-        setIsSharing(false);
-        if (!(cause instanceof Error && cause.name === "AbortError")) {
-          continueWithLinkedIn(blob, rendered.filename, rendered.verifyUrl, caption, setShareError);
-        }
-      }
-      return;
+    // Save the PNG locally; LinkedIn's browser composer cannot accept a local
+    // File object through a URL, so the contributor attaches this file in LinkedIn.
+    downloadBadgeFile(blob, rendered.filename);
+
+    // Start LinkedIn directly. Do not invoke the OS share sheet or other apps.
+    const linkedinWindow = window.open(composerUrl, "_blank");
+    if (linkedinWindow) {
+      linkedinWindow.opener = null;
+    } else {
+      // Continue in the current tab when pop-ups are blocked.
+      window.location.assign(composerUrl);
     }
 
-    continueWithLinkedIn(blob, rendered.filename, rendered.verifyUrl, caption, setShareError);
+    // The caption is also copied as a fallback if LinkedIn ignores the
+    // undocumented composer text parameter or clipboard prefill is unavailable.
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(caption).catch(() => {
+        setShareError(
+          "LinkedIn opened and the badge was downloaded, but the caption could not be copied automatically. Paste the prepared caption into your LinkedIn post.",
+        );
+      });
+    } else {
+      setShareError(
+        "LinkedIn opened and the badge was downloaded. Copy the prepared caption below and paste it into your LinkedIn post.",
+      );
+    }
   }
 
   async function handleVerify(event: React.FormEvent<HTMLFormElement>) {
@@ -643,7 +622,7 @@ export function RecognitionClient() {
                 <button
                   className="recognition-download"
                   type="button"
-                  disabled={isDownloading || isSharing}
+                  disabled={isDownloading}
                   onClick={() => void handleDownload()}
                 >
                   <ArrowDownToLine size={18} aria-hidden="true" />
@@ -652,19 +631,19 @@ export function RecognitionClient() {
                 <button
                   className="recognition-share"
                   type="button"
-                  disabled={isDownloading || isSharing}
+                  disabled={isDownloading}
                   onClick={handleShare}
                 >
                   <span className="recognition-linkedin-mark" aria-hidden="true">in</span>
-                  {isSharing ? "Opening share options…" : "Share badge on LinkedIn"}
+                  Share badge on LinkedIn
                 </button>
               </div>
               {downloadError && <p className="recognition-error" role="alert">{downloadError}</p>}
               {shareError && <p className="recognition-error" role="alert">{shareError}</p>}
               <p className="recognition-share-help">
-                On supported devices, the share sheet sends the badge image and caption together.
-                If file sharing is unavailable, the PNG is downloaded and the caption is copied where clipboard access is allowed.
-                Re-enter each @name in LinkedIn and select its suggestion to create a clickable mention.
+                This opens LinkedIn only. Your badge PNG is downloaded and the caption is copied
+                for your post. Attach the downloaded PNG in LinkedIn before publishing. Select the
+                @mention suggestions for Anubhab and Assembly if you want clickable tags.
               </p>
             </div>
           )}
