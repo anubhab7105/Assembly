@@ -1784,7 +1784,10 @@ class Orchestrator:
                     )
                 synthesis_succeeded = _output_succeeded(final_output)
                 if not synthesis_succeeded:
-                    raise AgentValidationError("synthesis returned an unusable reply")
+                    raise AgentValidationError(
+                        "synthesis returned an unusable reply",
+                        output=final_output,
+                    )
                 numbered_sources = final_output._numbered_sources
             except (
                 TimeoutError,
@@ -1804,11 +1807,46 @@ class Orchestrator:
                 uncertainties.append(
                     "Final synthesis was unavailable. Showing the completed team position with the highest calibrated confidence."
                 )
+                failed_reply = (
+                    synth_exc.output
+                    if isinstance(synth_exc, AgentValidationError)
+                    else None
+                )
                 synth_usage = getattr(synthesizer, "last_usage", {}) or {}
-                synth_provider = (
+                has_synth_usage = any(
+                    int(synth_usage.get(k, 0) or 0) > 0
+                    for k in (
+                        "total_tokens",
+                        "input_tokens",
+                        "output_tokens",
+                        "reasoning_tokens",
+                    )
+                )
+                default_provider = (
                     getattr(getattr(synthesizer, "provider", None), "provider_name", "")
                     or ""
                 )
+                default_model = str(getattr(synthesizer, "model", "") or "")
+                default_family = str(getattr(synthesizer, "family", "") or "")
+                if failed_reply is not None:
+                    synth_provider = (
+                        str(getattr(failed_reply, "provider", "") or "")
+                        or default_provider
+                    )
+                    synth_model = (
+                        str(getattr(failed_reply, "model", "") or "") or default_model
+                    )
+                    same_provider = (
+                        not default_provider or synth_provider == default_provider
+                    )
+                    synth_family = str(getattr(failed_reply, "family", "") or "") or (
+                        default_family if same_provider else ""
+                    )
+                else:
+                    synth_provider = default_provider
+                    synth_model = default_model
+                    synth_family = default_family
+                use_reply_tokens = failed_reply is not None and not has_synth_usage
                 final_output = AgentOutput(
                     agent_id=synthesizer.agent_id,
                     agent_type="synthesizer",
@@ -1823,12 +1861,29 @@ class Orchestrator:
                     sources=list(best.sources),
                     remaining_uncertainty=uncertainties,
                     provider=synth_provider,
-                    model=str(getattr(synthesizer, "model", "") or ""),
-                    family=str(getattr(synthesizer, "family", "") or ""),
-                    tokens_used=int(synth_usage.get("total_tokens", 0) or 0),
-                    input_tokens=int(synth_usage.get("input_tokens", 0) or 0),
-                    output_tokens=int(synth_usage.get("output_tokens", 0) or 0),
-                    reasoning_tokens=int(synth_usage.get("reasoning_tokens", 0) or 0),
+                    model=synth_model,
+                    family=synth_family,
+                    tokens_used=(
+                        int(getattr(failed_reply, "tokens_used", 0) or 0)
+                        if use_reply_tokens
+                        else int(synth_usage.get("total_tokens", 0) or 0)
+                    ),
+                    input_tokens=(
+                        int(getattr(failed_reply, "input_tokens", 0) or 0)
+                        if use_reply_tokens
+                        else int(synth_usage.get("input_tokens", 0) or 0)
+                    ),
+                    output_tokens=(
+                        int(getattr(failed_reply, "output_tokens", 0) or 0)
+                        if use_reply_tokens
+                        else int(synth_usage.get("output_tokens", 0) or 0)
+                    ),
+                    reasoning_tokens=(
+                        int(getattr(failed_reply, "reasoning_tokens", 0) or 0)
+                        if use_reply_tokens
+                        else int(synth_usage.get("reasoning_tokens", 0) or 0)
+                    ),
+                    outcome="failed",
                 )
                 warnings.append(
                     "Synthesis timed out; answer reflects the strongest completed team position."

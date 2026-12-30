@@ -884,6 +884,157 @@ async def test_unusable_synthesis_reply_falls_back_to_strongest_team_output(
     assert synth_call["ok"] is False
 
 
+async def test_unusable_synthesis_fallback_attributes_actual_provider_and_model(
+    orchestrator: Orchestrator,
+) -> None:
+    """When synthesis falls back on validation and returns an unusable reply,
+    the failed synthesis call is attributed to the actual fallback provider/model,
+    the answer still uses the strongest team position, and failed providers stay
+    excluded from successful-provider attribution."""
+    import json
+    from types import SimpleNamespace
+
+    from src.agents.base_agent import FAILED_POSITION
+    from src.providers.base import ProviderResponse
+    from src.providers.mock_provider import MockProvider
+
+    mock_a = MockProvider(provider_name="mock-a")
+    mock_b = MockProvider(provider_name="mock-b")
+    mock_c = MockProvider(
+        provider_name="mock-c", always_fail={"synthesize": "malformed"}
+    )
+    mock_d = MockProvider(provider_name="mock-d")
+    orchestrator.router._providers = {
+        "mock-a": mock_a,
+        "mock-b": mock_b,
+        "mock-c": mock_c,
+        "mock-d": mock_d,
+    }
+    for prov in (mock_a, mock_b):
+        prov._scripts["solver"] = {
+            **prov._scripts["solver"],
+            "position": "Strong completed solver position.",
+            "confidence": 0.9,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+        prov._scripts["critic"] = {
+            **prov._scripts["critic"],
+            "position": "Strong completed solver position.",
+            "confidence": 0.9,
+            "evidence": [],
+            "sources": [],
+            "supports": [],
+            "disagrees_with": [],
+        }
+
+    async def _unusable_fallback_generate(
+        *args: Any, **kwargs: Any
+    ) -> ProviderResponse:
+        return ProviderResponse(
+            content=json.dumps(
+                {
+                    "position": FAILED_POSITION,
+                    "reasoning_summary": "placeholder",
+                    "confidence": 0.2,
+                    "evidence": [],
+                    "sources": [],
+                    "remaining_uncertainty": [],
+                }
+            ),
+            model="model-d-resolved",
+            provider="mock-d",
+            input_tokens=11,
+            output_tokens=7,
+            total_tokens=18,
+        )
+
+    mock_d.generate = _unusable_fallback_generate  # type: ignore[method-assign]
+
+    def _route_team(
+        team_spec: list[dict[str, str]],
+        problem_type: str = "general",
+        complexity: str = "medium",
+        time_budget_minutes: int | None = None,
+        allowed_families: list[str] | None = None,
+    ) -> SimpleNamespace:
+        decisions = [
+            SimpleNamespace(
+                provider=mock_a if idx % 2 == 0 else mock_b,
+                provider_name="mock-a" if idx % 2 == 0 else "mock-b",
+                model="model-a" if idx % 2 == 0 else "model-b",
+                family="gemini" if idx % 2 == 0 else "llama",
+                role=spec.get("agent_type", "solver"),
+                reason="team",
+            )
+            for idx, spec in enumerate(team_spec)
+        ]
+        return SimpleNamespace(
+            decisions=decisions,
+            degraded=False,
+            warnings=[],
+            families=["gemini", "llama"],
+        )
+
+    orig_route = orchestrator.router.route
+
+    def _route_synth(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("agent_type") == "synthesizer":
+            return SimpleNamespace(
+                provider=mock_c,
+                provider_name="mock-c",
+                model="model-c",
+                family="qwen",
+                role="synthesizer",
+                reason="initial synth",
+            )
+        return orig_route(*args, **kwargs)
+
+    def _synth_fb(decision: Any, error: Exception, **kwargs: Any) -> Any:
+        if getattr(decision, "role", "") == "synthesizer":
+            return SimpleNamespace(
+                provider=mock_d,
+                provider_name="mock-d",
+                model="model-d",
+                family="mistral",
+                role="synthesizer",
+                reason="validation fallback synth",
+            )
+        return None
+
+    orchestrator.router.route_team = _route_team  # type: ignore[method-assign]
+    orchestrator.router.route = _route_synth  # type: ignore[method-assign]
+    orchestrator.router.fallback_for = _synth_fb  # type: ignore[method-assign]
+
+    result = await orchestrator.execute(
+        execution_id="test-exec-synth-unusable-fb-meta",
+        question="What is the best option?",
+        time_budget_minutes=3,
+    )
+    assert result.status == "completed"
+    assert FAILED_POSITION not in result.answer
+    assert "Strong completed solver position." in result.answer
+    assert "mock-c" not in result.providers_used
+    assert "mock-d" not in result.providers_used
+    footer = result.answer.rsplit("🤖", 1)[-1].lower()
+    assert "mock-c" not in footer
+    assert "mock-d" not in footer
+
+    synth_call = next(c for c in result.call_log if c["stage"] == "synthesis")
+    assert synth_call["ok"] is False
+    assert synth_call["provider"] == "mock-d"
+    assert synth_call["model"] == "model-d-resolved"
+    assert synth_call["family"] == "mistral"
+    assert synth_call["total_tokens"] > 0
+    assert result.total_tokens == sum(c["total_tokens"] for c in result.call_log)
+    synth_active = next(
+        e for e in result.active_assignments if e["agent_type"] == "synthesizer"
+    )
+    assert synth_active["attempt_outcome"] == "failed"
+
+
 async def test_unusable_synthesis_reply_without_valid_outputs_fails_run(
     orchestrator: Orchestrator,
 ) -> None:
