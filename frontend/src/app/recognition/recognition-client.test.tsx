@@ -207,6 +207,18 @@ describe("RecognitionClient lookup concurrency", () => {
 });
 
 describe("LinkedIn recognition sharing", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    cleanupBadgeEnvironment?.();
+    cleanupBadgeEnvironment = null;
+    cleanupClipboard?.();
+    cleanupClipboard = null;
+    vi.unstubAllGlobals();
+  });
+
   it.each([
     [1, "pull request"],
     [2, "pull requests"],
