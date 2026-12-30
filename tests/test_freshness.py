@@ -9,7 +9,7 @@ sentinel fake key is asserted absent from every response surface
 
 import asyncio
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -512,8 +512,164 @@ def test_freshness_endpoint_exposes_states_and_capabilities(
     assert body["stale_providers"] == ["openrouter"]
     assert "STALE" in by_id["openrouter"]["issue"]
     assert body["scheduler"]["running"] is False
+    # The response carries the server's own classification date so clients
+    # mirror the backend's `today > expires_on` comparison instead of
+    # their local calendar (timezone-skew safety, review 6505630379).
+    classified_on = date.fromisoformat(body["classified_on"])
+    assert classified_on <= date.today()
+    # The server's next calendar midnight as an absolute UTC instant —
+    # computed with the server's own timezone rules — lets clients
+    # re-check at the true calendar boundary instead of re-deriving it
+    # from a UTC offset that can go stale across a DST transition
+    # (CodeRabbit review). Permit an already-passed instant when the
+    # sweep captured classified_on just before local midnight and the
+    # response completed after it (codex P3 review).
+    next_midnight = datetime.fromisoformat(body["next_midnight_utc"])
+    target = classified_on + timedelta(days=1)
+    assert next_midnight.astimezone().date() == target
+    assert (next_midnight - timedelta(seconds=1)).astimezone().date() < target
     # Key-leak scan: no key material on this surface (none is used).
     assert fake_key not in response.text
+
+
+def test_next_server_midnight_is_first_instant_of_next_local_day() -> None:
+    """_next_server_midnight resolves the *first instant* of the local
+    day after the classified date using the OS's zone rules (DST-aware),
+    not a fixed offset captured now (codex review): the instant itself is
+    on the target day — a spring-forward midnight may not exist, in
+    which case the day starts at the transition instant — the second
+    before it is still on the previous day, and no microseconds leak
+    (matching the sweep's checked_at precision)."""
+    boundary = freshness_api._next_server_midnight(_TODAY)
+    target = _TODAY + timedelta(days=1)
+    assert boundary.astimezone().date() == target
+    assert (boundary - timedelta(seconds=1)).astimezone().date() < target
+    assert boundary.microsecond == 0
+
+
+class _Santiago2026TZ(tzinfo):
+    """Self-contained America/Santiago rules for 2026 midnight DST tests.
+
+    Avoids requiring ``tzdata`` on native Windows installs (codex P1 /
+    maintainer review 6522381449). Both 2026 transitions sit at local 24:00:
+
+    * Fall-back at 2026-04-05T03:00Z: 24:00 -03 -> 23:00 -04 (standard).
+    * Spring-forward at 2026-09-06T04:00Z: 24:00 -04 -> 01:00 -03 (DST).
+    """
+
+    _FALL_BACK_UTC = datetime(2026, 4, 5, 3, 0, tzinfo=UTC)
+    _SPRING_FORWARD_UTC = datetime(2026, 9, 6, 4, 0, tzinfo=UTC)
+    _DST_OFFSET = timedelta(hours=-3)
+    _STD_OFFSET = timedelta(hours=-4)
+
+    def _is_std_utc(self, utc_instant: datetime) -> bool:
+        return self._FALL_BACK_UTC <= utc_instant < self._SPRING_FORWARD_UTC
+
+    def fromutc(self, dt: datetime) -> datetime:
+        utc_instant = dt.replace(tzinfo=UTC)
+        is_std = self._is_std_utc(utc_instant)
+        offset = self._STD_OFFSET if is_std else self._DST_OFFSET
+        local = dt + offset
+        # PEP 495: mark the second occurrence of the repeated fall-back hour
+        # (2026-04-04 23:00–23:59:59) with fold=1 so utcoffset() picks -04:00.
+        if is_std and not self._is_std_utc(
+            local.replace(tzinfo=UTC) - self._DST_OFFSET
+        ):
+            return local.replace(fold=1)
+        return local.replace(fold=0)
+
+    def utcoffset(self, dt: datetime | None) -> timedelta | None:
+        if dt is None:
+            return None
+        # Resolve local wall time to UTC using fold for the repeated hour
+        # (2026-04-04 23:00–23:59:59).
+        candidate = dt.replace(tzinfo=UTC)
+        if dt.fold == 1:
+            utc_guess = candidate - self._STD_OFFSET
+            if self._is_std_utc(utc_guess):
+                return self._STD_OFFSET
+        utc_guess = candidate - self._DST_OFFSET
+        return self._STD_OFFSET if self._is_std_utc(utc_guess) else self._DST_OFFSET
+
+    def dst(self, dt: datetime | None) -> timedelta | None:
+        offset = self.utcoffset(dt)
+        if offset is None:
+            return None
+        return offset - self._STD_OFFSET
+
+    def tzname(self, dt: datetime | None) -> str | None:
+        offset = self.utcoffset(dt)
+        if offset is None:
+            return None
+        return "CLT" if offset == self._STD_OFFSET else "CLST"
+
+
+def test_next_server_midnight_resolves_dst_transition_at_local_midnight() -> None:
+    """_next_server_midnight applies the *target date's* zone rules around a
+    DST transition at local midnight (maintainer-requested regression test,
+    review discussion_r5065879889), instead of the fixed offset captured at
+    request time — the machine's local zone has no DST, so a self-contained
+    tzinfo pins America/Santiago's 2026 transitions (both at local 24:00)
+    without requiring external IANA ``tzdata`` on Windows.
+
+    * Fall-back (DST ends, classified 2026-04-04): 24:00 on April 4 local
+      jumps back to 23:00 standard time, so the server's calendar first
+      reaches April 5 at 04:00Z. The buggy fixed-offset resolution —
+      April 4's -03 applied to April 5's midnight — would place the
+      boundary an hour early at 03:00Z, while local time is still April 4.
+    * Spring-forward (DST starts, classified 2026-09-05): local midnight
+      on September 6 does not exist (24:00 jumps to 01:00), so September 6
+      begins at the transition instant, 04:00Z — not at a nonexistent
+      00:00 wall time.
+    """
+    tz = _Santiago2026TZ()
+
+    fall_back = freshness_api._next_server_midnight(date(2026, 4, 4), tz)
+    assert fall_back == datetime(2026, 4, 5, 4, 0, tzinfo=UTC)
+    assert (fall_back - timedelta(seconds=1)).astimezone(tz).date() == date(2026, 4, 4)
+
+    spring_forward = freshness_api._next_server_midnight(date(2026, 9, 5), tz)
+    assert spring_forward == datetime(2026, 9, 6, 4, 0, tzinfo=UTC)
+    assert (spring_forward - timedelta(seconds=1)).astimezone(tz).date() == date(
+        2026, 9, 5
+    )
+
+
+def test_freshness_boundary_follows_classification_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A response whose sweep was classified before the server's current
+    day — a request that spans midnight — must carry the boundary of the
+    *classified* day, which has already passed, so clients re-check
+    immediately instead of trusting tomorrow's midnight for yesterday's
+    states (CodeRabbit/codex reviews)."""
+    config = _catalog(
+        tmp_path,
+        {
+            "groq": {
+                "quota_source": "https://console.groq.com/settings/project/limits",
+                "quota_last_verified": _TODAY.isoformat(),
+            },
+        },
+    )
+    monkeypatch.setattr(freshness_api, "load_models_config", lambda: config)
+    sweep = sweep_freshness(config)
+    classified_yesterday = sweep.model_copy(
+        update={"classified_on": _TODAY - timedelta(days=1)}
+    )
+    monkeypatch.setattr(
+        freshness_api, "sweep_freshness", lambda _config: classified_yesterday
+    )
+    client = _freshness_client()
+    body = client.get("/api/providers/freshness").json()
+    assert date.fromisoformat(body["classified_on"]) == _TODAY - timedelta(days=1)
+    boundary = datetime.fromisoformat(body["next_midnight_utc"])
+    # The boundary is the first midnight *after the classified day* —
+    # today's local midnight, already passed. The pre-fix boundary was
+    # derived from the request clock and pointed at tomorrow instead,
+    # keeping yesterday's verdicts current for almost a day.
+    assert boundary.astimezone().date() == _TODAY
+    assert boundary <= datetime.now(UTC) + timedelta(seconds=2)
 
 
 async def test_freshness_endpoint_reports_bound_scheduler(

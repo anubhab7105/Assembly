@@ -94,6 +94,7 @@ pub struct DesktopApiResponse {
 pub enum DesktopOperation {
     Catalog,
     ProvidersStatus,
+    ProvidersFreshness,
     Preflight { body: serde_json::Value },
     KeysList,
     KeysSave { body: serde_json::Value },
@@ -1798,6 +1799,12 @@ fn resolve_operation(
         DesktopOperation::ProvidersStatus => Ok((
             "GET",
             "/api/providers/status".to_string(),
+            None,
+            DEFAULT_HTTP_TIMEOUT,
+        )),
+        DesktopOperation::ProvidersFreshness => Ok((
+            "GET",
+            "/api/providers/freshness".to_string(),
             None,
             DEFAULT_HTTP_TIMEOUT,
         )),
