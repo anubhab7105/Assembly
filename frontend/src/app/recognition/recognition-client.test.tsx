@@ -104,7 +104,7 @@ describe("RecognitionClient lookup concurrency", () => {
     expect(screen.queryByText("Alice")).toBeNull();
   });
   it("builds a LinkedIn-only composer URL with the prepared caption", () => {
-    const caption = "Proud to earn my Bronze badge.\\nVerify: https://example.com/verify";
+    const caption = "Proud to earn my Bronze badge.\nVerify: https://example.com/verify";
     const composerUrl = new URL(buildLinkedInComposerUrl(caption));
 
     expect(composerUrl.origin).toBe("https://www.linkedin.com");
