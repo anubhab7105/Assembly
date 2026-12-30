@@ -4,7 +4,7 @@
 - **Maintainer rules (`AGENTS.md`)**: the supported product is the local browser workspace, not the Windows app. The key rule names the browser storage, and the family gate matches `src/providers/router.py`: 3 or more families are OK, 2 are WARN, fewer are BLOCKED.
 - **CSP guide (`docs/csp.md`)**: the header check uses `https://getassembly.vercel.app`. The SSE stream of `POST /api/run` and the WebSocket of the desktop and development routes are described separately.
 - **Architecture (`docs/architecture.md`)**: the public website and the remote backend no longer read as if investigations ran on the public site.
-- **Left alone**: the desktop lines in `AGENTS.md`, `docs/PRD.md` and `docs/architecture.md` that PR #235 updates.
+- **Merge with the desktop build (PR #235)**: kept its desktop lines. FR-40 and sections 8.4 and 9 of the PRD now say that the desktop app's History page uses the WebView profile, while its backend keeps execution records in local SQLite.
 - **Validation**: checked against the code and the live site. `pytest` on the worker topology, stateless web, diversity gate, quota and routing suites (178 tests) and `npm run security:csp:test` (6 tests) pass. `npm run security:csp:verify` passes on `https://getassembly.vercel.app`. Only documentation changed, so the other suites were not run locally.
 
 ## 2026-12-28 — Issue #232: less rendering work on the landing page

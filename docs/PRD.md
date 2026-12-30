@@ -163,12 +163,12 @@ Note on FR-36: each provider card in Settings shows a per-key status (`unknown` 
 
 | ID | Requirement | Pri |
 | --- | --- | --- |
-| FR-40 | Windows app: no login required; history stored locally in SQLite. | M (the app is experimental and not released; see section 9) |
+| FR-40 | Windows app: no login required; history stored on the user's machine. The History page uses the app's WebView profile, and the backend keeps its execution records in local SQLite. | M (the app is experimental and not released; see section 9) |
 | FR-41 | Done-different (see D8). Old text, kept for traceability: "Website: sign up, login, Google OAuth, history per user." There is no signup, login, OAuth, or per-user server history; web history lives in the browser. | — |
 | FR-42 | Conversation and execution history with final answer and sources: web UI history/settings in browser IndexedDB with localStorage fallback (`frontend/src/lib/storage.ts`, versioned Export/Import JSON); desktop and development execution history in local SQLite (`src/database/models.py`, endpoints in `src/api/executions.py` that web mode does not offer). | M |
 | FR-43 | Copy or download the final answer as Markdown (`frontend/src/components/final-answer.tsx`). | Done |
 
-D8 consequences, stated honestly: no cross-device sync. Web history lives in the browser (IndexedDB) and can be lost if site data is cleared, so Export/Import exists (`StorageService.exportJSON`/`importJSON` in `frontend/src/lib/storage.ts`). Desktop history is a local SQLite file. Abuse control without accounts relies on per-IP rate limits, a server concurrency cap and origin checks (`src/core/rate_limit.py`, `src/api/run.py`, `src/main.py`).
+D8 consequences, stated honestly: no cross-device sync. Web history lives in the browser (IndexedDB) and can be lost if site data is cleared, so Export/Import exists (`StorageService.exportJSON`/`importJSON` in `frontend/src/lib/storage.ts`). The desktop app's History page uses the app's WebView profile in the same way; its backend keeps execution records in a local SQLite file. Abuse control without accounts relies on per-IP rate limits, a server concurrency cap and origin checks (`src/core/rate_limit.py`, `src/api/run.py`, `src/main.py`).
 
 ## 9. Platforms
 
@@ -177,7 +177,7 @@ D8 consequences, stated honestly: no cross-device sync. Web history lives in the
 | **Public website** | Live. Introduction, legal pages and the local setup guide. | Not here. Pages such as `/chat` only say that the workspace runs locally. | No investigation data. |
 | **Local browser workspace** | Supported. `start_assembly.bat` or `start_assembly.sh` starts the Next.js frontend and the FastAPI backend (`APP_MODE=dev`) on the user's machine. | In the local backend. Chat streams each run from `POST /api/run` (SSE). | History, settings, usage and keys in the browser profile. Daily quota counters in local SQLite. Separate execution-history routes can save runs there too; chat does not use them. |
 | **Remote backend** | Optional. The same FastAPI backend, deployed separately with `APP_MODE=web`, for a frontend that is set up to use it. | In the remote backend (`POST /api/run`, SSE). | The backend has no database and holds runs in memory only. History, settings, usage and keys stay in the browser profile. |
-| **Windows app** | Experimental Tauri shell with a bundled Python backend. Not released and not independently supported. | Meant to run in the bundled local backend. | Execution history and daily quota counters in local SQLite. |
+| **Windows app** | Experimental Tauri shell with the packaged frontend and a bundled Python backend. Not released and not independently supported. | Meant to run in the bundled local backend. | History, settings and usage in the app's WebView profile. Quota counters and execution records in local SQLite, as in the local workspace. Key management is blocked for now (FR-31). |
 
 There is one frontend codebase and one backend codebase, and no accounts or login on any surface (D8). Saved keys are sent to the backend with preflight, key-test and run requests (FR-32), and the backend calls the providers the user has configured.
 
