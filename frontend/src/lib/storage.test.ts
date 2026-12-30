@@ -1117,18 +1117,22 @@ describe("BrowserStorage lifecycle contracts", () => {
   it("serializes two BrowserStorage instances sharing IndexedDB when Web Locks is unavailable", async () => {
     vi.stubGlobal("navigator", {})
     const values = new Map<string, unknown>()
-    const txModes: string[] = []
+    type TxOp = { op: "get" | "put" | "delete"; key: string }
+    const transactions: Array<{ id: number; mode: string; ops: TxOp[] }> = []
+    let nextTxId = 0
     vi.stubGlobal("indexedDB", {
       open: () => {
         const req: { result?: unknown; onsuccess?: () => void } = {
           result: {
             objectStoreNames: { contains: () => true },
             transaction: (_store: string, mode: string) => {
-              txModes.push(mode)
+              const record = { id: ++nextTxId, mode, ops: [] as TxOp[] }
+              transactions.push(record)
               const tx: { oncomplete?: () => void; onabort?: () => void; error?: Error } = {}
               return Object.assign(tx, {
                 objectStore: () => ({
                   get: (key: string) => {
+                    record.ops.push({ op: "get", key })
                     const rq: { result?: unknown; onsuccess?: () => void } = {}
                     queueMicrotask(() => {
                       rq.result = structuredClone(values.get(key))
@@ -1137,12 +1141,14 @@ describe("BrowserStorage lifecycle contracts", () => {
                     return rq
                   },
                   put: (value: unknown, key: string) => {
+                    record.ops.push({ op: "put", key })
                     queueMicrotask(() => {
                       values.set(key, structuredClone(value))
                       tx.oncomplete?.()
                     })
                   },
                   delete: (key: string) => {
+                    record.ops.push({ op: "delete", key })
                     queueMicrotask(() => {
                       values.delete(key)
                       tx.oncomplete?.()
@@ -1160,30 +1166,49 @@ describe("BrowserStorage lifecycle contracts", () => {
       },
     })
 
+    const assertAtomicHistoryWrites = (fromIndex: number, expectedWrites: number) => {
+      const historyPuts = transactions
+        .slice(fromIndex)
+        .filter((tx) => tx.ops.some((entry) => entry.op === "put" && entry.key === "history"))
+      expect(historyPuts).toHaveLength(expectedWrites)
+      for (const tx of historyPuts) {
+        expect(tx.mode).toBe("readwrite")
+        const readIndex = tx.ops.findIndex((entry) => entry.op === "get" && entry.key === "history")
+        const writeIndex = tx.ops.findIndex((entry) => entry.op === "put" && entry.key === "history")
+        expect(readIndex).toBeGreaterThanOrEqual(0)
+        expect(readIndex).toBeLessThan(writeIndex)
+      }
+    }
+
     const tabA = new BrowserStorage()
     const tabB = new BrowserStorage()
 
+    const saveStart = transactions.length
     await Promise.all([
       tabA.saveHistory({ ...baseRecord, id: "tab-a-run" }),
       tabB.saveHistory({ ...baseRecord, id: "tab-b-run" }),
     ])
     expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["tab-a-run", "tab-b-run"])
-    expect(txModes).toContain("readwrite")
+    assertAtomicHistoryWrites(saveStart, 2)
 
     // Delete from one tab while the other saves a new record.
+    const deleteSaveStart = transactions.length
     await Promise.all([
       tabA.deleteHistory("tab-a-run"),
       tabB.saveHistory({ ...baseRecord, id: "tab-b-run-2" }),
     ])
     expect((await tabB.listHistory()).map((item) => item.id).sort()).toEqual(["tab-b-run", "tab-b-run-2"])
+    assertAtomicHistoryWrites(deleteSaveStart, 2)
 
     // Clearing in one tab and saving in another must never leave corrupt state.
+    const clearSaveStart = transactions.length
     await Promise.all([
       tabA.clearHistory(),
       tabB.saveHistory({ ...baseRecord, id: "after-clear" }),
     ])
     const afterClearIds = (await tabA.listHistory()).map((item) => item.id)
     expect([[], ["after-clear"]]).toContainEqual(afterClearIds)
+    assertAtomicHistoryWrites(clearSaveStart, 1)
 
     // Import confirmation runs outside the lock so another tab can save meanwhile,
     // and revalidation inside the transaction prompts again before writing.
@@ -1200,9 +1225,11 @@ describe("BrowserStorage lifecycle contracts", () => {
       }
       return true
     })
+    const importStart = transactions.length
     await tabA.importJSON(backup, confirm)
     expect(confirm).toHaveBeenCalledTimes(2)
     expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["existing", "imported-run"])
+    assertAtomicHistoryWrites(importStart, 2)
     const releasedIdb = local.get("assembly:history-lock")
     expect(releasedIdb).toBeDefined()
     expect(JSON.parse(releasedIdb!).expiresAt).toBe("0".repeat(16))
