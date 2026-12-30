@@ -306,7 +306,6 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
         # Happy Eyeballs-style staggered attempts sharing one connect deadline.
         deadline = None if timeout is None else time.monotonic() + timeout
         pending: set[asyncio.Task[httpcore.AsyncNetworkStream]] = set()
-        last_exc: Exception | None = None
         next_idx = 0
 
         try:
@@ -351,8 +350,8 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
                             httpcore.ConnectError,
                             httpcore.ConnectTimeout,
                             OSError,
-                        ) as exc:
-                            last_exc = exc
+                        ):
+                            pass
                         else:
                             opened.append(stream)
                     if opened:
@@ -390,9 +389,6 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
                             await extra.aclose()
                         except Exception:
                             pass
-
-            assert last_exc is not None
-            raise last_exc
         finally:
             for task in pending:
                 task.cancel()
@@ -425,9 +421,11 @@ class _DeadlineTLSStream(httpcore.AsyncNetworkStream):
         self,
         inner: httpcore.AsyncNetworkStream,
         deadline: float,
+        on_tls_success: Callable[[], None] | None = None,
     ) -> None:
         self._inner = inner
         self._deadline = deadline
+        self._on_tls_success = on_tls_success
 
     async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
         return await self._inner.read(max_bytes, timeout=timeout)
@@ -452,7 +450,7 @@ class _DeadlineTLSStream(httpcore.AsyncNetworkStream):
         effective_timeout = remaining if timeout is None else min(timeout, remaining)
         try:
             async with asyncio.timeout(effective_timeout):
-                return await self._inner.start_tls(
+                tls_stream = await self._inner.start_tls(
                     ssl_context=ssl_context,
                     server_hostname=server_hostname,
                     timeout=effective_timeout,
@@ -461,6 +459,9 @@ class _DeadlineTLSStream(httpcore.AsyncNetworkStream):
             raise httpcore.ConnectTimeout(
                 "Timed out during proxy destination TLS handshake"
             ) from exc
+        if self._on_tls_success is not None:
+            self._on_tls_success()
+        return tls_stream
 
     def get_extra_info(self, info: str) -> Any:
         return self._inner.get_extra_info(info)
@@ -482,6 +483,9 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
         self._deadline = deadline
         self._closed = False
         self.connect_succeeded = False
+
+    def _mark_tls_succeeded(self) -> None:
+        self.connect_succeeded = True
 
     async def handle_async_request(
         self, request: httpcore.Request
@@ -547,7 +551,9 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
             if network_stream is not None:
                 extensions = dict(response_extensions)
                 extensions["network_stream"] = _DeadlineTLSStream(
-                    network_stream, deadline
+                    network_stream,
+                    deadline,
+                    on_tls_success=self._mark_tls_succeeded,
                 )
                 response = httpcore.Response(
                     status=response.status,
@@ -555,8 +561,9 @@ class _PinnedConnectConnection(httpcore.AsyncConnectionInterface):
                     content=response.stream,
                     extensions=extensions,
                 )
-
-        if 200 <= getattr(response, "status", 0) < 300:
+            elif 200 <= getattr(response, "status", 0) < 300:
+                self.connect_succeeded = True
+        elif 200 <= getattr(response, "status", 0) < 300:
             self.connect_succeeded = True
 
         return response
@@ -606,6 +613,9 @@ class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
         self._closed = False
         self._lock = asyncio.Lock()
 
+    def _mark_tls_succeeded(self) -> None:
+        self.connect_succeeded = True
+
     async def handle_async_request(
         self, request: httpcore.Request
     ) -> httpcore.Response:
@@ -620,93 +630,101 @@ class _PinnedTunnelHTTPConnection(httpcore.AsyncConnectionInterface):
             )
             last_exc: Exception | None = None
 
-            total_targets = len(self._targets)
-            for idx, ip_str in enumerate(self._targets):
-                remaining = (
-                    None if deadline is None else max(0.0, deadline - time.monotonic())
-                )
-                if remaining is not None and remaining <= 0.0:
-                    raise httpcore.ConnectTimeout("Timed out connecting through proxy")
-
-                remaining_attempts = total_targets - idx
-                attempt_budget = (
-                    None
-                    if remaining is None
-                    else (
-                        remaining
-                        if remaining_attempts <= 1
-                        else remaining / remaining_attempts
+            try:
+                total_targets = len(self._targets)
+                for idx, ip_str in enumerate(self._targets):
+                    remaining = (
+                        None
+                        if deadline is None
+                        else max(0.0, deadline - time.monotonic())
                     )
-                )
-                attempt_deadline = (
-                    None
-                    if attempt_budget is None or deadline is None
-                    else min(deadline, time.monotonic() + attempt_budget)
-                )
-
-                pinned_authority = _format_authority_host(ip_str)
-                tunnel = self._orig_create_conn(self._remote_origin)
-                # Only HTTP CONNECT tunnels expose an initialized inner
-                # HTTP connection. SOCKS proxy connections use a different
-                # initialization path and must never be wrapped as CONNECT.
-                connect_wrapper: _PinnedConnectConnection | None = None
-                if (
-                    tunnel.__class__.__name__ == "AsyncTunnelHTTPConnection"
-                    and getattr(tunnel, "_connection", None) is not None
-                ):
-                    connect_wrapper = _PinnedConnectConnection(
-                        tunnel._connection,
-                        pinned_authority,
-                        self._remote_origin.port,
-                        deadline=attempt_deadline,
-                    )
-                    tunnel._connection = connect_wrapper
-                activated = False
-                try:
-                    attempt_req = request
-                    if attempt_budget is not None:
-                        attempt_ext = dict(request.extensions)
-                        attempt_ext["timeout"] = {
-                            **timeouts,
-                            "connect": attempt_budget,
-                        }
-                        attempt_req = httpcore.Request(
-                            method=request.method,
-                            url=request.url,
-                            headers=request.headers,
-                            content=request.stream,
-                            extensions=attempt_ext,
+                    if remaining is not None and remaining <= 0.0:
+                        raise httpcore.ConnectTimeout(
+                            "Timed out connecting through proxy"
                         )
-                    response = await tunnel.handle_async_request(attempt_req)
-                    self._active = tunnel
-                    activated = True
-                    return response
-                except (
-                    httpcore.ProxyError,
-                    httpcore.ConnectError,
-                    httpcore.ConnectTimeout,
-                    httpcore.RemoteProtocolError,
-                    httpcore.ReadError,
-                    httpcore.WriteError,
-                    OSError,
-                ) as exc:
-                    if (
-                        connect_wrapper is not None
-                        and connect_wrapper.connect_succeeded
-                    ):
-                        raise
-                    last_exc = exc
-                finally:
-                    # Cancellation must not leak a half-open proxy tunnel. Failed
-                    # attempts are closed before trying the next validated IP.
-                    if not activated:
-                        try:
-                            await tunnel.aclose()
-                        except Exception:
-                            pass
 
-            assert last_exc is not None
-            raise last_exc
+                    remaining_attempts = total_targets - idx
+                    attempt_budget = (
+                        None
+                        if remaining is None
+                        else (
+                            remaining
+                            if remaining_attempts <= 1
+                            else remaining / remaining_attempts
+                        )
+                    )
+                    attempt_deadline = (
+                        None
+                        if attempt_budget is None or deadline is None
+                        else min(deadline, time.monotonic() + attempt_budget)
+                    )
+
+                    pinned_authority = _format_authority_host(ip_str)
+                    tunnel = self._orig_create_conn(self._remote_origin)
+                    # Only HTTP CONNECT tunnels expose an initialized inner
+                    # HTTP connection. SOCKS proxy connections use a different
+                    # initialization path and must never be wrapped as CONNECT.
+                    connect_wrapper: _PinnedConnectConnection | None = None
+                    if (
+                        tunnel.__class__.__name__ == "AsyncTunnelHTTPConnection"
+                        and getattr(tunnel, "_connection", None) is not None
+                    ):
+                        connect_wrapper = _PinnedConnectConnection(
+                            tunnel._connection,
+                            pinned_authority,
+                            self._remote_origin.port,
+                            deadline=attempt_deadline,
+                        )
+                        tunnel._connection = connect_wrapper
+                    activated = False
+                    try:
+                        attempt_req = request
+                        if attempt_budget is not None:
+                            attempt_ext = dict(request.extensions)
+                            attempt_ext["timeout"] = {
+                                **timeouts,
+                                "connect": attempt_budget,
+                            }
+                            attempt_req = httpcore.Request(
+                                method=request.method,
+                                url=request.url,
+                                headers=request.headers,
+                                content=request.stream,
+                                extensions=attempt_ext,
+                            )
+                        response = await tunnel.handle_async_request(attempt_req)
+                        self._active = tunnel
+                        activated = True
+                        return response
+                    except (
+                        httpcore.ProxyError,
+                        httpcore.ConnectError,
+                        httpcore.ConnectTimeout,
+                        httpcore.RemoteProtocolError,
+                        httpcore.ReadError,
+                        httpcore.WriteError,
+                        OSError,
+                    ) as exc:
+                        if (
+                            connect_wrapper is not None
+                            and connect_wrapper.connect_succeeded
+                        ):
+                            raise
+                        last_exc = exc
+                    finally:
+                        # Cancellation must not leak a half-open proxy tunnel. Failed
+                        # attempts are closed before trying the next validated IP.
+                        if not activated:
+                            try:
+                                await tunnel.aclose()
+                            except Exception:
+                                pass
+
+                assert last_exc is not None
+                raise last_exc
+            finally:
+                if self._active is None:
+                    self._closed = True
 
     async def aclose(self) -> None:
         if self._closed:

@@ -1565,3 +1565,107 @@ async def test_proxy_retries_read_error_during_connect_but_not_after_connect() -
             )
         )
     assert len(post_connect_attempts) == 1
+    assert conn2.is_closed() is True
+
+
+@pytest.mark.asyncio
+async def test_proxy_stalled_destination_tls_falls_back_without_replaying_get() -> None:
+    import ssl
+    from src.research.crawler import _PinnedTunnelHTTPConnection
+
+    get_write_indices: set[int] = set()
+
+    class _StallFirstTLSStream(httpcore.AsyncNetworkStream):
+        def __init__(self, idx: int) -> None:
+            self._idx = idx
+
+        async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            return b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+
+        async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            get_write_indices.add(self._idx)
+
+        async def aclose(self) -> None:
+            return None
+
+        async def start_tls(
+            self,
+            ssl_context: ssl.SSLContext,
+            server_hostname: str | None = None,
+            timeout: float | None = None,
+        ) -> httpcore.AsyncNetworkStream:
+            if self._idx == 0:
+                await asyncio.Event().wait()
+            return self
+
+        def get_extra_info(self, info: str) -> object:
+            return None
+
+    transport = httpx.AsyncHTTPTransport(proxy="http://proxy.example:8080")
+    pool = transport._pool
+    assert isinstance(pool, httpcore.AsyncHTTPProxy)
+    orig_create_conn = pool.create_connection
+    idx_counter = 0
+
+    def create_tunnel(_origin: httpcore.Origin) -> httpcore.AsyncConnectionInterface:
+        nonlocal idx_counter
+        idx = idx_counter
+        idx_counter += 1
+        stream = _StallFirstTLSStream(idx)
+
+        class _ConnectInner(httpcore.AsyncConnectionInterface):
+            async def handle_async_request(
+                self, request: httpcore.Request
+            ) -> httpcore.Response:
+                return httpcore.Response(
+                    200, content=b"", extensions={"network_stream": stream}
+                )
+
+            async def aclose(self) -> None:
+                return None
+
+            def can_handle_request(self, origin: httpcore.Origin) -> bool:
+                return True
+
+            def is_available(self) -> bool:
+                return True
+
+            def has_expired(self) -> bool:
+                return False
+
+            def is_idle(self) -> bool:
+                return True
+
+            def is_closed(self) -> bool:
+                return False
+
+            def info(self) -> str:
+                return "CONNECT"
+
+        tunnel = orig_create_conn(
+            httpcore.Origin(b"https", b"proxy-target.example", 443)
+        )
+        tunnel._connection = _ConnectInner()  # type: ignore[attr-defined]
+        return tunnel
+
+    conn = _PinnedTunnelHTTPConnection(
+        pool,
+        create_tunnel,
+        httpcore.Origin(b"https", b"proxy-target.example", 443),
+        ["93.184.216.34", "93.184.216.35"],
+    )
+    resp = await conn.handle_async_request(
+        httpcore.Request(
+            "GET",
+            "https://proxy-target.example/page",
+            headers=[(b"Host", b"proxy-target.example")],
+            extensions={"timeout": {"connect": 0.20, "read": 5.0, "write": 4.0}},
+        )
+    )
+    body = await resp.aread()
+    await conn.aclose()
+    await transport.aclose()
+
+    assert body == b"ok"
+    assert idx_counter == 2
+    assert get_write_indices == {1}
