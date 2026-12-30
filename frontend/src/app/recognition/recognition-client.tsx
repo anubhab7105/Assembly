@@ -697,7 +697,6 @@ export function RecognitionClient() {
                 </button>
               </div>
               {downloadError && <p className="recognition-error" role="alert">{downloadError}</p>}
-              {shareError && <p className="recognition-error" role="alert">{shareError}</p>}
               {sharePayload && (
                 <div className="recognition-share-caption-fallback">
                   <label htmlFor="recognition-share-caption">Prepared LinkedIn caption</label>
@@ -726,6 +725,7 @@ export function RecognitionClient() {
               </p>
             </div>
           )}
+          {shareError && <p className="recognition-error" role="alert">{shareError}</p>}
 
           <p className="recognition-disclaimer">
             <ShieldCheck size={16} aria-hidden="true" />
