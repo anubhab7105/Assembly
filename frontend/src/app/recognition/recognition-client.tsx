@@ -36,7 +36,7 @@ async function verifyGitHub(login: string): Promise<Verification> {
 async function downloadBadge(data: Verification, name: string, program: Program, tier: (typeof tiers)[number]) {
   const { profile, merged } = data;
   const id = referenceId(profile.id, merged);
-  const verifyUrl = `${window.location.origin}/recognition/verify?user=${encodeURIComponent(profile.login)}&id=${encodeURIComponent(id)}`;
+  const verifyUrl = `${window.location.origin}/recognition/verify?user=${encodeURIComponent(profile.login)}&id=${encodeURIComponent(id)}&count=${merged}`;
   const canvas = document.createElement("canvas");
   canvas.width = 1600;
   canvas.height = 1000;
@@ -60,6 +60,28 @@ async function downloadBadge(data: Verification, name: string, program: Program,
   context.fillStyle = "#b8b6b0";
   context.font = "32px Arial";
   context.fillText("Recognising meaningful contributions to open source.", 132, 395);
+  try {
+    const avatar = new Image();
+    avatar.crossOrigin = "anonymous";
+    avatar.src = profile.avatar_url;
+    await new Promise<void>((resolve, reject) => {
+      avatar.onload = () => resolve();
+      avatar.onerror = () => reject(new Error("Avatar unavailable"));
+    });
+    context.save();
+    context.beginPath();
+    context.arc(1370, 350, 105, 0, Math.PI * 2);
+    context.clip();
+    context.drawImage(avatar, 1265, 245, 210, 210);
+    context.restore();
+    context.strokeStyle = "#eaa221";
+    context.lineWidth = 6;
+    context.beginPath();
+    context.arc(1370, 350, 108, 0, Math.PI * 2);
+    context.stroke();
+  } catch {
+    // Badge generation remains available if the avatar host blocks cross-origin access.
+  }
   context.fillStyle = "#fff";
   context.font = "700 58px Arial";
   context.fillText(name.slice(0, 30), 132, 535);

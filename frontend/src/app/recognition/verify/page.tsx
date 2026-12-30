@@ -16,7 +16,8 @@ export default function VerifyRecognitionPage() {
     const params = new URLSearchParams(window.location.search);
     const login = params.get("user") || "";
     const badgeId = params.get("id") || "";
-    if (!login || !badgeId) { setState("invalid"); setDetail("The badge reference or GitHub username is missing."); return; }
+    const issuedCount = Number(params.get("count") || "0");
+    if (!login || !badgeId || !Number.isInteger(issuedCount) || issuedCount < 1) { setState("invalid"); setDetail("The badge reference, issue count, or GitHub username is missing or invalid."); return; }
     let active = true;
     async function check() {
       try {
@@ -28,8 +29,8 @@ export default function VerifyRecognitionPage() {
         if (!prsResponse.ok) throw new Error("GitHub contribution data is temporarily unavailable.");
         const prs = await prsResponse.json() as { total_count?: number };
         const count = prs.total_count ?? 0;
-        const valid = badgeId === `ASM-${profile.id}-${count}` && count >= 1;
-        if (active) { setState(valid ? "valid" : "invalid"); setDetail(valid ? `@ ${profile.login} has ${count} merged pull request(s) on Assembly's main branch. The account and contribution count match this badge reference.` : "The badge reference does not match the current public GitHub account ID and merged contribution count."); }
+        const valid = badgeId === `ASM-${profile.id}-${issuedCount}` && count >= issuedCount;
+        if (active) { setState(valid ? "valid" : "invalid"); setDetail(valid ? `@ ${profile.login} had at least ${issuedCount} merged pull request(s) when this badge was issued and currently has ${count}. The public account ID and minimum contribution count match this reference.` : "The badge reference does not match the current public GitHub account ID and merged contribution count."); }
       } catch (cause) {
         if (active) { setState("error"); setDetail(cause instanceof Error ? cause.message : "Verification could not be completed."); }
       }
