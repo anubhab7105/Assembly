@@ -43,6 +43,7 @@ let renderedBadgeSize: [number, number] | null = null;
 let renderedBadgeText: string[] = [];
 let renderedBadgeImageDraws = 0;
 let renderedBadgeLogoSource: string | null = null;
+let renderedBadgeFontAssignments: string[] = [];
 
 function stubBadgeEnvironment() {
   const canvasPrototype = HTMLCanvasElement.prototype;
@@ -75,6 +76,11 @@ function stubBadgeEnvironment() {
       if (property === "fillText") return vi.fn((text: string) => { renderedBadgeText.push(String(text)); });
       if (property === "drawImage") return vi.fn(() => { renderedBadgeImageDraws += 1; });
       return vi.fn();
+    },
+    set(target, property, value) {
+      if (property === "font") renderedBadgeFontAssignments.push(String(value));
+      Reflect.set(target, property, value);
+      return true;
     },
   }) as unknown as CanvasRenderingContext2D;
 
@@ -318,6 +324,7 @@ describe("certificate badge design", () => {
     renderedBadgeSize = null;
     renderedBadgeText = [];
     renderedBadgeImageDraws = 0;
+    renderedBadgeFontAssignments = [];
   });
 
   afterEach(() => {
@@ -348,9 +355,10 @@ describe("certificate badge design", () => {
       });
       fireEvent.click(downloadButton);
 
-      await waitFor(() => expect(renderedBadgeSize).toEqual([1200, 1389]));
+      await waitFor(() => expect(renderedBadgeSize).toEqual([1200, 1470]));
       expect(renderedBadgeImageDraws).toBe(1);
       expect(renderedBadgeLogoSource).toBe("/assembly-dotted-a.png");
+      expect(renderedBadgeFontAssignments.some((font) => font.includes("Dancing Script"))).toBe(true);
       expect(renderedBadgeText).toEqual(expect.arrayContaining([
         "SSEMBLY",
         "Let intelligence challenge itself",
