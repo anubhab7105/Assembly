@@ -232,13 +232,13 @@ function drawDiamondGem(
   tier: ContributorRecognitionTier,
 ) {
   const palette = certificatePalette(tier);
-  const left: [number, number] = [centerX - 132, centerY - 20];
-  const topLeft: [number, number] = [centerX - 76, centerY - 88];
-  const topInnerLeft: [number, number] = [centerX - 28, centerY - 88];
-  const topInnerRight: [number, number] = [centerX + 28, centerY - 88];
-  const topRight: [number, number] = [centerX + 76, centerY - 88];
-  const right: [number, number] = [centerX + 132, centerY - 20];
-  const point: [number, number] = [centerX, centerY + 116];
+  const left: [number, number] = [centerX - 156, centerY - 20];
+  const topLeft: [number, number] = [centerX - 90, centerY - 138];
+  const topInnerLeft: [number, number] = [centerX - 34, centerY - 138];
+  const topInnerRight: [number, number] = [centerX + 34, centerY - 138];
+  const topRight: [number, number] = [centerX + 90, centerY - 138];
+  const right: [number, number] = [centerX + 156, centerY - 20];
+  const point: [number, number] = [centerX, centerY + 138];
   const center: [number, number] = [centerX, centerY - 20];
 
   context.beginPath();
@@ -251,7 +251,7 @@ function drawDiamondGem(
   context.lineTo(...point);
   context.closePath();
 
-  const base = context.createLinearGradient(centerX - 130, centerY - 80, centerX + 90, centerY + 115);
+  const base = context.createLinearGradient(centerX - 156, centerY - 138, centerX + 156, centerY + 138);
   base.addColorStop(0, palette.light);
   base.addColorStop(0.52, palette.mid);
   base.addColorStop(1, palette.dark);
