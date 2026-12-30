@@ -82,7 +82,12 @@ describe("RecognitionClient lookup concurrency", () => {
     fireEvent.change(username, { target: { value: "bob" } });
     fireEvent.submit(lookupForm);
     expect(await screen.findByText("bob")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Download my Bronze badge" })).toBeTruthy();
+    expect(
+      (screen.getByLabelText("Name displayed on your certificate") as HTMLInputElement).value,
+    ).toBe("Bob");
+    expect(
+      (screen.getByRole("button", { name: "Rechecking current contributions…" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
 
     delayedAliceRefresh.resolve(
       jsonResponse({ total_count: 6, incomplete_results: false }),
