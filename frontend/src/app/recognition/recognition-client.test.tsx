@@ -40,6 +40,8 @@ const bob = {
 
 let cleanupBadgeEnvironment: (() => void) | null = null;
 let cleanupClipboard: (() => void) | null = null;
+let renderedBadgeSize: [number, number] | null = null;
+let renderedBadgeText: string[] = [];
 
 function stubBadgeEnvironment() {
   const canvasPrototype = HTMLCanvasElement.prototype;
@@ -54,13 +56,17 @@ function stubBadgeEnvironment() {
         return vi.fn(() => gradient);
       }
       if (property === "measureText") return vi.fn(() => ({ width: 800 }));
+      if (property === "fillText") return vi.fn((text: string) => { renderedBadgeText.push(String(text)); });
       return vi.fn();
     },
   }) as unknown as CanvasRenderingContext2D;
 
   Object.defineProperty(canvasPrototype, "getContext", {
     configurable: true,
-    value: vi.fn(() => context),
+    value: vi.fn(function (this: HTMLCanvasElement) {
+      renderedBadgeSize = [this.width, this.height];
+      return context;
+    }),
   });
   Object.defineProperty(canvasPrototype, "toBlob", {
     configurable: true,
@@ -284,6 +290,61 @@ describe("LinkedIn recognition sharing", () => {
       const composerUrl = new URL(String(openLinkedIn.mock.calls[0][0]));
       expect(composerUrl.origin).toBe("https://www.linkedin.com");
       expect(composerUrl.searchParams.get("text")).toContain("2 merged pull requests into main.");
+    },
+  );
+});
+
+
+describe("certificate badge design", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    renderedBadgeSize = null;
+    renderedBadgeText = [];
+  });
+
+  afterEach(() => {
+    cleanupBadgeEnvironment?.();
+    cleanupBadgeEnvironment = null;
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [1, "Bronze", "BRONZE CONTRIBUTOR"],
+    [5, "Silver", "SILVER CONTRIBUTOR"],
+    [10, "Gold", "GOLD CONTRIBUTOR"],
+    [20, "Diamond", "DIAMOND CONTRIBUTOR"],
+  ] as const)(
+    "renders the portrait PDF-style %s tier certificate",
+    async (merged, tierName, tierLabel) => {
+      cleanupBadgeEnvironment = stubBadgeEnvironment();
+      mockAliceContributionCounts(merged, merged);
+
+      render(<RecognitionClient />);
+      fireEvent.change(screen.getByLabelText("Your GitHub username"), {
+        target: { value: "alice" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
+
+      const downloadButton = await screen.findByRole("button", {
+        name: "Download my " + tierName + " badge",
+      });
+      fireEvent.click(downloadButton);
+
+      await waitFor(() => expect(renderedBadgeSize).toEqual([1200, 1389]));
+      expect(renderedBadgeText).toEqual(expect.arrayContaining([
+        "SSEMBLY",
+        "Let intelligence challenge itself",
+        "For the Devs, By the Devs",
+        "A NOTE OF RECOGNITION",
+        "CONTRIBUTION",
+        "For making Assembly better through meaningful, merged contributions",
+        "GitHub: alice",
+        "No. of PR(s) Merged: " + merged,
+        "Merged Pull Requests: anubhab7105/Assembly",
+        "SCAN TO VERIFY",
+        "This recognition is presented to",
+        tierLabel,
+      ]));
     },
   );
 });

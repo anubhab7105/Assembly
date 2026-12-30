@@ -91,121 +91,233 @@ function roundedRect(
   context.closePath();
 }
 
-function drawStar(
+function certificatePalette(tier: ContributorRecognitionTier) {
+  const palettes = {
+    diamond: {
+      light: "#a8ecff",
+      mid: "#38b6ff",
+      shadow: "#1688ee",
+      dark: "#155bc4",
+    },
+    gold: {
+      light: "#fff1a5",
+      mid: "#f4c63f",
+      shadow: "#d99a0b",
+      dark: "#a96d08",
+    },
+    bronze: {
+      light: "#e7bd7c",
+      mid: "#aa6c18",
+      shadow: "#8d5017",
+      dark: "#68390f",
+    },
+    silver: {
+      light: "#f0f0f0",
+      mid: "#b4b4b4",
+      shadow: "#92979d",
+      dark: "#696e74",
+    },
+  } satisfies Record<
+    ContributorRecognitionTier["id"],
+    { light: string; mid: string; shadow: string; dark: string }
+  >;
+
+  return palettes[tier.id];
+}
+
+function fillFacet(
+  context: CanvasRenderingContext2D,
+  points: Array<[number, number]>,
+  firstColor: string,
+  lastColor: string,
+) {
+  const first = points[0];
+  const last = points[points.length - 1];
+  const gradient = context.createLinearGradient(first[0], first[1], last[0], last[1]);
+  gradient.addColorStop(0, firstColor);
+  gradient.addColorStop(1, lastColor);
+
+  context.beginPath();
+  context.moveTo(first[0], first[1]);
+  for (const [x, y] of points.slice(1)) context.lineTo(x, y);
+  context.closePath();
+  context.fillStyle = gradient;
+  context.fill();
+}
+
+function drawDottedAssemblyMark(
   context: CanvasRenderingContext2D,
   x: number,
   y: number,
-  outerRadius: number,
-  innerRadius: number,
-  points = 8,
 ) {
-  context.beginPath();
-  for (let i = 0; i < points * 2; i += 1) {
-    const angle = -Math.PI / 2 + (i * Math.PI) / points;
-    const radius = i % 2 === 0 ? outerRadius : innerRadius;
-    const px = x + Math.cos(angle) * radius;
-    const py = y + Math.sin(angle) * radius;
-    if (i === 0) context.moveTo(px, py);
-    else context.lineTo(px, py);
+  const columns = 9;
+  const rows = 9;
+  const columnGap = 6.2;
+  const rowGap = 6.1;
+  context.fillStyle = "#111827";
+
+  for (let row = 0; row < rows; row += 1) {
+    const halfWidth = Math.max(0.7, row * 0.47);
+    const left = Math.round((columns - 1) / 2 - halfWidth);
+    const right = Math.round((columns - 1) / 2 + halfWidth);
+
+    for (let column = left; column <= right; column += 1) {
+      const isEdge = column === left || column === right;
+      const isCrossbar = row === 5 && column >= left + 2 && column <= right - 2;
+      if (!isEdge && !isCrossbar) continue;
+
+      context.beginPath();
+      context.arc(
+        x + column * columnGap,
+        y + row * rowGap,
+        2.15,
+        0,
+        Math.PI * 2,
+      );
+      context.fill();
+    }
   }
-  context.closePath();
 }
 
-function drawMedallion(
+function drawFivePointStar(
+  context: CanvasRenderingContext2D,
+  centerX: number,
+  centerY: number,
+  tier: ContributorRecognitionTier,
+) {
+  const palette = certificatePalette(tier);
+  const outerRadius = 112;
+  const innerRadius = 50;
+  const vertices: Array<[number, number]> = [];
+
+  for (let index = 0; index < 10; index += 1) {
+    const angle = -Math.PI / 2 + (index * Math.PI) / 5;
+    const radius = index % 2 === 0 ? outerRadius : innerRadius;
+    vertices.push([
+      centerX + Math.cos(angle) * radius,
+      centerY + Math.sin(angle) * radius,
+    ]);
+  }
+
+  context.beginPath();
+  vertices.forEach(([x, y], index) => {
+    if (index === 0) context.moveTo(x, y);
+    else context.lineTo(x, y);
+  });
+  context.closePath();
+
+  const base = context.createLinearGradient(
+    centerX - outerRadius,
+    centerY - outerRadius,
+    centerX + outerRadius,
+    centerY + outerRadius,
+  );
+  base.addColorStop(0, palette.light);
+  base.addColorStop(0.48, palette.mid);
+  base.addColorStop(1, palette.dark);
+  context.fillStyle = base;
+  context.fill();
+
+  for (let index = 0; index < vertices.length; index += 1) {
+    const next = (index + 1) % vertices.length;
+    const colors = index % 2 === 0
+      ? [palette.light, palette.shadow]
+      : [palette.mid, palette.dark];
+    fillFacet(
+      context,
+      [[centerX, centerY], vertices[index], vertices[next]],
+      colors[0],
+      colors[1],
+    );
+  }
+
+  context.beginPath();
+  vertices.forEach(([x, y], index) => {
+    if (index === 0) context.moveTo(x, y);
+    else context.lineTo(x, y);
+  });
+  context.closePath();
+  context.strokeStyle = "rgba(255, 255, 255, 0.44)";
+  context.lineWidth = 1.8;
+  context.stroke();
+}
+
+function drawDiamondGem(
+  context: CanvasRenderingContext2D,
+  centerX: number,
+  centerY: number,
+  tier: ContributorRecognitionTier,
+) {
+  const palette = certificatePalette(tier);
+  const left: [number, number] = [centerX - 132, centerY - 20];
+  const topLeft: [number, number] = [centerX - 76, centerY - 88];
+  const topInnerLeft: [number, number] = [centerX - 28, centerY - 88];
+  const topInnerRight: [number, number] = [centerX + 28, centerY - 88];
+  const topRight: [number, number] = [centerX + 76, centerY - 88];
+  const right: [number, number] = [centerX + 132, centerY - 20];
+  const point: [number, number] = [centerX, centerY + 116];
+  const center: [number, number] = [centerX, centerY - 20];
+
+  context.beginPath();
+  context.moveTo(...left);
+  context.lineTo(...topLeft);
+  context.lineTo(...topInnerLeft);
+  context.lineTo(...topInnerRight);
+  context.lineTo(...topRight);
+  context.lineTo(...right);
+  context.lineTo(...point);
+  context.closePath();
+
+  const base = context.createLinearGradient(centerX - 130, centerY - 80, centerX + 90, centerY + 115);
+  base.addColorStop(0, palette.light);
+  base.addColorStop(0.52, palette.mid);
+  base.addColorStop(1, palette.dark);
+  context.fillStyle = base;
+  context.fill();
+
+  fillFacet(context, [left, topLeft, center], palette.light, palette.mid);
+  fillFacet(context, [topLeft, topInnerLeft, center], "#8fe2ff", palette.shadow);
+  fillFacet(context, [topInnerLeft, topInnerRight, center], palette.light, palette.mid);
+  fillFacet(context, [topInnerRight, topRight, center], palette.mid, palette.dark);
+  fillFacet(context, [topRight, right, center], palette.light, palette.shadow);
+  fillFacet(context, [left, center, point], palette.mid, palette.dark);
+  fillFacet(context, [center, right, point], palette.shadow, palette.dark);
+  fillFacet(context, [topInnerLeft, topInnerRight, point], palette.mid, palette.shadow);
+
+  context.beginPath();
+  context.moveTo(...left);
+  context.lineTo(...topLeft);
+  context.lineTo(...topInnerLeft);
+  context.lineTo(...topInnerRight);
+  context.lineTo(...topRight);
+  context.lineTo(...right);
+  context.lineTo(...point);
+  context.closePath();
+  context.strokeStyle = "rgba(255, 255, 255, 0.62)";
+  context.lineWidth = 2;
+  context.stroke();
+
+  context.beginPath();
+  context.moveTo(...topInnerLeft);
+  context.lineTo(...point);
+  context.moveTo(...topInnerRight);
+  context.lineTo(...point);
+  context.moveTo(...left);
+  context.lineTo(...right);
+  context.strokeStyle = "rgba(255, 255, 255, 0.48)";
+  context.lineWidth = 1.6;
+  context.stroke();
+}
+
+function drawCertificateEmblem(
   context: CanvasRenderingContext2D,
   tier: ContributorRecognitionTier,
 ) {
-  const centerX = 1370;
-  const centerY = 505;
-  const accent = tier.color;
-
-  context.save();
-  const glow = context.createRadialGradient(centerX, centerY, 30, centerX, centerY, 310);
-  glow.addColorStop(0, tier.softColor);
-  glow.addColorStop(1, "rgba(8, 17, 29, 0)");
-  context.fillStyle = glow;
-  context.fillRect(1030, 165, 680, 680);
-
-  context.strokeStyle = `${accent}66`;
-  context.lineWidth = 2;
-  context.beginPath();
-  context.arc(centerX, centerY, 236, 0, Math.PI * 2);
-  context.stroke();
-  context.beginPath();
-  context.arc(centerX, centerY, 214, 0, Math.PI * 2);
-  context.stroke();
-
-  context.setLineDash([4, 13]);
-  context.strokeStyle = `${accent}9c`;
-  context.beginPath();
-  context.arc(centerX, centerY, 254, 0, Math.PI * 2);
-  context.stroke();
-  context.setLineDash([]);
-
-  const medal = context.createRadialGradient(centerX - 60, centerY - 90, 20, centerX, centerY, 205);
-  medal.addColorStop(0, "#23364a");
-  medal.addColorStop(1, "#0b1522");
-  context.fillStyle = medal;
-  context.beginPath();
-  context.arc(centerX, centerY, 190, 0, Math.PI * 2);
-  context.fill();
-  context.strokeStyle = accent;
-  context.lineWidth = 8;
-  context.stroke();
-
-  context.strokeStyle = `${accent}8c`;
-  context.lineWidth = 2;
-  context.beginPath();
-  context.arc(centerX, centerY, 168, 0, Math.PI * 2);
-  context.stroke();
-
   if (tier.id === "diamond") {
-    const gem = [
-      [centerX, centerY - 102],
-      [centerX + 106, centerY - 24],
-      [centerX + 58, centerY + 92],
-      [centerX - 58, centerY + 92],
-      [centerX - 106, centerY - 24],
-    ];
-    context.beginPath();
-    gem.forEach(([x, y], index) => {
-      if (index === 0) context.moveTo(x, y);
-      else context.lineTo(x, y);
-    });
-    context.closePath();
-    context.fillStyle = `${accent}2e`;
-    context.fill();
-    context.strokeStyle = accent;
-    context.lineWidth = 6;
-    context.stroke();
-    context.beginPath();
-    context.moveTo(centerX, centerY - 102);
-    context.lineTo(centerX, centerY + 92);
-    context.moveTo(centerX - 106, centerY - 24);
-    context.lineTo(centerX + 106, centerY - 24);
-    context.moveTo(centerX - 58, centerY + 92);
-    context.lineTo(centerX, centerY - 24);
-    context.lineTo(centerX + 58, centerY + 92);
-    context.strokeStyle = `${accent}a8`;
-    context.lineWidth = 3;
-    context.stroke();
+    drawDiamondGem(context, 600, 315, tier);
   } else {
-    drawStar(context, centerX, centerY - 6, 112, 49, 8);
-    context.fillStyle = `${accent}2e`;
-    context.fill();
-    context.strokeStyle = accent;
-    context.lineWidth = 7;
-    context.stroke();
-    drawStar(context, centerX, centerY - 6, 70, 34, 8);
-    context.fillStyle = accent;
-    context.fill();
+    drawFivePointStar(context, 600, 315, tier);
   }
-
-  context.fillStyle = "#f7f8fb";
-  context.textAlign = "center";
-  context.font = "700 23px Arial";
-  context.fillText(tier.name.toUpperCase(), centerX, centerY + 145);
-  context.restore();
 }
 
 function renderBadge(
@@ -219,149 +331,148 @@ function renderBadge(
     throw new Error("The contribution total changed. Check GitHub again before downloading.");
   }
 
-  const id = `ASM-${profile.id}-${merged}`;
+  const id = "ASM-" + profile.id + "-" + merged;
   const verifyUrl = new URL("/recognition/verify", window.location.origin);
   verifyUrl.searchParams.set("user", profile.login);
   verifyUrl.searchParams.set("id", id);
   verifyUrl.searchParams.set("count", String(merged));
 
+  // The dimensions follow the portrait proportions of the supplied certificate.
   const canvas = document.createElement("canvas");
-  canvas.width = 1800;
-  canvas.height = 1200;
+  canvas.width = 1200;
+  canvas.height = 1389;
   const context = canvas.getContext("2d");
   if (!context) throw new Error("PNG generation is not supported in this browser.");
 
-  const background = context.createLinearGradient(0, 0, 1800, 1200);
-  background.addColorStop(0, "#0b1625");
-  background.addColorStop(0.55, "#101c2c");
-  background.addColorStop(1, "#070d17");
-  context.fillStyle = background;
-  context.fillRect(0, 0, 1800, 1200);
-
-  const ambient = context.createRadialGradient(1420, 410, 10, 1420, 410, 650);
-  ambient.addColorStop(0, tier.softColor);
-  ambient.addColorStop(1, "rgba(10, 20, 34, 0)");
-  context.fillStyle = ambient;
-  context.fillRect(0, 0, 1800, 1200);
-
-  // Subtle diagonal geometry gives the canvas a designed, editorial texture.
-  context.strokeStyle = "rgba(214, 227, 244, 0.045)";
-  context.lineWidth = 1;
-  for (let i = -1200; i < 2400; i += 90) {
-    context.beginPath();
-    context.moveTo(i, 0);
-    context.lineTo(i + 1200, 1200);
-    context.stroke();
-  }
-
-  roundedRect(context, 48, 48, 1704, 1104, 34);
-  context.fillStyle = "rgba(5, 12, 21, 0.55)";
+  context.save();
+  roundedRect(context, 0, 0, canvas.width, canvas.height, 36);
+  context.fillStyle = "#ffffff";
   context.fill();
-  context.strokeStyle = `${tier.color}9c`;
-  context.lineWidth = 3;
-  context.stroke();
+  context.clip();
 
-  roundedRect(context, 70, 70, 1660, 1060, 24);
-  context.strokeStyle = "rgba(230, 239, 248, 0.16)";
-  context.lineWidth = 1;
-  context.stroke();
+  // Pale-blue recognition header and clean white details area.
+  context.fillStyle = "#eaf2fb";
+  context.fillRect(0, 0, canvas.width, 760);
 
-  context.fillStyle = tier.color;
-  context.fillRect(100, 104, 9, 76);
-  context.fillStyle = "#f7f8fb";
+  drawDottedAssemblyMark(context, 48, 42);
+  context.fillStyle = "#101820";
   context.textAlign = "left";
-  context.font = "700 34px Arial";
-  context.fillText("ASSEMBLY", 136, 144);
-  context.fillStyle = "rgba(225, 234, 245, 0.57)";
-  context.font = "600 15px Arial";
-  context.fillText("OPEN-SOURCE CONTRIBUTOR SERIES", 138, 174);
+  context.font = "700 42px Georgia, serif";
+  context.fillText("SSEMBLY", 112, 76);
+  context.font = "700 16px Arial, sans-serif";
+  context.fillText("Let intelligence challenge itself", 114, 101);
 
   context.textAlign = "right";
-  context.fillStyle = "rgba(225, 234, 245, 0.64)";
-  context.font = "600 17px Arial";
-  context.fillText("BUILT TOGETHER  /  RECOGNISED TOGETHER", 1660, 148);
-
-  context.textAlign = "left";
-  context.fillStyle = tier.color;
-  context.font = "700 20px Arial";
-  context.fillText("A NOTE OF RECOGNITION", 150, 300);
-  context.fillStyle = "#f7f8fb";
-  context.font = "700 83px Arial";
-  context.fillText("CONTRIBUTION", 145, 405);
-  context.fillStyle = "rgba(230, 239, 248, 0.68)";
-  context.font = "27px Arial";
-  context.fillText("This recognition is presented to", 152, 475);
-
-  const displayName = name.trim().slice(0, 48);
-  const maxNameWidth = 960; // Keeps the name clear of the medallion on the right.
-  let nameFontSize = 67;
-  context.fillStyle = "#ffffff";
-  context.font = `700 ${nameFontSize}px Arial`;
-  while (context.measureText(displayName).width > maxNameWidth && nameFontSize > 20) {
-    nameFontSize = Math.max(20, nameFontSize - 1);
-    context.font = `700 ${nameFontSize}px Arial`;
-  }
-  context.fillText(displayName, 150, 585, maxNameWidth);
-  context.fillStyle = tier.color;
-  context.font = "700 29px Arial";
-  context.fillText(`${tier.name.toUpperCase()} CONTRIBUTOR`, 154, 650);
-  context.fillStyle = "rgba(230, 239, 248, 0.68)";
-  context.font = "24px Arial";
-  context.fillText("For making Assembly better through meaningful, merged contributions.", 154, 704);
-
-  drawMedallion(context, tier);
-
-  context.fillStyle = "rgba(229, 238, 247, 0.12)";
-  context.fillRect(150, 770, 820, 1);
-
-  context.fillStyle = tier.color;
-  context.font = "700 104px Arial";
-  context.fillText(String(merged), 150, 908);
-  context.fillStyle = "#f2f5fa";
-  context.font = "700 20px Arial";
-  context.fillText("MERGED PULL REQUESTS", 330, 867);
-  context.fillStyle = "rgba(225, 234, 245, 0.64)";
-  context.font = "24px Arial";
-  context.fillText("into anubhab7105/Assembly · main", 330, 904);
-
-  context.fillStyle = "#f2f5fa";
-  context.font = "700 22px Arial";
-  context.fillText(`GitHub  @${profile.login}`, 154, 990);
-  context.fillStyle = "rgba(225, 234, 245, 0.56)";
-  context.font = "19px Arial";
-  context.fillText(`Account ID  ${profile.id}     ·     Reference  ${id}`, 154, 1030);
-  context.fillText(
-    `Issued ${new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date())}`,
-    154,
-    1070,
-  );
+  context.font = "700 16px Arial, sans-serif";
+  context.fillText("For the Devs, By the Devs", 1150, 76);
 
   context.textAlign = "center";
-  context.fillStyle = tier.color;
-  context.font = "700 17px Arial";
-  context.fillText("SCAN TO VERIFY", 1573, 865);
-  drawRecognitionQr(context, verifyUrl.toString(), 1478, 885, 190);
+  context.fillStyle = "#111827";
+  context.font = "700 25px Arial, sans-serif";
+  context.fillText("A NOTE OF RECOGNITION", 600, 181);
 
-  context.textAlign = "left";
-  context.fillStyle = "rgba(225, 234, 245, 0.45)";
-  context.font = "16px Arial";
+  drawCertificateEmblem(context, tier);
+
+  context.fillStyle = "#111111";
+  context.font = "800 46px Arial, sans-serif";
+  context.fillText("CONTRIBUTION", 600, 493);
+
+  context.fillStyle = "#252a31";
+  context.font = "italic 22px Arial, sans-serif";
   context.fillText(
-    "Public GitHub data check · Account ownership is not authenticated",
-    154,
-    1110,
+    "For making Assembly better through meaningful, merged contributions",
+    600,
+    538,
+    1080,
   );
-  context.fillStyle = tier.color;
-  context.fillRect(154, 1128, 118, 4);
+
+  // Contributor and verification details mirror the supplied certificate fields.
+  context.textAlign = "left";
+  context.fillStyle = "#111111";
+  context.font = "700 23px Arial, sans-serif";
+  context.fillText("GitHub: " + profile.login, 52, 812);
+  context.fillText(
+    "Issued: " + new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date()),
+    52,
+    850,
+  );
+  context.fillText("No. of PR(s) Merged: " + merged, 52, 888);
+  context.fillText("Merged Pull Requests: anubhab7105/Assembly", 52, 926);
+
+  const qrSize = 120;
+  const qrX = 1020;
+  const qrY = 838;
+  context.textAlign = "center";
+  context.fillStyle = "#111111";
+  context.font = "700 17px Arial, sans-serif";
+  context.fillText("SCAN TO VERIFY", qrX + qrSize / 2, 821);
+  drawRecognitionQr(context, verifyUrl.toString(), qrX, qrY, qrSize);
+  context.strokeStyle = "#111111";
+  context.lineWidth = 2;
+  context.strokeRect(qrX, qrY, qrSize, qrSize);
+
+  context.textAlign = "center";
+  context.fillStyle = "#111111";
+  context.font = "700 25px Arial, sans-serif";
+  context.fillText("This recognition is presented to", 600, 1040);
+
+  const displayName = name.trim().slice(0, 48);
+  let nameFontSize = 76;
+  context.fillStyle = "#080808";
+  context.textAlign = "center";
+  context.font = "italic " + nameFontSize + 'px "Segoe Script", "Brush Script MT", cursive';
+  while (context.measureText(displayName).width > 1080 && nameFontSize > 34) {
+    nameFontSize -= 1;
+    context.font = "italic " + nameFontSize + 'px "Segoe Script", "Brush Script MT", cursive';
+  }
+  context.fillText(displayName, 600, 1115, 1080);
+
+  const palette = certificatePalette(tier);
+  context.fillStyle = palette.mid;
+  context.font = "700 25px Arial, sans-serif";
+  context.fillText(tier.name.toUpperCase() + " CONTRIBUTOR", 600, 1162);
+
+  // The sweeping black footer and tier-coloured ribbon reproduce the PDF's lower edge.
+  context.beginPath();
+  context.moveTo(0, 1205);
+  context.bezierCurveTo(260, 1260, 470, 1270, 710, 1275);
+  context.bezierCurveTo(930, 1280, 1090, 1227, 1200, 1187);
+  context.lineTo(1200, 1389);
+  context.lineTo(0, 1389);
+  context.closePath();
+  context.fillStyle = "#050505";
+  context.fill();
+
+  context.beginPath();
+  context.moveTo(0, 1205);
+  context.bezierCurveTo(260, 1260, 470, 1270, 710, 1275);
+  context.bezierCurveTo(930, 1280, 1090, 1227, 1200, 1187);
+  context.strokeStyle = palette.mid;
+  context.lineWidth = 18;
+  context.stroke();
+
+  context.beginPath();
+  context.moveTo(425, 1310);
+  context.bezierCurveTo(570, 1317, 725, 1330, 880, 1316);
+  context.strokeStyle = palette.dark;
+  context.lineWidth = 7;
+  context.stroke();
+
+  context.restore();
+
+  context.save();
+  roundedRect(context, 1, 1, canvas.width - 2, canvas.height - 2, 36);
+  context.strokeStyle = "#dfe6ee";
+  context.lineWidth = 2;
+  context.stroke();
+  context.restore();
 
   return {
     canvas,
-    filename: `assembly-${tier.id}-contributor-${profile.login}.png`,
+    filename: "assembly-" + tier.id + "-contributor-" + profile.login + ".png",
     verifyUrl: verifyUrl.toString(),
   };
 }
-
-
-
 
 async function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise<Blob>((resolve, reject) => {
