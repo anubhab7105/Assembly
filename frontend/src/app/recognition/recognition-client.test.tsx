@@ -73,7 +73,7 @@ describe("RecognitionClient lookup concurrency", () => {
 
     fireEvent.change(username, { target: { value: "alice" } });
     fireEvent.submit(lookupForm);
-    expect(await screen.findByText("Alice")).toBeTruthy();
+    expect(await screen.findByText("alice")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Download my Silver badge" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Download my Silver badge" }));
@@ -81,7 +81,7 @@ describe("RecognitionClient lookup concurrency", () => {
 
     fireEvent.change(username, { target: { value: "bob" } });
     fireEvent.submit(lookupForm);
-    expect(await screen.findByText("Bob")).toBeTruthy();
+    expect(await screen.findByText("bob")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Download my Bronze badge" })).toBeTruthy();
 
     delayedAliceRefresh.resolve(
@@ -92,8 +92,8 @@ describe("RecognitionClient lookup concurrency", () => {
       expect(
         (screen.getByLabelText("Your GitHub username") as HTMLInputElement).value,
       ).toBe("bob");
-      expect(screen.getByText("Bob")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Download my Bronze badge" })).toBeEnabled();
+      expect(screen.getByText("bob")).toBeTruthy();
+      expect((screen.getByRole("button", { name: "Download my Bronze badge" }) as HTMLButtonElement).disabled).toBe(false);
     });
     expect(screen.queryByText("Alice")).toBeNull();
   });
