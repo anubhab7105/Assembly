@@ -1,8 +1,9 @@
 /* eslint-disable */
+import { startVisibleLoop } from "@/lib/visible-loop";
+
 export function initBrandOrbsOrbit(canvas) {
   if (!canvas) return () => {};
 
-  let animId = 0;
   let isDisposed = false;
 
 (() => {
@@ -1503,10 +1504,24 @@ export function initBrandOrbsOrbit(canvas) {
       return c;
     }
 
+    // Every logo is laid out on a square of TS units, whatever the size of its buffer.
     var TS = 512;
     var tileCanvases = [];
     for (var ti = 0; ti < 12; ti++) {
       tileCanvases.push(mkc(TS, TS));
+    }
+
+    // On a small ring a logo is under 200 canvas pixels wide, so buffers of half the size are enough.
+    // The logos still move on every frame, but only a third of them are repainted at a time.
+    var SMALL_RING = 360; // px
+    var REPAINT_GAP = 0.01; // seconds, so that a 120 Hz screen doesn't repaint twice as often
+    var isSmall = false, repaintAll = true, turn = 0, paintedAt = 0;
+
+    function setSmall(small) {
+      if (small === isSmall) return;
+      isSmall = small;
+      tileCanvases.forEach(function (tc) { tc.width = tc.height = small ? TS / 2 : TS; });
+      repaintAll = true; // A new size empties the buffers.
     }
 
     var A_CIRCLES = `[[218.8,49.8,16.1],[252.8,49,15.1],[285.7,47.2,12.9],[199.2,83.4,14.6],[233.9,83.1,14.3],[268,82.5,13.6],[300.5,80.3,10.9],[183.8,119.3,15.8],[219,119.7,16.6],[253.4,119.3,15.8],[284.2,115.2,11.1],[317.1,113.2,8.9],[166.3,154.9,16.8],[193.4,147,7.9],[225.3,144.2,4.5],[266.5,150.7,11.9],[299.2,148.5,9.4],[332.8,147.2,8.2],[148.7,188.7,15.8],[175.4,180.5,6.2],[209.3,179.7,5.2],[284.2,184.8,11.1],[317.3,183.1,9.1],[350.4,181.6,7.4],[129.4,222.2,14.3],[158,216.2,7.4],[191.9,215.2,6.2],[300.5,219.4,11.1],[333.6,217.7,8.9],[366.3,215.8,6.7],[112.2,256.4,13.6],[141.2,250.8,7.2],[318.6,254.1,10.6],[352.8,253.4,10.1],[384.6,250.4,6.4],[93.7,291,13.4],[124.6,287.4,8.9],[157.7,285.5,6.9],[333.4,287.2,8.7],[368.4,287.4,8.9],[401.1,285.2,6.4],[76.3,325.2,12.4],[109.6,323.7,10.6],[143.3,322.6,9.6],[179.7,323.9,11.1],[213.9,323.5,10.6],[247.8,322.6,9.4],[281.2,321.1,7.9],[313,318.1,4.5],[351,321.4,7.9],[385.2,320.7,7.4],[419.2,319.9,6.2],[57.3,359.2,11.6],[91.5,358.6,10.9],[129.6,361.8,14.3],[163.6,360.9,13.6],[191.5,354,5.7],[230.6,358.3,10.6],[263.5,356.6,8.7],[298.4,356.4,8.4],[331.9,355.3,6.9],[366.9,355.5,7.2],[401.6,355.3,7.2],[434.9,353.8,5.4],[41,394.2,11.9],[75.6,394,11.6],[110.9,394.7,12.4],[142.7,391.7,8.7],[282.4,391.9,9.1],[315.6,390.4,7.2],[350,389.9,6.9],[384.8,389.9,6.9],[418.8,389.1,5.9],[453.4,388.9,5.7],[58.2,429.7,12.6],[92.2,428.9,11.6],[332.8,425.9,8.2],[367.2,425.2,7.4],[401.3,424.8,6.9],[435.5,424.1,5.9],[471,424.8,6.9],[42.1,464.8,13.1],[76.5,464.5,12.6],[385.9,460.5,8.2],[419.6,459.6,6.9],[455.1,460.2,7.7]]`;
@@ -1673,8 +1688,13 @@ export function initBrandOrbsOrbit(canvas) {
     }
 
     function updateOrbs(tNow) {
+      var takeTurns = isSmall && !repaintAll;
+      if (takeTurns && tNow - paintedAt < REPAINT_GAP) return;
       for (var k = 0; k < 12; k++) {
+        if (takeTurns && k % 3 !== turn) continue;
         var tc = tileCanvases[k], tx = tc.getContext("2d");
+        // Set every time: a browser that loses its graphics memory resets the canvas.
+        tx.setTransform(tc.width / TS, 0, 0, tc.height / TS, 0, 0);
         tx.clearRect(0, 0, TS, TS);
         var modeName = ORB_MODES[k];
         var mode = MODES[modeName];
@@ -1682,6 +1702,9 @@ export function initBrandOrbsOrbit(canvas) {
           mode.draw(tx, TS, tNow * mode.speed, { mini: false, accent: mode.accent });
         }
       }
+      if (takeTurns) turn = (turn + 1) % 3;
+      repaintAll = false;
+      paintedAt = tNow;
     }
 
     function render(t, introT) {
@@ -1727,6 +1750,7 @@ export function initBrandOrbsOrbit(canvas) {
       H = cv.height = targetH;
       cv.style.width = displayW + "px";
       cv.style.height = displayH + "px";
+      setSmall(displayW <= SMALL_RING);
 
       var S = Math.min(W, H * DASP);
       K = (S / DW) * 1.65;
@@ -1737,7 +1761,6 @@ export function initBrandOrbsOrbit(canvas) {
 
     var tNow = 0, playing = true;
     var introT = 3.6, introActive = true, introCompleted = true;
-    var last = performance.now();
 
     function playIntro() {
       if (introActive || introCompleted) return;
@@ -1765,18 +1788,13 @@ export function initBrandOrbsOrbit(canvas) {
       window.parent?.postMessage({ type: "headingReady" }, "*");
     } catch { }
 
-    var isReducedMotion = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (isReducedMotion) {
-      introCompleted = true;
-      introT = 3.6;
-    }
+    // A long hitch moves the ring by a quarter of a second at most, so the logos don't jump.
+    var MAX_STEP = 0.25;
 
-    function frame(now) {
+    function frame(elapsedMs) {
       if (playing) {
-        var dt = (now - last) / 1000;
-        if (!isReducedMotion) {
-          tNow += dt;
-        }
+        var dt = Math.min(elapsedMs / 1000, MAX_STEP);
+        tNow += dt;
         if (introActive) {
           introT += dt;
           if (introT >= 3.6) {
@@ -1786,24 +1804,28 @@ export function initBrandOrbsOrbit(canvas) {
           }
         }
       }
-      last = now;
       render(tNow, introCompleted ? 3.6 : introT);
-      if (!isReducedMotion) {
-        animId = requestAnimationFrame(frame);
-      }
+    }
+
+    // The ring only turns while it can be seen. With reduced motion it is one still picture.
+    var motionPreference = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    var stopLoop = null;
+    function syncMotion() {
+      if (stopLoop) stopLoop();
+      stopLoop = motionPreference && motionPreference.matches ? null : startVisibleLoop(cv, frame);
     }
 
     const onResize = function () { if (isDisposed) return; resize(); render(tNow, introT); }; window.addEventListener("resize", onResize);
     resize();
     render(tNow, introT);
-    animId = requestAnimationFrame(frame);
+    syncMotion();
+    if (motionPreference) motionPreference.addEventListener("change", syncMotion);
 
   return () => {
     isDisposed = true;
-    if (animId) cancelAnimationFrame(animId);
-    if (typeof onResize === "function") {
-      window.removeEventListener("resize", onResize);
-    }
+    if (stopLoop) stopLoop();
+    if (motionPreference) motionPreference.removeEventListener("change", syncMotion);
+    window.removeEventListener("resize", onResize);
     window.removeEventListener("message", onMessage);
   };
 }
