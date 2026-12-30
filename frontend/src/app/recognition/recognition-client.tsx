@@ -380,7 +380,7 @@ function downloadBadgeFile(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function createLinkedInCaption(
+export function createLinkedInCaption(
   data: Verification,
   tier: ContributorRecognitionTier,
   verifyUrl: string,
