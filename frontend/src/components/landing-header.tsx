@@ -152,9 +152,6 @@ export function LandingHeader() {
         >
           Contributors
         </Link>
-        <Link href="/recognition" className={pathname.startsWith("/recognition") ? "is-active" : undefined} tabIndex={isHeaderSolid ? 0 : -1}>
-          Recognition
-        </Link>
         <Link
           href="/#your-control"
           onClick={(e) => handleNavClick("your-control", e)}
@@ -232,13 +229,6 @@ export function LandingHeader() {
               onClick={() => setMobileMenuOpen(false)}
             >
               Contributors
-            </Link>
-            <Link
-              href="/recognition"
-              className="w-full px-6 py-3.5 text-center block text-white/90 transition hover:text-[#eaa221] hover:bg-white/[0.04]"
-              onClick={() => setMobileMenuOpen(false)}
-            >
-              Recognition
             </Link>
             <Link
               href="/#your-control"

@@ -47,6 +47,8 @@ jobs:
       run: npm run build
     - name: Run public-site regression tests
       run: npm run test:public-site
+    - name: Run contributor recognition tests
+      run: npx vitest run --config vitest.config.mts src/lib/contributor-recognition.test.ts
     - name: Run confidence display regression tests
       run: npx vitest run --config vitest.config.mts src/components/final-answer.test.tsx src/components/execution-timing.test.tsx src/hooks/use-execution.test.ts src/lib/execution-timing.test.ts
     - name: Run theme toggle tests

@@ -1,5 +1,6 @@
 import Image from "next/image";
-import { ArrowUpRight, GitPullRequest, Users } from "lucide-react";
+import Link from "next/link";
+import { ArrowUpRight, Award, GitPullRequest, Users } from "lucide-react";
 import { LandingHeader } from "@/components/landing-header";
 import { LandingFooter } from "@/components/landing-footer";
 import { getAssemblyContributors } from "@/lib/github-contributors";
@@ -53,6 +54,15 @@ export default async function ContributorsPage() {
               <span>merged pull requests</span>
             </div>
           </div>
+
+          <Link className="assembly-contributors-recognition-link" href="/recognition">
+            <span className="assembly-contributors-recognition-icon"><Award aria-hidden="true" /></span>
+            <span>
+              <strong>Get your recognition badge</strong>
+              <small>Celebrate the work you&apos;ve merged into Assembly.</small>
+            </span>
+            <ArrowUpRight aria-hidden="true" />
+          </Link>
         </div>
       </section>
 

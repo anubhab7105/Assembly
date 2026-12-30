@@ -2,23 +2,27 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { ArrowLeft, BadgeCheck, ShieldAlert } from "lucide-react";
 import { LandingHeader } from "@/components/landing-header";
 import { LandingFooter } from "@/components/landing-footer";
-import { BadgeCheck, ShieldAlert } from "lucide-react";
+import { getContributorRecognitionTier } from "@/lib/contributor-recognition";
 import "../recognition.css";
 
-type State = "loading" | "valid" | "invalid" | "error";
+type VerificationState = "loading" | "valid" | "invalid" | "error";
 
 export default function VerifyRecognitionPage() {
-  const [state, setState] = useState<State>("loading");
+  const [state, setState] = useState<VerificationState>("loading");
   const [detail, setDetail] = useState("Checking public GitHub data…");
+
   useEffect(() => {
     let active = true;
+
     async function check() {
       const params = new URLSearchParams(window.location.search);
       const login = params.get("user") || "";
       const badgeId = params.get("id") || "";
       const issuedCount = Number(params.get("count") || "0");
+
       if (!login || !badgeId || !Number.isInteger(issuedCount) || issuedCount < 1) {
         await Promise.resolve();
         if (active) {
@@ -27,24 +31,125 @@ export default function VerifyRecognitionPage() {
         }
         return;
       }
+
+      const issuedTier = getContributorRecognitionTier(issuedCount);
+      if (!issuedTier) {
+        await Promise.resolve();
+        if (active) {
+          setState("invalid");
+          setDetail("This badge does not match a recognised contribution level.");
+        }
+        return;
+      }
+
       try {
-        const response = await fetch(`https://api.github.com/users/${encodeURIComponent(login)}`, { headers: { Accept: "application/vnd.github+json" } });
-        if (!response.ok) throw new Error("GitHub profile could not be found.");
-        const profile = await response.json() as { id: number; login: string };
-        const query = `repo:anubhab7105/Assembly is:pr is:merged author:${profile.login} base:main`;
-        const prsResponse = await fetch(`https://api.github.com/search/issues?q=${encodeURIComponent(query)}&per_page=1`, { headers: { Accept: "application/vnd.github+json" } });
-        if (!prsResponse.ok) throw new Error("GitHub contribution data is temporarily unavailable.");
-        const prs = await prsResponse.json() as { total_count?: number; incomplete_results?: boolean };
-        if (prs.incomplete_results) throw new Error("GitHub contribution data is temporarily unavailable. Please try again later.");
-        const count = prs.total_count ?? 0;
-        const valid = badgeId === `ASM-${profile.id}-${issuedCount}` && count >= issuedCount;
-        if (active) { setState(valid ? "valid" : "invalid"); setDetail(valid ? `@ ${profile.login} had at least ${issuedCount} merged pull request(s) when this badge was issued and currently has ${count}. The public account ID and minimum contribution count match this reference.` : "The badge reference does not match the current public GitHub account ID and merged contribution count."); }
+        const profileResponse = await fetch(
+          \`https://api.github.com/users/\${encodeURIComponent(login)}\`,
+          { headers: { Accept: "application/vnd.github+json" } },
+        );
+        if (!profileResponse.ok) throw new Error("GitHub profile could not be found.");
+        const profile = (await profileResponse.json()) as { id: number; login: string };
+
+        const query = \`repo:anubhab7105/Assembly is:pr is:merged author:\${profile.login} base:main\`;
+        const prsResponse = await fetch(
+          \`https://api.github.com/search/issues?q=\${encodeURIComponent(query)}&per_page=1\`,
+          { headers: { Accept: "application/vnd.github+json" } },
+        );
+        if (!prsResponse.ok) {
+          throw new Error("GitHub contribution data is temporarily unavailable.");
+        }
+
+        const prs = (await prsResponse.json()) as {
+          total_count?: number;
+          incomplete_results?: boolean;
+        };
+        if (prs.incomplete_results) {
+          throw new Error("GitHub contribution data is temporarily unavailable. Please try again later.");
+        }
+
+        const currentCount = prs.total_count ?? 0;
+        const matches =
+          badgeId === \`ASM-\${profile.id}-\${issuedCount}\` &&
+          currentCount >= issuedCount;
+
+        if (active) {
+          setState(matches ? "valid" : "invalid");
+          setDetail(
+            matches
+              ? \`This \${issuedTier.name} badge was issued to @\${profile.login} with \${issuedCount} merged pull requests. The account ID matches, and the account currently has \${currentCount} merged pull requests.\`
+              : "The badge reference does not match the public GitHub account ID and merged contribution record.",
+          );
+        }
       } catch (cause) {
-        if (active) { setState("error"); setDetail(cause instanceof Error ? cause.message : "Verification could not be completed."); }
+        if (active) {
+          setState("error");
+          setDetail(
+            cause instanceof Error ? cause.message : "Verification could not be completed.",
+          );
+        }
       }
     }
+
     void check();
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, []);
-  return <main className="assembly-recognition-page"><LandingHeader /><section className="recognition-hero"><span className="recognition-eyebrow">Assembly recognition</span><h1>Badge <em>verification.</em></h1><p>Check the public GitHub account and merged contribution data associated with an Assembly badge.</p></section><section id="main-content" tabIndex={-1} className="recognition-content"><div className="recognition-container"><div className="recognition-panel recognition-results"><div className="recognition-profile">{state === "valid" ? <BadgeCheck size={34} color="#eaa221" /> : <ShieldAlert size={34} color="#eaa221" />}<div><strong>{state === "loading" ? "Checking badge…" : state === "valid" ? "Public data matched" : state === "error" ? "Verification unavailable" : "Badge not verified"}</strong><span>{detail}</span></div></div><p className="recognition-disclaimer">This check is not a cryptographic certificate and does not authenticate account ownership or program affiliation. GitHub&apos;s public API and search index may be rate-limited or delayed.</p><Link className="recognition-primary" href="/recognition">Create a contributor badge</Link></div></div></section><LandingFooter /></main>;
+
+  const heading =
+    state === "loading"
+      ? "Checking badge…"
+      : state === "valid"
+        ? "Public data matched"
+        : state === "error"
+          ? "Verification unavailable"
+          : "Badge not verified";
+
+  return (
+    <main className="assembly-recognition-page">
+      <LandingHeader />
+      <section className="recognition-hero recognition-verify-hero">
+        <div className="recognition-hero-content">
+          <span className="recognition-eyebrow">ASSEMBLY COMMUNITY / PUBLIC RECORD</span>
+          <h1>
+            Proof in
+            <br />
+            <em>every pull request.</em>
+          </h1>
+          <p>Verify the public contribution record attached to an Assembly recognition badge.</p>
+        </div>
+      </section>
+      <section id="main-content" tabIndex={-1} className="recognition-content">
+        <div className="recognition-container recognition-verify-container">
+          <div className={\`recognition-verify-card recognition-verify-\${state}\`}>
+            <div className="recognition-verify-icon">
+              {state === "valid" ? (
+                <BadgeCheck size={34} aria-hidden="true" />
+              ) : (
+                <ShieldAlert size={34} aria-hidden="true" />
+              )}
+            </div>
+            <div className="recognition-verify-copy">
+              <span className="recognition-eyebrow">BADGE VERIFICATION</span>
+              <h2>{heading}</h2>
+              <p>{detail}</p>
+            </div>
+            <div className="recognition-verify-note">
+              This is a public-data consistency check, not a cryptographically signed certificate.
+              It does not authenticate account ownership.
+            </div>
+            <div className="recognition-verify-actions">
+              <Link href="/contributors" className="recognition-verify-back">
+                <ArrowLeft size={15} aria-hidden="true" /> Contributors
+              </Link>
+              <Link href="/recognition" className="recognition-primary">
+                Get your badge <BadgeCheck size={16} aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+        </div>
+      </section>
+      <LandingFooter />
+    </main>
+  );
 }
