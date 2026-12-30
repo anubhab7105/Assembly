@@ -243,7 +243,6 @@
   margin-bottom: 28px;
 }
 
-.recognition-section-heading h2,
 .recognition-claim-copy h2 {
   margin: 12px 0 0;
   color: #f6f8fa;
@@ -253,76 +252,10 @@
   line-height: 1;
 }
 
-.recognition-section-heading h2 em,
 .recognition-claim-copy h2 em {
   color: #f3c75e;
   font-family: Georgia, serif;
   font-weight: 500;
-}
-
-.recognition-section-heading > p {
-  max-width: 470px;
-  margin: 0 0 2px;
-  color: var(--recognition-muted);
-  font-size: 0.9rem;
-  line-height: 1.75;
-}
-
-.recognition-tier-guide {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.recognition-tier-guide-card {
-  position: relative;
-  min-height: 138px;
-  overflow: hidden;
-  padding: 20px;
-  border: 1px solid color-mix(in srgb, var(--tier-color) 35%, transparent);
-  border-radius: 16px;
-  background: linear-gradient(145deg, color-mix(in srgb, var(--tier-color) 11%, #0b1928), rgba(11, 23, 37, 0.88));
-}
-
-.recognition-tier-guide-card::after {
-  position: absolute;
-  right: -30px;
-  bottom: -50px;
-  width: 130px;
-  height: 130px;
-  border: 1px solid color-mix(in srgb, var(--tier-color) 35%, transparent);
-  border-radius: 50%;
-  box-shadow: 0 0 0 14px color-mix(in srgb, var(--tier-color) 5%, transparent), 0 0 0 30px color-mix(in srgb, var(--tier-color) 4%, transparent);
-  content: "";
-}
-
-.recognition-tier-guide-card--bronze { --tier-color: #cd8748; }
-.recognition-tier-guide-card--silver { --tier-color: #c6d0df; }
-.recognition-tier-guide-card--gold { --tier-color: #f3c75e; }
-.recognition-tier-guide-card--diamond { --tier-color: #76dce8; }
-
-.recognition-tier-guide-number {
-  display: block;
-  color: var(--tier-color);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-}
-
-.recognition-tier-guide-name {
-  display: block;
-  margin-top: 20px;
-  color: var(--tier-color);
-  font-size: 1.25rem;
-  font-weight: 750;
-}
-
-.recognition-tier-guide-card strong {
-  display: block;
-  margin-top: 5px;
-  color: rgba(237, 243, 249, 0.65);
-  font-size: 0.74rem;
-  font-weight: 550;
 }
 
 .recognition-claim-section {
@@ -330,9 +263,8 @@
   grid-template-columns: minmax(0, 0.8fr) minmax(420px, 1.2fr);
   align-items: start;
   gap: clamp(34px, 6vw, 82px);
-  margin-top: 88px;
-  padding-top: 66px;
-  border-top: 1px solid rgba(224, 237, 249, 0.1);
+  margin-top: 0;
+  padding-top: 0;
 }
 
 .recognition-claim-copy {
@@ -755,14 +687,10 @@
     width: min(100%, 390px);
   }
 
-  .recognition-tier-guide {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .recognition-claim-section {
     grid-template-columns: 1fr;
     gap: 32px;
-    margin-top: 70px;
+    margin-top: 0;
   }
 
   .recognition-claim-copy > p {
@@ -801,29 +729,9 @@
     padding: 64px 18px 62px;
   }
 
-  .recognition-section-heading {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 15px;
-  }
-
-  .recognition-tier-guide {
-    gap: 9px;
-  }
-
-  .recognition-tier-guide-card {
-    min-height: 124px;
-    padding: 15px;
-  }
-
-  .recognition-tier-guide-name {
-    margin-top: 15px;
-    font-size: 1.08rem;
-  }
-
   .recognition-claim-section {
-    margin-top: 58px;
-    padding-top: 48px;
+    margin-top: 0;
+    padding-top: 0;
   }
 
   .recognition-panel {
@@ -991,5 +899,83 @@
 
   .recognition-verify-actions .recognition-primary {
     width: 100%;
+  }
+}
+
+
+.recognition-claim-note {
+  max-width: 470px;
+  margin: 18px 0 0;
+  padding: 14px 16px;
+  border: 1px solid rgba(243, 199, 94, 0.22);
+  border-radius: 12px;
+  background: rgba(243, 199, 94, 0.055);
+  color: rgba(231, 239, 247, 0.78);
+  font-size: 0.82rem;
+  line-height: 1.7;
+}
+
+.recognition-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.recognition-actions .recognition-download {
+  min-width: 0;
+  margin-top: 0;
+  padding-right: 12px;
+  padding-left: 12px;
+  font-size: 0.78rem;
+}
+
+.recognition-share {
+  display: inline-flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 0 12px;
+  border: 1px solid rgba(98, 164, 226, 0.7);
+  border-radius: 999px;
+  background: rgba(10, 102, 194, 0.2);
+  color: #dcecff;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 160ms ease, background 160ms ease, border-color 160ms ease;
+}
+
+.recognition-share:hover {
+  transform: translateY(-2px);
+  border-color: #7bb6ed;
+  background: rgba(10, 102, 194, 0.32);
+}
+
+.recognition-share:disabled {
+  opacity: 0.55;
+  cursor: wait;
+  transform: none;
+}
+
+.recognition-share-help {
+  margin: 12px 2px 0;
+  color: rgba(224, 235, 245, 0.6);
+  font-size: 0.7rem;
+  line-height: 1.65;
+}
+
+@media (max-width: 620px) {
+  .recognition-actions {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recognition-share {
+    transition: none;
   }
 }
