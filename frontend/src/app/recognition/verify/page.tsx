@@ -13,13 +13,20 @@ export default function VerifyRecognitionPage() {
   const [state, setState] = useState<State>("loading");
   const [detail, setDetail] = useState("Checking public GitHub data…");
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const login = params.get("user") || "";
-    const badgeId = params.get("id") || "";
-    const issuedCount = Number(params.get("count") || "0");
-    if (!login || !badgeId || !Number.isInteger(issuedCount) || issuedCount < 1) { setState("invalid"); setDetail("The badge reference, issue count, or GitHub username is missing or invalid."); return; }
     let active = true;
     async function check() {
+      const params = new URLSearchParams(window.location.search);
+      const login = params.get("user") || "";
+      const badgeId = params.get("id") || "";
+      const issuedCount = Number(params.get("count") || "0");
+      if (!login || !badgeId || !Number.isInteger(issuedCount) || issuedCount < 1) {
+        await Promise.resolve();
+        if (active) {
+          setState("invalid");
+          setDetail("The badge reference, issue count, or GitHub username is missing or invalid.");
+        }
+        return;
+      }
       try {
         const response = await fetch(`https://api.github.com/users/${encodeURIComponent(login)}`, { headers: { Accept: "application/vnd.github+json" } });
         if (!response.ok) throw new Error("GitHub profile could not be found.");
@@ -39,5 +46,5 @@ export default function VerifyRecognitionPage() {
     void check();
     return () => { active = false; };
   }, []);
-  return <main className="assembly-recognition-page"><LandingHeader /><section className="recognition-hero"><span className="recognition-eyebrow">Assembly recognition</span><h1>Badge <em>verification.</em></h1><p>Check the public GitHub account and merged contribution data associated with an Assembly badge.</p></section><section id="main-content" tabIndex={-1} className="recognition-content"><div className="recognition-container"><div className="recognition-panel recognition-results"><div className="recognition-profile">{state === "valid" ? <BadgeCheck size={34} color="#eaa221" /> : <ShieldAlert size={34} color="#eaa221" />}<div><strong>{state === "loading" ? "Checking badge…" : state === "valid" ? "Public data matched" : state === "error" ? "Verification unavailable" : "Badge not verified"}</strong><span>{detail}</span></div></div><p className="recognition-disclaimer">This check is not a cryptographic certificate and does not authenticate account ownership or program affiliation. GitHub's public API and search index may be rate-limited or delayed.</p><Link className="recognition-primary" href="/recognition">Create a contributor badge</Link></div></div></section><LandingFooter /></main>;
+  return <main className="assembly-recognition-page"><LandingHeader /><section className="recognition-hero"><span className="recognition-eyebrow">Assembly recognition</span><h1>Badge <em>verification.</em></h1><p>Check the public GitHub account and merged contribution data associated with an Assembly badge.</p></section><section id="main-content" tabIndex={-1} className="recognition-content"><div className="recognition-container"><div className="recognition-panel recognition-results"><div className="recognition-profile">{state === "valid" ? <BadgeCheck size={34} color="#eaa221" /> : <ShieldAlert size={34} color="#eaa221" />}<div><strong>{state === "loading" ? "Checking badge…" : state === "valid" ? "Public data matched" : state === "error" ? "Verification unavailable" : "Badge not verified"}</strong><span>{detail}</span></div></div><p className="recognition-disclaimer">This check is not a cryptographic certificate and does not authenticate account ownership or program affiliation. GitHub&apos;s public API and search index may be rate-limited or delayed.</p><Link className="recognition-primary" href="/recognition">Create a contributor badge</Link></div></div></section><LandingFooter /></main>;
 }

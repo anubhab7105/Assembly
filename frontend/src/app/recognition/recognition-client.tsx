@@ -145,7 +145,7 @@ export function RecognitionClient() {
       <form className="recognition-panel" onSubmit={handleVerify}>
         <label htmlFor="recognition-github">GitHub username</label>
         <div className="recognition-input-wrap"><GitBranch size={19} aria-hidden="true" /><input id="recognition-github" value={login} onChange={(event) => setLogin(event.target.value)} placeholder="e.g. octocat" autoComplete="username" required /></div>
-        <p className="recognition-help">We check the public GitHub account ID and merged pull requests targeting Assembly's main branch.</p>
+        <p className="recognition-help">We check the public GitHub account ID and merged pull requests targeting Assembly&apos;s main branch.</p>
         <button className="recognition-primary" type="submit" disabled={loading || !login.trim()}>{loading ? "Checking GitHub…" : "Check eligibility"}</button>
         {error && <p className="recognition-error" role="alert">{error}</p>}
       </form>
