@@ -283,7 +283,12 @@ test("validateFrontendExport rejects missing export, missing index, empty index,
 
   assert.throws(
     () => validateFrontendExport(path.join(repoRoot, "frontend", "out")),
-    /Missing frontend export/,
+    (error) => {
+      assert.match(error.message, /Missing frontend export/);
+      // Only build:frontend sets the desktop flags, so no other command may be suggested.
+      assert.deepEqual(error.message.match(/npm run [\w:-]+/g), ["npm run build:frontend"]);
+      return true;
+    },
   );
 
   const missingIndex = path.join(repoRoot, "missing-index");

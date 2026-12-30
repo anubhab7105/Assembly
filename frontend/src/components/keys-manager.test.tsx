@@ -280,6 +280,8 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
         "Browser-stored keys were cleared, while a newer Tavily save was committed and preserved.",
       ),
     ).toBeDefined();
+    expect(screen.getByLabelText("Remove Tavily key")).toBeDefined();
+    expect(screen.queryByTestId("remove-groq")).toBeNull();
   });
 
   it("preserves a successful Tavily save when a later Tavily save fails", async () => {
@@ -306,7 +308,7 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     rejectSecondSave(new Error("quota exceeded"));
     resolveFirstSave();
     expect(await screen.findByText("1 Active")).toBeDefined();
-    expect(await screen.findByTestId("provider-card-tavily")).toBeDefined();
+    expect(screen.getByLabelText("Remove Tavily key")).toBeDefined();
   });
 
   it("avoids inline style attributes on the hidden provider card container", async () => {

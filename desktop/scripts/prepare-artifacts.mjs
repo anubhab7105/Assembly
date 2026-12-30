@@ -77,7 +77,7 @@ function hasAnyFile(dirPath) {
 export function validateFrontendExport(dirPath, label = "frontend export") {
   if (!fs.existsSync(dirPath)) {
     throw new Error(
-      `Missing ${label} at "${dirPath}". Run "npm run build:frontend" in desktop/ (or "npm run build" in frontend/) first.`,
+      `Missing ${label} at "${dirPath}". Run "npm run build:frontend" in desktop/ first.`,
     );
   }
   const dirStat = fs.statSync(dirPath);
