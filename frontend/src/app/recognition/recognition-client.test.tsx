@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { buildLinkedInComposerUrl, RecognitionClient } from "./recognition-client";
+import { getContributorRecognitionTier } from "@/lib/contributor-recognition";
+import {
+  buildLinkedInComposerUrl,
+  createLinkedInCaption,
+  RecognitionClient,
+} from "./recognition-client";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -33,12 +38,98 @@ const bob = {
   html_url: "https://github.com/bob",
 };
 
+let cleanupBadgeEnvironment: (() => void) | null = null;
+let cleanupClipboard: (() => void) | null = null;
+
+function stubBadgeEnvironment() {
+  const canvasPrototype = HTMLCanvasElement.prototype;
+  const originalGetContext = Object.getOwnPropertyDescriptor(canvasPrototype, "getContext");
+  const originalToBlob = Object.getOwnPropertyDescriptor(canvasPrototype, "toBlob");
+  const originalCreateObjectURL = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+  const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+  const originalAnchorClick = Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype, "click");
+  const originalSetTimeout = Object.getOwnPropertyDescriptor(window, "setTimeout");
+  const gradient = { addColorStop: vi.fn() };
+  const context = new Proxy<Record<string, unknown>>({}, {
+    get(target, property) {
+      if (property === "createLinearGradient" || property === "createRadialGradient") {
+        return vi.fn(() => gradient);
+      }
+      if (property === "measureText") return vi.fn(() => ({ width: 800 }));
+      return vi.fn();
+    },
+  }) as unknown as CanvasRenderingContext2D;
+
+  Object.defineProperty(canvasPrototype, "getContext", {
+    configurable: true,
+    value: vi.fn(() => context),
+  });
+  Object.defineProperty(canvasPrototype, "toBlob", {
+    configurable: true,
+    value(callback: BlobCallback) {
+      callback(new Blob(["badge"], { type: "image/png" }));
+    },
+  });
+  Object.defineProperty(URL, "createObjectURL", {
+    configurable: true,
+    value: vi.fn(() => "blob:recognition-badge"),
+  });
+  Object.defineProperty(URL, "revokeObjectURL", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  Object.defineProperty(HTMLAnchorElement.prototype, "click", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  Object.defineProperty(window, "setTimeout", {
+    configurable: true,
+    value: vi.fn(() => 0),
+  });
+
+  return () => {
+    for (const [target, property, descriptor] of [
+      [canvasPrototype, "getContext", originalGetContext],
+      [canvasPrototype, "toBlob", originalToBlob],
+      [URL, "createObjectURL", originalCreateObjectURL],
+      [URL, "revokeObjectURL", originalRevokeObjectURL],
+      [HTMLAnchorElement.prototype, "click", originalAnchorClick],
+      [window, "setTimeout", originalSetTimeout],
+    ] as const) {
+      if (descriptor) Object.defineProperty(target, property, descriptor);
+      else Reflect.deleteProperty(target, property);
+    }
+  };
+}
+
+function mockAliceContributionCounts(initialCount: number, refreshedCount: number) {
+  let contributionLookups = 0;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/users/alice") return jsonResponse(alice);
+    if (url.pathname === "/search/issues") {
+      contributionLookups += 1;
+      return jsonResponse({
+        total_count: contributionLookups === 1 ? initialCount : refreshedCount,
+        incomplete_results: false,
+      });
+    }
+    throw new Error("Unexpected GitHub API request: " + url.toString());
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return { fetchMock, getContributionLookups: () => contributionLookups };
+}
+
 describe("RecognitionClient lookup concurrency", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
 
   afterEach(() => {
+    cleanupBadgeEnvironment?.();
+    cleanupBadgeEnvironment = null;
+    cleanupClipboard?.();
+    cleanupClipboard = null;
     vi.unstubAllGlobals();
   });
 
@@ -113,4 +204,66 @@ describe("RecognitionClient lookup concurrency", () => {
     expect(composerUrl.searchParams.get("text")).toBe(caption);
   });
 
+});
+
+describe("LinkedIn recognition sharing", () => {
+  it.each([
+    [1, "pull request"],
+    [2, "pull requests"],
+  ] as const)("uses the correct caption noun for %i merged contribution(s)", (merged, noun) => {
+    const tier = getContributorRecognitionTier(merged);
+    expect(tier).not.toBeNull();
+    const caption = createLinkedInCaption(
+      { profile: alice, merged },
+      tier!,
+      "https://getassembly.vercel.app/recognition/verify?count=" + merged,
+    );
+
+    expect(caption).toContain(`with ${merged} merged ${noun} into main.`);
+  });
+
+  it.each(["unavailable", "rejected"] as const)(
+    "refreshes the badge count and waits for an explicit LinkedIn click when clipboard access is %s",
+    async (clipboardMode) => {
+      cleanupBadgeEnvironment = stubBadgeEnvironment();
+      const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: clipboardMode === "rejected"
+          ? { writeText: vi.fn().mockRejectedValue(new Error("clipboard denied")) }
+          : undefined,
+      });
+      cleanupClipboard = () => {
+        if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+        else Reflect.deleteProperty(navigator, "clipboard");
+      };
+
+      const { getContributionLookups } = mockAliceContributionCounts(1, 2);
+      const openedWindow = { opener: null } as unknown as Window;
+      const openLinkedIn = vi.spyOn(window, "open").mockReturnValue(openedWindow);
+
+      render(<RecognitionClient />);
+      fireEvent.change(screen.getByLabelText("Your GitHub username"), {
+        target: { value: "alice" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Prepare badge for LinkedIn" }));
+
+      const continueButton = await screen.findByRole("button", { name: "Continue to LinkedIn" });
+      const caption = screen.getByLabelText("Prepared LinkedIn caption") as HTMLTextAreaElement;
+
+      expect(caption.value).toContain("2 merged pull requests into main.");
+      expect(getContributionLookups()).toBe(2);
+      expect(screen.getByRole("alert").textContent).toMatch(
+        clipboardMode === "unavailable" ? /clipboard access is unavailable/ : /could not be copied automatically/,
+      );
+      expect(openLinkedIn).not.toHaveBeenCalled();
+
+      fireEvent.click(continueButton);
+      expect(openLinkedIn).toHaveBeenCalledTimes(1);
+      const composerUrl = new URL(String(openLinkedIn.mock.calls[0][0]));
+      expect(composerUrl.origin).toBe("https://www.linkedin.com");
+      expect(composerUrl.searchParams.get("text")).toContain("2 merged pull requests into main.");
+    },
+  );
 });
