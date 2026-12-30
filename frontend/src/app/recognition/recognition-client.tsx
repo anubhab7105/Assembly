@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ArrowDownToLine, ArrowUpRight, BadgeCheck, Github, ShieldCheck } from "lucide-react";
+import { ArrowDownToLine, ArrowUpRight, BadgeCheck, GitBranch, ShieldCheck } from "lucide-react";
 
 const REPOSITORY = "anubhab7105/Assembly";
 const PROGRAMS = ["OSDC's WOC 2027", "ECWOC 27", "SWOC 27", "Open Source Enthusiast"] as const;
@@ -144,7 +144,7 @@ export function RecognitionClient() {
     <div className="recognition-workspace">
       <form className="recognition-panel" onSubmit={handleVerify}>
         <label htmlFor="recognition-github">GitHub username</label>
-        <div className="recognition-input-wrap"><Github size={19} aria-hidden="true" /><input id="recognition-github" value={login} onChange={(event) => setLogin(event.target.value)} placeholder="e.g. octocat" autoComplete="username" required /></div>
+        <div className="recognition-input-wrap"><GitBranch size={19} aria-hidden="true" /><input id="recognition-github" value={login} onChange={(event) => setLogin(event.target.value)} placeholder="e.g. octocat" autoComplete="username" required /></div>
         <p className="recognition-help">We check the public GitHub account ID and merged pull requests targeting Assembly's main branch.</p>
         <button className="recognition-primary" type="submit" disabled={loading || !login.trim()}>{loading ? "Checking GitHub…" : "Check eligibility"}</button>
         {error && <p className="recognition-error" role="alert">{error}</p>}
