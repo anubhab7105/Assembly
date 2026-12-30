@@ -13,6 +13,27 @@ import { env } from "@/lib/env";
 import { Button } from "@/components/ui/button";
 import { Shield } from "lucide-react";
 
+/** What each provider says about its data handling. Desktop Settings shows only this part. */
+export function ProviderPrivacyNotes({ providers }: { providers: EnabledProviderNote[] }) {
+  if (providers.length === 0) return null;
+  return (
+    <div data-testid="provider-privacy-notes" className="text-sm text-muted-foreground">
+      <p className="font-medium text-foreground">Provider-specific privacy notes</p>
+      <ul className="mt-1 space-y-1">
+        {providers.map((provider) => (
+          <li key={provider.id}>
+            <span className="font-mono font-medium text-foreground">
+              {provider.id}
+            </span>
+            {": "}
+            {providerNoteFor(provider)}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function PrivacySection({
   providers,
 }: {
@@ -58,22 +79,7 @@ export function PrivacySection({
         {paragraphs.map((paragraph, index) => (
           <p key={index}>{paragraph}</p>
         ))}
-        {providers.length > 0 && (
-          <div>
-            <p className="font-medium text-foreground">Provider-specific privacy notes</p>
-            <ul className="mt-1 space-y-1">
-              {providers.map((provider) => (
-                <li key={provider.id}>
-                  <span className="font-mono font-medium text-foreground">
-                    {provider.id}
-                  </span>
-                  {": "}
-                  {providerNoteFor(provider)}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        <ProviderPrivacyNotes providers={providers} />
       </div>
       {ackAt && <p className="text-xs text-muted-foreground">Acknowledged: {ackAt}</p>}
       <Button
