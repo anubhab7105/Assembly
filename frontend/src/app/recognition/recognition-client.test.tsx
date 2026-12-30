@@ -226,6 +226,22 @@ describe("LinkedIn recognition sharing", () => {
     expect(caption).toContain(`with ${merged} merged ${noun} into main.`);
   });
 
+  it("shows the no-tier state when a share refresh finds zero merged pull requests", async () => {
+    const { getContributionLookups } = mockAliceContributionCounts(1, 0);
+
+    render(<RecognitionClient />);
+    fireEvent.change(screen.getByLabelText("Your GitHub username"), {
+      target: { value: "alice" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Prepare badge for LinkedIn" }));
+
+    expect(await screen.findByText("No merged pull requests were found for this account yet. Your Bronze recognition becomes available with your first merged PR.")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toMatch(/No qualifying merged pull requests were found/);
+    expect(screen.queryByRole("button", { name: "Prepare badge for LinkedIn" })).toBeNull();
+    expect(getContributionLookups()).toBe(2);
+  });
+
   it.each(["unavailable", "rejected"] as const)(
     "refreshes the badge count and waits for an explicit LinkedIn click when clipboard access is %s",
     async (clipboardMode) => {
