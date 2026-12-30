@@ -22,7 +22,7 @@ describe("vulnerable minimatch dependency remediation", () => {
       "node_modules/@ts-morph/common/node_modules/minimatch",
       "node_modules/@typescript-eslint/typescript-estree/node_modules/minimatch",
     ]) {
-      assert.equal(packageLock.packages[path]?.version, "11.0.10", path);
+      assert.equal(packageLock.packages[path]?.version, "11.0.25", path);
     }
     assert.equal(
       packageLock.packages["node_modules/@isaacs/nonrecursive-glob-match"]?.version,
