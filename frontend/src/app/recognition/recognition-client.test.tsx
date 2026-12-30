@@ -364,7 +364,7 @@ describe("certificate badge design", () => {
         "Let intelligence challenge itself",
         "For the Devs, By the Devs",
         "A NOTE OF RECOGNITION",
-        "CONTRIBUTION",
+        "CONTRIBUTOR",
         "For making Assembly better through meaningful, merged contributions",
         "GitHub: alice",
         "No. of PR(s) Merged: " + merged,
