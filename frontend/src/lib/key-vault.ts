@@ -104,6 +104,8 @@ type StoredVault = {
    * The tab that saved these keys couldn't see it.
    */
   unmoved?: boolean
+  /** A read that removes nothing found old copies next to the encrypted vault, or couldn't check. */
+  leftover?: boolean
 }
 
 /** A vault record in localStorage: its name and its text. */
@@ -458,6 +460,8 @@ export class KeyVault {
   private lockedSalt: string | undefined
   /** Old copies that had to stay in localStorage. Empty if it couldn't be read. */
   private oldCopies: FallbackCopy[] | null = null
+  /** Whether the last `initialize()` was read-only. Then `whileSaved()` removes no old copies either. */
+  private readOnly = false
   private lifecycleGeneration = 0
   private unlockGeneration = 0
   private writeChain: Promise<void> = Promise.resolve()
@@ -543,7 +547,7 @@ export class KeyVault {
    * readable keys next to an encrypted vault stay until the next unlock has encrypted
    * them. An older version can leave both behind.
    */
-  private async readVault(): Promise<StoredVault> {
+  private async readVault({ readOnly = false } = {}): Promise<StoredVault> {
     this.assertInReach()
     try {
       if (this.primaryStoreAvailable) {
@@ -556,15 +560,17 @@ export class KeyVault {
           try { encrypted = readFallback(PROTECTED_LS_FALLBACK_KEY) } catch { unsure = true }
         }
         if (encrypted !== undefined) {
-          if (primary !== undefined) this.clearOldCopies(LS_FALLBACK_KEY)
+          if (primary !== undefined && !readOnly) this.clearOldCopies(LS_FALLBACK_KEY)
           const unmerged = peekFallback(LS_FALLBACK_KEY)
-          return { encrypted, readable, unmerged, inFallback: primary === undefined || unmerged !== undefined }
+          const leftover = primary !== undefined && readOnly
+            && (findCopies(false)?.some(([name]) => name !== LS_FALLBACK_KEY) ?? true)
+          return { encrypted, readable, unmerged, inFallback: primary === undefined || unmerged !== undefined, leftover }
         }
         if (readable !== undefined) {
           // Only copies that this tab left behind in this mode are old. Others can be
           // keys that a tab without IndexedDB has saved since.
           if (this.getStatus() !== "passwordless") this.oldCopies = null
-          else if (this.oldCopies && !unsure) this.removeCopies(this.oldCopies)
+          else if (this.oldCopies && !unsure && !readOnly) this.removeCopies(this.oldCopies)
           return { encrypted, readable, inFallback: false, unsure }
         }
       }
@@ -890,29 +896,36 @@ export class KeyVault {
    * With `move` off, it doesn't encrypt readable keys or move a vault to IndexedDB. That is
    * for a read that another tab's change started: if both tabs tried to move a vault that
    * IndexedDB refuses, each attempt would start the next one in the other tab.
+   *
+   * With `readOnly` on, no saved key is moved, rewritten or removed. Keys from an older
+   * version stay where they are and count as `legacy`, readable or not. The desktop app
+   * uses this until it has the OS keyring (issue #93).
    */
-  async initialize({ move = true } = {}): Promise<KeyVaultInitialization> {
+  async initialize({ move: mayMove = true, readOnly = false } = {}): Promise<KeyVaultInitialization> {
+    const move = mayMove && !readOnly
+    this.readOnly = readOnly
     const generation = this.unlockGeneration
     const assertCurrent = () => this.assertUnlockGeneration(generation)
 
     return withVaultWriteLock(async () => {
-      const vault = await this.readVault()
+      const vault = await this.readVault({ readOnly })
       const { encrypted, readable } = vault
       assertCurrent()
       if (encrypted !== undefined) {
+        const leftoverWarning = () => vault.leftover ? LEFTOVER_COPY : this.getWarning()
         const session = this.session
         if (session) {
           try {
             const latest = await this.decryptVault(vault, session)
             const keys = await this.loadProtected(latest, session, vault, assertCurrent, move)
-            const warning = !move && hasReadableKeys(vault) ? READABLE_COPY : this.getWarning()
+            const warning = !move && hasReadableKeys(vault) ? READABLE_COPY : leftoverWarning()
             return { keys, status: "unlocked", warning }
           } catch (error) {
             if (!(error instanceof VaultLockedError)) throw error
           }
         }
         this.unload("locked", vaultSalt(encrypted))
-        const warning = hasReadableKeys(vault) ? READABLE_COPY : this.getWarning()
+        const warning = hasReadableKeys(vault) ? READABLE_COPY : leftoverWarning()
         return { keys: {}, status: "locked", warning }
       }
       // This tab knows about an encrypted vault, but it can't be read now.
@@ -933,6 +946,10 @@ export class KeyVault {
 
       const legacyPlaintext = await this.readLegacyPlaintext()
       assertCurrent()
+      if (legacyPlaintext !== undefined && readOnly) {
+        this.unload("legacy")
+        return { keys: {}, status: "legacy" }
+      }
       if (legacyPlaintext !== undefined) {
         if (!isKeysRecord(legacyPlaintext)) {
           throw new KeyStorageError("The saved legacy key data is invalid. Existing data was left untouched.")
@@ -1218,7 +1235,7 @@ export class KeyVault {
   /** The saved keys, or null if they aren't in the mode or don't fit the passphrase this tab has loaded. */
   private async lookUpKeys(): Promise<Record<string, string> | null> {
     const session = this.session
-    const vault = await this.readVault()
+    const vault = await this.readVault({ readOnly: this.readOnly })
     const { encrypted, readable } = vault
     // The keys still load then, but localStorage may have an encrypted vault or another key.
     if (vault.unsure || !findCopies(false)) throw new KeyChangeBlockedError(UNREADABLE)
@@ -1277,7 +1294,7 @@ export class KeyVault {
       if (loaded) this.assertKeysStillHere(readable)
       if (prompted) {
         const replaced = unloadedStatus === "legacy"
-          ? encrypted !== undefined || (readable !== undefined && !unmoved) || !(await this.hasOldVault())
+          ? encrypted !== undefined || (readable !== undefined && !unmoved) || !(await this.hasOldVault() || await this.readLegacyPlaintext() !== undefined)
           : encrypted === undefined || vaultSalt(encrypted) !== lockedSalt
         if (replaced) throw new VaultLockedError(CHANGED_ELSEWHERE)
       }
