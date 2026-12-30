@@ -46,9 +46,7 @@ function stubBadgeEnvironment() {
   const originalGetContext = Object.getOwnPropertyDescriptor(canvasPrototype, "getContext");
   const originalToBlob = Object.getOwnPropertyDescriptor(canvasPrototype, "toBlob");
   const originalCreateObjectURL = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
-  const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
   const originalAnchorClick = Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype, "click");
-  const originalSetTimeout = Object.getOwnPropertyDescriptor(window, "setTimeout");
   const gradient = { addColorStop: vi.fn() };
   const context = new Proxy<Record<string, unknown>>({}, {
     get(target, property) {
@@ -82,19 +80,13 @@ function stubBadgeEnvironment() {
     configurable: true,
     value: vi.fn(),
   });
-  Object.defineProperty(window, "setTimeout", {
-    configurable: true,
-    value: vi.fn(() => 0),
-  });
 
   return () => {
     for (const [target, property, descriptor] of [
       [canvasPrototype, "getContext", originalGetContext],
       [canvasPrototype, "toBlob", originalToBlob],
       [URL, "createObjectURL", originalCreateObjectURL],
-      [URL, "revokeObjectURL", originalRevokeObjectURL],
       [HTMLAnchorElement.prototype, "click", originalAnchorClick],
-      [window, "setTimeout", originalSetTimeout],
     ] as const) {
       if (descriptor) Object.defineProperty(target, property, descriptor);
       else Reflect.deleteProperty(target, property);
