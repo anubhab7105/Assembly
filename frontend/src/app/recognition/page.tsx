@@ -3,9 +3,6 @@ import { ArrowLeft, ArrowUpRight } from "lucide-react";
 import { LandingHeader } from "@/components/landing-header";
 import { LandingFooter } from "@/components/landing-footer";
 import { RecognitionClient } from "./recognition-client";
-import {
-  CONTRIBUTOR_RECOGNITION_TIERS,
-} from "@/lib/contributor-recognition";
 import { publicPageMetadata } from "@/lib/public-site";
 import "./recognition.css";
 
@@ -56,30 +53,6 @@ export default function RecognitionPage() {
 
       <section id="main-content" tabIndex={-1} className="recognition-content">
         <div className="recognition-container">
-          <div className="recognition-section-heading">
-            <div>
-              <span className="recognition-eyebrow">FOUR LEVELS / ONE CURRENT BADGE</span>
-              <h2>Every contribution <em>counts.</em></h2>
-            </div>
-            <p>
-              Your badge is based on the latest verified total of merged pull requests
-              into Assembly&apos;s main branch. You can download one current level at a time.
-            </p>
-          </div>
-
-          <div className="recognition-tier-guide" aria-label="Contributor recognition levels">
-            {CONTRIBUTOR_RECOGNITION_TIERS.map((tier, index) => (
-              <article
-                className={`recognition-tier-guide-card recognition-tier-guide-card--${tier.id}`}
-                key={tier.id}
-              >
-                <span className="recognition-tier-guide-number">0{index + 1}</span>
-                <span className="recognition-tier-guide-name">{tier.name}</span>
-                <strong>{tier.range}</strong>
-              </article>
-            ))}
-          </div>
-
           <div id="claim" className="recognition-claim-section">
             <div className="recognition-claim-copy">
               <span className="recognition-eyebrow">YOUR CONTRIBUTION RECORD</span>
@@ -88,6 +61,10 @@ export default function RecognitionPage() {
                 Enter your GitHub username. We&apos;ll check the public contribution
                 record and generate a certificate with a QR code that opens its
                 verification page.
+              </p>
+              <p className="recognition-claim-note">
+                Your badge is based on the latest verified total of merged pull requests
+                into Assembly&apos;s main branch. You can download one current level at a time.
               </p>
               <div className="recognition-claim-footnote">
                 <span>01</span> Check your account
