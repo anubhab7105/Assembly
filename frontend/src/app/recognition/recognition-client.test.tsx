@@ -49,7 +49,7 @@ function stubBadgeEnvironment() {
   const originalAnchorClick = Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype, "click");
   const gradient = { addColorStop: vi.fn() };
   const context = new Proxy<Record<string, unknown>>({}, {
-    get(target, property) {
+    get(_target, property) {
       if (property === "createLinearGradient" || property === "createRadialGradient") {
         return vi.fn(() => gradient);
       }
