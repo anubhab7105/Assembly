@@ -986,3 +986,36 @@
     transition: none;
   }
 }
+
+
+.recognition-share-caption-fallback {
+  display: grid;
+  gap: 8px;
+  margin-top: 13px;
+}
+
+.recognition-share-caption-fallback label {
+  color: #edf3f9;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.recognition-share-caption-fallback textarea {
+  width: 100%;
+  min-height: 116px;
+  padding: 12px;
+  border: 1px solid rgba(223, 235, 246, 0.2);
+  border-radius: 10px;
+  outline: none;
+  background: rgba(4, 12, 21, 0.62);
+  color: rgba(240, 246, 252, 0.84);
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.recognition-share-caption-fallback textarea:focus {
+  border-color: rgba(243, 199, 94, 0.75);
+  box-shadow: 0 0 0 3px rgba(243, 199, 94, 0.1);
+}
