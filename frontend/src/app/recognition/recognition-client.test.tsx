@@ -44,6 +44,7 @@ let renderedBadgeText: string[] = [];
 let renderedBadgeImageDraws = 0;
 let renderedBadgeLogoSource: string | null = null;
 let renderedBadgeFontAssignments: string[] = [];
+let renderedBadgeScaleCalls: Array<[number, number]> = [];
 
 function stubBadgeEnvironment() {
   const canvasPrototype = HTMLCanvasElement.prototype;
@@ -73,6 +74,11 @@ function stubBadgeEnvironment() {
         return vi.fn(() => gradient);
       }
       if (property === "measureText") return vi.fn(() => ({ width: 800 }));
+      if (property === "scale") {
+        return vi.fn((x: number, y: number) => {
+          renderedBadgeScaleCalls.push([x, y]);
+        });
+      }
       if (property === "fillText") return vi.fn((text: string) => { renderedBadgeText.push(String(text)); });
       if (property === "drawImage") return vi.fn(() => { renderedBadgeImageDraws += 1; });
       return vi.fn();
@@ -325,6 +331,7 @@ describe("certificate badge design", () => {
     renderedBadgeText = [];
     renderedBadgeImageDraws = 0;
     renderedBadgeFontAssignments = [];
+    renderedBadgeScaleCalls = [];
   });
 
   afterEach(() => {
@@ -359,6 +366,9 @@ describe("certificate badge design", () => {
       expect(renderedBadgeImageDraws).toBe(1);
       expect(renderedBadgeLogoSource).toBe("/assembly-dotted-a.png");
       expect(renderedBadgeFontAssignments.some((font) => font.includes("Dancing Script"))).toBe(true);
+      expect(renderedBadgeScaleCalls).toContainEqual(
+        tierName === "Diamond" ? [0.92, 0.92] : [1.2, 1.15],
+      );
       expect(renderedBadgeText).toEqual(expect.arrayContaining([
         "SSEMBLY",
         "Let intelligence challenge itself",
