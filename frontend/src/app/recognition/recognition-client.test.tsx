@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { RecognitionClient } from "./recognition-client";
+import { buildLinkedInComposerUrl, RecognitionClient } from "./recognition-client";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -103,4 +103,14 @@ describe("RecognitionClient lookup concurrency", () => {
     });
     expect(screen.queryByText("Alice")).toBeNull();
   });
+  it("builds a LinkedIn-only composer URL with the prepared caption", () => {
+    const caption = "Proud to earn my Bronze badge.\\nVerify: https://example.com/verify";
+    const composerUrl = new URL(buildLinkedInComposerUrl(caption));
+
+    expect(composerUrl.origin).toBe("https://www.linkedin.com");
+    expect(composerUrl.pathname).toBe("/feed/");
+    expect(composerUrl.searchParams.get("shareActive")).toBe("true");
+    expect(composerUrl.searchParams.get("text")).toBe(caption);
+  });
+
 });
