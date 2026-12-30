@@ -31,7 +31,7 @@ type Verification = {
 
 async function verifyGitHub(login: string): Promise<Verification> {
   const profileResponse = await fetch(
-    \`https://api.github.com/users/\${encodeURIComponent(login)}\`,
+    `https://api.github.com/users/${encodeURIComponent(login)}`,
     { headers: { Accept: "application/vnd.github+json" } },
   );
   if (!profileResponse.ok) {
@@ -43,9 +43,9 @@ async function verifyGitHub(login: string): Promise<Verification> {
   }
 
   const profile = (await profileResponse.json()) as Profile;
-  const query = \`repo:\${REPOSITORY} is:pr is:merged author:\${profile.login} base:main\`;
+  const query = `repo:${REPOSITORY} is:pr is:merged author:${profile.login} base:main`;
   const prsResponse = await fetch(
-    \`https://api.github.com/search/issues?q=\${encodeURIComponent(query)}&per_page=1\`,
+    `https://api.github.com/search/issues?q=${encodeURIComponent(query)}&per_page=1`,
     { headers: { Accept: "application/vnd.github+json" } },
   );
   if (!prsResponse.ok) {
@@ -119,7 +119,7 @@ function drawMedallion(
   context.fillStyle = glow;
   context.fillRect(1030, 165, 680, 680);
 
-  context.strokeStyle = \`\${accent}66\`;
+  context.strokeStyle = `${accent}66`;
   context.lineWidth = 2;
   context.beginPath();
   context.arc(centerX, centerY, 236, 0, Math.PI * 2);
@@ -129,7 +129,7 @@ function drawMedallion(
   context.stroke();
 
   context.setLineDash([4, 13]);
-  context.strokeStyle = \`\${accent}9c\`;
+  context.strokeStyle = `${accent}9c`;
   context.beginPath();
   context.arc(centerX, centerY, 254, 0, Math.PI * 2);
   context.stroke();
@@ -146,7 +146,7 @@ function drawMedallion(
   context.lineWidth = 8;
   context.stroke();
 
-  context.strokeStyle = \`\${accent}8c\`;
+  context.strokeStyle = `${accent}8c`;
   context.lineWidth = 2;
   context.beginPath();
   context.arc(centerX, centerY, 168, 0, Math.PI * 2);
@@ -166,7 +166,7 @@ function drawMedallion(
       else context.lineTo(x, y);
     });
     context.closePath();
-    context.fillStyle = \`\${accent}2e\`;
+    context.fillStyle = `${accent}2e`;
     context.fill();
     context.strokeStyle = accent;
     context.lineWidth = 6;
@@ -179,12 +179,12 @@ function drawMedallion(
     context.moveTo(centerX - 58, centerY + 92);
     context.lineTo(centerX, centerY - 24);
     context.lineTo(centerX + 58, centerY + 92);
-    context.strokeStyle = \`\${accent}a8\`;
+    context.strokeStyle = `${accent}a8`;
     context.lineWidth = 3;
     context.stroke();
   } else {
     drawStar(context, centerX, centerY - 6, 112, 49, 8);
-    context.fillStyle = \`\${accent}2e\`;
+    context.fillStyle = `${accent}2e`;
     context.fill();
     context.strokeStyle = accent;
     context.lineWidth = 7;
@@ -212,7 +212,7 @@ async function downloadBadge(
     throw new Error("The contribution total changed. Check GitHub again before downloading.");
   }
 
-  const id = \`ASM-\${profile.id}-\${merged}\`;
+  const id = `ASM-${profile.id}-${merged}`;
   const verifyUrl = new URL("/recognition/verify", window.location.origin);
   verifyUrl.searchParams.set("user", profile.login);
   verifyUrl.searchParams.set("id", id);
@@ -250,7 +250,7 @@ async function downloadBadge(
   roundedRect(context, 48, 48, 1704, 1104, 34);
   context.fillStyle = "rgba(5, 12, 21, 0.55)";
   context.fill();
-  context.strokeStyle = \`\${tier.color}9c\`;
+  context.strokeStyle = `${tier.color}9c`;
   context.lineWidth = 3;
   context.stroke();
 
@@ -290,7 +290,7 @@ async function downloadBadge(
   context.fillText(name.trim().slice(0, 38), 150, 585);
   context.fillStyle = tier.color;
   context.font = "700 29px Arial";
-  context.fillText(\`\${tier.name.toUpperCase()} CONTRIBUTOR\`, 154, 650);
+  context.fillText(`${tier.name.toUpperCase()} CONTRIBUTOR`, 154, 650);
   context.fillStyle = "rgba(230, 239, 248, 0.68)";
   context.font = "24px Arial";
   context.fillText("For making Assembly better through meaningful, merged contributions.", 154, 704);
@@ -312,12 +312,12 @@ async function downloadBadge(
 
   context.fillStyle = "#f2f5fa";
   context.font = "700 22px Arial";
-  context.fillText(\`GitHub  @\${profile.login}\`, 154, 990);
+  context.fillText(`GitHub  @${profile.login}`, 154, 990);
   context.fillStyle = "rgba(225, 234, 245, 0.56)";
   context.font = "19px Arial";
-  context.fillText(\`Account ID  \${profile.id}     ·     Reference  \${id}\`, 154, 1030);
+  context.fillText(`Account ID  ${profile.id}     ·     Reference  ${id}`, 154, 1030);
   context.fillText(
-    \`Issued \${new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date())}\`,
+    `Issued ${new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date())}`,
     154,
     1070,
   );
@@ -348,7 +348,7 @@ async function downloadBadge(
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = \`assembly-\${tier.id}-contributor-\${profile.login}.png\`;
+  anchor.download = `assembly-${tier.id}-contributor-${profile.login}.png`;
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -361,11 +361,31 @@ export function RecognitionClient() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [downloadError, setDownloadError] = useState("");
+  const [isDownloading, setIsDownloading] = useState(false);
 
   const currentTier = useMemo(
     () => getContributorRecognitionTier(result?.merged ?? 0),
     [result],
   );
+
+  async function handleDownload() {
+    if (!result || !currentTier) return;
+    setIsDownloading(true);
+    setDownloadError("");
+    try {
+      const refreshed = await verifyGitHub(result.profile.login);
+      setResult(refreshed);
+      const refreshedTier = getContributorRecognitionTier(refreshed.merged);
+      if (!refreshedTier) {
+        throw new Error("No qualifying merged pull requests were found. Check again after your next merged contribution.");
+      }
+      await downloadBadge(refreshed, name.trim() || refreshed.profile.login, refreshedTier);
+    } catch (cause) {
+      setDownloadError(cause instanceof Error ? cause.message : "PNG download failed.");
+    } finally {
+      setIsDownloading(false);
+    }
+  }
 
   async function handleVerify(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -441,14 +461,14 @@ export function RecognitionClient() {
               </div>
             </div>
           ) : (
-            <div className={\`recognition-current-badge recognition-tier-\${currentTier.id}\`}>
+            <div className={`recognition-current-badge recognition-tier-${currentTier.id}`}>
               <div className="recognition-current-badge-top">
                 <div>
                   <span className="recognition-kicker">02 / YOUR CURRENT RECOGNITION</span>
                   <h2>{currentTier.name}<span> contributor</span></h2>
                   <p>{currentTier.description}</p>
                 </div>
-                <div className="recognition-tier-stamp" aria-label={\`\${currentTier.name} tier\`}>
+                <div className="recognition-tier-stamp" aria-label={`${currentTier.name} tier`}>
                   <BadgeCheck size={32} aria-hidden="true" />
                   <span>{currentTier.name}</span>
                 </div>
@@ -470,14 +490,11 @@ export function RecognitionClient() {
               <button
                 className="recognition-download"
                 type="button"
-                onClick={() =>
-                  downloadBadge(result, name.trim() || result.profile.login, currentTier).catch(
-                    (cause) => setDownloadError(cause instanceof Error ? cause.message : "PNG download failed."),
-                  )
-                }
+                disabled={isDownloading}
+                onClick={() => void handleDownload()}
               >
                 <ArrowDownToLine size={18} aria-hidden="true" />
-                Download my {currentTier.name} badge
+                {isDownloading ? "Rechecking current contributions…" : `Download my ${currentTier.name} badge`}
               </button>
               {downloadError && <p className="recognition-error" role="alert">{downloadError}</p>}
             </div>

@@ -70,7 +70,7 @@ export default function RecognitionPage() {
           <div className="recognition-tier-guide" aria-label="Contributor recognition levels">
             {CONTRIBUTOR_RECOGNITION_TIERS.map((tier, index) => (
               <article
-                className={\`recognition-tier-guide-card recognition-tier-guide-card--\${tier.id}\`}
+                className={`recognition-tier-guide-card recognition-tier-guide-card--${tier.id}`}
                 key={tier.id}
               >
                 <span className="recognition-tier-guide-number">0{index + 1}</span>

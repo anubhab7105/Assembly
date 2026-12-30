@@ -44,15 +44,15 @@ export default function VerifyRecognitionPage() {
 
       try {
         const profileResponse = await fetch(
-          \`https://api.github.com/users/\${encodeURIComponent(login)}\`,
+          `https://api.github.com/users/${encodeURIComponent(login)}`,
           { headers: { Accept: "application/vnd.github+json" } },
         );
         if (!profileResponse.ok) throw new Error("GitHub profile could not be found.");
         const profile = (await profileResponse.json()) as { id: number; login: string };
 
-        const query = \`repo:anubhab7105/Assembly is:pr is:merged author:\${profile.login} base:main\`;
+        const query = `repo:anubhab7105/Assembly is:pr is:merged author:${profile.login} base:main`;
         const prsResponse = await fetch(
-          \`https://api.github.com/search/issues?q=\${encodeURIComponent(query)}&per_page=1\`,
+          `https://api.github.com/search/issues?q=${encodeURIComponent(query)}&per_page=1`,
           { headers: { Accept: "application/vnd.github+json" } },
         );
         if (!prsResponse.ok) {
@@ -69,14 +69,14 @@ export default function VerifyRecognitionPage() {
 
         const currentCount = prs.total_count ?? 0;
         const matches =
-          badgeId === \`ASM-\${profile.id}-\${issuedCount}\` &&
+          badgeId === `ASM-${profile.id}-${issuedCount}` &&
           currentCount >= issuedCount;
 
         if (active) {
           setState(matches ? "valid" : "invalid");
           setDetail(
             matches
-              ? \`This \${issuedTier.name} badge was issued to @\${profile.login} with \${issuedCount} merged pull requests. The account ID matches, and the account currently has \${currentCount} merged pull requests.\`
+              ? `This ${issuedTier.name} badge was issued to @${profile.login} with ${issuedCount} merged pull requests. The account ID matches, and the account currently has ${currentCount} merged pull requests.`
               : "The badge reference does not match the public GitHub account ID and merged contribution record.",
           );
         }
@@ -121,7 +121,7 @@ export default function VerifyRecognitionPage() {
       </section>
       <section id="main-content" tabIndex={-1} className="recognition-content">
         <div className="recognition-container recognition-verify-container">
-          <div className={\`recognition-verify-card recognition-verify-\${state}\`}>
+          <div className={`recognition-verify-card recognition-verify-${state}`}>
             <div className="recognition-verify-icon">
               {state === "valid" ? (
                 <BadgeCheck size={34} aria-hidden="true" />
