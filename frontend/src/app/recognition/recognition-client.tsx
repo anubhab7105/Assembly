@@ -157,7 +157,7 @@ function drawDottedAssemblyMark(
   context.fillStyle = "#111827";
 
   for (let row = 0; row < rows; row += 1) {
-    const halfWidth = Math.max(0.7, row * 0.47);
+    const halfWidth = (row + 1) * 0.46;
     const left = Math.round((columns - 1) / 2 - halfWidth);
     const right = Math.round((columns - 1) / 2 + halfWidth);
 
