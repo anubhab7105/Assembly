@@ -370,7 +370,7 @@ async function renderBadge(
 
   context.fillStyle = "#111111";
   context.font = "800 46px Arial, sans-serif";
-  context.fillText("CONTRIBUTION", 600, 600);
+  context.fillText("CONTRIBUTOR", 600, 600);
 
   context.fillStyle = "#252a31";
   context.font = "italic 22px Arial, sans-serif";
