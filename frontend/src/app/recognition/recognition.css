@@ -235,14 +235,6 @@
   margin: 0 auto;
 }
 
-.recognition-section-heading {
-  display: flex;
-  align-items: end;
-  justify-content: space-between;
-  gap: 34px;
-  margin-bottom: 28px;
-}
-
 .recognition-claim-copy h2 {
   margin: 12px 0 0;
   color: #f6f8fa;
