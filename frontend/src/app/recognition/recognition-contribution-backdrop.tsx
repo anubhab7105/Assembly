@@ -174,9 +174,11 @@ export function RecognitionContributionBackdrop() {
     const ctx = canvas.getContext("2d");
     if (!ctx) return undefined;
 
-    const prefersReducedMotion =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const motionQuery =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    let prefersReducedMotion = motionQuery?.matches ?? false;
 
     let width = 0;
     let height = 0;
@@ -318,14 +320,35 @@ export function RecognitionContributionBackdrop() {
     };
     window.addEventListener("resize", handleResize);
 
-    const stopLoop = prefersReducedMotion
-      ? undefined
-      : startVisibleLoop(host, (elapsedMs) => {
-          const dtSec = Math.min(elapsedMs, 100) / 1000;
-          drawFrame(dtSec);
-        });
+    const visibilityTarget = host.closest(".recognition-hero") ?? host;
+    let stopLoop: (() => void) | undefined;
+
+    const startLoop = () => {
+      if (prefersReducedMotion || stopLoop) return;
+      stopLoop = startVisibleLoop(visibilityTarget, (elapsedMs) => {
+        const dtSec = Math.min(elapsedMs, 100) / 1000;
+        drawFrame(dtSec);
+      });
+    };
+
+    const handleMotionPreferenceChange = (event: MediaQueryListEvent) => {
+      prefersReducedMotion = event.matches;
+      if (prefersReducedMotion) {
+        stopLoop?.();
+        stopLoop = undefined;
+        drawFrame(0);
+        return;
+      }
+
+      drawFrame(0);
+      startLoop();
+    };
+
+    startLoop();
+    motionQuery?.addEventListener("change", handleMotionPreferenceChange);
 
     return () => {
+      motionQuery?.removeEventListener("change", handleMotionPreferenceChange);
       stopLoop?.();
       window.removeEventListener("resize", handleResize);
     };
