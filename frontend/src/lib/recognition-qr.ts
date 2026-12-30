@@ -242,7 +242,11 @@ export function drawRecognitionQr(
 ): void {
   const matrix = createRecognitionQrMatrix(text);
   const quietZone = 4;
-  const moduleSize = boxSize / (matrix.length + quietZone * 2);
+  const totalModules = matrix.length + quietZone * 2;
+  const moduleSize = Math.max(1, Math.floor(boxSize / totalModules));
+  const renderedSize = totalModules * moduleSize;
+  const originX = x + Math.floor((boxSize - renderedSize) / 2);
+  const originY = y + Math.floor((boxSize - renderedSize) / 2);
 
   context.fillStyle = "#ffffff";
   context.fillRect(x, y, boxSize, boxSize);
@@ -251,10 +255,10 @@ export function drawRecognitionQr(
     for (let column = 0; column < matrix.length; column += 1) {
       if (matrix[row][column]) {
         context.fillRect(
-          x + (column + quietZone) * moduleSize,
-          y + (row + quietZone) * moduleSize,
-          Math.ceil(moduleSize),
-          Math.ceil(moduleSize),
+          originX + (column + quietZone) * moduleSize,
+          originY + (row + quietZone) * moduleSize,
+          moduleSize,
+          moduleSize,
         );
       }
     }
