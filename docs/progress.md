@@ -1836,3 +1836,10 @@ Final composition records unassessed claim/source pairs and preserves citation n
 
 - **Monotonic clock (CodeRabbit `discussion_r5083578679`):** switched `receivedAt` in `frontend/src/components/provider-freshness-report.tsx` from `Date.now()` (`0` sentinel) to `performance.now()` (`null` sentinel) with a `Date.now()` fallback only when `performance.now` is absent. Both the receipt-age and calendar-boundary checks now compute `elapsedMs = Math.max(0, monotonicNow() - receivedAt)` so backward wall-clock jumps cannot underestimate elapsed time.
 - **Verification:** added a backward-wall-clock-jump regression test (also exercising `receivedAt === 0`) in `frontend/src/components/provider-freshness-report.test.tsx` → 29 passed; `npx tsc --noEmit` → exit 0; `npm run lint` → exit 0.
+
+## 2026-12-30 — Patch GHSA-p9q2-3w37-w9wr in frontend tooling
+
+- Updated the two scoped minimatch overrides from 11.0.10 to the first patched release, 11.0.25; no broad override or audit allowlist exception was added.
+- Updated both nested lockfile copies and their compatible transitive dependencies: @isaacs/nonrecursive-glob-match 1.1.13 and brace-expansion 5.1.6.
+- Extended the audit regression test to assert the patched package and transitive lockfile versions.
+- Verification is delegated to pull-request CI, which runs npm ci --legacy-peer-deps, npm run audit:high, and npm run audit:test.
