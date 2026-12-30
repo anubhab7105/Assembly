@@ -19,7 +19,7 @@ export default function RecognitionPage() {
         <h1>Your contributions.<br /><em>Recognised.</em></h1>
         <p>Check your merged contributions to Assembly and create a badge that celebrates your place in the community.</p>
       </section>
-      <section className="recognition-content">
+      <section id="main-content" tabIndex={-1} className="recognition-content">
         <div className="recognition-container">
           <div className="recognition-section-heading"><span className="recognition-eyebrow">Contributor badges</span><h2>Claim your recognition<span>.</span></h2><p>Enter your GitHub username to check eligibility. Your badge is generated in your browser and downloaded as a PNG.</p></div>
           <RecognitionClient />

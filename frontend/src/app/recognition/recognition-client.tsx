@@ -29,7 +29,10 @@ async function verifyGitHub(login: string): Promise<Verification> {
     headers: { Accept: "application/vnd.github+json" },
   });
   if (!prsResponse.ok) throw new Error("GitHub contribution lookup is temporarily unavailable. Please try again later.");
-  const prs = (await prsResponse.json()) as { total_count?: number };
+  const prs = (await prsResponse.json()) as { total_count?: number; incomplete_results?: boolean };
+  if (prs.incomplete_results) {
+    throw new Error("GitHub contribution lookup is temporarily unavailable. Please try again later.");
+  }
   return { profile, merged: prs.total_count ?? 0 };
 }
 
