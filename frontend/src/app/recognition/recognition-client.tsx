@@ -607,6 +607,7 @@ export function RecognitionClient() {
         throw new Error("The selected GitHub account changed. Check the profile again before sharing.");
       }
 
+      setResult(refreshed);
       const refreshedTier = getContributorRecognitionTier(refreshed.merged);
       if (!refreshedTier) {
         throw new Error("No qualifying merged pull requests were found. Check again after your next merged contribution.");
@@ -626,7 +627,6 @@ export function RecognitionClient() {
 
       setDownloadError("");
       downloadBadgeFile(blob, rendered.filename);
-      setResult(refreshed);
 
       if (linkedinWindow && !linkedinWindow.closed) {
         linkedinWindow.location.href = composerUrl;
