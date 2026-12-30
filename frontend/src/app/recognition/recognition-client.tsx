@@ -485,19 +485,19 @@ export function RecognitionClient() {
     const caption = createLinkedInCaption(result, currentTier, rendered.verifyUrl);
     const composerUrl = buildLinkedInComposerUrl(caption);
 
-    // Save the PNG locally; LinkedIn's browser composer cannot accept a local
-    // File object through a URL, so the contributor attaches this file in LinkedIn.
-    downloadBadgeFile(blob, rendered.filename);
-
-    // Request clipboard access during the original click gesture, then open LinkedIn.
+    // Request clipboard access and open LinkedIn in the original click gesture.
     const clipboardWrite = navigator.clipboard?.writeText(caption);
-
-    // Start LinkedIn directly. Do not invoke the OS share sheet or other apps.
     const linkedinWindow = window.open(composerUrl, "_blank");
     if (linkedinWindow) {
       linkedinWindow.opener = null;
-    } else {
-      // Continue in the current tab when pop-ups are blocked.
+    }
+
+    // LinkedIn's browser composer cannot accept a local File object through a URL.
+    // Download the PNG for the contributor to attach to the LinkedIn post.
+    downloadBadgeFile(blob, rendered.filename);
+
+    if (!linkedinWindow) {
+      // Continue in the current tab only after the PNG download has been triggered.
       window.location.assign(composerUrl);
     }
 
