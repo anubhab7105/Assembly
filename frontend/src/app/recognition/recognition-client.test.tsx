@@ -158,7 +158,7 @@ describe("RecognitionClient lookup concurrency", () => {
     fireEvent.submit(lookupForm);
     expect(await screen.findByText("alice")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Download my Silver badge" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Share badge on LinkedIn" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Prepare badge for LinkedIn" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Download my Silver badge" }));
     await waitFor(() => expect(aliceSearches).toBe(2));
