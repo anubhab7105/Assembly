@@ -7,6 +7,8 @@ import {
   recordProviderVerification,
   startProviderVerificationScheduler,
 } from "@/lib/provider-verification-scheduler"
+import { isDesktopMode } from "@/lib/desktop-auth"
+import { env } from "@/lib/env"
 import { globalVault, watchSavedKeys, type VaultStatus } from "@/lib/key-vault"
 import { useToast } from "@/components/ui/toast"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -53,8 +55,15 @@ function familyList(provider: CatalogProvider): string[] {
   return [...new Set(provider.models.map((model) => model.family))]
 }
 
+const noopSubscribe = () => () => {}
+
 export default function ModelsPage() {
   const { toast } = useToast()
+  const desktopMode = React.useSyncExternalStore(
+    noopSubscribe,
+    isDesktopMode,
+    () => env.NEXT_PUBLIC_APP_MODE === "desktop",
+  )
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [savedKeys, setSavedKeys] = useState<Record<string, string>>({})
   const [vaultStatus, setVaultStatus] = useState<VaultStatus>("loading")
@@ -66,6 +75,8 @@ export default function ModelsPage() {
   const [messageTone, setMessageTone] = useState<"success" | "warning" | "danger">("success")
 
   const syncVault = useCallback(async (options?: { move: boolean }): Promise<VaultStatus> => {
+    // Reading the vault can migrate keys, and the desktop app must leave them alone until issue #93.
+    if (isDesktopMode()) return "loading"
     const vault = await globalVault.initialize(options).catch(() => null)
     const status = vault?.status ?? "loading"
     setSavedKeys(vault?.keys ?? {})
@@ -91,7 +102,10 @@ export default function ModelsPage() {
     }
   }, [load])
 
-  useEffect(() => watchSavedKeys(() => void syncVault({ move: false })), [syncVault])
+  useEffect(() => {
+    if (desktopMode) return
+    return watchSavedKeys(() => void syncVault({ move: false }))
+  }, [desktopMode, syncVault])
 
   const providers = catalog?.providers.filter((item) => item.enabled) ?? []
   const connected = providers.filter((item) => !!savedKeys[item.id]).length
@@ -99,6 +113,9 @@ export default function ModelsPage() {
   const minimum = catalog?.minimum_families ?? 2
 
   const openKeyDialog = (nextProvider: CatalogProvider) => {
+    if (isDesktopMode()) {
+      return
+    }
     setProvider(nextProvider)
     setKeyInput("")
     setMessage(null)
@@ -107,6 +124,11 @@ export default function ModelsPage() {
 
   const saveKey = async () => {
     if (!provider || !keyInput.trim() || testing) return
+    if (isDesktopMode()) {
+      setMessageTone("warning")
+      setMessage("Desktop key management is not yet available until OS keyring integration (issue #93) is complete.")
+      return
+    }
     const key = keyInput.replace(/[\u200B-\u200D\uFEFF]/g, "").trim()
     setTesting(true)
     setMessage(null)
@@ -207,7 +229,13 @@ export default function ModelsPage() {
 
           {!loading && catalog && (
             <div className="cin-run-summary" aria-live="polite">
-              <span>{vaultStatus === "locked" || vaultStatus === "legacy" ? "Saved keys are locked" : `${connected} connected`}</span>
+              <span>
+                {desktopMode
+                  ? "Key status unavailable"
+                  : vaultStatus === "locked" || vaultStatus === "legacy"
+                    ? "Saved keys are locked"
+                    : `${connected} connected`}
+              </span>
               <span>
                 {families} famil{families === 1 ? "y" : "ies"} available
               </span>
@@ -278,6 +306,14 @@ export default function ModelsPage() {
                           <CheckCircle2 className="mr-1.5 size-3.5" aria-hidden />
                           Connected
                         </span>
+                      ) : desktopMode ? (
+                        <span
+                          data-testid={`desktop-key-unavailable-${item.id}`}
+                          className="text-xs font-medium leading-snug text-muted-foreground"
+                        >
+                          <KeyRound className="mr-1.5 inline size-3.5 align-text-bottom" aria-hidden />
+                          Key setup unavailable (issue #93)
+                        </span>
                       ) : (
                         <button
                           type="button"
@@ -316,10 +352,9 @@ export default function ModelsPage() {
               <span className="cin-kicker">Free by design</span>
               <h2>Bring your own key.</h2>
               <p>
-                There is no shared operator key and no billing path. A provider&apos;s limits are checked
-                before it can join a run, and saved keys are stored locally in this browser profile
-                (IndexedDB with a localStorage fallback) as readable text unless you add a passphrase, then sent
-                transiently to the configured backend for tests and runs.
+                {desktopMode
+                  ? "Desktop key management is not yet available. Browser-profile key storage is disabled in desktop mode until Windows Credential Manager / OS keyring integration is completed in issue #93. Use the supported local web workspace to configure provider keys today."
+                  : "There is no shared operator key and no billing path. A provider's limits are checked before it can join a run, and saved keys are stored locally in this browser profile (IndexedDB with a localStorage fallback) as readable text unless you add a passphrase, then sent transiently to the configured backend for tests and runs."}
               </p>
             </div>
             <div className="flex flex-wrap gap-3">
@@ -336,65 +371,67 @@ export default function ModelsPage() {
         </div>
       </main>
 
-      <Dialog open={!!provider} onOpenChange={(open) => !open && !testing && setProvider(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Add {provider ? providerLabel(provider.id) : "provider"} key</DialogTitle>
-            <DialogDescription>
-              Stored locally in this browser profile as readable text unless you added a passphrase. Sent to the
-              configured backend and provider only for tests and runs; never written to the backend
-              database, disk, or logs.
-            </DialogDescription>
-          </DialogHeader>
+      {!desktopMode && (
+        <Dialog open={!!provider} onOpenChange={(open) => !open && !testing && setProvider(null)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Add {provider ? providerLabel(provider.id) : "provider"} key</DialogTitle>
+              <DialogDescription>
+                Stored locally in this browser profile as readable text unless you added a passphrase. Sent to the
+                configured backend and provider only for tests and runs; never written to the backend
+                database, disk, or logs.
+              </DialogDescription>
+            </DialogHeader>
 
-          <div className="cin-add-key-form">
-            <label htmlFor="model-provider-key" className="text-xs font-semibold text-foreground">
-              API key
-            </label>
-            <input
-              id="model-provider-key"
-              type="password"
-              value={keyInput}
-              onChange={(event) => setKeyInput(event.target.value)}
-              placeholder="Paste the free key…"
-              autoComplete="off"
-              spellCheck="false"
-            />
-            {message && (
-              <p
-                role="status"
-                className={`text-xs leading-relaxed ${
-                  messageTone === "danger"
-                    ? "text-danger"
-                    : messageTone === "warning"
-                      ? "text-warning"
-                      : "text-success"
-                }`}
+            <div className="cin-add-key-form">
+              <label htmlFor="model-provider-key" className="text-xs font-semibold text-foreground">
+                API key
+              </label>
+              <input
+                id="model-provider-key"
+                type="password"
+                value={keyInput}
+                onChange={(event) => setKeyInput(event.target.value)}
+                placeholder="Paste the free key…"
+                autoComplete="off"
+                spellCheck="false"
+              />
+              {message && (
+                <p
+                  role="status"
+                  className={`text-xs leading-relaxed ${
+                    messageTone === "danger"
+                      ? "text-danger"
+                      : messageTone === "warning"
+                        ? "text-warning"
+                        : "text-success"
+                  }`}
+                >
+                  {message}
+                </p>
+              )}
+              <button
+                type="button"
+                className="cin-btn cin-btn-primary w-full"
+                onClick={() => void saveKey()}
+                disabled={!keyInput.trim() || testing}
               >
-                {message}
-              </p>
-            )}
-            <button
-              type="button"
-              className="cin-btn cin-btn-primary w-full"
-              onClick={() => void saveKey()}
-              disabled={!keyInput.trim() || testing}
-            >
-              {testing ? "Testing…" : "Test & save"}
-            </button>
-            {provider?.key_url && (
-              <a
-                href={provider.key_url}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="text-center text-xs text-brand hover:underline"
-              >
-                Get a free {providerLabel(provider.id)} key
-              </a>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
+                {testing ? "Testing…" : "Test & save"}
+              </button>
+              {provider?.key_url && (
+                <a
+                  href={provider.key_url}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="text-center text-xs text-brand hover:underline"
+                >
+                  Get a free {providerLabel(provider.id)} key
+                </a>
+              )}
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   )
 }

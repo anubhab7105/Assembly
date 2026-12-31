@@ -252,6 +252,128 @@ describe("KeyVault local persistence", () => {
   })
 
   it.each([
+    ["a readable v1 record", async () => { await set("assembly_keys_v1", { groq: CANARY_A }) }],
+    ["a readable v1 record in localStorage", async () => { localStorageBag.set("assembly:keys_v1", JSON.stringify({ groq: CANARY_A })) }],
+    ["an encrypted v2 vault", async () => { await makeLegacyBlob(LEGACY_PASS, { groq: CANARY_A }) }],
+  ])("leaves %s where it is when it is only read", async (_case, seed) => {
+    await seed()
+    const before = savedText()
+    const vault = new KeyVault()
+
+    expect(await vault.initialize({ readOnly: true })).toMatchObject({ keys: {}, status: "legacy" })
+    expect(vault.isUnlocked()).toBe(false)
+    await expect(vault.setKey("tavily", CANARY_B)).rejects.toBeInstanceOf(VaultLockedError)
+    expect(savedText()).toBe(before)
+    expect(onTransactionWrite).not.toHaveBeenCalled()
+
+    // The user can still remove them. An encrypted record never contains the readable key,
+    // so check that no record is left at all.
+    await vault.clearAll()
+    expect([...store.keys(), ...localStorageBag.keys()]).toEqual([])
+  })
+
+  it("doesn't retry removing an old copy when it only reads the keys", async () => {
+    localStorageBag.set("assembly:keys_v1", JSON.stringify({ groq: CANARY_A }))
+    const { removeItem } = window.localStorage
+    window.localStorage.removeItem = () => { throw new Error("blocked") }
+    const vault = new KeyVault()
+    await vault.initialize()
+    window.localStorage.removeItem = removeItem
+
+    const before = savedText()
+    expect(before).toContain("assembly:keys_v1")
+    expect(await vault.initialize({ readOnly: true })).toMatchObject({ keys: { groq: CANARY_A }, status: "passwordless" })
+    expect(savedText()).toBe(before)
+    await vault.initialize()
+    expect(savedText()).not.toContain("assembly:keys_v1")
+  })
+
+  // Desktop Chat loads its keys read-only, so the check before a run must leave old copies there too (#93).
+  it.each([
+    ["removes", false],
+    ["keeps", true],
+  ])("%s an old copy that had to stay while it checks a saved key (read-only: %s)", async (_result, readOnly) => {
+    localStorageBag.set("assembly:keys_v1", JSON.stringify({ groq: CANARY_A }))
+    const { removeItem } = window.localStorage
+    window.localStorage.removeItem = () => { throw new Error("blocked") }
+    const vault = new KeyVault()
+    await vault.initialize()
+    if (readOnly) await vault.initialize({ readOnly })
+    window.localStorage.removeItem = removeItem
+
+    const before = savedText()
+    expect(before).toContain("assembly:keys_v1")
+    expect(await vault.whileSaved({ groq: CANARY_A }, () => undefined)).toBe(true)
+    if (readOnly) expect(savedText()).toBe(before)
+    else expect(savedText()).not.toContain("assembly:keys_v1")
+  })
+
+  it.each([
+    ["removes", false],
+    ["keeps", true],
+  ])("%s an old copy next to an encrypted vault while it checks a saved key (read-only: %s)", async (_result, readOnly) => {
+    const vault = new KeyVault()
+    await vault.initialize()
+    await vault.setKey("groq", CANARY_A)
+    await vault.enableProtection("seven quiet rivers at dawn")
+    await vault.initialize({ readOnly })
+    localStorageBag.set("assembly:keys_v1", JSON.stringify({ groq: CANARY_A }))
+
+    const before = savedText()
+    expect(await vault.whileSaved({ groq: CANARY_A }, () => undefined)).toBe(true)
+    if (readOnly) expect(savedText()).toBe(before)
+    else expect(savedText()).not.toContain("assembly:keys_v1")
+  })
+
+  it("warns about an old copy next to an encrypted vault that it only reads", async () => {
+    const passphrase = "seven quiet rivers at dawn"
+    const first = new KeyVault()
+    await first.initialize()
+    await first.setKey("groq", CANARY_A)
+    await first.enableProtection(passphrase)
+    expect((await new KeyVault().initialize({ readOnly: true })).warning).toBeUndefined()
+    localStorageBag.set("assembly:keys_v1", JSON.stringify({ groq: CANARY_A }))
+    const before = savedText()
+
+    const vault = new KeyVault()
+    const locked = await vault.initialize({ readOnly: true })
+    expect(locked).toMatchObject({ keys: {}, status: "locked" })
+    expect(locked.warning).toContain("old copies")
+    const unlocked = await first.initialize({ readOnly: true })
+    expect(unlocked).toMatchObject({ keys: { groq: CANARY_A }, status: "unlocked" })
+    expect(unlocked.warning).toContain("old copies")
+    expect(savedText()).toBe(before)
+
+    // A normal read removes the copy, so there is nothing left to warn about.
+    expect((await vault.initialize()).warning).toBeUndefined()
+    expect(savedText()).not.toContain("assembly:keys_v1")
+    expect((await first.initialize({ readOnly: true })).warning).toBeUndefined()
+  })
+
+  it("warns about readable keys next to an unlocked vault that it only reads", async () => {
+    const vault = new KeyVault()
+    await vault.initialize()
+    await vault.setKey("groq", CANARY_A)
+    await vault.enableProtection("seven quiet rivers at dawn")
+    await set(KEYS_STORE_KEY, { tavily: CANARY_B })
+    const before = savedText()
+
+    const read = await vault.initialize({ readOnly: true })
+    expect(read).toMatchObject({ keys: { groq: CANARY_A, tavily: CANARY_B }, status: "unlocked" })
+    expect(read.warning).toBeTruthy()
+    expect(savedText()).toBe(before)
+  })
+
+  it("still loads current readable keys when it only reads them", async () => {
+    await set(KEYS_STORE_KEY, { groq: CANARY_A })
+    const before = savedText()
+    const vault = new KeyVault()
+
+    expect(await vault.initialize({ readOnly: true })).toMatchObject({ keys: { groq: CANARY_A }, status: "passwordless" })
+    expect(savedText()).toBe(before)
+  })
+
+  it.each([
     ["a legacy plaintext record", "assembly_keys_v1", "The keys saved by an older version couldn't be moved"],
     ["an encrypted v2 vault", "assembly_keys_encrypted_v2", "Your keys couldn't be saved without a passphrase"],
   ])("leaves %s alone when it can't be moved completely", async (_case, oldKey, reason) => {
