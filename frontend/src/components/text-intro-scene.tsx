@@ -1,9 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useRouter } from "next/navigation";
-import { TypographyVortexCanvas, TextPathStudies, RectangleButtons } from "@designcodeio/threeui";
+import {
+  RectangleButtons,
+  TextPathStudies,
+  TYPOGRAPHY_VORTEX_FONT,
+  TypographyVortexCanvas,
+} from "@designcodeio/threeui";
 import "@designcodeio/threeui/style.css";
+import { startVisibleLoop } from "@/lib/visible-loop";
 
 const emptySubscribe = () => () => {};
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
@@ -95,9 +101,11 @@ const proj = (yaw: number, tilt: number, cx: number, cy: number, s: number) => {
 
 function KineticAssemblyWordmark({
   isTriggered,
+  sceneRef,
   onSettled,
 }: {
   isTriggered: boolean;
+  sceneRef: RefObject<HTMLDivElement | null>;
   onSettled: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -119,13 +127,14 @@ function KineticAssemblyWordmark({
 
     const canvas = canvasRef.current;
     const host = hostRef.current;
-    if (!canvas || !host) return;
+    const scene = sceneRef.current;
+    if (!canvas || !host || !scene) return;
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    let animId: number | null = null;
-    let startTime: number | null = null;
+    let stopLoop: (() => void) | null = null;
+    let playedMs = 0;
     const motionPreference = window.matchMedia(REDUCED_MOTION_QUERY);
     const DURATION = 2100; // ms
 
@@ -254,30 +263,22 @@ function KineticAssemblyWordmark({
       ctx.restore();
     };
 
-    const render = (now: number) => {
-      if (!startTime) startTime = now;
-      const elapsed = now - startTime;
-      const p = Math.min(1, elapsed / DURATION);
-      const t = elapsed / 1000;
-
-      drawFrame(p, t);
+    // Only time in view counts. There is no limit per step like in the ring and the list: with a
+    // slow CPU this section can drop below 10 frames per second, and the button would come late.
+    const animate = (elapsedMs: number) => {
+      playedMs += elapsedMs;
+      const p = Math.min(1, playedMs / DURATION);
+      drawFrame(p, playedMs / 1000);
 
       if (p >= 1 && !hasCompletedRef.current) {
         hasCompletedRef.current = true;
         onSettledRef.current();
       }
-
-      // Continue the decorative ripple only when the user has not requested reduced motion.
-      if (!motionPreference.matches) {
-        animId = requestAnimationFrame(render);
-      }
     };
 
     const completeWithoutMotion = () => {
-      if (animId !== null) {
-        cancelAnimationFrame(animId);
-        animId = null;
-      }
+      stopLoop?.();
+      stopLoop = null;
       drawFrame(1, 0);
       if (!hasCompletedRef.current) {
         hasCompletedRef.current = true;
@@ -293,15 +294,16 @@ function KineticAssemblyWordmark({
     if (motionPreference.matches) {
       completeWithoutMotion();
     } else {
-      animId = requestAnimationFrame(render);
+      // Watch the whole scene. On a phone the intro starts while this canvas is still below the screen.
+      stopLoop = startVisibleLoop(scene, animate);
     }
 
     return () => {
       motionPreference.removeEventListener("change", handleMotionPreferenceChange);
-      if (animId !== null) cancelAnimationFrame(animId);
+      stopLoop?.();
       isAnimatingRef.current = false;
     };
-  }, [isTriggered]);
+  }, [isTriggered, sceneRef]);
 
   return (
     <div ref={hostRef} className="assembly-intro-kinetic-canvas-wrap">
@@ -321,7 +323,27 @@ export function TextIntroScene() {
   const containerRef = useRef<HTMLDivElement>(null);
   const [isTriggered, setIsTriggered] = useState(false);
   const [isSettled, setIsSettled] = useState(false);
+  const [isNear, setIsNear] = useState(false);
   const hasFiredTriggerRef = useRef(false);
+
+  // Build the vortex and the globe shortly before the scene comes into view, not at page load.
+  useEffect(() => {
+    if (!isClient || prefersReducedMotion || isNear) return;
+    document.fonts?.load(TYPOGRAPHY_VORTEX_FONT).catch(() => {});
+
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[entries.length - 1].isIntersecting) setIsNear(true);
+      },
+      // The page scrolls inside this element. Without it as root, the margin does nothing.
+      { root: el.closest(".overflow-y-auto"), rootMargin: "600px 0px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isClient, prefersReducedMotion, isNear]);
 
   useEffect(() => {
     if (!isClient || prefersReducedMotion) return;
@@ -400,8 +422,9 @@ export function TextIntroScene() {
       className={`shader-frame assembly-intro-frame ${isSettled ? "is-settled" : ""}`}
       style={{ width: "100%", height: "100%", position: "relative", background: "#000000", overflow: "hidden" }}
     >
-      {/* These canvases are decorative and can run continuous animation loops. */}
-      {!prefersReducedMotion && (
+      {/* These canvases are decorative and can run continuous animation loops. Once built, they
+          stay unless reduced motion is turned on. */}
+      {!prefersReducedMotion && (isNear || isTriggered) && (
         <>
           <div className="assembly-intro-vortex-layer" aria-label="Concentric typographic vortex">
             <TypographyVortexCanvas
@@ -440,6 +463,7 @@ export function TextIntroScene() {
       <div className="assembly-intro-foreground-stage">
         <KineticAssemblyWordmark
           isTriggered={isTriggered || prefersReducedMotion}
+          sceneRef={containerRef}
           onSettled={() => setIsSettled(true)}
         />
 

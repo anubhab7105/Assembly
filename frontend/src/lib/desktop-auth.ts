@@ -54,6 +54,7 @@ export interface DesktopStreamGrant {
 export type DesktopOperation =
   | { op: "catalog" }
   | { op: "providers_status" }
+  | { op: "providers_freshness" }
   | { op: "preflight"; body: Record<string, unknown> }
   | { op: "keys_list" }
   | { op: "keys_save"; body: Record<string, unknown> }
@@ -83,6 +84,11 @@ export function isDesktopTauriRuntime(): boolean {
     return false
   }
   return env.NEXT_PUBLIC_APP_MODE === "desktop" && getTauriInvoke() !== null
+}
+
+/** Desktop builds and Tauri WebViews don't manage browser-profile keys until issue #93 is done. */
+export function isDesktopMode(): boolean {
+  return env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime()
 }
 
 export function sanitizeDesktopError(message: string, sensitiveValues: string[] = []): string {

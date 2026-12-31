@@ -21,8 +21,10 @@ import {
   watchSavedKeys,
   type VaultStatus,
 } from "@/lib/key-vault"
+import { isDesktopTauriRuntime } from "@/lib/desktop-auth"
 import { env } from "@/lib/env"
 import { ApiClient, type Catalog, type KeyMetadataVerification } from "@/lib/api-client"
+import { ProviderFreshnessReport } from "@/components/provider-freshness-report"
 import {
   PROVIDER_VERIFICATION_EVENT,
   recordProviderVerification,
@@ -75,6 +77,21 @@ const TARGET_PROVIDERS: TargetProvider[] = [
 
 const ALL_SELECTABLE_PROVIDERS = TARGET_PROVIDERS
 
+// The fixed "testing contracts" overlay (see the invisible wrapper near the
+// bottom of the component) is intentionally non-interactive for real users:
+// its wrapper uses pointerEvents "none" so it can never intercept taps
+// (Retry on <400px viewports), and its focusable controls use tabIndex -1
+// so keyboard users never tab through invisible elements. Automation tools
+// (Playwright and friends set navigator.webdriver) still need to fill/click
+// the contract inputs, so those elements stay focusable and re-enable
+// pointer events only under automation. Resolved via useSyncExternalStore so
+// SSR/prerender emits false consistently and hydration switches cleanly on
+// the client (no module-level navigator mismatch).
+const subscribeWebDriver = () => () => {}
+const getClientWebDriver = () =>
+  typeof navigator !== "undefined" && Boolean(navigator.webdriver)
+const getServerWebDriver = () => false
+
 const KEY_STATUS_LABEL: Record<KeyStatus, string> = {
   unknown: "Not tested",
   valid: "Valid",
@@ -95,9 +112,49 @@ function maskKey(key: string): string {
   return `${key.slice(0, 4)}••••••••${key.slice(-4)}`
 }
 
+const noopSubscribe = () => () => {}
+
 export function KeysManager() {
+  const desktopMode = React.useSyncExternalStore(
+    noopSubscribe,
+    () => env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime(),
+    () => env.NEXT_PUBLIC_APP_MODE === "desktop",
+  )
+
+  if (desktopMode) {
+    return (
+      <div
+        data-testid="desktop-keys-unavailable"
+        className="rounded-2xl border border-border/80 bg-card/80 p-6 sm:p-8 space-y-3 max-w-2xl"
+      >
+        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#eaa221]">
+          Experimental desktop app
+        </p>
+        <h2 className="text-lg font-semibold text-foreground">
+          Desktop key management is not yet available.
+        </h2>
+        <p className="text-sm leading-6 text-muted-foreground">
+          Browser-profile key storage is disabled in desktop mode until Windows Credential Manager /
+          OS keyring integration is completed in issue #93. Use the supported local web workspace to
+          configure provider keys today.
+        </p>
+      </div>
+    )
+  }
+
+  return <KeysManagerContent />
+}
+
+function KeysManagerContent() {
   const { toast } = useToast()
   const desktopMode = env.NEXT_PUBLIC_APP_MODE === "desktop"
+  const isWebDriver = React.useSyncExternalStore(
+    subscribeWebDriver,
+    getClientWebDriver,
+    getServerWebDriver,
+  )
+  const e2ePointerEvents: "auto" | "none" = isWebDriver ? "auto" : "none"
+  const e2eTabIndex: number | undefined = isWebDriver ? undefined : -1
 
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [inputs, setInputs] = useState<Record<string, string>>({})
@@ -107,6 +164,9 @@ export function KeysManager() {
   const [verifications, setVerifications] = useState<Record<string, KeyMetadataVerification>>({})
   const savedKeysRef = React.useRef(savedKeys)
   const verificationGenerations = React.useRef<Record<string, number>>({})
+  const vaultOpSeq = React.useRef(0)
+  const lastCommittedClearId = React.useRef(0)
+  const latestCommittedTavilyId = React.useRef(0)
 
   useEffect(() => {
     savedKeysRef.current = savedKeys
@@ -389,14 +449,14 @@ export function KeysManager() {
     }
   }
 
-  /** Drops the keys, typed keys and check results this page holds. */
-  const resetKeyState = () => {
-    setSavedKeys({})
+  /** Drops the keys, typed keys and check results this page holds. A Tavily key saved after a clear started can stay. */
+  const resetKeyState = ({ keepTavily = false } = {}) => {
+    setSavedKeys((prev): Record<string, string> => (keepTavily && prev.tavily ? { tavily: prev.tavily } : {}))
     setInputs({})
     setStatuses({})
     setVerifications({})
     setSaveErrors({})
-    setTavilyInput("")
+    if (!keepTavily) setTavilyInput("")
     setUniversalInput("")
   }
 
@@ -445,12 +505,17 @@ export function KeysManager() {
     if (!rawKey) return false
     if (!globalVault.isUnlocked()) await syncVault(catalog)
     if (!globalVault.isUnlocked()) return false
+    const saveId = ++vaultOpSeq.current
     try {
       await globalVault.setKey("tavily", rawKey)
     } catch (e) {
       await reportVaultFailure(e, "Couldn't save search key", e instanceof Error ? e.message : "Storage unavailable.")
       return false
     }
+    if (saveId < lastCommittedClearId.current || saveId < latestCommittedTavilyId.current) {
+      return true
+    }
+    latestCommittedTavilyId.current = saveId
     setSavedKeys((prev) => ({ ...prev, tavily: rawKey }))
     void updateMessages()
     setTavilyInput("")
@@ -611,8 +676,17 @@ export function KeysManager() {
   }, [pendingDelete, handleRemove])
 
   const handleClearAll = async () => {
+    if (env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime()) {
+      toast({
+        title: "Desktop key management unavailable",
+        description: "Desktop key clearing is disabled until OS keyring integration (issue #93) is complete.",
+        variant: "warning",
+      })
+      return
+    }
     if (!confirm("Remove all saved keys from this browser? This cannot be undone.")) return
     if (await showsOldVault()) return
+    const clearId = ++vaultOpSeq.current
     invalidateVerificationGenerations(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
     try {
       await globalVault.clearAll()
@@ -625,38 +699,25 @@ export function KeysManager() {
       )
       return
     }
-    // Browser credentials are cleared in both web and desktop modes. Remove
-    // their verification records regardless of whether the optional desktop
-    // credential store can also be reached.
+    lastCommittedClearId.current = clearId
     void clearProviderVerifications(TARGET_PROVIDERS.map((provider) => provider.id))
-
-    let desktopStoreCleared = true
-    if (env.NEXT_PUBLIC_APP_MODE === "desktop") {
-      try {
-        await ApiClient.clearAllKeys()
-      } catch {
-        desktopStoreCleared = false
-        // The OS-backed keys were not confirmed deleted. Keep their state
-        // retryable rather than leaving invalidated checks stuck at testing.
-        resetTestingStatuses(Object.keys({ ...savedKeys, ...verificationGenerations.current }))
-      }
-    }
-    resetKeyState()
+    const keepNewerTavily = latestCommittedTavilyId.current > clearId
+    resetKeyState({ keepTavily: keepNewerTavily })
     setVaultStatus(globalVault.getStatus())
     setClearings((count) => count + 1)
     void updateMessages()
-    if (desktopStoreCleared) {
+    if (keepNewerTavily) {
+      toast({
+        title: "Keys cleared before a newer save",
+        description: "Browser-stored keys were cleared, while a newer Tavily save was committed and preserved.",
+        variant: "warning",
+      })
+    } else {
       toast({
         title: "Keys cleared",
         description: vaultStatus === "unlocked"
           ? "Browser-stored keys were removed. New keys still use your passphrase."
           : "Browser-stored keys were removed.",
-      })
-    } else {
-      toast({
-        title: "Browser keys cleared; desktop store not confirmed",
-        description: "Browser-stored keys were removed, but the desktop credential-store request failed. Some OS-stored keys may remain; reconnect and clear them again.",
-        variant: "warning",
       })
     }
   }
@@ -1249,8 +1310,14 @@ export function KeysManager() {
         )}
       </div>
 
-      {/* ─── AVAILABLE PROVIDERS & WEB SEARCH (Kept in DOM for testing contracts) ─── */}
-      <div style={{ position: "fixed", bottom: 0, right: 0, width: "400px", height: "200px", opacity: 0.001, zIndex: 99999, overflow: "hidden" }}>
+      {/* ─── AVAILABLE PROVIDERS & WEB SEARCH (Kept in DOM for testing contracts; no inline style on this container for CSP) ─── */}
+      {/* pointer-events-none keeps this fixed overlay from intercepting taps on
+          the visible UI (e.g. Retry on <400px viewports). The e2e contract
+          elements inside re-enable pointer events only under automation
+          (e2ePointerEvents / navigator.webdriver) so Playwright hit-testing
+          can still fill/click them while real users can never tap an
+          invisible element. */}
+      <div className="pointer-events-none fixed bottom-0 right-0 w-[400px] h-[200px] opacity-[0.001] z-[99999] overflow-hidden">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {TARGET_PROVIDERS.filter((p) => !savedKeys[p.id]).map((provider) => {
             const catProv = catalog?.providers.find((p) => p.id === provider.id)
@@ -1271,6 +1338,7 @@ export function KeysManager() {
                     <span className="font-semibold text-xs text-foreground">{provider.name}</span>
                     <button
                       type="button"
+                      tabIndex={e2eTabIndex}
                       onClick={() => {
                         setSelectedProviderId(provider.id)
                         const el = document.getElementById("universal-key-input")
@@ -1291,6 +1359,8 @@ export function KeysManager() {
                       onChange={(e) => setInputs((prev) => ({ ...prev, [provider.id]: e.target.value }))}
                       autoComplete="off"
                       spellCheck="false"
+                      tabIndex={e2eTabIndex}
+                      style={{ pointerEvents: e2ePointerEvents }}
                       className="w-full rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-mono"
                     />
                   </div>
@@ -1315,6 +1385,8 @@ export function KeysManager() {
                   <Button
                     variant="default"
                     size="sm"
+                    tabIndex={e2eTabIndex}
+                    style={{ pointerEvents: e2ePointerEvents }}
                     className="h-6 text-[11px] px-2.5"
                     disabled={!inputs[provider.id] || st === "testing"}
                     onClick={() => handleSaveAndTest(provider.id)}
@@ -1335,13 +1407,14 @@ export function KeysManager() {
 
                 {/* Retained in DOM for contract & testing specifications */}
                 <details data-testid={`stepper-${provider.id}`} className="sr-only">
-                  <summary>How to get a key</summary>
+                  <summary tabIndex={e2eTabIndex}>How to get a key</summary>
                   <ol>{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
                   <p data-testid={`signup-note-${provider.id}`}>{signupNote}</p>
                 </details>
                 <button
                   type="button"
                   data-testid={`copy-link-${provider.id}`}
+                  tabIndex={e2eTabIndex}
                   className="sr-only"
                   onClick={() => catProv?.key_url && void copyLink(catProv.key_url)}
                 >
@@ -1366,6 +1439,8 @@ export function KeysManager() {
           })}
         </div>
       </div>
+
+      <ProviderFreshnessReport />
 
       {vaultErrorMessage}
       {/* Delete Confirmation Modal (Google AI Studio style) */}

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { KeysManager } from "./keys-manager";
 import { ToastProvider } from "./ui/toast";
@@ -26,6 +26,7 @@ vi.mock("@/lib/api-client", async (importOriginal) => {
       catalog: vi.fn(),
       testKey: vi.fn(),
       clearAllKeys: vi.fn(),
+      freshness: vi.fn(),
     },
   };
 });
@@ -118,6 +119,12 @@ beforeEach(() => {
   vi.mocked(globalVault.getStatus).mockReturnValue("passwordless");
   vi.mocked(globalVault.allKeys).mockResolvedValue({});
   vi.mocked(globalVault.setKey).mockResolvedValue(undefined);
+  vi.mocked(ApiClient.clearAllKeys).mockReset();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  delete (window as Window & { ASSEMBLY_APP_MODE?: string }).ASSEMBLY_APP_MODE;
 });
 
 describe("KeysManager setup page (FR-30 snapshot)", () => {
@@ -197,6 +204,167 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     await waitFor(() => {
       expect(refreshProviderVerifications).toHaveBeenCalledWith({ force: true });
     });
+  });
+
+  it("gates key management in desktop mode until OS keyring integration (#93)", async () => {
+    (window as Window & { ASSEMBLY_APP_MODE?: string }).ASSEMBLY_APP_MODE = "desktop";
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    const gate = await screen.findByTestId("desktop-keys-unavailable");
+    expect(gate.textContent).toContain("Desktop key management is not yet available");
+    expect(gate.textContent).toContain("#93");
+    expect(screen.queryByTestId("clear-all-keys")).toBeNull();
+    expect(screen.queryByTestId("universal-save")).toBeNull();
+    expect(globalVault.initialize).not.toHaveBeenCalled();
+    expect(globalVault.setKey).not.toHaveBeenCalled();
+    expect(ApiClient.clearAllKeys).not.toHaveBeenCalled();
+  });
+
+  it("clears browser keys without invoking OS keyring bulk delete", async () => {
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+    vi.mocked(globalVault.initialize).mockResolvedValue({
+      keys: { groq: "gsk-saved-canary" },
+      status: "passwordless",
+    });
+    vi.mocked(globalVault.clearAll).mockResolvedValue(undefined);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("clear-all-keys"));
+    await waitFor(() => expect(globalVault.clearAll).toHaveBeenCalledTimes(1));
+    expect(ApiClient.clearAllKeys).not.toHaveBeenCalled();
+  });
+
+  it("does not wipe a concurrent Tavily save when clearAll completes after it", async () => {
+    let resolveClear!: () => void;
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+    vi.mocked(globalVault.initialize).mockResolvedValue({
+      keys: { groq: "gsk-saved-canary" },
+      status: "passwordless",
+    });
+    vi.mocked(globalVault.clearAll).mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveClear = resolve;
+      }),
+    );
+    vi.mocked(globalVault.setKey).mockResolvedValue(undefined);
+    vi.mocked(globalVault.allKeys).mockResolvedValue({ tavily: "tvly-new-canary" });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("clear-all-keys"));
+    await waitFor(() => expect(globalVault.clearAll).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByTestId("tavily-input"), { target: { value: "tvly-new-canary" } });
+    fireEvent.click(screen.getByTestId("tavily-save"));
+    await waitFor(() => expect(globalVault.setKey).toHaveBeenCalledWith("tavily", "tvly-new-canary"));
+
+    resolveClear();
+    expect(await screen.findByText("1 Active")).toBeDefined();
+    expect(await screen.findByTestId("provider-card-tavily")).toBeDefined();
+    expect(
+      await screen.findByText(
+        "Browser-stored keys were cleared, while a newer Tavily save was committed and preserved.",
+      ),
+    ).toBeDefined();
+    expect(screen.getByLabelText("Remove Tavily key")).toBeDefined();
+    expect(screen.queryByTestId("remove-groq")).toBeNull();
+  });
+
+  it("clears a Tavily key that was saved before the clear started", async () => {
+    vi.mocked(globalVault.clearAll).mockResolvedValue(undefined);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    fireEvent.change(await screen.findByTestId("tavily-input"), { target: { value: "tvly-old-canary" } });
+    fireEvent.click(screen.getByTestId("tavily-save"));
+    await screen.findByLabelText("Remove Tavily key");
+
+    fireEvent.click(screen.getByTestId("clear-all-keys"));
+    expect(await screen.findByText("Browser-stored keys were removed.")).toBeDefined();
+    expect(screen.queryByLabelText("Remove Tavily key")).toBeNull();
+  });
+
+  it("keeps showing the newer Tavily key when an older save finishes last", async () => {
+    let resolveOlder!: () => void;
+    vi.mocked(globalVault.setKey)
+      .mockReturnValueOnce(new Promise<void>((resolve) => { resolveOlder = resolve; }))
+      .mockResolvedValueOnce(undefined);
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    const input = await screen.findByTestId("tavily-input");
+    fireEvent.change(input, { target: { value: "tvly-canary-aaaa" } });
+    fireEvent.click(screen.getByTestId("tavily-save"));
+    fireEvent.change(input, { target: { value: "tvly-canary-bbbb" } });
+    fireEvent.click(screen.getByTestId("tavily-save"));
+    await waitFor(() => expect(input.getAttribute("placeholder")).toMatch(/bbbb$/));
+
+    await act(async () => resolveOlder());
+    expect(input.getAttribute("placeholder")).toMatch(/bbbb$/);
+  });
+
+  it("preserves a successful Tavily save when a later Tavily save fails", async () => {
+    let resolveFirstSave!: () => void;
+    let rejectSecondSave!: (err: Error) => void;
+    vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
+    vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "passwordless" });
+    vi.mocked(globalVault.setKey)
+      .mockReturnValueOnce(new Promise<void>((resolve) => { resolveFirstSave = resolve; }))
+      .mockReturnValueOnce(new Promise<void>((_, reject) => { rejectSecondSave = reject; }));
+
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+
+    const input = await screen.findByTestId("tavily-input");
+    fireEvent.change(input, { target: { value: "tvly-canary-aaaa" } });
+    fireEvent.click(screen.getByTestId("tavily-save"));
+    fireEvent.change(input, { target: { value: "tvly-canary-bbbb" } });
+    fireEvent.click(screen.getByTestId("tavily-save"));
+
+    rejectSecondSave(new Error("quota exceeded"));
+    resolveFirstSave();
+    expect(await screen.findByText("quota exceeded")).toBeDefined();
+    expect(await screen.findByText("1 Active")).toBeDefined();
+    // The placeholder shows the end of the saved key, so this is the first key and not the rejected one.
+    expect(input.getAttribute("placeholder")).toMatch(/aaaa$/);
+    expect(screen.getByLabelText("Remove Tavily key")).toBeDefined();
+  });
+
+  it("avoids inline style attributes on the hidden provider card container", async () => {
+    render(
+      <ToastProvider>
+        <KeysManager />
+      </ToastProvider>,
+    );
+    const geminiCard = await screen.findByTestId("provider-card-gemini");
+    const wrapper = geminiCard.parentElement?.parentElement;
+    expect(wrapper?.getAttribute("style")).toBeNull();
+    // The invisible container must not intercept taps on the visible page.
+    expect(wrapper?.classList.contains("pointer-events-none")).toBe(true);
   });
 
   it("shows banner, stepper, copy-link, hint, why line and fallback", async () => {
@@ -469,7 +637,7 @@ describe("Passphrase protection in Settings", () => {
     vi.mocked(globalVault.initialize).mockResolvedValue({ keys: {}, status: "unlocked" });
     fireEvent.click(screen.getByTestId("unlock-submit"));
     await screen.findByTestId("lock-vault");
-    expect(document.activeElement?.id).toBe("universal-key-input");
+    await waitFor(() => expect(document.activeElement?.id).toBe("universal-key-input"));
   });
 
   it("leaves the focus alone when a form closes while the user types somewhere else", async () => {
@@ -516,6 +684,9 @@ describe("Passphrase protection in Settings", () => {
     renderManager();
     await waitFor(() => expect(screen.getByTestId("test-result-groq").textContent).toContain("Testing"));
     const detail = { providerId: "groq", keyFingerprint: "fingerprint", status: "unknown" };
+    // "Testing" can show a moment before the page's effects have registered the key, and it
+    // ignores an event for a key it doesn't know. Let them finish, then send the event once.
+    await act(async () => {});
     await act(async () => { window.dispatchEvent(new CustomEvent(PROVIDER_VERIFICATION_EVENT, { detail })); });
     await waitFor(() => expect(screen.queryByText(/Testing/)).toBeNull());
   });
@@ -869,5 +1040,46 @@ describe("Passphrase protection in Settings", () => {
     expect(screen.getByText("Passphrase protection was turned on in another tab.")).toBeDefined();
     expect(screen.queryByText(/clear browser\/site data/)).toBeNull();
     vi.unstubAllGlobals();
+  });
+
+  it("removes hidden overlay contract controls from keyboard tab order when not under automation", async () => {
+    renderManager();
+    const card = await screen.findByTestId("provider-card-groq");
+    const controls = card.querySelectorAll("button, input, summary");
+    expect(controls.length).toBeGreaterThan(0);
+    for (const control of controls) {
+      expect(control.getAttribute("tabindex")).toBe("-1");
+    }
+    const input = card.querySelector<HTMLInputElement>("#key-groq");
+    expect(input?.style.pointerEvents).toBe("none");
+  });
+
+  it("keeps hidden overlay contract controls focusable and clickable under WebDriver after hydration", async () => {
+    const original = Object.getOwnPropertyDescriptor(window.navigator, "webdriver");
+    Object.defineProperty(window.navigator, "webdriver", {
+      value: true,
+      configurable: true,
+    });
+    try {
+      renderManager();
+      const card = await screen.findByTestId("provider-card-groq");
+      const controls = card.querySelectorAll("button, input, summary");
+      expect(controls.length).toBeGreaterThan(0);
+      for (const control of controls) {
+        expect(control.getAttribute("tabindex")).toBeNull();
+      }
+      const input = card.querySelector<HTMLInputElement>("#key-groq");
+      const saveButton = Array.from(card.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Save & Test"),
+      );
+      expect(input?.style.pointerEvents).toBe("auto");
+      expect(saveButton?.style.pointerEvents).toBe("auto");
+    } finally {
+      if (original) {
+        Object.defineProperty(window.navigator, "webdriver", original);
+      } else {
+        delete (window.navigator as { webdriver?: boolean }).webdriver;
+      }
+    }
   });
 });
