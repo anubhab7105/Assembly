@@ -230,6 +230,47 @@ describe("RecognitionClient lookup concurrency", () => {
     expect(composerUrl.searchParams.get("text")).toBe(caption);
   });
 
+  it("falls back to GitHub user search when the core profile endpoint is rate limited", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/users/alice") {
+        return new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.pathname === "/search/users") {
+        expect(url.searchParams.get("q")).toBe("user:alice");
+        return jsonResponse({
+          total_count: 1,
+          incomplete_results: false,
+          items: [
+            {
+              id: alice.id,
+              login: alice.login,
+              avatar_url: alice.avatar_url,
+              html_url: alice.html_url,
+            },
+          ],
+        });
+      }
+      if (url.pathname === "/search/issues") {
+        return jsonResponse({ total_count: 7, incomplete_results: false });
+      }
+      throw new Error("Unexpected GitHub API request: " + url.toString());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<RecognitionClient />);
+    fireEvent.change(screen.getByLabelText("Your GitHub username"), {
+      target: { value: "alice" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
+
+    expect(await screen.findByText("alice")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Download my Silver badge" })).toBeTruthy();
+  });
+
 });
 
 describe("LinkedIn recognition sharing", () => {
@@ -367,22 +408,24 @@ describe("certificate badge design", () => {
       expect(renderedBadgeLogoSource).toBe("/assembly-dotted-a.png");
       expect(renderedBadgeFontAssignments.some((font) => font.includes("Dancing Script"))).toBe(true);
       expect(renderedBadgeScaleCalls).toContainEqual(
-        tierName === "Diamond" ? [0.92, 0.92] : [1.2, 1.15],
+        tierName === "Diamond" ? [1.16, 1.16] : [1.2, 1.15],
       );
       expect(renderedBadgeText).toEqual(expect.arrayContaining([
         "SSEMBLY",
         "Let intelligence challenge itself",
-        "For the Devs, By the Devs",
         "A NOTE OF RECOGNITION",
-        "CONTRIBUTOR",
-        "For making Assembly better through meaningful, merged contributions",
-        "GitHub: alice",
-        "No. of PR(s) Merged: " + merged,
-        "Repo: anubhab7105/Assembly",
-        "SCAN TO VERIFY",
+        "For making Assembly better through meaningful contributions",
         "This recognition is presented to",
+        "Alice",
         tierLabel,
+        "GitHub: alice",
+        "Repo: anubhab7105/Assembly",
+        "No. of PR(s) Merged: " + merged,
+        "“For The Developers, By The Developers”",
       ]));
+      expect(renderedBadgeText).not.toContain("CONTRIBUTOR");
+      expect(renderedBadgeText).not.toContain("SCAN TO VERIFY");
+      expect(renderedBadgeText).not.toContain("For the Devs, By the Devs");
     },
   );
 });

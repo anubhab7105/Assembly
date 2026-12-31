@@ -12,7 +12,7 @@ import {
   getContributorRecognitionTier,
   type ContributorRecognitionTier,
 } from "@/lib/contributor-recognition";
-import { drawRecognitionQr } from "@/lib/recognition-qr";
+import { createRecognitionQrMatrix } from "@/lib/recognition-qr";
 import { RecognitionNoteButton } from "./recognition-note-button";
 
 const REPOSITORY = "anubhab7105/Assembly";
@@ -36,20 +36,59 @@ type BadgeRender = {
   verifyUrl: string;
 };
 
-async function verifyGitHub(login: string): Promise<Verification> {
+async function lookupGitHubProfile(login: string): Promise<Profile> {
   const profileResponse = await fetch(
     `https://api.github.com/users/${encodeURIComponent(login)}`,
     { headers: { Accept: "application/vnd.github+json" } },
   );
-  if (!profileResponse.ok) {
-    throw new Error(
-      profileResponse.status === 404
-        ? "GitHub username not found."
-        : "GitHub profile lookup failed. Please try again later.",
-    );
+  if (profileResponse.ok) {
+    return (await profileResponse.json()) as Profile;
   }
 
-  const profile = (await profileResponse.json()) as Profile;
+  if (profileResponse.status === 404) {
+    throw new Error("GitHub username not found.");
+  }
+
+  // When the unauthenticated core quota (60/hr) is exhausted, fall back to the
+  // separate user search endpoint so lookup still returns the account ID and login.
+  if (profileResponse.status === 403 || profileResponse.status === 429) {
+    const searchResponse = await fetch(
+      `https://api.github.com/search/users?q=${encodeURIComponent(`user:${login}`)}&per_page=1`,
+      { headers: { Accept: "application/vnd.github+json" } },
+    );
+    if (searchResponse.ok) {
+      const searchResult = (await searchResponse.json()) as {
+        items?: Array<{
+          id: number;
+          login: string;
+          avatar_url: string;
+          html_url: string;
+        }>;
+      };
+      const match = searchResult.items?.find(
+        (item) => item.login.toLowerCase() === login.toLowerCase(),
+      );
+      if (match) {
+        return {
+          id: match.id,
+          login: match.login,
+          name: null,
+          avatar_url: match.avatar_url,
+          html_url: match.html_url,
+        };
+      }
+      throw new Error("GitHub username not found.");
+    }
+    if (searchResponse.status === 403 || searchResponse.status === 429) {
+      throw new Error("GitHub API rate limit reached. Please wait a few minutes and try again.");
+    }
+  }
+
+  throw new Error("GitHub profile lookup failed. Please try again later.");
+}
+
+async function verifyGitHub(login: string): Promise<Verification> {
+  const profile = await lookupGitHubProfile(login);
   const query = `repo:${REPOSITORY} is:pr is:merged author:${profile.login} base:main`;
   const prsResponse = await fetch(
     `https://api.github.com/search/issues?q=${encodeURIComponent(query)}&per_page=1`,
@@ -94,32 +133,47 @@ function roundedRect(
 function certificatePalette(tier: ContributorRecognitionTier) {
   const palettes = {
     diamond: {
-      light: "#a8ecff",
-      mid: "#38b6ff",
-      shadow: "#1688ee",
-      dark: "#155bc4",
+      light: "#9fe5ff",
+      mid: "#39a5ff",
+      shadow: "#1d77ef",
+      dark: "#1352c4",
+      label: "#4c8de6",
+      wave: "#2aa7f7",
     },
     gold: {
-      light: "#fff1a5",
-      mid: "#f4c63f",
-      shadow: "#d99a0b",
-      dark: "#a96d08",
+      light: "#fff1a0",
+      mid: "#f0bd34",
+      shadow: "#c98910",
+      dark: "#8e5904",
+      label: "#dfb247",
+      wave: "#f0be35",
     },
     bronze: {
-      light: "#e7bd7c",
-      mid: "#aa6c18",
-      shadow: "#8d5017",
-      dark: "#68390f",
+      light: "#f0c7a4",
+      mid: "#b37346",
+      shadow: "#8a4e28",
+      dark: "#562d13",
+      label: "#b06d38",
+      wave: "#a66920",
     },
     silver: {
-      light: "#f0f0f0",
-      mid: "#b4b4b4",
-      shadow: "#92979d",
-      dark: "#696e74",
+      light: "#f3f4f6",
+      mid: "#a6abb3",
+      shadow: "#747a82",
+      dark: "#484d54",
+      label: "#9ea4ad",
+      wave: "#a8adb5",
     },
   } satisfies Record<
     ContributorRecognitionTier["id"],
-    { light: string; mid: string; shadow: string; dark: string }
+    {
+      light: string;
+      mid: string;
+      shadow: string;
+      dark: string;
+      label: string;
+      wave: string;
+    }
   >;
 
   return palettes[tier.id];
@@ -267,7 +321,7 @@ function drawDiamondGem(
   // Crown facets catch the light around the central table.
   fillFacet(context, [left, topLeft, girdleCenter], palette.light, palette.mid);
   fillFacet(context, [topLeft, tableLeft, girdleCenter], palette.light, palette.shadow);
-  fillFacet(context, [tableLeft, tableRight, girdleCenter], "#e9fbff", palette.mid);
+  fillFacet(context, [tableLeft, tableRight, girdleCenter], "#bcecff", palette.mid);
   fillFacet(context, [tableRight, topRight, girdleCenter], palette.mid, palette.shadow);
   fillFacet(context, [topRight, right, girdleCenter], palette.light, palette.dark);
 
@@ -286,8 +340,8 @@ function drawDiamondGem(
   context.lineTo(...right);
   context.lineTo(...point);
   context.closePath();
-  context.strokeStyle = "rgba(255, 255, 255, 0.72)";
-  context.lineWidth = 1.8;
+  context.strokeStyle = "rgba(255, 255, 255, 0.35)";
+  context.lineWidth = 1.2;
   context.stroke();
 
   context.beginPath();
@@ -301,8 +355,8 @@ function drawDiamondGem(
   context.lineTo(...girdleCenter);
   context.moveTo(...topRight);
   context.lineTo(...girdleCenter);
-  context.strokeStyle = "rgba(255, 255, 255, 0.42)";
-  context.lineWidth = 1.25;
+  context.strokeStyle = "rgba(255, 255, 255, 0.28)";
+  context.lineWidth = 1.0;
   context.stroke();
 }
 
@@ -312,14 +366,14 @@ function drawCertificateEmblem(
 ) {
   if (tier.id === "diamond") {
     context.save();
-    context.translate(600, 398);
-    context.scale(0.92, 0.92);
+    context.translate(600, 386);
+    context.scale(1.16, 1.16);
     context.translate(-600, -315);
     drawDiamondGem(context, 600, 315, tier);
     context.restore();
   } else {
     context.save();
-    context.translate(600, 370);
+    context.translate(600, 386);
     context.scale(1.2, 1.15);
     context.translate(-600, -315);
     drawFivePointStar(context, 600, 315, tier);
@@ -344,13 +398,13 @@ async function renderBadge(
   verifyUrl.searchParams.set("id", id);
   verifyUrl.searchParams.set("count", String(merged));
 
-  // The dimensions follow the portrait proportions of the supplied certificate.
   const canvas = document.createElement("canvas");
   canvas.width = 1200;
   canvas.height = 1470;
   const context = canvas.getContext("2d");
   if (!context) throw new Error("PNG generation is not supported in this browser.");
   const assemblyLogo = await loadAssemblyLogo();
+  const palette = certificatePalette(tier);
 
   context.save();
   roundedRect(context, 0, 0, canvas.width, canvas.height, 42);
@@ -358,78 +412,75 @@ async function renderBadge(
   context.fill();
   context.clip();
 
-  // Pale-blue recognition header and clean white details area.
-  context.fillStyle = "#eaf2fb";
-  context.fillRect(0, 0, canvas.width, 770);
+  // Soft pale-blue header smoothly fading into pure white.
+  const topGradient = context.createLinearGradient(0, 0, 0, 860);
+  topGradient.addColorStop(0, "#edf2f9");
+  topGradient.addColorStop(0.62, "#edf2f9");
+  topGradient.addColorStop(1, "#ffffff");
+  context.fillStyle = topGradient;
+  context.fillRect(0, 0, canvas.width, 860);
 
-  // Match the larger dotted A and serif wordmark proportions in the reference.
-  context.drawImage(assemblyLogo, 42, 38, 88, 88);
-  context.fillStyle = "#101820";
+  // Top-left dotted A and Assembly serif wordmark + tagline.
+  context.drawImage(assemblyLogo, 54, 48, 86, 86);
+  context.fillStyle = "#111111";
   context.textAlign = "left";
-  context.font = "700 44px Georgia, serif";
-  context.fillText("SSEMBLY", 145, 96);
-  context.font = "700 16px Arial, sans-serif";
-  context.fillText("Let intelligence challenge itself", 148, 126);
+  context.font = "700 46px Georgia, serif";
+  context.fillText("SSEMBLY", 142, 102);
+  context.font = "600 17px Arial, sans-serif";
+  context.fillText("Let intelligence challenge itself", 144, 130);
 
-  context.textAlign = "right";
-  context.font = "700 16px Arial, sans-serif";
-  context.fillText("For the Devs, By the Devs", 1150, 76);
+  // Top-right QR verification code (no border or white box, directly over the pale-blue top background).
+  const qrBoxSize = 152;
+  const qrBoxX = 994;
+  const qrBoxY = 52;
+  const qrMatrix = createRecognitionQrMatrix(verifyUrl.toString());
+  const qrQuietZone = 2;
+  const qrTotalModules = qrMatrix.length + qrQuietZone * 2;
+  const qrModuleSize = Math.max(1, Math.floor(qrBoxSize / qrTotalModules));
+  const qrRenderedSize = qrTotalModules * qrModuleSize;
+  const qrOriginX = qrBoxX + Math.floor((qrBoxSize - qrRenderedSize) / 2);
+  const qrOriginY = qrBoxY + Math.floor((qrBoxSize - qrRenderedSize) / 2);
+  context.fillStyle = "#08111d";
+  for (let row = 0; row < qrMatrix.length; row += 1) {
+    for (let column = 0; column < qrMatrix.length; column += 1) {
+      if (qrMatrix[row][column]) {
+        context.fillRect(
+          qrOriginX + (column + qrQuietZone) * qrModuleSize,
+          qrOriginY + (row + qrQuietZone) * qrModuleSize,
+          qrModuleSize,
+          qrModuleSize,
+        );
+      }
+    }
+  }
 
+  // Centered recognition title, tier emblem, and subtitle.
   context.textAlign = "center";
-  context.fillStyle = "#111827";
-  context.font = "700 25px Arial, sans-serif";
-  context.fillText("A NOTE OF RECOGNITION", 600, 215);
+  context.fillStyle = "#111111";
+  context.font = "700 26px Georgia, serif";
+  context.fillText("A NOTE OF RECOGNITION", 600, 218);
 
   drawCertificateEmblem(context, tier);
 
-  context.fillStyle = "#111111";
-  context.font = "800 46px Arial, sans-serif";
-  context.fillText("CONTRIBUTOR", 600, 600);
-
-  context.fillStyle = "#252a31";
-  context.font = "italic 22px Arial, sans-serif";
+  context.fillStyle = "#161616";
+  context.font = "italic 500 24px Georgia, serif";
   context.fillText(
-    "For making Assembly better through meaningful, merged contributions",
+    "For making Assembly better through meaningful contributions",
     600,
-    650,
+    588,
     1080,
   );
 
-  // Contributor and verification details mirror the supplied certificate fields.
-  context.textAlign = "left";
+  // Presentation heading, script recipient name, and tier label.
   context.fillStyle = "#111111";
-  context.font = "700 23px Arial, sans-serif";
-  context.fillText("GitHub: " + profile.login, 52, 842);
-  context.fillText(
-    "Issued: " + new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date()),
-    52,
-    882,
-  );
-  context.fillText("No. of PR(s) Merged: " + merged, 52, 922);
-  context.fillText("Repo: anubhab7105/Assembly", 52, 962);
-
-  const qrSize = 116;
-  const qrX = 1020;
-  const qrY = 852;
-  context.textAlign = "center";
-  context.fillStyle = "#111111";
-  context.font = "700 17px Arial, sans-serif";
-  context.fillText("SCAN TO VERIFY", qrX + qrSize / 2, 835);
-  drawRecognitionQr(context, verifyUrl.toString(), qrX, qrY, qrSize);
-  context.strokeStyle = "#111111";
-  context.lineWidth = 2;
-  context.strokeRect(qrX, qrY, qrSize, qrSize);
-
-  context.textAlign = "center";
-  context.fillStyle = "#111111";
-  context.font = "700 25px Arial, sans-serif";
-  context.fillText("This recognition is presented to", 600, 1112);
+  context.font = "700 28px Georgia, serif";
+  context.fillText("This recognition is presented to", 600, 746);
 
   const displayName = name.trim().slice(0, 48);
   const nameFontFamily =
     getComputedStyle(document.documentElement).getPropertyValue("--font-dancing-script").trim() ||
     '"Dancing Script", cursive';
-  let nameFontSize = 94;
+  let nameFontSize = 98;
   const nameFontWeight = 500;
   if (document.fonts?.load) {
     try {
@@ -442,22 +493,37 @@ async function renderBadge(
   context.fillStyle = "#080808";
   context.textAlign = "center";
   context.font = `${nameFontWeight} ${nameFontSize}px ${nameFontFamily}`;
-  while (context.measureText(displayName).width > 1080 && nameFontSize > 38) {
+  while (context.measureText(displayName).width > 1040 && nameFontSize > 38) {
     nameFontSize -= 1;
     context.font = `${nameFontWeight} ${nameFontSize}px ${nameFontFamily}`;
   }
-  context.fillText(displayName, 600, 1220, 1080);
+  context.fillText(displayName, 600, 858, 1040);
 
-  const palette = certificatePalette(tier);
-  context.fillStyle = palette.mid;
-  context.font = "700 25px Arial, sans-serif";
-  context.fillText(tier.name.toUpperCase() + " CONTRIBUTOR", 600, 1272);
+  context.fillStyle = palette.label;
+  context.font = "700 24px Georgia, serif";
+  context.fillText(tier.name.toUpperCase() + " CONTRIBUTOR", 600, 926);
 
-  // The reference uses a substantial tier-coloured sweep over a solid black footer.
+  // Two-column metadata block matching the reference layout.
+  const issuedDate = new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date());
+  context.textAlign = "left";
+  context.fillStyle = "#111111";
+  context.font = "700 24px Georgia, serif";
+  context.fillText("GitHub: " + profile.login, 58, 1048, 660);
+  context.fillText("Repo: anubhab7105/Assembly", 58, 1102, 660);
+  context.fillText("No. of PR(s) Merged: " + merged, 768, 1048, 380);
+  context.fillText("Issued: " + issuedDate, 768, 1102, 380);
+
+  // Bottom community motto above the dual-curve footer wave.
+  context.textAlign = "center";
+  context.fillStyle = "#111111";
+  context.font = "700 19px Georgia, serif";
+  context.fillText("“For The Developers, By The Developers”", 600, 1212);
+
+  // Tier-colored dual swoosh layered over a solid black wave footer.
   context.beginPath();
-  context.moveTo(0, 1258);
-  context.bezierCurveTo(260, 1318, 470, 1360, 710, 1362);
-  context.bezierCurveTo(930, 1364, 1090, 1238, 1200, 1198);
+  context.moveTo(0, 1300);
+  context.bezierCurveTo(220, 1380, 380, 1392, 490, 1366);
+  context.bezierCurveTo(720, 1366, 980, 1326, 1200, 1204);
   context.lineTo(1200, 1470);
   context.lineTo(0, 1470);
   context.closePath();
@@ -465,30 +531,23 @@ async function renderBadge(
   context.fill();
 
   context.beginPath();
-  context.moveTo(0, 1258);
-  context.bezierCurveTo(260, 1318, 470, 1360, 710, 1362);
-  context.bezierCurveTo(930, 1364, 1090, 1238, 1200, 1198);
-  context.lineTo(1200, 1234);
-  context.bezierCurveTo(1090, 1275, 930, 1400, 710, 1400);
-  context.bezierCurveTo(470, 1398, 260, 1357, 0, 1298);
+  context.moveTo(0, 1236);
+  context.bezierCurveTo(260, 1324, 520, 1386, 830, 1408);
+  context.bezierCurveTo(500, 1432, 240, 1386, 0, 1300);
   context.closePath();
-  context.fillStyle = palette.mid;
+  context.fillStyle = palette.wave;
   context.fill();
 
   context.beginPath();
-  context.moveTo(430, 1384);
-  context.bezierCurveTo(580, 1398, 730, 1406, 900, 1386);
-  context.strokeStyle = "#050505";
-  context.lineWidth = 12;
-  context.stroke();
+  context.moveTo(359, 1338);
+  context.bezierCurveTo(580, 1386, 940, 1315, 1200, 1166);
+  context.lineTo(1200, 1206);
+  context.bezierCurveTo(960, 1344, 680, 1378, 490, 1366);
+  context.lineTo(420, 1386);
+  context.closePath();
+  context.fillStyle = palette.wave;
+  context.fill();
 
-  context.restore();
-
-  context.save();
-  roundedRect(context, 1, 1, canvas.width - 2, canvas.height - 2, 42);
-  context.strokeStyle = "#dfe6ee";
-  context.lineWidth = 2;
-  context.stroke();
   context.restore();
 
   return {

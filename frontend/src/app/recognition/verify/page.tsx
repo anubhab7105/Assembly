@@ -43,12 +43,29 @@ export default function VerifyRecognitionPage() {
       }
 
       try {
+        let profile: { id: number; login: string } | null = null;
         const profileResponse = await fetch(
           `https://api.github.com/users/${encodeURIComponent(login)}`,
           { headers: { Accept: "application/vnd.github+json" } },
         );
-        if (!profileResponse.ok) throw new Error("GitHub profile could not be found.");
-        const profile = (await profileResponse.json()) as { id: number; login: string };
+        if (profileResponse.ok) {
+          profile = (await profileResponse.json()) as { id: number; login: string };
+        } else if (profileResponse.status === 403 || profileResponse.status === 429) {
+          const searchResponse = await fetch(
+            `https://api.github.com/search/users?q=${encodeURIComponent(`user:${login}`)}&per_page=1`,
+            { headers: { Accept: "application/vnd.github+json" } },
+          );
+          if (searchResponse.ok) {
+            const searchResult = (await searchResponse.json()) as {
+              items?: Array<{ id: number; login: string }>;
+            };
+            profile =
+              searchResult.items?.find(
+                (item) => item.login.toLowerCase() === login.toLowerCase(),
+              ) ?? null;
+          }
+        }
+        if (!profile) throw new Error("GitHub profile could not be found.");
 
         const query = `repo:anubhab7105/Assembly is:pr is:merged author:${profile.login} base:main`;
         const prsResponse = await fetch(

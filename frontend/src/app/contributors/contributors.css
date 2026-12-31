@@ -10,6 +10,14 @@
   font-family: "Schibsted Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
+.overflow-y-auto:has(> .assembly-contributors-page) {
+  scrollbar-color: rgba(243, 240, 231, 0.24) #07111d;
+}
+
+.overflow-y-auto:has(> .assembly-contributors-page)::-webkit-scrollbar-track {
+  background: #07111d;
+}
+
 .assembly-contributors-page .assembly-landing-header:not(.is-scrolled) .assembly-wordmark,
 .assembly-contributors-page .assembly-landing-header:not(.is-scrolled) .assembly-wordmark .assembly-wordmark-dotted-a {
   color: #fff !important;
