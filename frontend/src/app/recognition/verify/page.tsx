@@ -22,8 +22,20 @@ export default function VerifyRecognitionPage() {
       const login = params.get("user") || "";
       const badgeId = params.get("id") || "";
       const issuedCount = Number(params.get("count") || "0");
+      const badgeIdMatch = /^ASM-([1-9]\\d*)-([1-9]\\d*)$/.exec(badgeId);
+      const accountId = badgeIdMatch ? Number(badgeIdMatch[1]) : Number.NaN;
+      const badgeCount = badgeIdMatch ? Number(badgeIdMatch[2]) : Number.NaN;
 
-      if (!login || !badgeId || !Number.isInteger(issuedCount) || issuedCount < 1) {
+      if (
+        !login ||
+        !badgeIdMatch ||
+        !Number.isSafeInteger(accountId) ||
+        accountId < 1 ||
+        !Number.isSafeInteger(badgeCount) ||
+        badgeCount !== issuedCount ||
+        !Number.isSafeInteger(issuedCount) ||
+        issuedCount < 1
+      ) {
         await Promise.resolve();
         if (active) {
           setState("invalid");
@@ -45,27 +57,18 @@ export default function VerifyRecognitionPage() {
       try {
         let profile: { id: number; login: string } | null = null;
         const profileResponse = await fetch(
-          `https://api.github.com/users/${encodeURIComponent(login)}`,
+          `https://api.github.com/user/${accountId}`,
           { headers: { Accept: "application/vnd.github+json" } },
         );
         if (profileResponse.ok) {
           profile = (await profileResponse.json()) as { id: number; login: string };
+        } else if (profileResponse.status === 404) {
+          throw new Error("GitHub account could not be found.");
         } else if (profileResponse.status === 403 || profileResponse.status === 429) {
-          const searchResponse = await fetch(
-            `https://api.github.com/search/users?q=${encodeURIComponent(`user:${login}`)}&per_page=1`,
-            { headers: { Accept: "application/vnd.github+json" } },
-          );
-          if (searchResponse.ok) {
-            const searchResult = (await searchResponse.json()) as {
-              items?: Array<{ id: number; login: string }>;
-            };
-            profile =
-              searchResult.items?.find(
-                (item) => item.login.toLowerCase() === login.toLowerCase(),
-              ) ?? null;
-          }
+          throw new Error("GitHub API rate limit reached. Please try again later.");
+        } else {
+          throw new Error("GitHub account lookup is temporarily unavailable.");
         }
-        if (!profile) throw new Error("GitHub profile could not be found.");
 
         const query = `repo:anubhab7105/Assembly is:pr is:merged author:${profile.login} base:main`;
         const prsResponse = await fetch(
