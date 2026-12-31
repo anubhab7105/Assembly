@@ -362,6 +362,81 @@ describe("LinkedIn recognition sharing", () => {
     expect(screen.queryByLabelText("Prepared LinkedIn caption")).toBeNull();
     expect(getContributionLookups()).toBe(2);
   });
+
+  it("does not download a badge when its refresh completes after unmount", async () => {
+    cleanupBadgeEnvironment = stubBadgeEnvironment();
+    const delayedProfile = deferred<Response>();
+    let profileLookups = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/users/alice") {
+        profileLookups += 1;
+        return profileLookups === 1 ? jsonResponse(alice) : delayedProfile.promise;
+      }
+      if (url.pathname === "/search/issues") {
+        return jsonResponse({ total_count: 2, incomplete_results: false });
+      }
+      throw new Error("Unexpected GitHub API request: " + url.toString());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { unmount } = render(<RecognitionClient />);
+    fireEvent.change(screen.getByLabelText("Your GitHub username"), {
+      target: { value: "alice" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Download my Bronze badge" }));
+    await waitFor(() => expect(profileLookups).toBe(2));
+
+    unmount();
+    delayedProfile.resolve(jsonResponse(alice));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  });
+
+  it("does not download or redirect a pending share after unmount", async () => {
+    cleanupBadgeEnvironment = stubBadgeEnvironment();
+    const delayedProfile = deferred<Response>();
+    let profileLookups = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/users/alice") {
+        profileLookups += 1;
+        return profileLookups === 1 ? jsonResponse(alice) : delayedProfile.promise;
+      }
+      if (url.pathname === "/search/issues") {
+        return jsonResponse({ total_count: 2, incomplete_results: false });
+      }
+      throw new Error("Unexpected GitHub API request: " + url.toString());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const popupLocation = { href: "" };
+    const openedWindow = {
+      opener: null,
+      closed: false,
+      location: popupLocation,
+      close: vi.fn(),
+    } as unknown as Window;
+    vi.spyOn(window, "open").mockReturnValue(openedWindow);
+
+    const { unmount } = render(<RecognitionClient />);
+    fireEvent.change(screen.getByLabelText("Your GitHub username"), {
+      target: { value: "alice" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Share on LinkedIn" }));
+    await waitFor(() => expect(profileLookups).toBe(2));
+
+    unmount();
+    delayedProfile.resolve(jsonResponse(alice));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    expect(openedWindow.close).toHaveBeenCalled();
+    expect(popupLocation.href).toBe("");
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  });
 });
 
 
