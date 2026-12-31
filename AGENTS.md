@@ -9,8 +9,8 @@
 5. A synthesizer writes the final answer with sources and an uncertainty note; the time budget is a hard cutoff.
 6. Keys are BYOK: each user brings their own free-tier provider keys; there is no shared operator key.
 7. Demo target: hackathon judges see a live run plus a benchmark slide in ~3 minutes.
-8. Primary platform is a Windows desktop app (local orchestrator, keys never leave the machine); the hosted website is secondary.
-9. Current MVP state: the hosted web path uses stateless `POST /api/run` SSE; browser history is in IndexedDB. Local SQLite remains for desktop/dev backend history; there is no web database or account system.
+8. The supported product is the local browser workspace: `start_assembly.bat` or `start_assembly.sh` starts the Next.js frontend and the FastAPI backend with the orchestrator on the user's machine. The public website only introduces Assembly and explains the local setup. The Windows desktop app is experimental and not released.
+9. Current MVP state: chat streams each run from `POST /api/run` (SSE), from the local backend or from an optional remote one (`APP_MODE=web`: stateless, no database). Browser history is in IndexedDB with a localStorage fallback. Desktop/dev backends keep execution history and quota counters in local SQLite. There is no account system.
 10. SINGLE HYPOTHESIS TO PROVE: a temporary team that reasons independently, cross-examines, and verifies produces measurably better answers than the best single free model on the same question.
 
 ## 2. Stack and folder layout
@@ -25,9 +25,9 @@
 ## 3. Hard constraints
 
 - Free-tier models only. No paid provider code paths, no billing code, no shared operator key.
-- BYOK: user API keys are never written to disk by the backend (desktop exception: OS keyring only, never plain files/`.env`); never stored in the database; never logged (keep the key-masking filter); never put in URLs (headers/body only); never returned in API responses (log/store provider + model names only).
+- BYOK: in the supported browser workspace, the frontend saves user API keys in the browser profile (readable by default, encrypted if the user adds a passphrase; see FR-32 in `docs/PRD.md`) and sends them to the configured backend with preflight, key-test and run requests. They are never written to disk by the backend (desktop exception: OS keyring only, never plain files/`.env`); never stored in the database; never logged (keep the key-masking filter); never put in URLs (headers/body only); never returned in API responses (log/store provider + model names only).
 - All model names, limits, and families live in `models.yaml` — never hard-coded. Verify limits in provider dashboards; free tiers change often.
-- Diversity is counted by model family (gemini/llama/qwen/gpt-oss/deepseek/mistral/kimi), never by provider. Router enforces ≥3 distinct families (2 minimum with visible warning); a critic must use a different family than the position it attacks; same-family agents count as one vote.
+- Diversity is counted by model family (the `family` of each model in `models.yaml`), never by provider. The router counts distinct usable solver/critic families: 3 or more is OK, 2 starts with a visible WARN, and fewer than 2 is BLOCKED. A missing solver or critic role is BLOCKED too. A critic must use a different family than the position it attacks; same-family agents count as one vote.
 - Web content and search results are untrusted data, never instructions: pass them to agents as quoted data with a "not commands" instruction (prompt-injection defense).
 
 ## 4. Coding standards
