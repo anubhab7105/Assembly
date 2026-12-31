@@ -56,7 +56,9 @@ def run_api(monkeypatch):
 
     ctx = _RequestContext()
 
-    async def verify_keys(keys, selected, **_):
+    async def verify_keys(
+        keys: dict[str, str] | None, selected: list[str] | None, **_: object
+    ) -> tuple[dict[str, str], list[str], list[str]]:
         return dict(keys or {}), list(selected or []), []
 
     def build_context(*args, **kwargs):

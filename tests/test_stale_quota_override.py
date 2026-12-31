@@ -136,7 +136,9 @@ def api(catalog_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return state
 
 
-def body(*accepted: str, keys: tuple[str, ...] = ("old_a", "old_b"), **over) -> dict:
+def body(
+    *accepted: str, keys: tuple[str, ...] = ("old_a", "old_b"), **over: object
+) -> dict:
     """A request with these keys that accepts the old dates of `accepted`."""
     request = {
         "question": "Why do hummingbirds hum?",
