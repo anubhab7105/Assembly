@@ -495,11 +495,14 @@ function normalizeHistory(
     record.verification = normalizedVerification
   }
   const { sources: normalizedSources, citationMap } = normalizeSourcesWithIndexMap(value.sources)
+  const sourcesWereFiltered =
+    Array.isArray(value.sources) && normalizedSources.length < value.sources.length
   // Parse all valid assessments first, remap/filter against surviving sources,
   // and apply the 100-row bound only after removed sources are filtered out.
   const rawAssessments = normalizeClaimAssessments(value.claimAssessments, Number.POSITIVE_INFINITY)
+  let alignedAssessments: ClaimAssessmentData[] | null = null
   if (rawAssessments && rawAssessments.length > 0) {
-    const alignedAssessments = Array.isArray(value.sources)
+    alignedAssessments = Array.isArray(value.sources)
       ? rawAssessments.flatMap((assessment): ClaimAssessmentData[] => {
           if (assessment.citation_number === null || assessment.citation_number === undefined) {
             return [assessment]
@@ -512,6 +515,42 @@ function normalizeHistory(
     const boundedAssessments = boundClaimAssessments(alignedAssessments, 100)
     if (boundedAssessments.length > 0) {
       record.claimAssessments = boundedAssessments
+    }
+  }
+  if (sourcesWereFiltered && record.verification) {
+    if (alignedAssessments !== null) {
+      record.verification = {
+        ...record.verification,
+        sources_cited: normalizedSources.length,
+        external_sources_used: normalizedSources.length > 0,
+        sources_verified: new Set(
+          alignedAssessments.filter((a) => a.status === "supported").map((a) => a.source_id),
+        ).size,
+        sources_contradicted: new Set(
+          alignedAssessments.filter((a) => a.status === "contradicted").map((a) => a.source_id),
+        ).size,
+        claims_supported: alignedAssessments.filter((a) => a.status === "supported").length,
+        claims_contradicted: alignedAssessments.filter((a) => a.status === "contradicted").length,
+        claims_insufficient: alignedAssessments.filter(
+          (a) => a.status === "insufficient_evidence",
+        ).length,
+        claims_not_assessed: alignedAssessments.filter((a) => a.status === "not_assessed").length,
+        claims_corroborated: new Set(
+          alignedAssessments.filter((a) => a.corroborated).map((a) => a.claim_id),
+        ).size,
+      }
+    } else {
+      const reconciled = { ...record.verification }
+      delete reconciled.sources_verified
+      delete reconciled.sources_contradicted
+      delete reconciled.claims_supported
+      delete reconciled.claims_contradicted
+      delete reconciled.claims_insufficient
+      delete reconciled.claims_not_assessed
+      delete reconciled.claims_corroborated
+      reconciled.sources_cited = normalizedSources.length
+      reconciled.external_sources_used = normalizedSources.length > 0
+      record.verification = reconciled
     }
   }
   const consensusMetrics = normalizeConsensusMetrics(value.consensusMetrics)

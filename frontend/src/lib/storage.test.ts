@@ -1380,4 +1380,54 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(merged?.verification?.claims_supported).toBe(1)
     expect(merged?.claimAssessments).toBeUndefined()
   })
+
+  it("reconciles verification totals when source normalization removes invalid sources", async () => {
+    const store = new BrowserStorage()
+    await store.saveHistory({
+      ...baseRecord,
+      id: "reconcile-filtered-sources",
+      sources: [
+        { id: "bad", url: "javascript:alert(1)", title: "Bad" },
+        { id: "good", url: "https://beta.example/doc", title: "Beta" },
+      ],
+      verification: {
+        agents: 3,
+        sources_cited: 2,
+        sources_verified: 1,
+        sources_contradicted: 0,
+        claims_supported: 1,
+        claims_contradicted: 0,
+        claims_insufficient: 0,
+        claims_not_assessed: 1,
+        claims_corroborated: 0,
+      },
+      claimAssessments: [
+        {
+          claim_id: "claim-1",
+          claim: "Claim on invalid source",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "supported",
+          reason: "Invalid source.",
+          corroborated: false,
+        },
+        {
+          claim_id: "claim-2",
+          claim: "Unassessed claim on valid source",
+          source_id: "pool-2",
+          citation_number: 2,
+          status: "not_assessed",
+          reason: "Not assessed.",
+          corroborated: false,
+        },
+      ],
+    })
+
+    const saved = await store.getHistory("reconcile-filtered-sources")
+    expect(saved?.sources?.map((s) => s.url)).toEqual(["https://beta.example/doc"])
+    expect(saved?.verification?.sources_cited).toBe(1)
+    expect(saved?.verification?.sources_verified).toBe(0)
+    expect(saved?.verification?.claims_supported).toBe(0)
+    expect(saved?.verification?.claims_not_assessed).toBe(1)
+  })
 })
