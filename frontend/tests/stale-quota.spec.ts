@@ -246,23 +246,34 @@ test.describe("Outdated quota limits", () => {
     await expect(note).toBeVisible()
     await expectBlocked(page)
 
-    // A launch of this chat ends after the user accepted them for the other one.
-    let answer = () => {}
-    const waiting = new Promise<void>((resolve) => { answer = resolve })
-    await page.route("**/api/preflight", async (route) => {
-      await waiting
-      await route.fulfill({ json: { feasible: false, explanation: "The key of groq was rejected." } })
-    }, { times: 1 })
+    // A launch of one chat ends after the user accepted them for the other one.
     await accept(page)
     await question(page).fill("And what about bees?")
-    await start(page).click()
-    await page.getByRole("link", { name: "Why do owls fly quietly?" }).click()
-    await expect(accepted(page)).toHaveCount(0)
-    await accept(page)
-    answer()
-    await expect(page.getByText("Not feasible: The key of groq was rejected.")).toBeVisible()
-    await expect(accepted(page)).toBeVisible()
-    await expect(start(page)).toBeEnabled()
+    for (const { opened, plan } of [
+      { opened: "Why do owls fly quietly?", plan: { feasible: false, explanation: "The key of groq was rejected." } },
+      { opened: "Why do hummingbirds hum?", plan: { feasible: true, feasible_tier: 3, explanation: "Only three minutes fit." } },
+    ]) {
+      let answer = () => {}
+      const waiting = new Promise<void>((resolve) => { answer = resolve })
+      await page.route("**/api/preflight", async (route) => {
+        await waiting
+        await route.fulfill({ json: plan })
+      }, { times: 1 })
+      await start(page).click()
+      await page.getByRole("link", { name: opened }).click()
+      await expect(accepted(page)).toHaveCount(0)
+      await accept(page)
+      answer()
+      if (plan.feasible) {
+        const smaller = page.getByRole("dialog", { name: "Use a smaller investigation plan?" })
+        await smaller.getByRole("button", { name: "Cancel" }).click()
+        await expect(smaller).toHaveCount(0)
+      } else {
+        await expect(page.getByText("Not feasible: The key of groq was rejected.")).toBeVisible()
+      }
+      await expect(accepted(page)).toBeVisible()
+      await expect(start(page)).toBeEnabled()
+    }
     expect(sent.run).toHaveLength(1)
   })
 

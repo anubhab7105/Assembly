@@ -216,6 +216,8 @@ function ChatWorkspaceContent() {
     tier: number
     requested: number
     explanation: string
+    /** The outdated limits this launch was started with. */
+    acceptedQuota: AcceptedQuota
   } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const threadEndRef = useRef<HTMLDivElement>(null)
@@ -810,6 +812,7 @@ function ChatWorkspaceContent() {
           tier: feasibleTier,
           requested: requestedTier,
           explanation: preflight.explanation ?? "Your available provider capacity supports a different plan.",
+          acceptedQuota,
         })
         setStatus(makeChatStatus(
           acceptedProposalIsStale
@@ -1266,7 +1269,8 @@ function ChatWorkspaceContent() {
 
   const cancelTierConfirmation = () => {
     setPendingTierConfirmation(null)
-    setAcceptedQuota(NOTHING_ACCEPTED)
+    // The question can come up over another chat, where the user has accepted them again.
+    setAcceptedQuota((current) => (current === pendingTierConfirmation?.acceptedQuota ? NOTHING_ACCEPTED : current))
   }
 
   const vaultLocked = vaultStatus === "locked" || vaultStatus === "legacy"
