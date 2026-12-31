@@ -578,14 +578,14 @@ function ChatWorkspaceContent() {
       }
       if (file.size > MAX_FILE_BYTES) {
         setStatus(
-          makeChatStatus(`${file.name}: file exceeds the 256 KiB per-file limit.`, "warning"),
+          makeChatStatus(`${file.name}: file exceeds the 10 MiB per-file limit.`, "warning"),
         )
         continue
       }
       total += file.size
       if (total > MAX_TOTAL_BYTES) {
         total -= file.size
-        setStatus(makeChatStatus("Attachments exceed the 384 KiB combined limit.", "warning"))
+        setStatus(makeChatStatus("Attachments exceed the 50 MiB combined limit.", "warning"))
         continue
       }
       try {
