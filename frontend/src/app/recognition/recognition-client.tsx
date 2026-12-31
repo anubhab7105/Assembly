@@ -1,5 +1,6 @@
 "use client";
 
+import NextImage from "next/image";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
@@ -785,7 +786,13 @@ export function RecognitionClient() {
         <section className="recognition-panel recognition-results" aria-live="polite">
           <div className="recognition-results-heading">
             <div className="recognition-profile">
-              <img src={result.profile.avatar_url} alt="" width="58" height="58" />
+              <NextImage
+                src={result.profile.avatar_url}
+                alt=""
+                width={58}
+                height={58}
+                unoptimized
+              />
               <div>
                 <strong>{result.profile.login}</strong>
                 <span>GitHub account ID · {result.profile.id}</span>
