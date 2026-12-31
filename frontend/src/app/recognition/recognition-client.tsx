@@ -286,78 +286,64 @@ function drawDiamondGem(
   tier: ContributorRecognitionTier,
 ) {
   const palette = certificatePalette(tier);
-  const topLeft: [number, number] = [centerX - 74, centerY - 88];
-  const tableLeft: [number, number] = [centerX - 36, centerY - 88];
-  const tableRight: [number, number] = [centerX + 36, centerY - 88];
-  const topRight: [number, number] = [centerX + 74, centerY - 88];
-  const left: [number, number] = [centerX - 126, centerY - 12];
-  const right: [number, number] = [centerX + 126, centerY - 12];
-  const girdleCenter: [number, number] = [centerX, centerY - 12];
-  const point: [number, number] = [centerX, centerY + 104];
+  const yTop = centerY - 88;
+  const yGirdle = centerY - 26;
+  const yPoint = centerY + 106;
 
-  // A compact brilliant-cut outline: flat table, sloped crown, and pointed pavilion.
+  const topLeft: [number, number] = [centerX - 74, yTop];
+  const topCenter: [number, number] = [centerX, yTop];
+  const topRight: [number, number] = [centerX + 74, yTop];
+  const left: [number, number] = [centerX - 126, yGirdle];
+  const gLeft: [number, number] = [centerX - 44, yGirdle];
+  const gRight: [number, number] = [centerX + 44, yGirdle];
+  const right: [number, number] = [centerX + 126, yGirdle];
+  const point: [number, number] = [centerX, yPoint];
+
+  // Fill the base silhouette so adjacent facets have zero subpixel seams.
   context.beginPath();
   context.moveTo(...left);
   context.lineTo(...topLeft);
-  context.lineTo(...tableLeft);
-  context.lineTo(...tableRight);
   context.lineTo(...topRight);
   context.lineTo(...right);
   context.lineTo(...point);
   context.closePath();
-
-  const base = context.createLinearGradient(
-    centerX - 126,
-    centerY - 88,
-    centerX + 126,
-    centerY + 104,
-  );
-  base.addColorStop(0, palette.light);
-  base.addColorStop(0.48, palette.mid);
-  base.addColorStop(1, palette.dark);
-  context.fillStyle = base;
+  context.fillStyle = palette.mid;
   context.fill();
 
-  // Crown facets catch the light around the central table.
-  fillFacet(context, [left, topLeft, girdleCenter], palette.light, palette.mid);
-  fillFacet(context, [topLeft, tableLeft, girdleCenter], palette.light, palette.shadow);
-  fillFacet(context, [tableLeft, tableRight, girdleCenter], "#bcecff", palette.mid);
-  fillFacet(context, [tableRight, topRight, girdleCenter], palette.mid, palette.shadow);
-  fillFacet(context, [topRight, right, girdleCenter], palette.light, palette.dark);
-
-  // Pavilion facets converge cleanly at the culet.
-  fillFacet(context, [left, girdleCenter, point], palette.mid, palette.dark);
-  fillFacet(context, [girdleCenter, right, point], palette.shadow, palette.dark);
-  fillFacet(context, [tableLeft, girdleCenter, point], palette.mid, palette.shadow);
-  fillFacet(context, [girdleCenter, tableRight, point], palette.light, palette.dark);
+  // Crown: 5 clean W-zigzag facets from left to right.
+  fillFacet(context, [left, topLeft, gLeft], "#44b3ff", "#1784f5");
+  fillFacet(context, [topLeft, topCenter, gLeft], "#a8e3ff", "#6bc6ff");
 
   context.beginPath();
-  context.moveTo(...left);
-  context.lineTo(...topLeft);
-  context.lineTo(...tableLeft);
-  context.lineTo(...tableRight);
-  context.lineTo(...topRight);
-  context.lineTo(...right);
+  context.moveTo(...gLeft);
+  context.lineTo(...topCenter);
+  context.lineTo(...gRight);
+  context.closePath();
+  const centerCrown = context.createLinearGradient(centerX, yTop, centerX, yGirdle);
+  centerCrown.addColorStop(0, "#4ab5ff");
+  centerCrown.addColorStop(1, "#d6f3ff");
+  context.fillStyle = centerCrown;
+  context.fill();
+
+  fillFacet(context, [topCenter, topRight, gRight], "#80d1ff", "#2c99ff");
+  fillFacet(context, [gRight, topRight, right], "#3ba6ff", "#1273eb");
+
+  // Pavilion: 3 clean facets converging to the bottom culet.
+  fillFacet(context, [left, gLeft, point], "#42b2ff", "#1c7bf2");
+
+  context.beginPath();
+  context.moveTo(...gLeft);
+  context.lineTo(...gRight);
   context.lineTo(...point);
   context.closePath();
-  context.strokeStyle = "rgba(255, 255, 255, 0.35)";
-  context.lineWidth = 1.2;
-  context.stroke();
+  const centerPavilion = context.createLinearGradient(centerX, yGirdle, centerX, yPoint);
+  centerPavilion.addColorStop(0, "#c8efff");
+  centerPavilion.addColorStop(0.35, "#58b9ff");
+  centerPavilion.addColorStop(1, "#2185f9");
+  context.fillStyle = centerPavilion;
+  context.fill();
 
-  context.beginPath();
-  context.moveTo(...left);
-  context.lineTo(...right);
-  context.moveTo(...tableLeft);
-  context.lineTo(...point);
-  context.moveTo(...tableRight);
-  context.lineTo(...point);
-  context.moveTo(...topLeft);
-  context.lineTo(...girdleCenter);
-  context.moveTo(...topRight);
-  context.lineTo(...girdleCenter);
-  context.strokeStyle = "rgba(255, 255, 255, 0.28)";
-  context.lineWidth = 1.0;
-  context.stroke();
+  fillFacet(context, [gRight, right, point], "#38a0ff", "#1061db");
 }
 
 function drawCertificateEmblem(
@@ -412,41 +398,44 @@ async function renderBadge(
   context.fill();
   context.clip();
 
-  // Soft pale-blue header smoothly fading into pure white.
-  const topGradient = context.createLinearGradient(0, 0, 0, 860);
-  topGradient.addColorStop(0, "#edf2f9");
-  topGradient.addColorStop(0.62, "#edf2f9");
-  topGradient.addColorStop(1, "#ffffff");
-  context.fillStyle = topGradient;
-  context.fillRect(0, 0, canvas.width, 860);
+  // Soft cool gray-blue header melting into clean white across the middle.
+  const bgGradient = context.createLinearGradient(0, 0, 0, canvas.height);
+  bgGradient.addColorStop(0, "#e6ebf3");
+  bgGradient.addColorStop(0.05, "#ecf0f8");
+  bgGradient.addColorStop(0.45, "#ecf0f8");
+  bgGradient.addColorStop(0.48, "#eff3f9");
+  bgGradient.addColorStop(0.5, "#f3f6f9");
+  bgGradient.addColorStop(0.52, "#f9f9fb");
+  bgGradient.addColorStop(0.55, "#fefdfd");
+  bgGradient.addColorStop(1, "#fefdfd");
+  context.fillStyle = bgGradient;
+  context.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Top-left dotted A and Assembly serif wordmark + tagline.
-  context.drawImage(assemblyLogo, 54, 48, 86, 86);
+  // Top-left dotted A and Assembly bold serif wordmark + tagline.
+  context.drawImage(assemblyLogo, 40, 34, 124, 132);
   context.fillStyle = "#111111";
+  context.strokeStyle = "#111111";
+  context.lineWidth = 1.6;
   context.textAlign = "left";
-  context.font = "700 46px Georgia, serif";
-  context.fillText("SSEMBLY", 142, 102);
-  context.font = "600 17px Arial, sans-serif";
-  context.fillText("Let intelligence challenge itself", 144, 130);
+  context.font = "900 54px Georgia, serif";
+  context.strokeText("SSEMBLY", 151, 100);
+  context.fillText("SSEMBLY", 151, 100);
+  context.font = "700 18px Arial, sans-serif";
+  context.fillText("Let intelligence challenge itself", 153, 136);
 
-  // Top-right QR verification code (no border or white box, directly over the pale-blue top background).
-  const qrBoxSize = 152;
-  const qrBoxX = 994;
-  const qrBoxY = 52;
+  // Top-right QR verification code aligned with the Assembly header band.
   const qrMatrix = createRecognitionQrMatrix(verifyUrl.toString());
-  const qrQuietZone = 2;
-  const qrTotalModules = qrMatrix.length + qrQuietZone * 2;
-  const qrModuleSize = Math.max(1, Math.floor(qrBoxSize / qrTotalModules));
-  const qrRenderedSize = qrTotalModules * qrModuleSize;
-  const qrOriginX = qrBoxX + Math.floor((qrBoxSize - qrRenderedSize) / 2);
-  const qrOriginY = qrBoxY + Math.floor((qrBoxSize - qrRenderedSize) / 2);
+  const qrModuleSize = 2;
+  const qrRenderedSize = qrMatrix.length * qrModuleSize;
+  const qrOriginX = 1146 - qrRenderedSize;
+  const qrOriginY = 48;
   context.fillStyle = "#08111d";
   for (let row = 0; row < qrMatrix.length; row += 1) {
     for (let column = 0; column < qrMatrix.length; column += 1) {
       if (qrMatrix[row][column]) {
         context.fillRect(
-          qrOriginX + (column + qrQuietZone) * qrModuleSize,
-          qrOriginY + (row + qrQuietZone) * qrModuleSize,
+          qrOriginX + column * qrModuleSize,
+          qrOriginY + row * qrModuleSize,
           qrModuleSize,
           qrModuleSize,
         );
