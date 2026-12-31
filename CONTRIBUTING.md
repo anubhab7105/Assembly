@@ -162,6 +162,14 @@ Replace the example path with each Python file you changed. Prefer focused check
 
 ### Frontend (from `frontend/`)
 
+First run the desktop packaging tests from the repository root, matching the separate CI step:
+
+```bash
+node --test desktop/scripts/desktop-config.test.mjs desktop/scripts/prepare-artifacts.test.mjs
+```
+
+Then run the frontend checks from `frontend/`:
+
 ```bash
 npm ci --legacy-peer-deps
 npm run audit:high
@@ -174,8 +182,8 @@ npm run test:public-site
 npx vitest run --config vitest.config.mts src/components/final-answer.test.tsx src/components/execution-timing.test.tsx src/hooks/use-execution.test.ts src/lib/execution-timing.test.ts
 npx vitest run --config vitest.config.mts src/components/theme-toggle.test.tsx
 npx vitest run --config vitest.config.mts src/components/layout-wrapper.test.tsx src/components/model-picker.test.tsx
-npx vitest run --config vitest.config.mts src/lib/provider-verification-store.test.ts src/lib/provider-verification-scheduler.test.ts src/components/keys-manager.test.tsx
-npx vitest run --config vitest.config.mts src/lib/desktop-auth.test.ts src/components/server-status-banner.test.tsx
+npx vitest run --config vitest.config.mts src/lib/provider-verification-store.test.ts src/lib/provider-verification-scheduler.test.ts src/components/keys-manager.test.tsx src/components/provider-freshness-report.test.tsx
+npx vitest run --config vitest.config.mts src/lib/desktop-auth.test.ts src/components/server-status-banner.test.tsx src/app/models/page.test.tsx src/app/settings/page.test.tsx
 npm test
 npx playwright install --with-deps chromium
 npx playwright test

@@ -1780,6 +1780,8 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Aligned setup with both launchers, bootstrap and process manager; standardized the framework Node.js minimum and clarified the contributor tooling requirement.
 - Synchronized frontend commands and backend audit, Ruff, schema, migration and coverage reporting guidance with CI.
 - Validation: documentation commands compared with workflow and scripts; `git diff --check` passed. Application tests and real-key runs were skipped because this change only edits Markdown.
+- Follow-up review on PR #248: synchronized the documented frontend checks with the current CI workflow, including provider freshness, Models and Settings authentication tests, and the separate root-level desktop packaging tests. `git diff --check` passed; application tests remain delegated to the maintainer-approved CI workflow.
+
 ## 2026-12-26 — PR #220 review round: CodeRabbit findings on f619045 (pending deadline, calendar boundary, CI suite)
 
 - **Stalled-read deadline (CodeRabbit architecture finding):** `load()` now arms a 20s `REQUEST_DEADLINE_MS` timer per request — a fetch that never settles retires its generation, clears the pending flag, and degrades the panel to the unavailable/retry state instead of pinning `pending` forever with a stale verdict visible. A late response is ignored via the retired generation; the timer is cleared in `finally` for normally-settling requests.
