@@ -75,6 +75,11 @@ describe("privacy-notice", () => {
     expect(notice).toContain("Browser history and settings are not encrypted by Assembly");
     expect(notice).toContain("up to 100 supported UTF-8 text files per investigation");
     expect(notice).toContain("10 MiB per-file limit and a 50 MiB combined limit");
+    expect(notice).toContain("24,000 characters");
+    expect(notice).toContain("server-side validation is authoritative");
+    expect(notice).toContain("PDF, DOCX, images, and OCR are not supported");
+    expect(notice).toContain("filename, media type, and size metadata, not the file body");
+    expect(notice).toContain("Saved investigation answers may contain information derived from attachments");
     expect(notice).toContain("Hosting providers may process network traffic");
     expect(notice).toContain("Assembly does not require user registration");
   });
