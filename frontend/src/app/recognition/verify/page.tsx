@@ -22,7 +22,7 @@ export default function VerifyRecognitionPage() {
       const login = params.get("user") || "";
       const badgeId = params.get("id") || "";
       const issuedCount = Number(params.get("count") || "0");
-      const badgeIdMatch = /^ASM-([1-9]\\d*)-([1-9]\\d*)$/.exec(badgeId);
+      const badgeIdMatch = /^ASM-([1-9]\d*)-([1-9]\d*)$/.exec(badgeId);
       const accountId = badgeIdMatch ? Number(badgeIdMatch[1]) : Number.NaN;
       const badgeCount = badgeIdMatch ? Number(badgeIdMatch[2]) : Number.NaN;
 
