@@ -9,7 +9,7 @@ The browser-side Assembly client talks to one FastAPI backend origin, the one co
 There are two ways to follow a run:
 
 - **SSE:** chat sends `POST /api/run` and reads the progress from the response. The local workspace works this way, and so does a frontend with a remote `APP_MODE=web` backend. It is a normal HTTP request, so the `https://` entry covers it.
-- **WebSocket:** `/api/executions/ws/{execution_id}` belongs to the separate desktop and development execution routes. A backend in `APP_MODE=web` closes it with code 4004, so hosted web mode gets no progress from it.
+- **WebSocket:** `/api/executions/ws/{execution_id}` belongs to the separate desktop and development execution routes. A backend in `APP_MODE=web` rejects the handshake before it accepts the socket: the browser gets an HTTP 403, not close code 4004. So hosted web mode gets no progress from it.
 
 The current allowlist includes:
 

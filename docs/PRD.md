@@ -267,7 +267,7 @@ Key management, provider health, privacy notices. Theme setting: Optional (the a
 3. Show the single-model answer for contrast.
 4. Run Assembly on the 3-minute tier; narrate the progress view and the disagreement being resolved.
 5. Show the final answer and sources.
-6. Show the benchmark slide, then the key-security point (saved keys go to the local backend, which uses each key only to call its own provider).
+6. Show the benchmark slide, then the key-security point for the setup in use. In the local workspace, saved keys go to the local backend. In the optional hosted workspace, they go to the remote backend. Either one uses each key only to call the provider it belongs to.
 
 ### 12.4 Demo fallback ladder
 
