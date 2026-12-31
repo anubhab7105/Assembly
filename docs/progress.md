@@ -1,3 +1,12 @@
+## 2026-12-30 — Issue #224: PRD and maintainer guidance match the local-first workflow
+
+- **PRD (`docs/PRD.md`)**: section 9 now separates the public website, the supported local browser workspace, the optional remote `APP_MODE=web` backend and the experimental Windows app. R1 means the optional hosted workspace, and neither release track gates the public website. "No server-side storage in any mode" is corrected, because desktop and development backends use local SQLite. The demo ladder names the one-command start that exists now. The changelog says that PR #156 replaced the v1.4 key vault.
+- **Maintainer rules (`AGENTS.md`)**: the supported product is the local browser workspace, not the Windows app. The key rule names the browser storage, and the family gate matches `src/providers/router.py`: 3 or more families are OK, 2 are WARN, fewer are BLOCKED.
+- **CSP guide (`docs/csp.md`)**: the header check uses `https://getassembly.vercel.app`. The SSE stream of `POST /api/run` and the WebSocket of the desktop and development routes are described separately.
+- **Architecture (`docs/architecture.md`)**: the public website and the remote backend no longer read as if investigations ran on the public site.
+- **Merge with the desktop build (PR #235)**: kept its desktop lines. FR-40 and sections 8.4 and 9 of the PRD now say that the desktop app's History page uses the WebView profile, while its backend keeps execution records in local SQLite.
+- **Validation**: checked against the code and the live site. `pytest` on the worker topology, stateless web, diversity gate, quota and routing suites (178 tests) and `npm run security:csp:test` (6 tests) pass. `npm run security:csp:verify` passes on `https://getassembly.vercel.app`. Only documentation changed, so the other suites were not run locally.
+
 ## 2026-12-28 — Issue #232: less rendering work on the landing page
 
 - **Globe (`frontend/src/shaders/text-path-studies/TextPathStudies.tsx`)**: its frame no longer measures the logo outline of a figure that is hidden in it. That was the longest task of the page load. The loop in the frame now stops off screen and in a hidden tab.
