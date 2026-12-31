@@ -57,7 +57,7 @@ BLOCKED_CODE = "blocked_no_usable_keys"
 #: Minimum distinct model families for a healthy team (mirrors catalog).
 MINIMUM_FAMILIES = MIN_FAMILIES_TO_START
 
-#: Last events of a run that carry its warnings (src/api/events.py).
+#: The events with a run's warnings (src/api/events.py). run.finished has none.
 _EVENTS_WITH_WARNINGS = frozenset({"execution.completed", "execution.failed_partial"})
 
 
@@ -361,8 +361,8 @@ async def _execute_run(
 ) -> None:
     """Run the orchestrator, forwarding recorder events into the SSE queue.
 
-    ``request_warning`` comes from the request rather than the orchestration,
-    and is added to the warnings of the run's last event.
+    ``request_warning`` comes from the request rather than the orchestration.
+    It is added to the warnings of execution.completed or execution.failed_partial.
 
     All initialization (import, limiter, router, orchestrator) runs inside
     the protected block so every failure — not just execute() errors —
