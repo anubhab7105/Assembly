@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowUpRight,
@@ -608,6 +608,13 @@ export function RecognitionClient() {
 
   const verificationRequestRef = useRef(0);
   const sharePreparationRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      verificationRequestRef.current += 1;
+      sharePreparationRef.current += 1;
+    };
+  }, []);
 
   async function handleDownload() {
     if (!result || !currentTier) return;
