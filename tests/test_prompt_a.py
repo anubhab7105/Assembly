@@ -193,7 +193,7 @@ def test_search_keys_flow_to_tavily_without_logging(
     async def _no_http(self, query: str, max_results: int = 5):
         raise AssertionError("must not reach the network in this test")
 
-    def _fake(provider_keys, allowed, pins):
+    def _fake(provider_keys, allowed, pins, *_):
         """Provide offline mock agents while exercising real search-key wiring."""
         router = MockRouter(
             [MockProvider(provider_name="mock-a"), MockProvider(provider_name="mock-b")]

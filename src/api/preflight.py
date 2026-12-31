@@ -10,10 +10,21 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from src.api.executions import _build_preflight
-from src.api.request_context import build_request_context, verify_run_provider_keys
+from src.api.request_context import (
+    StaleQuotaOverrideError,
+    accepted_stale_quota,
+    build_request_context,
+    stale_quota_payload,
+    stale_quota_warning,
+    verify_run_provider_keys,
+)
 from src.core.config import settings
 from src.core.rate_limit import check_rate_limit, client_ip
-from src.database.schemas import PreflightResponse, RunRequest
+from src.database.schemas import (
+    PreflightResponse,
+    RunRequest,
+    StaleQuotaProvider,
+)
 from src.providers.quota import get_limiter
 
 router = APIRouter(prefix="/api", tags=["preflight"])
@@ -36,6 +47,7 @@ async def preflight(req: RunRequest, request: Request):
     from src.providers.router import PinViolationError
 
     try:
+        stale_quota = accepted_stale_quota(req.stale_quota_override_provider_ids)
         (
             verified_keys,
             verified_models,
@@ -43,6 +55,7 @@ async def preflight(req: RunRequest, request: Request):
         ) = await verify_run_provider_keys(
             dict(req.provider_keys or {}),
             list(req.model_selection.selected or []),
+            accept_stale_quota=stale_quota,
         )
         ctx = build_request_context(
             verified_keys,
@@ -51,6 +64,12 @@ async def preflight(req: RunRequest, request: Request):
             dict(req.model_selection.pins or {}),
             [u.model_dump() for u in (req.usage_snapshot or [])],
             provider_issues,
+            stale_quota=stale_quota,
+        )
+    except StaleQuotaOverrideError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={"code": "stale_quota_override_invalid", "detail": str(exc)},
         )
     except PinViolationError as exc:
         return JSONResponse(
@@ -87,6 +106,19 @@ async def preflight(req: RunRequest, request: Request):
         if ctx.provider_issues:
             result = result.model_copy(
                 update={"warnings": [*result.warnings, *ctx.provider_issues]}
+            )
+        if ctx.stale_quota:
+            result = result.model_copy(
+                update={
+                    "warnings": [
+                        *result.warnings,
+                        stale_quota_warning(ctx.stale_quota),
+                    ],
+                    "stale_quota": [
+                        StaleQuotaProvider(**item)
+                        for item in stale_quota_payload(ctx.stale_quota)
+                    ],
+                }
             )
         return result
     finally:

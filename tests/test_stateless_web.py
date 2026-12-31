@@ -36,7 +36,7 @@ def _mock_filtered_router(monkeypatch):
     from src.providers.mock_provider import MockProvider
     from tests.conftest import MockRouter
 
-    def _fake_filtered_router(provider_keys, allowed, pins):
+    def _fake_filtered_router(provider_keys, allowed, pins, *_):
         """Return offline providers with a deterministic synthetic quota snapshot."""
         router = MockRouter(
             [MockProvider(provider_name="mock-a"), MockProvider(provider_name="mock-b")]
@@ -54,7 +54,7 @@ def _mock_filtered_router(monkeypatch):
 
     monkeypatch.setattr(context_mod, "_filtered_router", _fake_filtered_router)
 
-    async def _fake_verify(provider_keys, selected):
+    async def _fake_verify(provider_keys, selected, **_):
         return dict(provider_keys or {}), list(selected or []), []
 
     import src.api.run as run_mod
