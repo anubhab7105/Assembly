@@ -143,7 +143,8 @@ bucket, `account` = shared bucket). There is no provider-level `limits:`.
 Null or stale quota metadata keeps an enabled provider visible for API-key
 setup but excludes it from routing (`provider_limits_issue`). The API remains
 available and reports degraded provider readiness; never fill quota values
-or verification dates by guesswork.
+or verification dates by guesswork. Only a date that is too old can be accepted
+by the user, in Chat and for one run.
 
 Most providers above expose an OpenAI-compatible endpoint, so **one generic provider class plus config** covers most of them. Gemini keeps its own class.
 
