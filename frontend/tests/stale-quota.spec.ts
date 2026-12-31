@@ -245,6 +245,24 @@ test.describe("Outdated quota limits", () => {
     await page.getByRole("link", { name: "Why do hummingbirds hum?" }).click()
     await expect(note).toBeVisible()
     await expectBlocked(page)
+
+    // A launch of this chat ends after the user accepted them for the other one.
+    let answer = () => {}
+    const waiting = new Promise<void>((resolve) => { answer = resolve })
+    await page.route("**/api/preflight", async (route) => {
+      await waiting
+      await route.fulfill({ json: { feasible: false, explanation: "The key of groq was rejected." } })
+    }, { times: 1 })
+    await accept(page)
+    await question(page).fill("And what about bees?")
+    await start(page).click()
+    await page.getByRole("link", { name: "Why do owls fly quietly?" }).click()
+    await expect(accepted(page)).toHaveCount(0)
+    await accept(page)
+    answer()
+    await expect(page.getByText("Not feasible: The key of groq was rejected.")).toBeVisible()
+    await expect(accepted(page)).toBeVisible()
+    await expect(start(page)).toBeEnabled()
     expect(sent.run).toHaveLength(1)
   })
 

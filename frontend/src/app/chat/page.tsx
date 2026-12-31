@@ -697,7 +697,6 @@ function ChatWorkspaceContent() {
     let missingRoles: string[] = []
     let warnings: string[] = []
     const acceptedStaleQuota = nextStaleQuota.map((use) => use.provider_id)
-    let acceptanceUsed = false
     // What the run really uses. Only the server knows, so this stays empty until the run starts.
     let runStaleQuota: StaleQuotaUse[] = []
     let runningRecord: HistoryRecord | null = null
@@ -718,8 +717,8 @@ function ChatWorkspaceContent() {
     const isCurrentLaunch = () => launchGenerationRef.current === launchGeneration
     /** One launch uses up the accepted limits, whatever comes of it. A later one has to ask again. */
     const forgetAcceptedQuota = () => {
-      if (!acceptanceUsed && isCurrentLaunch()) setAcceptedQuota(NOTHING_ACCEPTED)
-      acceptanceUsed = true
+      // By now, the user may have accepted them for another chat or for the next run.
+      setAcceptedQuota((current) => (current === acceptedQuota ? NOTHING_ACCEPTED : current))
     }
     const runId = `local-${Date.now()}`
     const activeSessionId = sessionId
