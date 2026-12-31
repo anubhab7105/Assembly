@@ -73,7 +73,9 @@ describe("privacy-notice", () => {
   it("documents local browser data, attachments, and hosting/provider boundaries", () => {
     const notice = WEB_PRIVACY_PARAGRAPHS.join(" ");
     expect(notice).toContain("Browser history and settings are not encrypted by Assembly");
-    expect(notice).toContain("up to 100 supported UTF-8 text files per investigation");
+    expect(notice).toContain("up to five supported UTF-8 text files per investigation");
+    expect(notice).toContain("256 KiB per-file limit and a 384 KiB combined limit");
+    expect(notice).toContain("100 files per investigation");
     expect(notice).toContain("10 MiB per-file limit and a 50 MiB combined limit");
     expect(notice).toContain("24,000 characters");
     expect(notice).toContain("server-side validation is authoritative");
@@ -140,7 +142,9 @@ describe("privacy-notice", () => {
     expect(publicPolicy).toContain("does not enforce the URL scheme");
     expect(publicPolicy).toContain("old encrypted ciphertext in browser storage");
     expect(publicPolicy).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo");
-    expect(publicPolicy).toContain("10 MiB per-file limit");
+    expect(publicPolicy).toContain("256 KiB per-file limit and a 384 KiB combined limit");
+    expect(publicPolicy).toContain("100 files per investigation");
+    expect(publicPolicy).toContain("10 MiB per-file limit and a 50 MiB combined limit");
     const deploymentGuide = fs.readFileSync(path.resolve(__dirname, "../../../docs/deploy.md"), "utf-8");
     expect(deploymentGuide).toContain("NEXT_PUBLIC_API_URL");
     expect(deploymentGuide).toContain("NEXT_PUBLIC_APP_MODE");

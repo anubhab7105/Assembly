@@ -10,8 +10,8 @@ The request must be UTF-8 text. JSON files must parse as JSON and CSV is checked
 
 ## Limits
 
-- Up to **100 files** per investigation.
-- **10 MiB per file** and **50 MiB combined**, measured in bytes.
+- Current chat composer: up to **5 files** per investigation, **256 KiB per file**, and **384 KiB combined**.
+- Shared frontend attachment validator and backend: up to **100 files** per investigation, **10 MiB per file**, and **50 MiB combined**, measured in bytes.
 - Filenames are reduced to safe basenames and must be unique within the request.
 - Separately from the byte limits, formatted attachment prompt context is limited to **24,000 characters**, including context wrappers. When the combined document context exceeds that budget, later content can be truncated; the user should attach only relevant excerpts for large documents.
 
