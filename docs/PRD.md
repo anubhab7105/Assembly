@@ -1,6 +1,6 @@
 # Assembly — Product Requirements Document
 
-*Multi-Agent AI Consensus Platform · v1.4 · November 28, 2026 · Owner: Anubhab Das · Supersedes v1.3 (November 8, 2026)*
+*Multi-Agent AI Consensus Platform · v1.4 · November 28, 2026 (corrected December 30, 2026) · Owner: Anubhab Das · Supersedes v1.3 (November 8, 2026)*
 
 ## Status key
 
@@ -25,11 +25,11 @@ Assembly turns one question into a temporary team of AI agents. The agents solve
 | Model access | OpenAI, Gemini, Groq, open-source | **Current configured catalog:** Gemini, Groq, Cerebras, OpenRouter, Mistral, NVIDIA, and Hugging Face. See `models.yaml`; only model access available under provider free tiers is in scope for this release. Catalog presence does not mean every provider or model offers free access or is currently routable. |
 | Who supplies capacity | Unspecified (implied: the operator) | **BYOK: each user brings their own free API keys.** |
 | Primary goal | General product launch | **Hackathon / competition demo first**, product later. |
-| Platforms | Website | **Website + Windows app** from one codebase. |
+| Platforms | Website | **Website + Windows app** from one codebase (v1.0; superseded, see section 9: the public website only introduces Assembly, investigations run in the local browser workspace, and the Windows app is experimental). |
 | Agent independence | Different providers | Different **model families** (two providers serving the same Llama model are not independent). |
-| Infrastructure | PostgreSQL, Redis, Kubernetes-style scale | **SQLite + in-memory event bus** for the demo; Postgres only for the hosted website (v1.0; superseded in v1.1 — no database for web, SQLite for desktop only, D8). Redis dropped from MVP. |
+| Infrastructure | PostgreSQL, Redis, Kubernetes-style scale | **SQLite + in-memory event bus** for the demo; Postgres only for the hosted website (v1.0; superseded in v1.1 — no database for the stateless web backend, local SQLite for desktop and development, D8). Redis dropped from MVP. |
 | Time tiers | Fixed agent counts | **Capacity-aware**: the plan adapts to the free quota the user's keys actually have. |
-| Accounts (v1.1, D8) | Login + per-user server history (v1.0 FR-41) | **No accounts, no login, no server-side storage in any mode.** Web history lives in the browser (IndexedDB); desktop history is local SQLite. |
+| Accounts (v1.1, D8) | Login + per-user server history (v1.0 FR-41) | **No accounts, no login, no per-user server history.** The browser workspace saves chat history in the browser (IndexedDB with a localStorage fallback). The stateless `APP_MODE=web` backend has no database. Desktop and development backends keep execution history and quota counters in local SQLite. |
 
 ## 2. Problem and core hypothesis
 
@@ -46,7 +46,7 @@ Everything in the MVP exists to test and demonstrate this one hypothesis.
 1. **Win a live demo.** A judge types a hard question, watches the team work, and gets a visibly better, sourced answer.
 2. **Prove the hypothesis with numbers.** A small benchmark: Assembly vs. the best single free model.
 3. **Cost the user nothing.** Every feature works on free-tier keys.
-4. **Keep keys safe.** Submitted keys travel through the relevant Assembly backend over HTTPS (hosted web) or loopback (desktop); application code must not persist key values in its database or logs.
+4. **Keep keys safe.** Submitted keys travel to the configured Assembly backend: over loopback in the local workspace and the desktop shell, or to a remote backend, which must be configured with HTTPS (section 10). Application code must not persist key values in its database or logs.
 
 ### 3.2 Metrics
 
@@ -163,25 +163,32 @@ Note on FR-36: each provider card in Settings shows a per-key status (`unknown` 
 
 | ID | Requirement | Pri |
 | --- | --- | --- |
-| FR-40 | Windows app: no login required; history stored locally in SQLite. | M |
+| FR-40 | Windows app: no login required; history stored on the user's machine. The History page uses the app's WebView profile, and the backend keeps its execution records in local SQLite. | M (the app is experimental and not released; see section 9) |
 | FR-41 | Done-different (see D8). Old text, kept for traceability: "Website: sign up, login, Google OAuth, history per user." There is no signup, login, OAuth, or per-user server history; web history lives in the browser. | — |
-| FR-42 | Conversation and execution history with final answer and sources: web UI history/settings in browser IndexedDB with localStorage fallback (`frontend/src/lib/storage.ts`, versioned Export/Import JSON); desktop backend execution history in local SQLite (`src/database/models.py`, desktop-only endpoints in `src/api/executions.py`). | M |
+| FR-42 | Conversation and execution history with final answer and sources: web UI history/settings in browser IndexedDB with localStorage fallback (`frontend/src/lib/storage.ts`, versioned Export/Import JSON); desktop and development execution history in local SQLite (`src/database/models.py`, endpoints in `src/api/executions.py` that web mode does not offer). | M |
 | FR-43 | Copy or download the final answer as Markdown (`frontend/src/components/final-answer.tsx`). | Done |
 
-D8 consequences, stated honestly: no cross-device sync. Web history lives in the browser (IndexedDB) and can be lost if site data is cleared, so Export/Import exists (`StorageService.exportJSON`/`importJSON` in `frontend/src/lib/storage.ts`). Desktop history is a local SQLite file. Abuse control without accounts relies on per-IP rate limits, a server concurrency cap and origin checks (`src/core/rate_limit.py`, `src/api/run.py`, `src/main.py`).
+D8 consequences, stated honestly: no cross-device sync. Web history lives in the browser (IndexedDB) and can be lost if site data is cleared, so Export/Import exists (`StorageService.exportJSON`/`importJSON` in `frontend/src/lib/storage.ts`). The desktop app's History page uses the app's WebView profile in the same way; its backend keeps execution records in a local SQLite file. Abuse control without accounts relies on per-IP rate limits, a server concurrency cap and origin checks (`src/core/rate_limit.py`, `src/api/run.py`, `src/main.py`).
 
 ## 9. Platforms
 
-- **Website:** Next.js frontend, hosted stateless FastAPI backend (`POST /api/run`, SSE) that runs executions and streams progress. No accounts, no login, no server-side storage (D8).
-- **Windows app:** the same frontend in a desktop shell, with the Python backend bundled and run locally; history in local SQLite.
-- Both share one frontend codebase and one backend codebase. The only difference is where the orchestrator runs and where keys are stored.
+| Surface | Status | Where investigations run | What is stored |
+| --- | --- | --- | --- |
+| **Public website** | Live. Introduction, legal pages and the local setup guide. | Not here. Pages such as `/chat` only say that the workspace runs locally. | No investigation data. |
+| **Local browser workspace** | Supported. `start_assembly.bat` or `start_assembly.sh` starts the Next.js frontend and the FastAPI backend (`APP_MODE=dev`) on the user's machine. | In the local backend. Chat streams each run from `POST /api/run` (SSE). | History, settings, usage and keys in the browser profile. Daily quota counters in local SQLite. Separate execution-history routes can save runs there too; chat does not use them. |
+| **Remote backend** | Optional. The same FastAPI backend, deployed separately with `APP_MODE=web`, for a frontend that is set up to use it. | In the remote backend (`POST /api/run`, SSE). | The backend has no database and holds runs in memory only. History, settings, usage and keys stay in the browser profile. |
+| **Windows app** | Experimental Tauri shell with the packaged frontend and a bundled Python backend. Not released and not independently supported. | Meant to run in the bundled local backend. | History, settings and usage in the app's WebView profile. Quota counters and execution records in local SQLite, as in the local workspace. Key management is blocked for now (FR-31). |
+
+There is one frontend codebase and one backend codebase, and no accounts or login on any surface (D8). Saved keys are sent to the backend with preflight, key-test and run requests (FR-32), and the backend calls the providers the user has configured.
 
 ### 9.1 Release tracks
 
-| Track | Target | Gate for web deploy? |
+Neither track gates the public website or the supported local workspace.
+
+| Track | Target | Release gate |
 | --- | --- | --- |
-| R1 — stateless website | Deployed frontend + stateless backend (D8). This is the deploy target. | Yes: R1 readiness gates the web release. |
-| R2 — Windows desktop app | Tauri shell + bundled backend (track R2, separate release). | No: R2 is not a gate for the web deploy. |
+| R1 — optional hosted workspace | A deployed frontend that shows the workspace + a remote stateless backend (`APP_MODE=web`, D8). This is not the public website, which runs no investigations. | The [hosted web rehearsal](hosted-rehearsal.md), before R1 is offered to users or used in a demo. |
+| R2 — Windows desktop app | Tauri shell + bundled backend (separate release). | The open items below. R2 does not gate R1. |
 
 R2 open pre-release items: key management is blocked in the desktop Settings and Models screens (the native key commands still exist) and the sidecar/keyring/IPC work is incomplete ([#93](https://github.com/anubhab7105/Assembly/issues/93)); the app has no link from its homepage to the workspace pages; the installers are unsigned; and no clean-VM install test has been recorded ([#19](https://github.com/anubhab7105/Assembly/issues/19)). The Tauri build does package the Next.js export and the backend sidecar under the Assembly name. See `docs/windows-release.md` for the build and checklist procedure.
 
@@ -192,8 +199,8 @@ Details and rationale are in the companion document TECH\_STACK.md.
 **Security and privacy**
 
 - Keys never written to the database, logs, analytics or crash reports.
-- No user accounts, no user login tokens, no per-user server data in any mode (D8). The only token is the desktop shell's per-launch local token (`X-Assembly-Token`, `src/main.py`), which only stops other local programs from calling the backend.
-- All website traffic over HTTPS; keys sent per request in headers or body, never in URLs.
+- No user accounts, no user login tokens, no per-user data on a server (D8). The stateless `APP_MODE=web` backend has no database; desktop and development backends use SQLite on the user's machine. The only tokens belong to the desktop shell: its per-launch local token (`X-Assembly-Token`, `src/main.py`) and the short-lived, single-use tickets made with it (`src/core/desktop_auth.py`). They only stop other local programs from calling the backend.
+- The public website uses HTTPS, and the local workspace uses loopback HTTP. A remote backend must be configured with an `https://` URL; the frontend does not enforce it. Keys are sent per request in headers or body, never in URLs.
 - Prompt-injection awareness: web content is treated as untrusted data, never as instructions to agents.
 - Users are told which providers may retain or train on their inputs.
 
@@ -242,7 +249,7 @@ Key management, provider health, privacy notices. Theme setting: Optional (the a
 
 **Must (demo-critical):** FR-1 to FR-13, FR-20, FR-21, FR-30 to FR-35, FR-40, FR-42, progress view, answer view, benchmark report.
 
-**Should:** source ranking, stateless hosted website R1 (no login, D8).
+**Should:** source ranking, optional hosted workspace R1 (no login, D8).
 
 **Could:** coding mode (FR-14), academic search sources, key health panel consolidation (FR-36), Insight Mode toggle, theme setting.
 
@@ -260,14 +267,14 @@ Key management, provider health, privacy notices. Theme setting: Optional (the a
 3. Show the single-model answer for contrast.
 4. Run Assembly on the 3-minute tier; narrate the progress view and the disagreement being resolved.
 5. Show the final answer and sources.
-6. Show the benchmark slide, then the key-security point (keys never leave the machine).
+6. Show the benchmark slide, then the key-security point for the setup in use. In the local workspace, saved keys go to the local backend. In the optional hosted workspace, they go to the remote backend. Either one uses each key only to call the provider it belongs to.
 
 ### 12.4 Demo fallback ladder
 
 Climb down only when the rung above is not ready. Prerequisites are stated so nobody assumes a setup that does not exist.
 
-1. **Deployed website (R1)** — but only if a full 5-minute run has been tested on the host (free hosts sleep and cap long requests; an untested deploy is not a demo plan).
-2. **The website stack run locally on the demo laptop** (backend + frontend on localhost) — but only if a documented one-command start exists. It does not: `make run` starts the backend only (`Makefile`), the frontend needs `npm run dev` in `frontend/`, and there is no combined script in `scripts/`. Action item: document or script a single local-start command before relying on this rung.
+1. **Optional hosted workspace (R1)** — but only if a full 5-minute run has been tested on the host (free hosts sleep and cap long requests; an untested deploy is not a demo plan). The public website is not this rung, because it runs no investigations.
+2. **The supported local workspace on the demo laptop** (backend + frontend on localhost) — but only if the one-command start has been tested on that laptop: `start_assembly.bat` or `start_assembly.sh` in the repository root. Run it once before the demo, because the first start installs the dependencies.
 3. **Windows app (R2)** — only if the R2 pre-release items in section 9.1 are done (branded installer built, clean-VM test recorded).
 4. **Recorded replay** — always available as the last resort (`scripts/record_run.py`, `scripts/replay_run.py`).
 
@@ -283,7 +290,7 @@ Other safeguards, unchanged: keys from at least three providers loaded and teste
 | 3 | Frontend upgrade | Next.js + TypeScript + Tailwind; Key Setup wizard; progress view; answer view |
 | 4 (track R2) | Windows app (separate release; not a gate for R1) | Branded shell (no `tauri-app` strings), backend sidecar bundled, keys in Credential Manager, installer builds, clean-VM install test recorded (`docs/windows-release.md`) |
 | 5 | Demo polish | Replay fallback, rehearsals, slides |
-| 6 (track R1) | Stateless hosted website (D8: no login, no server storage) | Per-request keys over HTTPS, deployment on a long-running free host, one full 5-minute run tested on the host |
+| 6 (track R1) | Optional hosted workspace with a stateless `APP_MODE=web` backend (D8: no login, no server storage) | Per-request keys over HTTPS, deployment on a long-running free host, one full 5-minute run tested on the host |
 
 ## 14. Risks
 
@@ -293,7 +300,7 @@ Other safeguards, unchanged: keys from at least three providers loaded and teste
 | One provider's free tier retains or trains on inputs | Privacy concern | Per-provider notice; do not send sensitive data; local models as a later option |
 | Same-family models give correlated errors | False consensus | Distinct-family rule; adversarial round |
 | Free models are weaker than paid ones | Benchmark margin is small | Honest baselines; focus on verification wins; choose questions fairly |
-| Free hosting sleeps or times out on long runs | Website demo fails | Demo from local app; website is secondary |
+| Free hosting sleeps or times out on long runs | Hosted demo (R1) fails | Demo from the local workspace; R1 is optional |
 | Users find key setup too hard | Drop-off | Wizard with direct links and a Test button; two-provider minimum mode |
 | Long runs and WebSocket drops | Lost progress | Desktop execution state stored; desktop client can re-attach (`after_seq` replay). Web SSE runs cancel on disconnect — use the replay fallback, not re-attach |
 | No accounts means no server-side abuse identity (D8) | One IP can burn shared free-host resources | Per-IP rate limits, server concurrency cap, SSE/WebSocket origin checks (`src/core/rate_limit.py`, `src/api/run.py`, `src/main.py`) |
@@ -317,13 +324,20 @@ Other safeguards, unchanged: keys from at least three providers loaded and teste
 
 ## 17. Changelog
 
+### v1.4 corrections — December 30, 2026
+
+- Issue #224: section 9 now separates the public website, the supported local browser workspace, the optional remote `APP_MODE=web` backend and the experimental Windows app. R1 means the optional hosted workspace, not the public website. The goals, security notes, demo plan, roadmap and risks use the same split.
+- "No server-side storage in any mode" is corrected: the `APP_MODE=web` backend has no database, and desktop and development backends use local SQLite.
+- The v1.4 key-vault description is marked as superseded by PR #156. FR-32 describes the current behaviour.
+- No product behaviour changed, so the version stays v1.4.
+
 ### v1.4 — November 28, 2026
 
-- Documentation sweep: correct the key-storage description to the implemented passphrase-derived AES-256-GCM browser vault (#82) in FR-32 and the storage note; narrow the §4 model-selection non-goal to picker-only selection with an Auto default; relabel the §1 v1.0 comparison column as a baseline; add superseded/historical banners to the v1.0 PRD, `docs/audit.md`, and `docs/project.md`. No product behaviour changed in this revision.
+- Documentation sweep: correct the key-storage description to the implemented passphrase-derived AES-256-GCM browser vault (#82) in FR-32 and the storage note; narrow the §4 model-selection non-goal to picker-only selection with an Auto default; relabel the §1 v1.0 comparison column as a baseline; add superseded/historical banners to the v1.0 PRD, `docs/audit.md`, and `docs/project.md`. No product behaviour changed in this revision. *(Key storage superseded on December 6, 2026 by PR #156: new keys are saved in the browser profile as readable text by default. Since PR #243 (December 28, 2026), a passphrase added in Settings encrypts them. See FR-32.)*
 
 ### v1.3 — November 8, 2026
 
-- Issue #48: align Settings, consent and public privacy copy with the verified web request path (browser → hosted backend over HTTPS → provider); disclose readable browser storage, the same-origin/XSS exposure, application-scoped non-persistence/logging behavior and separate hosting-provider logs. Clarify that desktop Settings currently uses WebView browser storage and loopback requests; the Windows Credential Manager adapter is not yet the primary Settings save path. Bump the consent notice to version 4 and disclose that failed browser-storage deletion can leave a key saved. Browser encryption work remains tracked in #82. *(Superseded in v1.4: the passphrase-derived AES-256-GCM vault is implemented in `frontend/src/lib/key-vault.ts`.)*
+- Issue #48: align Settings, consent and public privacy copy with the verified web request path (browser → hosted backend over HTTPS → provider); disclose readable browser storage, the same-origin/XSS exposure, application-scoped non-persistence/logging behavior and separate hosting-provider logs. Clarify that desktop Settings currently uses WebView browser storage and loopback requests; the Windows Credential Manager adapter is not yet the primary Settings save path. Bump the consent notice to version 4 and disclose that failed browser-storage deletion can leave a key saved. Browser encryption work remains tracked in #82. *(Superseded in v1.4 by the passphrase-derived AES-256-GCM vault, which PR #156 replaced later.)*
 
 ### v1.2 — October 18, 2026
 
@@ -332,7 +346,7 @@ Other safeguards, unchanged: keys from at least three providers loaded and teste
 ### v1.1 — October 10, 2026
 
 - Status key added (Done, Done-different, Deferred, Optional, Out of scope).
-- D8 added to the section 6 decisions table: no accounts, no login, no server-side storage in any mode.
+- D8 added to the section 6 decisions table: no accounts, no login, no server-side storage in any mode. *(Corrected since: only the stateless `APP_MODE=web` backend has no database; desktop and development backends use local SQLite.)*
 - FR-41 marked Done-different (superseded by D8); section 8.4 rewritten (FR-40 unchanged; FR-42 notes IndexedDB for web and SQLite for desktop; D8 consequences stated).
 - Section 1 table: Accounts row added; Infrastructure row notes the v1.1 supersession.
 - Section 9: release tracks added (R1 stateless website gates the web deploy; R2 Windows app is separate) with verified R2 pre-release items.
