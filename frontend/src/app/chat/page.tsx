@@ -31,7 +31,7 @@ import { liveRun } from "@/lib/live-run"
 import { env } from "@/lib/env"
 import { ServerStatusBanner } from "@/components/server-status-banner"
 import { gateChipText, gateForCatalog, type AcceptedQuota, type DiversityGate } from "@/lib/diversity-gate"
-import { acceptQuota, acceptedUses, describeStaleQuota, normalizeStaleQuota, staleQuotaOffer } from "@/lib/stale-quota"
+import { acceptQuota, acceptedUses, describeStaleQuota, normalizeStaleQuota, staleQuotaOffer, type StaleQuotaUse } from "@/lib/stale-quota"
 import { failureMessage, isPresentableRun, withSaveResult } from "@/lib/run-outcome"
 import { makeChatStatus, type ChatStatus } from "@/lib/chat-status"
 import {
@@ -245,6 +245,12 @@ function ChatWorkspaceContent() {
   const budgetMenuRef = useRef<HTMLDivElement>(null)
   const [webSourcesActive, setWebSourcesActive] = useState(false)
 
+  /** The user accepted the outdated limits for this chat, so another one has to ask again. */
+  const dropAcceptedQuota = React.useCallback(() => {
+    setAcceptedQuota(NOTHING_ACCEPTED)
+    setStaleQuotaQuestion((question) => ({ ...question, open: false }))
+  }, [])
+
   // Reset completely on "+ New chat" — clears center thread and removes any right sidebar.
   useEffect(() => {
     const handleNewChat = () => {
@@ -259,13 +265,12 @@ function ChatWorkspaceContent() {
       setStatus(null)
       setPreflightGate(null)
       setPendingTierConfirmation(null)
-      setAcceptedQuota(NOTHING_ACCEPTED)
-      setStaleQuotaQuestion((question) => ({ ...question, open: false }))
+      dropAcceptedQuota()
       setLoading(false)
     }
     window.addEventListener("assembly:new-chat", handleNewChat)
     return () => window.removeEventListener("assembly:new-chat", handleNewChat)
-  }, [])
+  }, [dropAcceptedQuota])
 
   // Remove deleted runs from the active chat thread without wiping sibling turns.
   useEffect(() => {
@@ -289,7 +294,7 @@ function ChatWorkspaceContent() {
         setCitationRequest(null)
         setStatus(null)
         setPendingTierConfirmation(null)
-        setAcceptedQuota(NOTHING_ACCEPTED)
+        dropAcceptedQuota()
       } else {
         setSelectedRunId((currentSelected) =>
           currentSelected === deletedId ? remaining[remaining.length - 1].runId : currentSelected,
@@ -298,7 +303,7 @@ function ChatWorkspaceContent() {
     }
     window.addEventListener("assembly:history-deleted", handleHistoryDeleted)
     return () => window.removeEventListener("assembly:history-deleted", handleHistoryDeleted)
-  }, [])
+  }, [dropAcceptedQuota])
 
   // Load saved or live session when navigating to `/chat?id=<runId>` (e.g. clicking History).
   useEffect(() => {
@@ -329,6 +334,7 @@ function ChatWorkspaceContent() {
       }])
       setLiveStates({ [urlRunId]: liveState })
       setSelectedRunId(urlRunId)
+      dropAcceptedQuota()
       setStatus(null)
       setIsIntroComplete(true)
     }
@@ -391,6 +397,7 @@ function ChatWorkspaceContent() {
       setSessionTurns(hydratedTurns)
       setLiveStates(nextLiveStates)
       setSelectedRunId(target.id)
+      dropAcceptedQuota()
       setStatus(null)
       setIsIntroComplete(true)
     }).catch(() => {
@@ -400,7 +407,7 @@ function ChatWorkspaceContent() {
     return () => {
       cancelled = true
     }
-  }, [urlRunId])
+  }, [urlRunId, dropAcceptedQuota])
 
   // Subscribe to any active `liveRun` entries in the current session.
   const activeRunIdsKey = sessionTurns.map((t) => t.runId).join("|")
@@ -452,10 +459,10 @@ function ChatWorkspaceContent() {
     return {
       gate: gateForCatalog(providers, enabledIds, selection.selected, acceptedQuota),
       // What the user can accept, and what the next run uses because they did.
-      staleQuota: staleQuotaOffer(providers, enabledIds, selection.selected, acceptedQuota),
+      staleQuota: staleQuotaOffer(providers, enabledIds, selection, acceptedQuota),
       nextStaleQuota: acceptedUses(providers, enabledIds, selection.selected, acceptedQuota),
     }
-  }, [catalog, enabledIds, selection.selected, acceptedQuota])
+  }, [catalog, enabledIds, selection, acceptedQuota])
 
   const gateSignature = (providerIds: string[]) => JSON.stringify({
     enabledIds: [...providerIds].sort(),
@@ -689,10 +696,11 @@ function ChatWorkspaceContent() {
     let degradedMode = false
     let missingRoles: string[] = []
     let warnings: string[] = []
-    // The server's list replaces this one when the run starts.
-    let runStaleQuota = nextStaleQuota
     const acceptedStaleQuota = nextStaleQuota.map((use) => use.provider_id)
     let acceptanceUsed = false
+    // What the run really uses. Only the server knows, so this stays empty until the run starts.
+    let runStaleQuota: StaleQuotaUse[] = []
+    let runningRecord: HistoryRecord | null = null
     let feedSeq = 0
     const pushStreamFeed = (message: string, type: ActivityFeedEntry["type"] = "info", ts?: unknown) => {
       feedSeq += 1
@@ -869,6 +877,9 @@ function ChatWorkspaceContent() {
           if (event.event_type === "run.started") {
             streamStarted = true
             runStaleQuota = normalizeStaleQuota(event.stale_quota)
+            if (runningRecord && runStaleQuota.length > 0) {
+              void storage.saveHistory({ ...runningRecord, staleQuota: runStaleQuota }).catch(() => {})
+            }
             pushStreamFeed("Investigation started. Planning the work.", "success", event.timestamp)
           }
           if (event.event_type === "plan.ready") {
@@ -1028,7 +1039,7 @@ function ChatWorkspaceContent() {
         setStatus(null)
 
         runStartedAt = Date.now()
-        void storage.saveHistory({
+        runningRecord = {
           id: runId,
           sessionId: activeSessionId,
           question: questionForRun,
@@ -1038,8 +1049,8 @@ function ChatWorkspaceContent() {
           minutes: effectiveTier,
           attachments: historyAttachments,
           sources: [],
-          staleQuota: runStaleQuota,
-        }).catch(() => {
+        }
+        void storage.saveHistory(runningRecord).catch(() => {
           // The live run proceeds without reload recovery if storage is unavailable.
         })
 
@@ -1236,7 +1247,8 @@ function ChatWorkspaceContent() {
       forgetAcceptedQuota()
       if (isCurrentLaunch()) {
         // The server may have refused a provider that could still run when this page was opened.
-        if (acceptedStaleQuota.length > 0 || selection.selected.length > 0) setCatalogTick((tick) => tick + 1)
+        const chosen = selection.selected.length + Object.keys(selection.pins).length
+        if (acceptedStaleQuota.length > 0 || chosen > 0) setCatalogTick((tick) => tick + 1)
         setPendingTierConfirmation(null)
         setStatus(makeChatStatus(message, "error"))
         setLoading(false)

@@ -1,5 +1,5 @@
-﻿/** Outdated quota limits that the user accepted for one run (issue #253). */
-import type { CatalogProvider } from "./api-client"
+/** Outdated quota limits that the user accepted for one run (issue #253). */
+import type { CatalogProvider, ModelSelection } from "./api-client"
 import { gateForCatalog, type AcceptedQuota } from "./diversity-gate"
 
 /** A provider that a run uses with outdated limits, and when those were last verified. */
@@ -25,22 +25,23 @@ function isOnlyOutdated(provider: CatalogProvider, keyedIds: string[], selected:
 }
 
 /**
- * The providers whose outdated limits keep the next run from starting. Either too few families
- * are left without them, or one of their models is selected: the server refuses a selection with
- * a model that can't run. Empty when the run can start, and when accepting them wouldn't be enough.
+ * The providers whose outdated limits keep the next run from starting. Empty when the run can
+ * start, and when accepting them wouldn't be enough.
  */
 export function staleQuotaOffer(
   providers: CatalogProvider[],
   keyedIds: string[],
-  selected: string[],
+  { selected, pins }: ModelSelection,
   accepted: AcceptedQuota = {},
 ): CatalogProvider[] {
   const stale = providers.filter((provider) => isOnlyOutdated(provider, keyedIds, selected))
-  const blocked = gateForCatalog(providers, keyedIds, selected, accepted).level === "BLOCKED"
-  const refused = selected.length > 0
-    && stale.some((provider) => accepted[provider.id] !== provider.quota_last_verified)
-  if (!blocked && !refused) return []
-  return gateForCatalog(providers, keyedIds, selected, acceptQuota(stale)).level === "BLOCKED" ? [] : stale
+  if (gateForCatalog(providers, keyedIds, selected, accepted).level === "BLOCKED") {
+    return gateForCatalog(providers, keyedIds, selected, acceptQuota(stale)).level === "BLOCKED" ? [] : stale
+  }
+  // Enough families are left, but the server refuses a selected or pinned model that can't run.
+  const wanted = new Set([...selected, ...Object.values(pins)])
+  const refused = stale.filter((provider) => provider.models.some((model) => wanted.has(model.id)))
+  return refused.some((provider) => accepted[provider.id] !== provider.quota_last_verified) ? refused : []
 }
 
 /** What the user accepts: these providers, with the dates that were shown. */

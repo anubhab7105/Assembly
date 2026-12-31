@@ -196,7 +196,7 @@ test.describe("Outdated quota limits", () => {
     await expectBlocked(page)
 
     await accept(page)
-    await page.evaluate(() => window.dispatchEvent(new Event("assembly:new-chat")))
+    await page.getByRole("button", { name: "New chat" }).click()
     await expectBlocked(page)
 
     // The backend has the last word. Its list may have changed since the page was opened.
@@ -221,6 +221,33 @@ test.describe("Outdated quota limits", () => {
     expect(sent.run).toHaveLength(0)
   })
 
+  test("aren't accepted for another chat, and a refused run doesn't claim to have used them", async ({ page }) => {
+    const sent = await openChat(page)
+    await accept(page)
+    await question(page).fill("Why do hummingbirds hum?")
+    await start(page).click()
+    const note = page.getByTestId("stale-quota-note")
+    await expect(note).toBeVisible()
+
+    // The server refuses the second run before it starts.
+    await page.getByRole("button", { name: "New chat" }).click()
+    await page.route("**/api/run", (route) => route.fulfill({ status: 429, json: { detail: "Too many runs." } }), { times: 1 })
+    await accept(page)
+    await question(page).fill("Why do owls fly quietly?")
+    await start(page).click()
+    await expect(page.getByText("Too many runs.").first()).toBeVisible()
+    await page.reload()
+    await expect(page.getByText("Why do owls fly quietly?").first()).toBeVisible()
+    await expect(note).toHaveCount(0)
+
+    // Opening the first chat from the history drops what was accepted for this one.
+    await accept(page)
+    await page.getByRole("link", { name: "Why do hummingbirds hum?" }).click()
+    await expect(note).toBeVisible()
+    await expectBlocked(page)
+    expect(sent.run).toHaveLength(1)
+  })
+
   test("can be accepted when they expired while the page was open", async ({ page }) => {
     const sent = await openChat(page, { providers: FRESH, preflight: { feasible: false, explanation: "No family is ready.", diversity: BLOCKED } })
     await expect(page.getByTestId("diversity-chip")).toContainText("3 families ready")
@@ -235,24 +262,34 @@ test.describe("Outdated quota limits", () => {
     expect(sent.run[0][FIELD]).toEqual(["groq", "gemini"])
   })
 
-  test("are offered when a selected model needs them and enough others can run", async ({ page }) => {
-    const sent = await openChat(page, { providers: FRESH })
-    await page.getByRole("button", { name: "Open model and role settings" }).click()
-    const models = ["groq-gpt-oss", "groq-qwen", "gemini-gemini"]
-    for (const model of models) await page.getByTestId("model-picker").getByRole("checkbox", { name: model }).check()
-    await page.getByRole("button", { name: "Done" }).click()
+  for (const choice of [
+    { name: "selected", selected: ["groq-gpt-oss", "groq-qwen", "gemini-gemini"], pins: {} },
+    { name: "pinned", selected: [], pins: { critic: "gemini-gemini" } },
+  ]) {
+    test(`are offered when a ${choice.name} model needs them and enough others can run`, async ({ page }) => {
+      const sent = await openChat(page, { providers: FRESH })
+      await page.getByRole("button", { name: "Open model and role settings" }).click()
+      const picker = page.getByTestId("model-picker")
+      for (const model of choice.selected) await picker.getByRole("checkbox", { name: model }).check()
+      for (const [role, model] of Object.entries(choice.pins)) {
+        await picker.getByLabel("Pin role:").selectOption(role)
+        await picker.getByLabel("Pin model").selectOption(model)
+        await picker.getByRole("button", { name: "Apply pin" }).click()
+      }
+      await page.getByRole("button", { name: "Done" }).click()
 
-    // Gemini's date expires while the page is open. The backend refuses the whole selection then.
-    sent.providers = [FRESH[0], STALE[1], STALE[2]]
-    await page.route("**/api/preflight", (route) => route.fulfill({ status: 422, json: { code: "pin_violation", detail: "Not routable." } }), { times: 1 })
-    await question(page).fill("Why do hummingbirds hum?")
-    await start(page).click()
-    await expect(page.getByText("The next investigation can't use gemini, because")).toBeVisible()
-    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready")
-    await accept(page)
-    await start(page).click()
-    await expect(page.getByText("Answer 1.").first()).toBeVisible()
-    expect(sent.run).toHaveLength(1)
-    expect(sent.run[0]).toMatchObject({ [FIELD]: ["gemini"], model_selection: { selected: models } })
-  })
+      // Gemini's date expires while the page is open. The backend refuses the chosen model then.
+      sent.providers = [FRESH[0], STALE[1], STALE[2]]
+      await page.route("**/api/preflight", (route) => route.fulfill({ status: 422, json: { code: "pin_violation", detail: "Not routable." } }), { times: 1 })
+      await question(page).fill("Why do hummingbirds hum?")
+      await start(page).click()
+      await expect(page.getByText("The next investigation can't use gemini, because")).toBeVisible()
+      await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready")
+      await accept(page)
+      await start(page).click()
+      await expect(page.getByText("Answer 1.").first()).toBeVisible()
+      expect(sent.run).toHaveLength(1)
+      expect(sent.run[0]).toMatchObject({ [FIELD]: ["gemini"], model_selection: { selected: choice.selected, pins: choice.pins } })
+    })
+  }
 })

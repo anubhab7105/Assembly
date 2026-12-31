@@ -127,7 +127,10 @@ describe("BrowserStorage lifecycle contracts", () => {
 
     // Anything else in an imported file is dropped, and an empty list isn't stored.
     const edited = JSON.parse(backup)
-    edited.history[0].staleQuota = [{ provider_id: "groq", quota_last_verified: "soon", key: "sk-CANARY" }]
+    edited.history[0].staleQuota = [{ ...staleQuota[0], key: "sk-CANARY" }]
+    await storage.importJSON(JSON.stringify(edited))
+    expect(await storage.getHistory("run-1")).toEqual({ ...baseRecord, staleQuota })
+    edited.history[0].staleQuota = [{ provider_id: "groq", quota_last_verified: "soon" }]
     await storage.importJSON(JSON.stringify(edited))
     expect(await storage.getHistory("run-1")).toEqual(baseRecord)
   })

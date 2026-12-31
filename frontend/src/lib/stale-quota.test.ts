@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { CatalogProvider } from "./api-client"
-import { acceptQuota, acceptedUses, describeStaleQuota, normalizeStaleQuota, staleQuotaOffer } from "./stale-quota"
+import { acceptQuota, acceptedUses, describeStaleQuota, normalizeStaleQuota, staleQuotaOffer as offer } from "./stale-quota"
 
 const DATE = "2026-12-06"
 
@@ -26,6 +26,13 @@ const mistral = provider("mistral", "mistral", { stale_quota_overridable: false 
 const fresh = provider("fresh", "qwen", { limits_ready: true, stale_quota_overridable: false })
 const keys = ["groq", "gemini", "mistral", "fresh"]
 const ids = (providers: CatalogProvider[]) => providers.map((item) => item.id)
+const staleQuotaOffer = (
+  providers: CatalogProvider[],
+  keyed: string[],
+  selected: string[],
+  accepted = {},
+  pins: Record<string, string> = {},
+) => offer(providers, keyed, { selected, pins }, accepted)
 
 describe("staleQuotaOffer", () => {
   it("offers the providers that only an old date keeps out of a blocked run", () => {
@@ -59,6 +66,18 @@ describe("staleQuotaOffer", () => {
     expect(staleQuotaOffer(providers, [...keys, "two"], ["fresh-m", "two-m"])).toEqual([])
   })
 
+  it("only names the pinned provider when enough others can run", () => {
+    const two = provider("two", "llama", { limits_ready: true, stale_quota_overridable: false })
+    const providers = [groq, gemini, mistral, fresh, two]
+    const keyed = [...keys, "two"]
+    expect(staleQuotaOffer(providers, keyed, [])).toEqual([])
+    expect(ids(staleQuotaOffer(providers, keyed, [], {}, { critic: "gemini-m" }))).toEqual(["gemini"])
+    expect(staleQuotaOffer(providers, keyed, [], acceptQuota([gemini]), { critic: "gemini-m" })).toEqual([])
+    expect(staleQuotaOffer(providers, keyed, [], {}, { critic: "fresh-m" })).toEqual([])
+    // Its limits are unknown, so accepting the old date wouldn't help.
+    expect(staleQuotaOffer(providers, keyed, [], {}, { critic: "mistral-m" })).toEqual([])
+  })
+
   it("asks again when a provider was added to the selection after the user accepted", () => {
     const accepted = acceptQuota([groq])
     expect(staleQuotaOffer([groq, fresh], keys, [], accepted)).toEqual([])
@@ -90,8 +109,8 @@ describe("normalizeStaleQuota", () => {
   it("keeps valid entries once and drops everything else", () => {
     const valid = { provider_id: "groq", quota_last_verified: DATE }
     expect(normalizeStaleQuota([
-      { ...valid, api_key: "sk-CANARY" },
       valid,
+      { ...valid, api_key: "sk-CANARY" },
       { provider_id: "gemini" },
       { provider_id: "", quota_last_verified: DATE },
       { provider_id: "x".repeat(65), quota_last_verified: DATE },
