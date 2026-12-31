@@ -39,6 +39,9 @@ jobs:
       run: npm run audit:test
     - name: Verify Content Security Policy configuration
       run: npm run security:csp:test
+    - name: Run desktop packaging config and artifact tests
+      working-directory: .
+      run: node --test desktop/scripts/desktop-config.test.mjs desktop/scripts/prepare-artifacts.test.mjs
     - name: Lint
       run: npm run lint
     - name: Type Check
@@ -56,7 +59,7 @@ jobs:
     - name: Run provider verification lifecycle tests
       run: npx vitest run --config vitest.config.mts src/lib/provider-verification-store.test.ts src/lib/provider-verification-scheduler.test.ts src/components/keys-manager.test.tsx src/components/provider-freshness-report.test.tsx
     - name: Run desktop authentication boundary tests
-      run: npx vitest run --config vitest.config.mts src/lib/desktop-auth.test.ts src/components/server-status-banner.test.tsx
+      run: npx vitest run --config vitest.config.mts src/lib/desktop-auth.test.ts src/components/server-status-banner.test.tsx src/app/models/page.test.tsx src/app/settings/page.test.tsx
     - name: Run Vitest storage lifecycle tests
       run: npm test
     - name: Install Playwright Browsers
