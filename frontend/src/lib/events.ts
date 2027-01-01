@@ -488,6 +488,9 @@ export function summarizeEvidenceState(
     typeof verification?.claims_contradicted === "number" ||
     typeof verification?.claims_insufficient === "number" ||
     typeof verification?.claims_not_assessed === "number"
+  const hasKnownSupportedNumerator =
+    (hasPhase3Outcomes && typeof verification?.sources_verified === "number") ||
+    assessments.length > 0
   const sourcesSupported =
     hasPhase3Outcomes && typeof verification?.sources_verified === "number"
       ? verification.sources_verified
@@ -539,15 +542,23 @@ export function summarizeEvidenceState(
 
   if (claimsContradicted > 0 || sourcesContradicted > 0) {
     const count = claimsContradicted > 0 ? claimsContradicted : sourcesContradicted
-    const citedPart =
-      sourcesCited > 0
-        ? ` (${sourcesSupported}/${sourcesCited} cited supported, ${sourcesContradicted} contradicting)`
-        : ""
+    const citedDetails: string[] = []
+    if (hasKnownSupportedNumerator && sourcesCited > 0) {
+      citedDetails.push(`${sourcesSupported}/${sourcesCited} cited supported`)
+    }
+    if (sourcesContradicted > 0) {
+      citedDetails.push(`${sourcesContradicted} contradicting`)
+    }
+    const citedPart = citedDetails.length > 0 ? ` (${citedDetails.join(", ")})` : ""
+    const lead =
+      claimsContradicted > 0
+        ? `${claimsContradicted} claim check${claimsContradicted === 1 ? "" : "s"} contradicted by cited source content`
+        : `${sourcesContradicted} cited source${sourcesContradicted === 1 ? "" : "s"} contradicted checked claims`
     return {
       ...base,
       tone: "contradicted",
       shortLabel: `Contradicted (${count})`,
-      detail: `${count} claim check${count === 1 ? "" : "s"} contradicted by cited source content${citedPart}.`,
+      detail: `${lead}${citedPart}.`,
     }
   }
 
@@ -564,9 +575,10 @@ export function summarizeEvidenceState(
 
   if (claimsSupported > 0 || sourcesSupported > 0) {
     const hasKnownDenominator = sourcesCited > 0
-    const shortLabel = hasKnownDenominator
+    const canShowSourceFraction = hasKnownSupportedNumerator && hasKnownDenominator
+    const shortLabel = canShowSourceFraction
       ? `${sourcesSupported}/${sourcesCited} cited supported`
-      : sourcesSupported > 0
+      : hasKnownSupportedNumerator && sourcesSupported > 0
         ? `${sourcesSupported} source${sourcesSupported === 1 ? "" : "s"} supported`
         : `${claimsSupported} claim${claimsSupported === 1 ? "" : "s"} supported`
     const notes: string[] = []
@@ -588,11 +600,15 @@ export function summarizeEvidenceState(
     if (claimsNotAssessed > 0) {
       notes.push(`${claimsNotAssessed} not assessed`)
     }
-    const lead = hasKnownDenominator
+    const lead = canShowSourceFraction
       ? `${sourcesSupported} of ${sourcesCited} cited source${sourcesCited === 1 ? "" : "s"} support checked claims`
-      : sourcesSupported > 0
+      : hasKnownSupportedNumerator && sourcesSupported > 0
         ? `${sourcesSupported} supported source${sourcesSupported === 1 ? "" : "s"} recorded`
-        : `${claimsSupported} supported claim${claimsSupported === 1 ? "" : "s"} recorded`
+        : `${claimsSupported} supported claim check${claimsSupported === 1 ? "" : "s"} recorded${
+            hasKnownDenominator
+              ? ` across ${sourcesCited} cited source${sourcesCited === 1 ? "" : "s"}`
+              : ""
+          }`
     return {
       ...base,
       tone: "supported",
