@@ -2279,3 +2279,91 @@ async def test_reroute_after_carry_forward_preserves_live_output_family(
         "gpt-oss",
         "gemini",
     }
+
+
+def test_get_agent_info_and_persist_carry_failed_fallback_identity(
+    tmp_path: Path,
+) -> None:
+    """When a later attempt falls back to a distinct model and fails while a
+    primary output is kept, persist the primary as completed and the fallback
+    as failed; not_run continues using the active assignment."""
+    from src.agents.base_agent import AgentOutput
+
+    router, _ = _router(
+        tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    manager = AgentManager(router, "exec-fb-fail-persist")
+    solver, _critic = manager.create_team(_team("solver", "critic"))
+    assert solver.provider.provider_name == "pa"
+    assert solver.model == "pa-fast"
+
+    primary_out = AgentOutput(
+        agent_id=solver.agent_id,
+        agent_type="solver",
+        position="valid primary answer",
+        reasoning_summary="ok",
+        confidence=0.8,
+        confidence_raw=0.8,
+        provider="pa",
+        model="pa-fast",
+        family="gpt-oss",
+        outcome="primary_success",
+    )
+    solver.last_output_provenance = {
+        "provider_name": "pa",
+        "model": "pa-fast",
+        "family": "gpt-oss",
+        "outcome": "primary_success",
+    }
+    manager.sync_round_outputs([primary_out])
+
+    def _rows_for(exec_id: str) -> list[tuple[str, str, str]]:
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(bind=engine)
+        db = sessionmaker(bind=engine)()
+        solver_entries = [
+            e for e in manager.get_agent_info() if e["agent_id"] == solver.agent_id
+        ]
+        _persist_agent_runs(db, exec_id, solver_entries)
+        db.commit()
+        rows = [(r.provider, r.model, r.status) for r in db.query(AgentRun).all()]
+        db.close()
+        return rows
+
+    # Case 1: fallback raised before updating last_output_provenance.
+    solver._last_attempted_provider = "pc"
+    solver._last_attempted_model = "pc-gem"
+    manager.record_attempt_outcome(solver.agent_id, "failed")
+    assert _rows_for("exec-fb-exc") == [
+        ("pa", "pa-fast", "completed"),
+        ("pc", "pc-gem", "failed"),
+    ]
+
+    # Case 2: fallback returned an unusable reply (provenance outcome='failed').
+    solver.last_output_provenance = {
+        "provider_name": "pc",
+        "model": "pc-gem",
+        "family": "gemini",
+        "outcome": "failed",
+    }
+    primary_out.failed_round = 1
+    manager.sync_round_outputs([primary_out])
+    info = next(e for e in manager.get_agent_info() if e["agent_id"] == solver.agent_id)
+    assert info["provenance_source"] == "historical_completed"
+    assert info["provider_name"] == "pa"
+    assert info["model"] == "pa-fast"
+    assert info["assigned_provider_name"] == "pa"
+    assert info["assigned_model"] == "pa-fast"
+    assert info["attempted_provider_name"] == "pc"
+    assert info["attempted_model"] == "pc-gem"
+    assert _rows_for("exec-fb-unusable") == [
+        ("pa", "pa-fast", "completed"),
+        ("pc", "pc-gem", "failed"),
+    ]
+
+    # Case 3: not_run uses the active assignment, not the stale failed fallback.
+    manager.record_attempt_outcome(solver.agent_id, "not_run")
+    assert _rows_for("exec-fb-not-run") == [
+        ("pa", "pa-fast", "completed"),
+        ("pa", "pa-fast", "not_run"),
+    ]

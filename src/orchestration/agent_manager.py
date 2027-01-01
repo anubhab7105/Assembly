@@ -1291,22 +1291,46 @@ class AgentManager:
                 provenance_source = "historical_completed"
             else:
                 provenance_source = "latest_attempt"
-            info.append(
-                {
-                    "agent_id": agent.agent_id,
-                    "agent_type": agent.agent_type,
-                    "model": model,
-                    "provider_name": provider_name,
-                    "role_description": agent.role_description,
-                    "family": family,
-                    "role": getattr(decision, "role", "") or agent.agent_type,
-                    "reason": reason,
-                    "assigned_model": active_model,
-                    "assigned_provider_name": active_provider_name,
-                    "assigned_family": active_family,
-                    "assigned_reason": active_reason,
-                    "attempt_outcome": attempt_outcome,
-                    "provenance_source": provenance_source,
-                }
-            )
+            attempted_model = ""
+            attempted_provider_name = ""
+            if attempt_outcome == "failed":
+                if (
+                    isinstance(provenance, dict)
+                    and str(provenance.get("outcome") or "").strip() == "failed"
+                    and (provenance.get("model") or provenance.get("provider_name"))
+                ):
+                    attempted_model = str(provenance.get("model") or "").strip()
+                    attempted_provider_name = str(
+                        provenance.get("provider_name") or ""
+                    ).strip()
+                else:
+                    last_model = str(
+                        getattr(agent, "_last_attempted_model", "") or ""
+                    ).strip()
+                    last_provider = str(
+                        getattr(agent, "_last_attempted_provider", "") or ""
+                    ).strip()
+                    if last_model or last_provider:
+                        attempted_model = last_model
+                        attempted_provider_name = last_provider
+            entry = {
+                "agent_id": agent.agent_id,
+                "agent_type": agent.agent_type,
+                "model": model,
+                "provider_name": provider_name,
+                "role_description": agent.role_description,
+                "family": family,
+                "role": getattr(decision, "role", "") or agent.agent_type,
+                "reason": reason,
+                "assigned_model": active_model,
+                "assigned_provider_name": active_provider_name,
+                "assigned_family": active_family,
+                "assigned_reason": active_reason,
+                "attempt_outcome": attempt_outcome,
+                "provenance_source": provenance_source,
+            }
+            if attempted_model or attempted_provider_name:
+                entry["attempted_model"] = attempted_model
+                entry["attempted_provider_name"] = attempted_provider_name
+            info.append(entry)
         return info

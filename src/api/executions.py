@@ -620,6 +620,11 @@ def _persist_agent_runs(db, execution_id: str, routing: list) -> None:
             status = _AGENT_RUN_STATUS_BY_OUTCOME.get(outcome, "completed")
         model = str(entry.get("model") or "")
         provider = str(entry.get("provider_name") or "")
+        attempted_model = str(entry.get("attempted_model") or "").strip()
+        attempted_provider = str(entry.get("attempted_provider_name") or "").strip()
+        has_attempted = outcome == "failed" and bool(
+            attempted_model or attempted_provider
+        )
         if provenance_source == "historical_completed" and outcome in (
             "failed",
             "not_run",
@@ -627,10 +632,17 @@ def _persist_agent_runs(db, execution_id: str, routing: list) -> None:
             records = []
             if model or provider:
                 records.append((model, provider, "completed"))
-            assigned_model = str(entry.get("assigned_model") or "").strip()
-            assigned_provider = str(entry.get("assigned_provider_name") or "").strip()
-            if assigned_model or assigned_provider:
-                records.append((assigned_model, assigned_provider, status))
+            if has_attempted:
+                attempt_model, attempt_provider = attempted_model, attempted_provider
+            else:
+                attempt_model = str(entry.get("assigned_model") or "").strip()
+                attempt_provider = str(
+                    entry.get("assigned_provider_name") or ""
+                ).strip()
+            if attempt_model or attempt_provider:
+                records.append((attempt_model, attempt_provider, status))
+        elif has_attempted:
+            records = [(attempted_model, attempted_provider, status)]
         else:
             records = [(model, provider, status)]
         for row_model, row_provider, row_status in records:

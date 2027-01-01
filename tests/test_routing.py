@@ -414,6 +414,76 @@ def test_agent_run_persistence_assigned_only_defaults_to_not_run() -> None:
     db.close()
 
 
+def test_agent_run_persistence_uses_attempted_identity_for_failed_fallback() -> None:
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine)()
+    _persist_agent_runs(
+        db,
+        "exec-failed-fb",
+        [
+            {
+                "agent_type": "solver",
+                "model": "m-primary",
+                "provider_name": "pa",
+                "assigned_model": "m-primary",
+                "assigned_provider_name": "pa",
+                "attempted_model": "m-fb",
+                "attempted_provider_name": "pb",
+                "attempt_outcome": "failed",
+                "provenance_source": "historical_completed",
+            },
+            {
+                "agent_type": "critic",
+                "model": "m-prev-c",
+                "provider_name": "pc",
+                "assigned_model": "m-repl-c",
+                "assigned_provider_name": "pd",
+                "attempted_model": "m-stale-fb",
+                "attempted_provider_name": "pe",
+                "attempt_outcome": "not_run",
+                "provenance_source": "historical_completed",
+            },
+            {
+                "agent_type": "solver",
+                "model": "m-primary-only",
+                "provider_name": "pf",
+                "assigned_model": "m-primary-only",
+                "assigned_provider_name": "pf",
+                "attempted_model": "m-fb-only",
+                "attempted_provider_name": "pg",
+                "attempt_outcome": "failed",
+                "provenance_source": "assigned_only",
+            },
+            {
+                "agent_type": "solver",
+                "model": "m-prev-noprov",
+                "provider_name": "ph",
+                "assigned_model": "m-prev-noprov",
+                "assigned_provider_name": "ph",
+                "attempted_model": "m-fb-noprov",
+                "attempted_provider_name": "",
+                "attempt_outcome": "failed",
+                "provenance_source": "historical_completed",
+            },
+        ],
+    )
+    db.commit()
+    rows = [
+        (r.agent_type, r.provider, r.model, r.status) for r in db.query(AgentRun).all()
+    ]
+    assert rows == [
+        ("solver", "pa", "m-primary", "completed"),
+        ("solver", "pb", "m-fb", "failed"),
+        ("critic", "pc", "m-prev-c", "completed"),
+        ("critic", "pd", "m-repl-c", "not_run"),
+        ("solver", "pg", "m-fb-only", "failed"),
+        ("solver", "ph", "m-prev-noprov", "completed"),
+        ("solver", "", "m-fb-noprov", "failed"),
+    ]
+    db.close()
+
+
 async def test_retry_on_rate_limit_uses_fallback_provider() -> None:
     failing = MockProvider(provider_name="mock-a")
     healthy = MockProvider(provider_name="mock-b")
