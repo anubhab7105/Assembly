@@ -761,7 +761,7 @@ export function RecognitionClient() {
   }
 
   return (
-    <div className={`recognition-workspace${result ? " recognition-workspace--verified" : ""}`}>
+    <div className={`recognition-workspace${result ? " recognition-workspace--verified" : " recognition-workspace--centered"}`}>
       <div className="recognition-lookup-column">
         <div className="recognition-claim-copy">
           <h2>Make it <em>official.</em></h2>
