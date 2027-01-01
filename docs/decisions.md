@@ -67,6 +67,12 @@ Append-only log of significant technical and product decisions.
   - Options not taken: encrypting with a key the browser stores (the raw key was in the same files), passkeys (Chromium and Firefox refuse them on `127.0.0.1`) and the OS keyring (its endpoint only works in desktop mode, see [#93](https://github.com/anubhab7105/Assembly/issues/93)).
   - The local workspace sends no Content Security Policy, because only `frontend/vercel.json` sets one. [csp.md](csp.md) describes this. Adding a local policy is left to a separate issue.
 
+## 2026-12-26 — Orchestration follow-up (split from PR #214): fallback independence, provenance, and run-local timeout health scoping
+
+- Context: Under tight multi-family budgets, concurrent validation fallbacks, retries, circuit reroutes, debate rounds, and adversarial strikes could collapse solver/critic family independence or overwrite completed-output provenance. Run-local outer deadlines and `attempt_cap` expiries during validation fallbacks could also poison process-wide `cross_run_health()`.
+- Decision: Track in-flight validation-fallback families before awaiting provider calls and release them on failure/sync; separate active assignments from completed output provenance; filter same-family peer outputs in debate and adversarial rounds; record explicit `not_run` on cancelled direct rounds; and keep outer deadline expiry and `attempt_cap`-interrupted validation fallbacks scoped to the per-run `CircuitBreaker`.
+- Consequences: Independence and attribution hold across fallbacks and reroutes without process-wide false-positive health penalties when Assembly's own deadline interrupts a fallback.
+
 ## 2026-12-20 — Issue #181 (Phase 2): bounded claim-support verification over retrieved excerpts
 
 - Context: Phase 1 (PR #202) corrected false verification indicators and introduced the backend `ClaimSourceAssessment` contract defaulting every pair to `not_assessed`, but did not yet evaluate whether retrieved source content supports, contradicts, or fails to settle each claim, nor separate independent-domain corroboration from unassessed domain counts.
