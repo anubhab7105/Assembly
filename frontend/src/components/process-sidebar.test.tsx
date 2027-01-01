@@ -472,5 +472,53 @@ describe("ProcessSidebar", () => {
       expect(screen.getByText(/Alpha directly confirms the core claim\./)).toBeDefined()
       expect(screen.queryByText(/Excerpt does not mention the secondary detail\./)).toBeNull()
     })
+
+    it("shows Contradicted with its reason when one source has both supported and contradicted claims", () => {
+      renderRun({
+        sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+        summary: {
+          agentCount: 2,
+          providers: null,
+          debateRounds: 1,
+          tokens: null,
+          elapsedSeconds: 4,
+          modelFamilies: null,
+          familyCount: 2,
+          resolvedDisagreementCount: 0,
+          verification: {
+            sources_cited: 1,
+            sources_verified: 1,
+            sources_contradicted: 1,
+            claims_supported: 1,
+            claims_contradicted: 1,
+            claims_corroborated: 0,
+          },
+        },
+        claimAssessments: [
+          {
+            claim_id: "claim-1",
+            claim: "Supported claim",
+            source_id: "pool-1",
+            citation_number: 1,
+            status: "supported",
+            reason: "Alpha confirms the first claim.",
+            corroborated: false,
+          },
+          {
+            claim_id: "claim-2",
+            claim: "Contradicted claim",
+            source_id: "pool-1",
+            citation_number: 1,
+            status: "contradicted",
+            reason: "Alpha contradicts the second claim.",
+            corroborated: false,
+          },
+        ],
+      })
+
+      expect(screen.getByText("Contradicted")).toBeDefined()
+      expect(screen.getByText(/Alpha contradicts the second claim\./)).toBeDefined()
+      expect(screen.queryByText(/Alpha confirms the first claim\./)).toBeNull()
+    })
   })
 })
