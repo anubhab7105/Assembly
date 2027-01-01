@@ -286,7 +286,7 @@
 }
 
 .assembly-landing-actions {
-  gap: 18px;
+  gap: 10px;
 }
 
 .assembly-nav-cta,
@@ -323,6 +323,41 @@
   color: #000000 !important;
   border-color: #ffb75f !important;
   box-shadow: 0 8px 24px rgba(234, 162, 33, 0.45);
+}
+
+.assembly-nav-github-cta {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  padding: 0 15px;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: .8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: transform .2s ease, border-color .2s ease, background .2s ease, color .2s ease;
+}
+
+.assembly-nav-github-cta:hover {
+  transform: translateY(-2px);
+  border-color: rgba(234, 162, 33, 0.65);
+  background: rgba(234, 162, 33, 0.1);
+  color: #ffffff;
+}
+
+.assembly-nav-github-cta:active {
+  transform: translateY(0);
+  border-color: #eaa221;
+  background: rgba(234, 162, 33, 0.16);
+}
+
+.assembly-nav-github-cta:focus-visible {
+  outline: 2px solid #eaa221;
+  outline-offset: 2px;
 }
 
 .assembly-landing-main {
@@ -3192,6 +3227,11 @@
 }
 
 @media (max-width: 1100px) {
+  .assembly-nav-github-cta {
+    padding-inline: 12px;
+    font-size: .76rem;
+  }
+
   .assembly-hero {
     grid-template-columns: minmax(0, .9fr) minmax(420px, 1.1fr);
     gap: 32px;
@@ -3208,6 +3248,34 @@
   .assembly-core {
     width: 174px;
     height: 154px;
+  }
+}
+
+@media (min-width: 901px) and (max-width: 1000px) {
+  .assembly-landing-header:has(.assembly-nav-github-cta) {
+    gap: 12px;
+    padding-inline: 16px;
+  }
+
+  .assembly-landing-header:has(.assembly-nav-github-cta) .assembly-landing-links {
+    gap: 14px;
+  }
+
+  .assembly-landing-header:has(.assembly-nav-github-cta) .assembly-landing-links a,
+  .assembly-landing-header:has(.assembly-nav-github-cta) .assembly-nav-cta {
+    white-space: nowrap;
+  }
+
+  .assembly-landing-header:has(.assembly-nav-github-cta) .assembly-nav-github-cta {
+    gap: 6px;
+    padding-inline: 10px;
+    font-size: .74rem;
+  }
+
+  .assembly-landing-header:has(.assembly-nav-github-cta) .assembly-nav-cta {
+    gap: 8px;
+    padding-inline: 13px;
+    font-size: .75rem;
   }
 }
 
