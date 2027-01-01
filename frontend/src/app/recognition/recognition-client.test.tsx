@@ -238,7 +238,7 @@ describe("RecognitionClient lookup concurrency", () => {
 
     expect(workspace?.classList.contains("recognition-workspace--verified")).toBe(true);
     expect(resultsPanel?.classList.contains("recognition-tier-silver")).toBe(true);
-    expect(claimHeading.parentElement).toBe(lookupColumn);
+    expect(claimHeading.closest(".recognition-lookup-column")).toBe(lookupColumn);
     expect(lookupForm?.parentElement).toBe(lookupColumn);
     expect(lookupColumn?.parentElement).toBe(workspace);
     expect(resultsPanel?.parentElement).toBe(workspace);
