@@ -64,6 +64,29 @@ describe("ModelPicker family counting", () => {
     ])
   })
 
+  it("allows accepted outdated limits for the next run, but still calls them stale", async () => {
+    const old = { enabled: true, limits_ready: false, quota_last_verified: "2026-12-06", stale_quota_overridable: true }
+    vi.mocked(ApiClient.catalog).mockResolvedValue({
+      providers: [
+        { ...old, id: "groq", limits_issue: "STALE groq", models: catalog.providers[0].models },
+        { ...old, id: "openrouter", limits_issue: "STALE openrouter", models: catalog.providers[1].models },
+      ],
+    } as never)
+    render(
+      <ModelPicker
+        value={{ selected: [], pins: {} }}
+        onChange={() => {}}
+        keyedProviderIds={["groq", "openrouter"]}
+        acceptedQuota={{ groq: "2026-12-06", openrouter: "2026-12-05" }}
+      />,
+    )
+    expect((await screen.findByTestId("picker-gate-chip")).textContent).toBe("2 families ready: gpt-oss, qwen")
+    expect(screen.getByText("STALE groq (accepted for the next run)")).toBeDefined()
+    expect(screen.getByText("STALE openrouter")).toBeDefined()
+    expect((screen.getByRole("checkbox", { name: /gpt-oss-20b/ }) as HTMLInputElement).disabled).toBe(false)
+    expect((screen.getByRole("checkbox", { name: /gemma-free/ }) as HTMLInputElement).disabled).toBe(true)
+  })
+
   it("shows BLOCKED with no keys instead of promising catalog families", async () => {
     render(
       <ModelPicker value={{ selected: [], pins: {} }} onChange={() => {}} keyedProviderIds={[]} />,

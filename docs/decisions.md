@@ -2,6 +2,21 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-31 — Issue #253: outdated quota limits for one run, after the user accepted them
+
+- Context: The router leaves out a provider whose quota limits were last checked more than 14 days ago (issue #39). On 31 December 2026 that applied to every provider with complete limits, so no investigation could start. The only way out was to check the dashboards and edit `models.yaml`.
+- Decision:
+  - The user can accept the old date for one run. The request names the providers in `stale_quota_override_provider_ids`, and only the age check is left out for them. The source, a date in the future, the required limits, the key and the available models are checked as before.
+  - The server decides, once for the preflight and again for the run. If the quota metadata of such a provider has another problem, or the provider is disabled or unknown, the request fails with 422 and `stale_quota_override_invalid`. A rejected key or a missing model keeps the provider out as before. If too few families are left then, the preflight says that the run isn't feasible, and the run answers 400. The state "stale" doesn't say whether the date is the only problem, because the date is checked before the limits: Mistral and OpenRouter are stale and have empty limits too. So the catalog says for each provider whether only its date is in the way (`stale_quota_overridable`).
+  - The accepted providers belong to the router of that one request. Nothing is written to `models.yaml`, to shared state or to a setting, so requests at the same time don't affect each other.
+  - Chat offers this only when these providers keep the run from starting: too few families are ready without them, or one of their models is selected or pinned. The dialog names them with the date, its age and the source. One launch uses up the acceptance, even if the launch fails, and opening another chat drops it. It is kept only while the user answers the question about a smaller plan.
+  - `run.started`, the warnings in `execution.completed` or `execution.failed_partial`, and the saved history name the providers and their real dates. The history only lists what the server confirmed.
+- Consequences:
+  - The 14 days stay the rule for every request without this field, and for the freshness report, Settings and Models.
+  - The recorded limits count like fresh ones, with the same safety margin. They can be wrong, so a run can hit a rate limit that its plan didn't expect.
+  - `POST /api/executions`, the route of the local desktop and development history, doesn't take the field. It still leaves such providers out.
+  - Checking the dashboards is still the fix. This only bridges the time until somebody does.
+
 ## 2026-12-28 — Issue #232: less rendering work on the landing page
 
 - Context: With Lighthouse's mobile settings, the landing page blocked the main thread for more than three seconds in total while it loaded. Most of that came from one line in the frame of the globe. It measures a logo outline in 5,656 steps, for a figure that is hidden. The orbit ring, the dotted "A" marks, the control list and the step tabs also ran all the time, wherever the reader was on the page, and so did the wordmark in the last section once it had started.

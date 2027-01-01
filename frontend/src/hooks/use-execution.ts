@@ -35,6 +35,7 @@ import {
   type ConsensusMetrics,
   type CritiqueActivity,
 } from "@/lib/run-metrics"
+import { normalizeStaleQuota, type StaleQuotaUse } from "@/lib/stale-quota"
 
 export interface AgentInfo {
   id: string
@@ -67,6 +68,8 @@ export interface ExecutionState {
   degradedMode: boolean
   missingRoles?: string[]
   warnings?: string[]
+  /** Providers this run uses with outdated quota limits, after the user accepted them. */
+  staleQuota?: StaleQuotaUse[]
   quotaWarning: string | null
   feed: ActivityFeedEntry[]
   // Frozen post-run summary (from device history for local runs).
@@ -167,6 +170,7 @@ export function executionStateFromHistory(
     degradedMode: h.degraded === true,
     missingRoles: Array.isArray(h.missingRoles) ? h.missingRoles : [],
     warnings: Array.isArray(h.warnings) ? h.warnings : [],
+    staleQuota: normalizeStaleQuota(h.staleQuota),
     summary: {
       agentCount: h.verification?.agents ?? h.agentCount ?? null,
       providers: h.providers ?? null,
@@ -203,6 +207,7 @@ export function applyProgressEvent(
   switch (event.event_type) {
     case "run.started":
       next.status = "running"
+      next.staleQuota = normalizeStaleQuota((event as ProgressEvent & { stale_quota?: unknown }).stale_quota)
       pushFeed("Investigation started. Planning the work.", "success")
       break
     case "plan.ready":

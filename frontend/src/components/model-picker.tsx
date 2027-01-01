@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react"
 import { ApiClient, type Catalog } from "@/lib/api-client"
-import { evaluateGate, gateChipText } from "@/lib/diversity-gate"
+import { gateChipText, gateForCatalog, providerCanRun, type AcceptedQuota } from "@/lib/diversity-gate"
 import { Badge } from "@/components/ui/badge"
 import { AlertTriangle } from "lucide-react"
 
@@ -18,6 +18,7 @@ export function ModelPicker({
   onChange,
   keyedProviderIds,
   keysLocked = false,
+  acceptedQuota,
 }: {
   value: ModelSelection
   onChange: (v: ModelSelection) => void
@@ -26,6 +27,8 @@ export function ModelPicker({
   keyedProviderIds?: string[]
   /** Saved keys exist but need their passphrase first. */
   keysLocked?: boolean
+  /** Outdated quota limits the user accepted for the next run. */
+  acceptedQuota?: AcceptedQuota
 }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -47,26 +50,12 @@ export function ModelPicker({
     onChange({ ...value, selected: next, pins })
   }
 
-  const keyed = new Set(keyedProviderIds ?? [])
-  const providerCanRun = (provider: Catalog["providers"][number]) =>
-    provider.enabled && provider.limits_ready && keyed.has(provider.id)
+  const keyedIds = keyedProviderIds ?? []
+  const canRun = (provider: Catalog["providers"][number]) => providerCanRun(provider, keyedIds, acceptedQuota)
   const eligibleModels = catalog?.providers.flatMap((provider) =>
-    providerCanRun(provider) ? provider.models : [],
+    canRun(provider) ? provider.models : [],
   ) ?? []
-  const families = new Set<string>()
-  const rolesReady = new Set<string>()
-  const eligibleProviders = catalog?.providers.filter(providerCanRun) ?? []
-  for (const provider of eligibleProviders) {
-    for (const model of provider.models) {
-      if (value.selected.length > 0 && !value.selected.includes(model.id)) continue
-      const coreRoles = ["solver", "critic"].filter((role) => model.roles.includes(role))
-      if (coreRoles.length > 0) {
-        families.add(model.family)
-        coreRoles.forEach((role) => rolesReady.add(role))
-      }
-    }
-  }
-  const gate = evaluateGate([...families], eligibleProviders.length, [...rolesReady])
+  const gate = gateForCatalog(catalog?.providers ?? [], keyedIds, value.selected, acceptedQuota)
   const pinChoices = eligibleModels.filter((model) =>
     model.roles.includes(pinRole)
     && (value.selected.length === 0 || value.selected.includes(model.id)),
@@ -104,27 +93,27 @@ export function ModelPicker({
             <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1">
               {p.id}
               {!p.enabled && <span className="ml-2 normal-case text-danger">disabled</span>}
-              {p.enabled && !p.limits_ready && <span className="ml-2 normal-case text-warning">{p.limits_issue || "quota limits unverified"}</span>}
-              {p.enabled && p.limits_ready && !keyed.has(p.id) && <span className="ml-2 normal-case text-muted-foreground">{keysLocked ? "unlock your keys to enable" : "add API key to enable"}</span>}
+              {p.enabled && !p.limits_ready && <span className="ml-2 normal-case text-warning">{p.limits_issue || "quota limits unverified"}{canRun(p) && " (accepted for the next run)"}</span>}
+              {p.enabled && p.limits_ready && !keyedIds.includes(p.id) && <span className="ml-2 normal-case text-muted-foreground">{keysLocked ? "unlock your keys to enable" : "add API key to enable"}</span>}
             </p>
             <div className="flex flex-wrap gap-2">
               {p.models.map((m) => (
                 <label
                   key={m.id}
                   className={`flex min-h-11 items-center gap-1.5 rounded-md border px-2.5 py-2 text-xs font-mono transition-colors ${
-                    !providerCanRun(p) ? "cursor-not-allowed opacity-45" : "cursor-pointer"
+                    !canRun(p) ? "cursor-not-allowed opacity-45" : "cursor-pointer"
                   } ${
                     value.selected.includes(m.id)
                       ? "border-brand bg-brand/10 text-foreground"
                       : "border-border text-muted-foreground hover:text-foreground"
                   }`}
-                  title={!p.enabled ? "Provider is disabled" : !p.limits_ready ? (p.limits_issue || "Quota limits are not verified") : !keyed.has(p.id) ? (keysLocked ? "Unlock your saved keys first" : "Add an API key for this provider") : undefined}
+                  title={!p.enabled ? "Provider is disabled" : !p.limits_ready ? (p.limits_issue || "Quota limits are not verified") : !keyedIds.includes(p.id) ? (keysLocked ? "Unlock your saved keys first" : "Add an API key for this provider") : undefined}
                 >
                   <input
                     type="checkbox"
                     className="accent-brand"
                     checked={value.selected.includes(m.id)}
-                    disabled={!providerCanRun(p) && !value.selected.includes(m.id)}
+                    disabled={!canRun(p) && !value.selected.includes(m.id)}
                     onChange={() => toggle(m.id)}
                   />
                   {m.id}

@@ -612,7 +612,7 @@ def test_api_run_blocked_evaluates_diversity_gate_once_and_cleans_up(
             closed = True
 
     async def _fake_verify(
-        provider_keys: dict[str, str], selected: list[str]
+        provider_keys: dict[str, str], selected: list[str], **_: Any
     ) -> tuple[dict[str, str], list[str], list[str]]:
         return {"fresh_a": fake_key}, ["fresh_a-m"], []
 
@@ -674,7 +674,7 @@ def test_api_run_blocked_metadata_exclusion_uses_full_catalog_when_empty(
     )
 
     async def _fake_verify(
-        provider_keys: dict[str, str], selected: list[str]
+        provider_keys: dict[str, str], selected: list[str], **_: Any
     ) -> tuple[dict[str, str], list[str], list[str]]:
         if verified_count == 0:
             return {}, [], ["No API keys were supplied for this run."]
@@ -736,7 +736,7 @@ def test_api_run_blocked_detail_explains_the_cause(
     )
 
     async def _fake_verify(
-        provider_keys: dict[str, str], selected: list[str]
+        provider_keys: dict[str, str], selected: list[str], **_: Any
     ) -> tuple[dict[str, str], list[str], list[str]]:
         return (
             {provider: fake_key for provider in verified},
@@ -787,7 +787,7 @@ def test_api_run_blocked_includes_router_metadata_exclusion_detail(
     router = ModelRouter(config=config, keys={"fresh_a": fake_key})
 
     async def _fake_verify(
-        provider_keys: dict[str, str], selected: list[str]
+        provider_keys: dict[str, str], selected: list[str], **_: Any
     ) -> tuple[dict[str, str], list[str], list[str]]:
         return {"fresh_a": fake_key}, ["fresh_a-m"], []
 
@@ -1141,7 +1141,7 @@ def test_empty_model_provider_is_not_routable_and_skipped_by_last_resort(
     # Empty out pa's model list while it remains live in self._providers.
     config.providers["pa"].models = []
     assert (
-        ModelRouter._provider_is_routable("pa", config.providers["pa"], today=day_one)
+        router._provider_is_routable("pa", config.providers["pa"], today=day_one)
         is False
     )
     assert "pa" not in router.capacity_estimate(today=day_one)["per_provider"]

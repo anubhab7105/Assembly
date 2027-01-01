@@ -273,7 +273,9 @@ def test_preflight_uses_request_keys(monkeypatch, caplog, tmp_path) -> None:
 
     monkeypatch.setattr(preflight_mod, "build_request_context", _fake)
 
-    async def _fake_verify(provider_keys, selected):
+    async def _fake_verify(
+        provider_keys: dict[str, str] | None, selected: list[str] | None, **_: object
+    ) -> tuple[dict[str, str], list[str], list[str]]:
         return dict(provider_keys or {}), list(selected or []), []
 
     monkeypatch.setattr(preflight_mod, "verify_run_provider_keys", _fake_verify)

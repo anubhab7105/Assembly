@@ -65,6 +65,8 @@ The frontend calls FastAPI endpoints for the model catalog, preflight checks, ke
 
 Model IDs, family classification, roles, and quota metadata belong in `models.yaml`; do not duplicate them as hard-coded values in application code. Provider limits change over time. Verify changes against the provider's current dashboard or documentation and include a source/date note when updating configuration.
 
+Limits that were last verified more than 14 days ago are not used for routing or capacity. If the date is the only problem, the user can accept it in Chat for one run. The request then names these providers in `stale_quota_override_provider_ids`, and the backend checks that itself, for the preflight and again for the run. Missing, invalid or incomplete quota metadata always blocks a provider.
+
 Normal tests should use mock or replay providers. Tests that need live provider access must be explicitly marked `@pytest.mark.live` and must not run as part of the default suite.
 
 ## Storage and secrets
