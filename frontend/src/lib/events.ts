@@ -460,6 +460,22 @@ export interface EvidenceSummaryView {
   totalAssessments: number
 }
 
+/** True when a verification summary carries any Phase 3-only source or claim outcome field. */
+export function hasPhase3Verification(
+  verification: VerificationSummaryData | null | undefined,
+): boolean {
+  return Boolean(
+    verification &&
+      (typeof verification.sources_cited === "number" ||
+        typeof verification.sources_contradicted === "number" ||
+        typeof verification.claims_supported === "number" ||
+        typeof verification.claims_contradicted === "number" ||
+        typeof verification.claims_insufficient === "number" ||
+        typeof verification.claims_not_assessed === "number" ||
+        typeof verification.claims_corroborated === "number"),
+  )
+}
+
 /**
  * Single source of truth for claim-level evidence verification labels and denominators
  * shared across the process sidebar, final answer drawer, and history views.
@@ -483,11 +499,7 @@ export function summarizeEvidenceState(
   ).size
 
   const hasPhase3Outcomes =
-    assessments.length > 0 ||
-    typeof verification?.claims_supported === "number" ||
-    typeof verification?.claims_contradicted === "number" ||
-    typeof verification?.claims_insufficient === "number" ||
-    typeof verification?.claims_not_assessed === "number"
+    assessments.length > 0 || hasPhase3Verification(verification)
   const hasKnownSupportedNumerator =
     (hasPhase3Outcomes && typeof verification?.sources_verified === "number") ||
     assessments.length > 0

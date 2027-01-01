@@ -1,5 +1,6 @@
 import {
   boundClaimAssessments,
+  hasPhase3Verification,
   normalizeClaimAssessments,
   normalizeVerificationSummary,
   type ActivityFeedEntry,
@@ -962,19 +963,6 @@ class BaseStorage implements StorageService {
       }
     }
   }
-}
-
-function hasPhase3Verification(verification: VerificationSummaryData | undefined): boolean {
-  return Boolean(
-    verification &&
-      (typeof verification.sources_cited === "number" ||
-        typeof verification.sources_contradicted === "number" ||
-        typeof verification.claims_supported === "number" ||
-        typeof verification.claims_contradicted === "number" ||
-        typeof verification.claims_insufficient === "number" ||
-        typeof verification.claims_not_assessed === "number" ||
-        typeof verification.claims_corroborated === "number"),
-  )
 }
 
 /** What an import does to each run and usage total, with the saved run that it replaces. */
