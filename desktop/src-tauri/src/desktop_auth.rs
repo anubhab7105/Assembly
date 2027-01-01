@@ -27,6 +27,10 @@ const MAX_LOG_LINES: usize = 200;
 const MAX_HTTP_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const PREFLIGHT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Saving a key also checks it with the provider: up to two requests of 15 seconds each.
+const KEYS_SAVE_HTTP_TIMEOUT: Duration = Duration::from_secs(45);
+/// Windows Credential Manager stores at most 2,560 bytes per entry, as UTF-16.
+const MAX_KEY_BYTES: usize = 1280;
 const SHUTDOWN_HTTP_TIMEOUT: Duration = Duration::from_secs(2);
 const PORT_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 const HEALTH_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -89,7 +93,8 @@ pub struct DesktopApiResponse {
 }
 
 /// Strictly allow-listed desktop backend operations executed by Rust with the master token.
-#[derive(Debug, Deserialize)]
+/// No `Debug`: some of them carry a provider key.
+#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum DesktopOperation {
     Catalog,
@@ -97,7 +102,7 @@ pub enum DesktopOperation {
     ProvidersFreshness,
     Preflight { body: serde_json::Value },
     KeysList,
-    KeysSave { body: serde_json::Value },
+    KeysSave { provider: String, key: String },
     KeysDelete { provider: String },
     KeysClear,
     KeysTest { body: serde_json::Value },
@@ -1817,12 +1822,19 @@ fn resolve_operation(
         DesktopOperation::KeysList => {
             Ok(("GET", "/api/keys".to_string(), None, DEFAULT_HTTP_TIMEOUT))
         }
-        DesktopOperation::KeysSave { body } => Ok((
-            "POST",
-            "/api/keys".to_string(),
-            Some(body.to_string()),
-            DEFAULT_HTTP_TIMEOUT,
-        )),
+        DesktopOperation::KeysSave { provider, key } => {
+            validate_identifier(&provider, "provider")?;
+            // The backend treats an empty key as a delete, which has its own operation.
+            if key.trim().is_empty() || key.len() > MAX_KEY_BYTES {
+                return Err("Invalid key.".to_string());
+            }
+            Ok((
+                "POST",
+                "/api/keys".to_string(),
+                Some(serde_json::json!({ "provider": provider, "key": key }).to_string()),
+                KEYS_SAVE_HTTP_TIMEOUT,
+            ))
+        }
         DesktopOperation::KeysDelete { provider } => {
             validate_identifier(&provider, "provider")?;
             Ok((
@@ -2519,6 +2531,35 @@ fn decode_chunked_body(input: &[u8]) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn keys_save_sends_only_a_named_provider_with_a_key() {
+        let save = |provider: &str, key: &str| {
+            resolve_operation(DesktopOperation::KeysSave {
+                provider: provider.to_string(),
+                key: key.to_string(),
+            })
+        };
+        let (method, path, body, timeout) = save("groq", "fake-key").unwrap();
+        assert_eq!((method, path.as_str()), ("POST", "/api/keys"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body.unwrap()).unwrap(),
+            serde_json::json!({ "provider": "groq", "key": "fake-key" })
+        );
+        assert_eq!(timeout, KEYS_SAVE_HTTP_TIMEOUT);
+
+        for (provider, key) in [
+            ("../shutdown", "fake-key"),
+            ("", "fake-key"),
+            ("groq", ""),
+            ("groq", " \n"),
+        ] {
+            assert!(save(provider, key).is_err());
+        }
+        // The error must not repeat the key.
+        let long_key = "k".repeat(MAX_KEY_BYTES + 1);
+        assert_eq!(save("groq", &long_key).unwrap_err(), "Invalid key.");
+    }
 
     #[test]
     fn run_cancel_is_allow_listed_and_validates_the_run_id() {

@@ -44,7 +44,7 @@
 | Event bus | In-memory asyncio pub/sub (already built) | Redis adds nothing until you run several workers |
 | Frontend | Next.js + TypeScript + Tailwind CSS | Planned in your PRD; one UI for web and desktop |
 | Windows app | **Tauri 2 shell + bundled Python backend (sidecar)**; Electron as fallback | Small installer, keys stay on the machine (section 4) |
-| Key storage | Current Settings flow (web workspace; blocked in the desktop app until #93): local browser profile storage in IndexedDB with a localStorage fallback; by default no passphrase or application-level encryption for new keys, with an optional passphrase in Settings (AES-256-GCM, PBKDF2-HMAC-SHA-256). A Windows Credential Manager adapter is present but not wired as the primary Settings save path | Anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read saved keys. With the optional passphrase, Assembly saves the keys only as ciphertext, in IndexedDB or the localStorage fallback (exceptions in I3 of the [threat model](threat-model.md)), and same-origin JavaScript can still read them while they are unlocked. Encrypted vault records from older versions have a one-time migration path. The default local workflow sends requests to the local backend; optional remote configuration sends them to the configured backend |
+| Key storage | Current Settings flow (web workspace): local browser profile storage in IndexedDB with a localStorage fallback; by default no passphrase or application-level encryption for new keys, with an optional passphrase in Settings (AES-256-GCM, PBKDF2-HMAC-SHA-256). The experimental desktop app uses Windows Credential Manager instead | Anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read saved keys. With the optional passphrase, Assembly saves the keys only as ciphertext, in IndexedDB or the localStorage fallback (exceptions in I3 of the [threat model](threat-model.md)), and same-origin JavaScript can still read them while they are unlocked. Encrypted vault records from older versions have a one-time migration path. The default local workflow sends requests to the local backend; optional remote configuration sends them to the configured backend |
 | Search | A free search source with fallback (section 6) | Research is a core feature |
 | Auth | None — no accounts, no login in any mode (D8). The desktop shell uses a per-launch local token (`X-Assembly-Token`, `src/main.py`) only to stop other local programs calling the backend. | Nothing to log into; nothing to leak |
 | Testing | pytest, a log-scan test for keys, a benchmark harness | Proves both safety and your hypothesis |
@@ -170,9 +170,9 @@ Tauri window (static Next.js UI)
 Bundled FastAPI backend (PyInstaller exe, started by Tauri)
         │
         ├── SQLite file in the user's app-data folder
-        ├── Settings key management gated off in the desktop app until #93 (browser workspace uses IndexedDB/localStorage)
+        ├── Settings shows which providers have a key (browser workspace uses IndexedDB/localStorage)
         ├── Loopback request passes keys to the local backend (not the hosted web backend)
-        ├── Windows Credential Manager adapter exists but is not the current Settings primary store
+        ├── Provider keys in Windows Credential Manager, read by the backend for each run
         └── HTTPS calls to Gemini / Groq / Cerebras / OpenRouter / Mistral
 ```
 
@@ -188,7 +188,7 @@ You are a security student; make this a visible feature.
 
 | Rule | Implementation |
 |---|---|
-| Desktop keys do not traverse the hosted Assembly backend | The experimental Tauri app gates Settings key management off until #93 integrates `keyring`. Desktop Chat only reads readable keys already saved in the WebView's IndexedDB/localStorage and sends them to the local backend over loopback |
+| Desktop keys do not traverse the hosted Assembly backend | The experimental Tauri app sends a new key once to the local backend, which keeps it in Windows Credential Manager (`keyring`) and reads it there for each preflight and run |
 | No plain-text key files | Use `keyring` (Windows Credential Manager); never `.env` for user keys |
 | Web key retention vs. backend handling | By default, new browser keys persist as unencrypted local profile values in IndexedDB/localStorage. Same-origin JavaScript or anyone with access to the browser profile/OS account may be able to read them. A passphrase added in Settings encrypts them; same-origin JavaScript can still read them while they are unlocked. Encrypted records from older versions can be migrated with the old passphrase once. Submitted keys are sent to the configured local or remote backend for preflight, key-test and run requests; the Assembly application uses them transiently and does not write them to its database or disk. Hosting providers may have separate operational logs. |
 | Never in logs, errors or database | A logging filter masks anything that looks like a key; stored execution records contain provider and model names only |

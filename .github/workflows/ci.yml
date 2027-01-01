@@ -61,7 +61,7 @@ jobs:
     - name: Run provider verification lifecycle tests
       run: npx vitest run --config vitest.config.mts src/lib/provider-verification-store.test.ts src/lib/provider-verification-scheduler.test.ts src/components/keys-manager.test.tsx src/components/provider-freshness-report.test.tsx
     - name: Run desktop authentication boundary tests
-      run: npx vitest run --config vitest.config.mts src/lib/desktop-auth.test.ts src/components/server-status-banner.test.tsx src/app/models/page.test.tsx src/app/settings/page.test.tsx
+      run: npx vitest run --config vitest.config.mts src/lib/desktop-auth.test.ts src/components/server-status-banner.test.tsx src/app/models/page.test.tsx src/app/settings/page.test.tsx src/components/desktop-keys-manager.test.tsx
     - name: Run Vitest storage lifecycle tests
       run: npm test
     - name: Install Playwright Browsers

@@ -265,13 +265,13 @@ Insight Mode is Optional and not built: there is no extra stream or toggle — t
 
 **Experimental desktop shell**
 ```text
-Settings and Models key management is gated off until #93 integrates the OS keyring
-Chat only reads readable keys already saved in the WebView browser profile (IndexedDB/localStorage); encrypted and older records stay locked and unchanged
-Preflight and run requests send those keys from the WebView to the local backend over loopback
-Local backend uses the submitted keys to authenticate with the selected provider
+Settings sends a new key once through the Rust shell to the local backend, which saves it in the OS keyring (Windows Credential Manager) and then checks it with its model provider (a Tavily key is saved without a check)
+Settings, Models and Chat only learn which providers have a key
+Preflight and run requests carry no keys; a run asks for the saved Tavily key only when Web Sources is active
+Local backend reads the keys from the OS keyring for each request and authenticates with the selected provider
 ```
 
-The experimental Tauri shell doesn't offer the web Settings key controls yet, so saving, unlocking, and migrating keys work only in the web workspace. Its Settings save path does not use the Windows Credential Manager adapter as its primary key store. By default, new key values are not encrypted by Assembly; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. In the web workspace, a passphrase added in Settings encrypts them, and each tab is then unlocked separately until it is locked, refreshed or closed. Encrypted records from older versions can be migrated there once with the previous passphrase or forgotten and re-added.
+The experimental Tauri shell doesn't use the browser key vault, so passphrases and the migration of older records exist only in the web workspace. There, new key values are by default not encrypted by Assembly; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. A passphrase added in Settings encrypts them, and each tab is then unlocked separately until it is locked, refreshed or closed. Encrypted records from older versions can be migrated there once with the previous passphrase or forgotten and re-added.
 
 **Hosted website** (`POST /api/run`, SSE, stateless)
 ```text

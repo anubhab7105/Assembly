@@ -14,6 +14,7 @@ from src.api.request_context import (
     StaleQuotaOverrideError,
     accepted_stale_quota,
     build_request_context,
+    request_keys,
     stale_quota_payload,
     stale_quota_warning,
     verify_run_provider_keys,
@@ -46,6 +47,7 @@ async def preflight(req: RunRequest, request: Request):
         return JSONResponse(status_code=422, content={"detail": "Invalid request."})
     from src.providers.router import PinViolationError
 
+    provider_keys, search_keys = await request_keys(req)
     try:
         stale_quota = accepted_stale_quota(req.stale_quota_override_provider_ids)
         (
@@ -53,13 +55,13 @@ async def preflight(req: RunRequest, request: Request):
             verified_models,
             provider_issues,
         ) = await verify_run_provider_keys(
-            dict(req.provider_keys or {}),
+            provider_keys,
             list(req.model_selection.selected or []),
             accept_stale_quota=stale_quota,
         )
         ctx = build_request_context(
             verified_keys,
-            dict(req.search_keys) if req.search_keys is not None else None,
+            search_keys,
             verified_models,
             dict(req.model_selection.pins or {}),
             [u.model_dump() for u in (req.usage_snapshot or [])],

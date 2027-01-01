@@ -31,8 +31,8 @@ Settings encrypts the saved keys. Each tab is then unlocked separately
 until it is locked, refreshed or closed, and same-origin JavaScript can still
 read the keys while they are unlocked. Existing encrypted
 v3/v2 vault records can be unlocked once with the previous passphrase and
-migrated, or forgotten and re-added. The Windows Credential Manager adapter
-is not yet the primary Settings save path.
+migrated, or forgotten and re-added. The experimental desktop app
+saves its keys in Windows Credential Manager instead.
 
 ### Product scope and implementation limits
 

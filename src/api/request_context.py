@@ -9,8 +9,10 @@ import asyncio
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 
-from src.core.keystore import wrap_keys
+from src.core.config import settings
+from src.core.keystore import SEARCH_KEY_PROVIDERS, wrap_keys
 from src.core.logging_config import logger
+from src.database.schemas import RunRequest
 from src.providers.config import load_models_config
 from src.providers.quota import fingerprint_key, get_limiter
 
@@ -120,6 +122,29 @@ def _resolve_selection(
                 f"Selected model {model_id!r} is not in the enabled model catalog."
             )
     return set(wanted), {model_id: known[model_id] for model_id in wanted}
+
+
+async def request_keys(req: RunRequest) -> tuple[dict[str, str], dict[str, str] | None]:
+    """Provider and search keys for one preflight or run.
+
+    They come with the request. In desktop mode, missing ones come from the
+    OS keyring instead, so the keys never have to pass through the page.
+    """
+    provider_keys = dict(req.provider_keys or {})
+    search_keys = dict(req.search_keys) if req.search_keys is not None else None
+    needs_search_key = req.use_saved_search_key and search_keys is None
+    if settings.app_mode != "desktop" or (provider_keys and not needs_search_key):
+        return provider_keys, search_keys
+
+    from src.api.keys import read_saved_keys
+
+    saved = await read_saved_keys()
+    saved_search = {
+        provider: saved.pop(provider)
+        for provider in SEARCH_KEY_PROVIDERS
+        if provider in saved
+    }
+    return provider_keys or saved, saved_search if needs_search_key else search_keys
 
 
 async def verify_run_provider_keys(
