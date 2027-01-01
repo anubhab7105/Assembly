@@ -26,6 +26,7 @@
 .assembly-contributors-hero {
   position: relative;
   display: grid;
+  overflow: hidden;
   min-height: 670px;
   align-items: center;
   padding: 148px max(12px, calc((100% - 1440px) / 2)) 92px;
@@ -34,7 +35,7 @@
 }
 
 .assembly-contributors-hero::after {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 0;
   background:
@@ -55,6 +56,7 @@
   position: relative;
   z-index: 1;
   display: grid;
+  min-width: 0;
   grid-template-columns: minmax(0, 1fr) minmax(320px, 0.62fr);
   align-items: center;
   gap: clamp(32px, 5vw, 88px);
@@ -114,9 +116,9 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   justify-self: end;
-  width: min(100%, 440px);
-  gap: clamp(16px, 2.6vw, 34px);
-  margin: 0;
+  width: min(100%, 380px);
+  gap: clamp(10px, 1.2vw, 18px);
+  margin: 0 clamp(20px, 3vw, 48px) 0 0;
 }
 
 .assembly-contributors-stats > div {
@@ -144,9 +146,13 @@
 
 .assembly-contributors-stats span {
   color: var(--contributors-muted);
-  font-size: 0.75rem;
-  line-height: 1.4;
+  font-family: inherit;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  line-height: 1.5;
   text-align: center;
+  text-transform: uppercase;
   text-wrap: balance;
 }
 
@@ -419,7 +425,7 @@
   .assembly-contributors-hero .assembly-contributors-stats {
     justify-self: start;
     max-width: 440px;
-    margin-top: 30px;
+    margin: 30px 0 0;
   }
 
   .assembly-contributors-section-heading {
@@ -442,8 +448,8 @@
     justify-self: center;
     width: 100%;
     max-width: 420px;
-    gap: 16px;
-    margin-top: 26px;
+    gap: 12px;
+    margin: 26px 0 0;
   }
 
   .assembly-contributors-stats strong {
