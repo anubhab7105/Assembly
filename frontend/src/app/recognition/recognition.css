@@ -391,9 +391,9 @@
   align-self: start;
   overflow: hidden;
   padding: 22px;
-  border: 1px solid color-mix(in srgb, var(--tier-color) 42%, rgba(235, 227, 215, 0.08));
+  border: 1px solid rgba(243, 199, 94, 0.34);
   background: linear-gradient(145deg, rgba(25, 25, 27, 0.98), rgba(7, 9, 12, 0.98));
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.34), 0 0 34px var(--tier-soft);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.34), 0 0 30px rgba(243, 199, 94, 0.08);
 }
 
 .recognition-results::before {
@@ -403,9 +403,9 @@
   left: 22px;
   height: 2px;
   border-radius: 999px;
-  background: var(--tier-color);
+  background: #f3c75e;
   content: "";
-  opacity: 0.78;
+  opacity: 0.9;
 }
 
 .recognition-results-heading {
@@ -414,7 +414,7 @@
   justify-content: space-between;
   gap: 16px;
   padding-bottom: 20px;
-  border-bottom: 1px solid color-mix(in srgb, var(--tier-color) 22%, transparent);
+  border-bottom: 1px solid rgba(243, 199, 94, 0.22);
 }
 
 .recognition-profile {
@@ -492,7 +492,7 @@
   height: 38px;
   flex: 0 0 38px;
   place-items: center;
-  border: 1px solid rgba(205, 135, 72, 0.5);
+  border: 1px solid rgba(243, 199, 94, 0.5);
   border-radius: 50%;
   color: #f3c75e;
   font-size: 0.75rem;
