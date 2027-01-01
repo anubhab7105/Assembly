@@ -1400,6 +1400,7 @@ class Orchestrator:
                             "Exec    │ Adversarial challenge timed out; "
                             "proceeding to synthesis"
                         )
+                        await emit_breaker_trips()
                         state_machine.transition(ExecState.EVALUATING)
                         break
                     await emit_breaker_trips()
@@ -1796,6 +1797,10 @@ class Orchestrator:
                 QuotaExhausted,
             ) as synth_exc:
                 if not valid_outputs:
+                    synth_routing = getattr(synthesizer, "_routing", None)
+                    if synth_routing is not None:
+                        agent_manager._decisions[synthesizer.agent_id] = synth_routing
+                    agent_manager.record_attempt_outcome(synthesizer.agent_id, "failed")
                     raise
                 logger.warning(
                     "Synth   │ Synthesis failed (%s); falling back to strongest team output",

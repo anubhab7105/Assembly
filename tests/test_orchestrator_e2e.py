@@ -839,6 +839,7 @@ async def test_synthesizer_unusable_fallback_preserves_failed_outcome() -> None:
     )
     result = await synth.synthesize("Q?", [], 0.5, 0)
     assert result.outcome == "failed"
+    assert result.position == FAILED_POSITION
 
 
 async def test_unusable_synthesis_reply_falls_back_to_strongest_team_output(
@@ -1802,3 +1803,132 @@ async def test_debate_unusable_reply_records_tokens_and_budget(
     assert eval_flags[0] == (1, False, True, True)
     assert eval_flags[-1] == (2, True, True, False)
     assert result.debate_rounds == 2
+
+
+async def test_synthesis_failure_without_valid_outputs_records_failed_outcome(
+    orchestrator: Orchestrator,
+) -> None:
+    """When synthesis fails with no valid_outputs, report failed and latest routing."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import src.orchestration.orchestrator as orch_mod
+    from src.agents.synthesizer import SynthesizerAgent
+    from src.providers.errors import ProviderDown
+
+    async def _fail_synth(self: SynthesizerAgent, *args: Any, **kwargs: Any) -> Any:
+        self.model = "m-fb"
+        self._routing = SimpleNamespace(
+            provider_name="pb",
+            model="m-fb",
+            family="mistral",
+            role="synthesizer",
+            reason="fallback",
+        )
+        raise ProviderDown("pb", "503 unavailable")
+
+    real_summarize = orch_mod._summarize_team_outcomes
+    summarize_calls = 0
+
+    def _summarize_empty_at_synth(agents: Any, outputs: Any) -> Any:
+        nonlocal summarize_calls
+        summarize_calls += 1
+        valid, missing, outcomes, has_solver = real_summarize(agents, outputs)
+        # Call 1 evaluates Round 1; call 2 enters Phase 6 synthesis.
+        if summarize_calls == 2:
+            return ([], missing, outcomes, has_solver)
+        return (valid, missing, outcomes, has_solver)
+
+    with (
+        patch.object(SynthesizerAgent, "synthesize", _fail_synth),
+        patch.object(orch_mod.BudgetController, "can_debate", lambda _self: False),
+        patch.object(
+            orch_mod, "_summarize_team_outcomes", side_effect=_summarize_empty_at_synth
+        ),
+    ):
+        result = await orchestrator.execute(
+            execution_id="test-exec-synth-empty-valid",
+            question="What is the best option?",
+            time_budget_minutes=3,
+        )
+
+    assert summarize_calls == 2
+    assert result.status == "failed"
+    synth_routing = next(r for r in result.routing if r["agent_type"] == "synthesizer")
+    synth_active = next(
+        a for a in result.active_assignments if a["agent_type"] == "synthesizer"
+    )
+    assert synth_routing["attempt_outcome"] == "failed"
+    assert synth_active["attempt_outcome"] == "failed"
+    assert synth_routing["assigned_model"] == "m-fb"
+    assert synth_routing["assigned_reason"] == "fallback"
+    assert synth_active["model"] == "m-fb"
+
+
+async def test_adversarial_timeout_emits_breaker_trip(
+    orchestrator: Orchestrator,
+) -> None:
+    """A breaker trip triggered by an adversarial TimeoutError is emitted before exit."""
+    from unittest.mock import patch
+
+    from src.orchestration.circuit_breaker import CircuitBreaker
+    from src.orchestration.consensus import ConsensusEngine, ConsensusReport
+
+    events: list[dict[str, Any]] = []
+
+    async def _collect(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    def _eval_adv(
+        outputs: Any,
+        round_number: int = 0,
+        allow_adversarial: bool = True,
+        **kwargs: Any,
+    ) -> ConsensusReport:
+        return ConsensusReport(
+            score=0.9,
+            decision="ADVERSARIAL" if allow_adversarial else "FINALIZE",
+            reason="force strike" if allow_adversarial else "done",
+            factors={"agreement": 1.0, "contradiction_ratio": 0.0},
+            open_disagreements=[],
+            new_info_rate=0.0,
+            agreement_count=len(outputs),
+            disagreement_count=0,
+            average_confidence=0.9,
+            round_number=round_number,
+        )
+
+    async def _adv_timeout(
+        self: ConsensusEngine, critic: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        raise TimeoutError("strike timed out")
+
+    real_record_failure = CircuitBreaker.record_failure
+
+    def _trip_on_first_failure(self: CircuitBreaker, model: str, role: str) -> bool:
+        self.threshold = 1
+        return real_record_failure(self, model, role)
+
+    with (
+        patch.object(
+            ConsensusEngine,
+            "select_adversarial_critic",
+            staticmethod(lambda critics, outputs: critics[0]),
+        ),
+        patch.object(ConsensusEngine, "evaluate", side_effect=_eval_adv),
+        patch.object(ConsensusEngine, "adversarial_round", _adv_timeout),
+        patch.object(CircuitBreaker, "record_failure", _trip_on_first_failure),
+    ):
+        result = await orchestrator.execute(
+            execution_id="test-exec-adv-timeout-breaker",
+            question="Should we ship now?",
+            time_budget_minutes=5,
+            on_progress=_collect,
+        )
+
+    assert result.status == "completed"
+    assert any(
+        e.get("event_type") == "agent.status"
+        and "Circuit breaker OPEN" in str((e.get("data") or {}).get("activity", ""))
+        for e in events
+    )

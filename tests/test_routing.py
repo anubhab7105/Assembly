@@ -366,6 +366,54 @@ def test_agent_run_persistence_separates_historical_output_from_attempt() -> Non
     db.close()
 
 
+def test_agent_run_persistence_assigned_only_defaults_to_not_run() -> None:
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine)()
+    _persist_agent_runs(
+        db,
+        "exec-assigned-only",
+        [
+            {
+                "agent_type": "solver",
+                "model": "m-empty",
+                "provider_name": "pa",
+                "provenance_source": "assigned_only",
+            },
+            {
+                "agent_type": "solver",
+                "model": "m-unknown",
+                "provider_name": "pb",
+                "attempt_outcome": "mystery",
+                "provenance_source": "assigned_only",
+            },
+            {
+                "agent_type": "critic",
+                "model": "m-failed",
+                "provider_name": "pc",
+                "attempt_outcome": "failed",
+                "provenance_source": "assigned_only",
+            },
+            {
+                "agent_type": "critic",
+                "model": "m-not-run",
+                "provider_name": "pd",
+                "attempt_outcome": "not_run",
+                "provenance_source": "assigned_only",
+            },
+        ],
+    )
+    db.commit()
+    rows = {r.model: r.status for r in db.query(AgentRun).all()}
+    assert rows == {
+        "m-empty": "not_run",
+        "m-unknown": "not_run",
+        "m-failed": "failed",
+        "m-not-run": "not_run",
+    }
+    db.close()
+
+
 async def test_retry_on_rate_limit_uses_fallback_provider() -> None:
     failing = MockProvider(provider_name="mock-a")
     healthy = MockProvider(provider_name="mock-b")

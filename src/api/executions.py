@@ -613,10 +613,14 @@ def _persist_agent_runs(db, execution_id: str, routing: list) -> None:
         agent_type = entry.get("agent_type", "unknown")
         role_description = entry.get("role_description", "")
         outcome = str(entry.get("attempt_outcome") or "").strip()
-        status = _AGENT_RUN_STATUS_BY_OUTCOME.get(outcome, "completed")
+        provenance_source = entry.get("provenance_source")
+        if provenance_source == "assigned_only":
+            status = outcome if outcome in ("failed", "not_run") else "not_run"
+        else:
+            status = _AGENT_RUN_STATUS_BY_OUTCOME.get(outcome, "completed")
         model = str(entry.get("model") or "")
         provider = str(entry.get("provider_name") or "")
-        if entry.get("provenance_source") == "historical_completed" and outcome in (
+        if provenance_source == "historical_completed" and outcome in (
             "failed",
             "not_run",
         ):

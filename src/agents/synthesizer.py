@@ -245,8 +245,9 @@ Respond with the JSON format specified in your instructions.""",
 
         # Append attribution footer (shared format with the final composer,
         # which lifts it off and re-attaches it after its own sections).
-        result.position = result.position + attribution_footer(
-            len(agent_outputs), providers_used
-        )
+        if is_successful_output(result):
+            result.position = result.position + attribution_footer(
+                len(agent_outputs), providers_used
+            )
 
         return result
