@@ -761,7 +761,7 @@ export function RecognitionClient() {
   }
 
   return (
-    <div className="recognition-workspace">
+    <div className={`recognition-workspace${result ? " recognition-workspace--verified" : ""}`}>
       <form className="recognition-lookup" onSubmit={handleVerify}>
         <label htmlFor="recognition-github">Your GitHub username</label>
         <div className="recognition-input-row">
@@ -789,7 +789,7 @@ export function RecognitionClient() {
       </form>
 
       {result && (
-        <section className="recognition-panel recognition-results" aria-live="polite">
+        <section className={`recognition-panel recognition-results${currentTier ? ` recognition-tier-${currentTier.id}` : ""}`} aria-live="polite">
           <div className="recognition-results-heading">
             <div className="recognition-profile">
               <NextImage
