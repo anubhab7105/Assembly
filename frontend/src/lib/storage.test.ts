@@ -1482,4 +1482,69 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(saved?.verification?.sources_verified).toBe(1)
     expect(saved?.verification?.claims_corroborated).toBe(0)
   })
+
+  it("does not treat sibling subdomains as independent domains after filtering the independent source", async () => {
+    const store = new BrowserStorage()
+    const oversizedIndependentUrl = `https://independent.org/${"a".repeat(2060)}`
+    await store.saveHistory({
+      ...baseRecord,
+      id: "reconcile-sibling-subdomains",
+      sources: [
+        { id: "s1", url: "https://a.example.com/doc1", title: "Subdomain A" },
+        { id: "s2", url: "https://b.example.com/doc2", title: "Subdomain B" },
+        { id: "s3", url: oversizedIndependentUrl, title: "Oversized Independent" },
+      ],
+      verification: {
+        agents: 3,
+        sources_cited: 3,
+        sources_verified: 3,
+        sources_contradicted: 0,
+        claims_supported: 3,
+        claims_contradicted: 0,
+        claims_insufficient: 0,
+        claims_not_assessed: 0,
+        claims_corroborated: 1,
+      },
+      claimAssessments: [
+        {
+          claim_id: "claim-1",
+          claim: "Corroborated fact",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "supported",
+          reason: "Subdomain A confirms.",
+          corroborated: true,
+        },
+        {
+          claim_id: "claim-1",
+          claim: "Corroborated fact",
+          source_id: "pool-2",
+          citation_number: 2,
+          status: "supported",
+          reason: "Subdomain B confirms.",
+          corroborated: true,
+        },
+        {
+          claim_id: "claim-1",
+          claim: "Corroborated fact",
+          source_id: "pool-3",
+          citation_number: 3,
+          status: "supported",
+          reason: "Independent source confirms.",
+          corroborated: true,
+        },
+      ],
+    })
+
+    const saved = await store.getHistory("reconcile-sibling-subdomains")
+    expect(saved?.sources?.map((s) => s.url)).toEqual([
+      "https://a.example.com/doc1",
+      "https://b.example.com/doc2",
+    ])
+    expect(saved?.claimAssessments).toHaveLength(2)
+    expect(saved?.claimAssessments?.every((a) => a.corroborated === false)).toBe(true)
+    expect(saved?.verification?.sources_cited).toBe(2)
+    expect(saved?.verification?.sources_verified).toBe(2)
+    expect(saved?.verification?.claims_corroborated).toBe(0)
+  })
 })

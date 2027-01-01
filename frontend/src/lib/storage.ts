@@ -368,6 +368,32 @@ interface NormalizeHistoryOptions {
   isIncoming?: boolean
 }
 
+const PUBLIC_SUFFIX_2 = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "com.au",
+  "co.jp",
+  "co.in",
+  "com.br",
+])
+
+/** Heuristic eTLD+1 mirroring backend `registrable_domain()` in `src/research/citation_manager.py`. */
+function registrableDomain(host: string): string {
+  const cleaned = host.trim().replace(/^\.+|\.+$/g, "").toLowerCase()
+  if (!cleaned) return ""
+  if (cleaned.startsWith("[") || cleaned.includes(":") || /^\d+(?:\.\d+){3}$/.test(cleaned)) {
+    return cleaned
+  }
+  const labels = cleaned.split(".").filter(Boolean)
+  if (labels.length <= 2) return labels.join(".")
+  if (PUBLIC_SUFFIX_2.has(labels.slice(-2).join("."))) {
+    return labels.slice(-3).join(".")
+  }
+  return labels.slice(-2).join(".")
+}
+
 function normalizeSourcesWithIndexMap(
   raw: unknown,
 ): { sources: SourceData[]; citationMap: Map<number, number> } {
@@ -513,10 +539,11 @@ function normalizeHistory(
         })
       : rawAssessments
     if (sourcesWereFiltered) {
-      // Revalidate corroboration against surviving sources: a claim remains
-      // corroborated only if at least 2 distinct surviving source hosts support
-      // it and no surviving assessment contradicts it.
-      const supportedHostsByClaim = new Map<string, Set<string>>()
+      // Revalidate corroboration against surviving sources using registrable
+      // domains (matching backend `registrable_domain()`): a claim remains
+      // corroborated only if at least 2 distinct surviving registrable domains
+      // support it and no surviving assessment contradicts it.
+      const supportedDomainsByClaim = new Map<string, Set<string>>()
       const contradictedClaims = new Set<string>()
       for (const item of alignedAssessments) {
         if (item.status === "contradicted") {
@@ -529,10 +556,12 @@ function normalizeHistory(
           const source = normalizedSources[item.citation_number - 1]
           if (source) {
             try {
-              const host = new URL(source.url).hostname.toLowerCase()
-              const hosts = supportedHostsByClaim.get(item.claim_id) ?? new Set<string>()
-              hosts.add(host)
-              supportedHostsByClaim.set(item.claim_id, hosts)
+              const domain = registrableDomain(new URL(source.url).hostname)
+              if (domain) {
+                const domains = supportedDomainsByClaim.get(item.claim_id) ?? new Set<string>()
+                domains.add(domain)
+                supportedDomainsByClaim.set(item.claim_id, domains)
+              }
             } catch {
               // Ignore unparseable hostnames
             }
@@ -543,7 +572,7 @@ function normalizeHistory(
         if (!item.corroborated) return item
         const stillCorroborated =
           !contradictedClaims.has(item.claim_id) &&
-          (supportedHostsByClaim.get(item.claim_id)?.size ?? 0) >= 2
+          (supportedDomainsByClaim.get(item.claim_id)?.size ?? 0) >= 2
         return stillCorroborated ? item : { ...item, corroborated: false }
       })
     }
