@@ -762,7 +762,16 @@ export function RecognitionClient() {
 
   return (
     <div className={`recognition-workspace${result ? " recognition-workspace--verified" : ""}`}>
-      <form className="recognition-lookup" onSubmit={handleVerify}>
+      <div className="recognition-lookup-column">
+        <div className="recognition-claim-copy">
+          <h2>Make it <em>official.</em></h2>
+          <p>
+            Enter your GitHub username. We&apos;ll check the public contribution
+            record and generate a certificate with a QR code that opens its
+            verification page.
+          </p>
+        </div>
+        <form className="recognition-lookup" onSubmit={handleVerify}>
         <label htmlFor="recognition-github">Your GitHub username</label>
         <div className="recognition-input-row">
           <div className="recognition-input-wrap">
@@ -786,7 +795,8 @@ export function RecognitionClient() {
           <ArrowUpRight size={17} aria-hidden="true" />
         </button>
         {error && <p className="recognition-error" role="alert">{error}</p>}
-      </form>
+        </form>
+      </div>
 
       {result && (
         <section className={`recognition-panel recognition-results${currentTier ? ` recognition-tier-${currentTier.id}` : ""}`} aria-live="polite">
