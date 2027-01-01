@@ -1622,4 +1622,53 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(merged?.claimAssessments?.[0]?.status).toBe("supported")
     expect(merged?.verification).toBeUndefined()
   })
+
+  it("treats partial Phase 3 source-level contradiction summaries as recorded evidence on backup merge", async () => {
+    const store = new BrowserStorage()
+    await store.saveHistory({
+      ...baseRecord,
+      id: "partial-source-contradiction",
+      sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+      verification: {
+        agents: 3,
+        sources_cited: 1,
+        sources_verified: 1,
+        sources_contradicted: 0,
+        claims_supported: 1,
+        claims_contradicted: 0,
+      },
+      claimAssessments: [
+        {
+          claim_id: "claim-1",
+          claim: "Supported fact",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "supported",
+          reason: "Confirmed by Alpha.",
+          corroborated: false,
+        },
+      ],
+    })
+
+    const partialBackup = JSON.stringify({
+      version: 1,
+      history: [
+        {
+          ...baseRecord,
+          id: "partial-source-contradiction",
+          sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+          verification: {
+            agents: 3,
+            sources_contradicted: 1,
+          },
+        },
+      ],
+      usage: [],
+    })
+
+    await store.importJSON(partialBackup)
+    const merged = await store.getHistory("partial-source-contradiction")
+    expect(merged?.verification).toEqual({ agents: 3, sources_contradicted: 1 })
+    expect(merged?.claimAssessments).toBeUndefined()
+  })
 })
