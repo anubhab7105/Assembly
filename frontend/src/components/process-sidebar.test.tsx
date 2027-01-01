@@ -47,6 +47,20 @@ describe("ProcessSidebar", () => {
     expect(screen.queryByText("Completed")).toBeNull()
   })
 
+  it("names the outdated quota limits of a run, and only then", () => {
+    const runs = (staleQuota?: ExecutionState["staleQuota"]) => [
+      { runId: "run-1", question: "Q", state: makeRunState({ status: "cancelled", staleQuota }) },
+    ]
+    const { rerender } = render(
+      <ProcessSidebar sessionKey="sess-1" activeRunId="run-1" runs={runs([{ provider_id: "groq", quota_last_verified: "2026-12-06" }])} />,
+    )
+    expect(screen.getByTestId("stale-quota-note").textContent).toContain("groq (last verified 2026-12-06)")
+    for (const none of [[], undefined]) {
+      rerender(<ProcessSidebar sessionKey="sess-1" activeRunId="run-1" runs={runs(none)} />)
+      expect(screen.queryByTestId("stale-quota-note")).toBeNull()
+    }
+  })
+
   it("shows a terminal empty-team message when cancelled or failed before team formation", () => {
     render(
       <ProcessSidebar

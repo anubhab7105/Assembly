@@ -4,6 +4,7 @@ Custom catalogs come from tmp models.yaml files with fresh limiters —
 no network, no shared state.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -272,6 +273,217 @@ def test_agent_run_persistence_helper() -> None:
     db.close()
 
 
+def test_agent_run_persistence_maps_attempt_outcome_to_status() -> None:
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine)()
+    entries = [
+        {
+            "agent_type": "solver",
+            "model": "m1",
+            "provider_name": "pa",
+            "attempt_outcome": "primary_success",
+        },
+        {
+            "agent_type": "solver",
+            "model": "m2",
+            "provider_name": "pb",
+            "attempt_outcome": "fallback_success",
+        },
+        {
+            "agent_type": "critic",
+            "model": "m3",
+            "provider_name": "pc",
+            "attempt_outcome": "failed",
+        },
+        {
+            "agent_type": "critic",
+            "model": "m4",
+            "provider_name": "pd",
+            "attempt_outcome": "not_run",
+        },
+        {"agent_type": "solver", "model": "m5", "provider_name": "pe"},
+    ]
+    _persist_agent_runs(db, "exec-status", entries)
+    db.commit()
+    rows = {r.model: r.status for r in db.query(AgentRun).all()}
+    assert rows == {
+        "m1": "completed",
+        "m2": "completed",
+        "m3": "failed",
+        "m4": "not_run",
+        "m5": "completed",
+    }
+    db.close()
+
+
+def test_agent_run_persistence_separates_historical_output_from_attempt() -> None:
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine)()
+    _persist_agent_runs(
+        db,
+        "exec-historical",
+        [
+            {
+                "agent_type": "solver",
+                "model": "m-prev",
+                "provider_name": "pa",
+                "assigned_model": "m-repl",
+                "assigned_provider_name": "pb",
+                "attempt_outcome": "failed",
+                "provenance_source": "historical_completed",
+            },
+            {
+                "agent_type": "critic",
+                "model": "m-prev-c",
+                "provider_name": "pc",
+                "assigned_model": "m-repl-c",
+                "assigned_provider_name": "pd",
+                "attempt_outcome": "not_run",
+                "provenance_source": "historical_completed",
+            },
+            {
+                "agent_type": "solver",
+                "model": "m-no-assigned",
+                "provider_name": "pe",
+                "attempt_outcome": "failed",
+                "provenance_source": "historical_completed",
+            },
+        ],
+    )
+    db.commit()
+    rows = [
+        (r.agent_type, r.provider, r.model, r.status) for r in db.query(AgentRun).all()
+    ]
+    assert rows == [
+        ("solver", "pa", "m-prev", "completed"),
+        ("solver", "pb", "m-repl", "failed"),
+        ("critic", "pc", "m-prev-c", "completed"),
+        ("critic", "pd", "m-repl-c", "not_run"),
+        ("solver", "pe", "m-no-assigned", "completed"),
+    ]
+    db.close()
+
+
+def test_agent_run_persistence_assigned_only_defaults_to_not_run() -> None:
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine)()
+    _persist_agent_runs(
+        db,
+        "exec-assigned-only",
+        [
+            {
+                "agent_type": "solver",
+                "model": "m-empty",
+                "provider_name": "pa",
+                "provenance_source": "assigned_only",
+            },
+            {
+                "agent_type": "solver",
+                "model": "m-unknown",
+                "provider_name": "pb",
+                "attempt_outcome": "mystery",
+                "provenance_source": "assigned_only",
+            },
+            {
+                "agent_type": "critic",
+                "model": "m-failed",
+                "provider_name": "pc",
+                "attempt_outcome": "failed",
+                "provenance_source": "assigned_only",
+            },
+            {
+                "agent_type": "critic",
+                "model": "m-not-run",
+                "provider_name": "pd",
+                "attempt_outcome": "not_run",
+                "provenance_source": "assigned_only",
+            },
+        ],
+    )
+    db.commit()
+    rows = {r.model: r.status for r in db.query(AgentRun).all()}
+    assert rows == {
+        "m-empty": "not_run",
+        "m-unknown": "not_run",
+        "m-failed": "failed",
+        "m-not-run": "not_run",
+    }
+    db.close()
+
+
+def test_agent_run_persistence_uses_attempted_identity_for_failed_fallback() -> None:
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine)()
+    _persist_agent_runs(
+        db,
+        "exec-failed-fb",
+        [
+            {
+                "agent_type": "solver",
+                "model": "m-primary",
+                "provider_name": "pa",
+                "assigned_model": "m-primary",
+                "assigned_provider_name": "pa",
+                "attempted_model": "m-fb",
+                "attempted_provider_name": "pb",
+                "attempt_outcome": "failed",
+                "provenance_source": "historical_completed",
+            },
+            {
+                "agent_type": "critic",
+                "model": "m-prev-c",
+                "provider_name": "pc",
+                "assigned_model": "m-repl-c",
+                "assigned_provider_name": "pd",
+                "attempted_model": "m-stale-fb",
+                "attempted_provider_name": "pe",
+                "attempt_outcome": "not_run",
+                "provenance_source": "historical_completed",
+            },
+            {
+                "agent_type": "solver",
+                "model": "m-primary-only",
+                "provider_name": "pf",
+                "assigned_model": "m-primary-only",
+                "assigned_provider_name": "pf",
+                "attempted_model": "m-fb-only",
+                "attempted_provider_name": "pg",
+                "attempt_outcome": "failed",
+                "provenance_source": "assigned_only",
+            },
+            {
+                "agent_type": "solver",
+                "model": "m-prev-noprov",
+                "provider_name": "ph",
+                "assigned_model": "m-prev-noprov",
+                "assigned_provider_name": "ph",
+                "attempted_model": "m-fb-noprov",
+                "attempted_provider_name": "",
+                "attempt_outcome": "failed",
+                "provenance_source": "historical_completed",
+            },
+        ],
+    )
+    db.commit()
+    rows = [
+        (r.agent_type, r.provider, r.model, r.status) for r in db.query(AgentRun).all()
+    ]
+    assert rows == [
+        ("solver", "pa", "m-primary", "completed"),
+        ("solver", "pb", "m-fb", "failed"),
+        ("critic", "pc", "m-prev-c", "completed"),
+        ("critic", "pd", "m-repl-c", "not_run"),
+        ("solver", "pg", "m-fb-only", "failed"),
+        ("solver", "ph", "m-prev-noprov", "completed"),
+        ("solver", "", "m-fb-noprov", "failed"),
+    ]
+    db.close()
+
+
 async def test_retry_on_rate_limit_uses_fallback_provider() -> None:
     failing = MockProvider(provider_name="mock-a")
     healthy = MockProvider(provider_name="mock-b")
@@ -526,3 +738,63 @@ async def test_fallback_for_prefers_least_loaded_model_bucket(tmp_path) -> None:
     assert fallback is not None
     assert fallback.provider_name == "pa"
     assert fallback.model == "pa-idle"
+
+
+def test_fallback_for_combines_allowed_forbid_and_exclude_models(
+    tmp_path: Path,
+) -> None:
+    """ModelRouter, RecordingRouter, and _PinRouter combine all three filters."""
+    from unittest.mock import patch
+
+    from src.api.request_context import _filtered_router
+    from src.providers.replay_provider import RecordingRouter
+    from src.research.claim_verifier import _router_method_accepts_kwarg
+
+    catalog_path = make_models_yaml(tmp_path, _fam4())
+    catalog = load_models_config(catalog_path)
+    router, _ = _router(
+        tmp_path, _fam4(), {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"}
+    )
+    first = router.route("solver")
+    assert (first.provider_name, first.family) == ("pa", "gpt-oss")
+
+    rec_router = RecordingRouter(router)
+    isolated_limiter = QuotaLimiter(config=catalog)
+    with (
+        patch("src.providers.config.default_catalog_path", return_value=catalog_path),
+        patch("src.providers.router.get_limiter", return_value=isolated_limiter),
+        patch("src.api.request_context.get_limiter", return_value=isolated_limiter),
+    ):
+        pin_router = _filtered_router(
+            {"pa": "k1", "pb": "k2", "pc": "k3", "pd": "k4"},
+            set(),
+            {"critic": "pc-flash"},
+        )
+
+    # _fam4 families: pa=gpt-oss, pb=qwen, pc=gemini, pd=mistral
+    for candidate_router in (router, rec_router, pin_router):
+        picked = candidate_router.fallback_for(
+            first,
+            RuntimeError("boom"),
+            allowed_families=["qwen", "gemini", "mistral"],
+            forbid_families=["qwen"],
+            exclude_models=[("pc", "pc-flash")],
+        )
+        assert picked is not None
+        assert (picked.provider_name, picked.family) == ("pd", "mistral")
+
+        # Dropping mistral via allowed_families leaves no valid fallback.
+        assert (
+            candidate_router.fallback_for(
+                first,
+                RuntimeError("boom"),
+                allowed_families=["qwen", "gemini"],
+                forbid_families=["qwen"],
+                exclude_models=[("pc", "pc-flash")],
+            )
+            is None
+        )
+
+    for kw in ("allowed_families", "forbid_families", "exclude_models"):
+        assert _router_method_accepts_kwarg(router, "fallback_for", kw)
+        assert _router_method_accepts_kwarg(rec_router, "fallback_for", kw)

@@ -37,6 +37,7 @@ test("connect-src is an explicit same-origin and backend allowlist", () => {
     "'self'",
     "https://assembly-backend.onrender.com",
     "wss://assembly-backend.onrender.com",
+    "https://api.github.com",
   ]);
   assert.ok(!sources.some((source) => source.includes("*")));
 });

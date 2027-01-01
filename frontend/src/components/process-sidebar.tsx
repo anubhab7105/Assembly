@@ -20,6 +20,7 @@ import { ExternalLink } from "@/components/external-link"
 import { sourceAnchorId } from "@/components/final-answer"
 import { summarizeEvidenceState, type ClaimAssessmentData } from "@/lib/events"
 import type { ConsensusMetrics, CritiqueActivity } from "@/lib/run-metrics"
+import { describeStaleQuota } from "@/lib/stale-quota"
 
 export interface ProcessRunEntry {
   runId: string
@@ -273,6 +274,13 @@ function ProcessRunBlock({
               </span>
             )}
           </div>
+
+          {(state.staleQuota?.length ?? 0) > 0 && (
+            <p className="ag-empty-note" data-testid="stale-quota-note">
+              <AlertTriangle className="mr-1 inline size-3.5 align-text-bottom text-warning" aria-hidden />
+              Outdated quota limits: {describeStaleQuota(state.staleQuota ?? [])}. Capacity was estimated from them.
+            </p>
+          )}
 
           {/* Backend consensus factors */}
           <div className="ag-meters">

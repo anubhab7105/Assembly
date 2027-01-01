@@ -699,6 +699,24 @@ describe("useExecution hook", () => {
     expect(result.current.warnings).toEqual([])
   })
 
+  it("shows which outdated quota limits a run uses, live and from history", async () => {
+    vi.useRealTimers()
+    const staleQuota = [{ provider_id: "groq", quota_last_verified: "2026-12-06" }]
+    liveRun.begin("local-stale-live", "Q?", 3, [])
+    liveRun.append("local-stale-live", { event_type: "run.started", run_id: "r", stale_quota: [...staleQuota, { provider_id: "x" }] })
+    const live = renderHook(() => useExecution("local-stale-live"))
+    expect(live.result.current.staleQuota).toEqual(staleQuota)
+    live.unmount()
+    liveRun.clear("local-stale-live")
+
+    const { storage } = await import("@/lib/storage")
+    vi.mocked(storage.getHistory).mockResolvedValue({
+      id: "local-stale-history", question: "Q?", answer: "A.", status: "completed", created_at: new Date().toISOString(), minutes: 3, staleQuota,
+    })
+    const saved = renderHook(() => useExecution("local-stale-history"))
+    await waitFor(() => expect(saved.result.current.staleQuota).toEqual(staleQuota))
+  })
+
   it("restores degraded metadata, missingRoles, and warnings from history", async () => {
     vi.useRealTimers()
     const { storage } = await import("@/lib/storage")

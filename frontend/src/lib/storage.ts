@@ -30,6 +30,7 @@ import {
   MAX_USAGE,
   serializeAssemblyBackup,
 } from "./history-file-limits"
+import { normalizeStaleQuota, type StaleQuotaUse } from "./stale-quota"
 
 function notifyHistoryChange() {
   if (
@@ -101,6 +102,8 @@ export interface HistoryRecord {
   missingRoles?: string[]
   /** Sanitized degradation warnings emitted for the run. */
   warnings?: string[]
+  /** Providers this run used with outdated quota limits, after the user accepted them. */
+  staleQuota?: StaleQuotaUse[]
 }
 
 export interface UsageRecord {
@@ -708,6 +711,8 @@ function normalizeHistory(
   ) {
     record.warnings = [...new Set(value.warnings)]
   }
+  const staleQuota = normalizeStaleQuota(value.staleQuota)
+  if (staleQuota.length > 0) record.staleQuota = staleQuota
   return record
 }
 

@@ -84,7 +84,7 @@ Before each release/demo, and at least every 14 days:
 2. Run `python scripts/verify_models.py --provider <provider> --timeout 60 --save` with the provider's key loaded from ignored `.env.dev`. This makes a single tiny probe per catalog model; it may consume quota. Do not run against an account whose remaining budget is needed for a demo.
 3. Compare source dashboard values with the report and actual model page. Record quota RPM, RPD, TPM (and TPD if enforced), context constraints, scope (model vs account), the exact source URL, UTC check date, plan/tier and any discrepancy in `models.yaml` comments and provider-level `quota_source` / `quota_last_verified`.
 4. Never treat a 200 probe as proof of numeric quotas. Use response limit headers only when they specify the limit (not remaining/reset values); if a field cannot be verified, leave it null and the provider must remain unavailable for routing.
-5. Stale metadata is over 14 days old. The catalog and router block it with a safe readiness reason until rechecked. Never bump the date without checking the source.
+5. Stale metadata is over 14 days old. The catalog and router block it with a safe readiness reason until rechecked. Never bump the date without checking the source. The only exception is a single run whose user accepted the old date in Chat (issue #253). It changes nothing in `models.yaml` and doesn't replace this check.
 6. After editing quota configuration, run `python -m pytest -q tests/test_verify_models.py tests/test_routing.py`, inspect `GET /api/catalog` and readiness to confirm enabled+fresh providers alone count toward capacity, then review the diff as a configuration change.
 
 Provider-specific source notes:
@@ -111,7 +111,7 @@ The Settings **Save & Test** flow performs a read-only provider metadata check a
 
 This check sends no chat/generation prompt and does not spend model-generation tokens. It never writes `models.yaml`, never refreshes `quota_last_verified`, and never enables a disabled provider. Observations are scoped to the API key's account/organization and are shown as evidence for a maintainer review; they are not a replacement for the shared provider dashboard review described above.
 
-A provider remains excluded from routing whenever its shared `models.yaml` source/date/required limit fields are missing or stale, even when the submitted API key is valid. A valid credential, a key-specific quota observation, and globally reviewed provider quota metadata are separate states.
+A provider remains excluded from routing whenever its shared `models.yaml` source/date/required limit fields are missing or stale, even when the submitted API key is valid. If only the date is too old, the user can accept it in Chat for one run. The key is still tested then, and a passed test says nothing about the limits. A valid credential, a key-specific quota observation, and globally reviewed provider quota metadata are separate states.
 
 
 ## 9. Automatic local provider verification refresh (Issue #39)

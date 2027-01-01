@@ -9,6 +9,11 @@ describe("public site route classification", () => {
     expect(isPublicSitePathname("/get-started")).toBe(true);
   });
 
+  it("allows recognition and badge verification routes for hosted visitors", () => {
+    expect(isPublicSitePathname("/recognition")).toBe(true);
+    expect(isPublicSitePathname("/recognition/verify")).toBe(true);
+  });
+
   it("does not classify application routes as public pages", () => {
     expect(isPublicSitePathname("/chat")).toBe(false);
     expect(isPublicSitePathname("/executions")).toBe(false);

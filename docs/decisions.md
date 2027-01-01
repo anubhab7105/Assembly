@@ -2,6 +2,21 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2026-12-31 — Issue #253: outdated quota limits for one run, after the user accepted them
+
+- Context: The router leaves out a provider whose quota limits were last checked more than 14 days ago (issue #39). On 31 December 2026 that applied to every provider with complete limits, so no investigation could start. The only way out was to check the dashboards and edit `models.yaml`.
+- Decision:
+  - The user can accept the old date for one run. The request names the providers in `stale_quota_override_provider_ids`, and only the age check is left out for them. The source, a date in the future, the required limits, the key and the available models are checked as before.
+  - The server decides, once for the preflight and again for the run. If the quota metadata of such a provider has another problem, or the provider is disabled or unknown, the request fails with 422 and `stale_quota_override_invalid`. A rejected key or a missing model keeps the provider out as before. If too few families are left then, the preflight says that the run isn't feasible, and the run answers 400. The state "stale" doesn't say whether the date is the only problem, because the date is checked before the limits: Mistral and OpenRouter are stale and have empty limits too. So the catalog says for each provider whether only its date is in the way (`stale_quota_overridable`).
+  - The accepted providers belong to the router of that one request. Nothing is written to `models.yaml`, to shared state or to a setting, so requests at the same time don't affect each other.
+  - Chat offers this only when these providers keep the run from starting: too few families are ready without them, or one of their models is selected or pinned. The dialog names them with the date, its age and the source. One launch uses up the acceptance, even if the launch fails, and opening another chat drops it. It is kept only while the user answers the question about a smaller plan.
+  - `run.started`, the warnings in `execution.completed` or `execution.failed_partial`, and the saved history name the providers and their real dates. The history only lists what the server confirmed.
+- Consequences:
+  - The 14 days stay the rule for every request without this field, and for the freshness report, Settings and Models.
+  - The recorded limits count like fresh ones, with the same safety margin. They can be wrong, so a run can hit a rate limit that its plan didn't expect.
+  - `POST /api/executions`, the route of the local desktop and development history, doesn't take the field. It still leaves such providers out.
+  - Checking the dashboards is still the fix. This only bridges the time until somebody does.
+
 ## 2026-12-28 — Issue #232: less rendering work on the landing page
 
 - Context: With Lighthouse's mobile settings, the landing page blocked the main thread for more than three seconds in total while it loaded. Most of that came from one line in the frame of the globe. It measures a logo outline in 5,656 steps, for a figure that is hidden. The orbit ring, the dotted "A" marks, the control list and the step tabs also ran all the time, wherever the reader was on the page, and so did the wordmark in the last section once it had started.
@@ -57,6 +72,12 @@ Append-only log of significant technical and product decisions.
   - Older frontends don't know the encrypted record. After a rollback, encrypted keys don't show up. A tab that was open before the update keeps the keys it had loaded until it reads them again. Both save new keys as readable text, but a frontend from before #156 saves them in a v3 vault of its own. Their "Clear all keys" leaves the encrypted ones in place. Settings and the privacy notice tell users to refresh such tabs. [deploy.md](deploy.md) section 6 covers a rollback.
   - Options not taken: encrypting with a key the browser stores (the raw key was in the same files), passkeys (Chromium and Firefox refuse them on `127.0.0.1`) and the OS keyring (its endpoint only works in desktop mode, see [#93](https://github.com/anubhab7105/Assembly/issues/93)).
   - The local workspace sends no Content Security Policy, because only `frontend/vercel.json` sets one. [csp.md](csp.md) describes this. Adding a local policy is left to a separate issue.
+
+## 2026-12-26 — Orchestration follow-up (split from PR #214): fallback independence, provenance, and run-local timeout health scoping
+
+- Context: Under tight multi-family budgets, concurrent validation fallbacks, retries, circuit reroutes, debate rounds, and adversarial strikes could collapse solver/critic family independence or overwrite completed-output provenance. Run-local outer deadlines and `attempt_cap` expiries during validation fallbacks could also poison process-wide `cross_run_health()`.
+- Decision: Track in-flight validation-fallback families before awaiting provider calls and release them on failure/sync; separate active assignments from completed output provenance; filter same-family peer outputs in debate and adversarial rounds; record explicit `not_run` on cancelled direct rounds; and keep outer deadline expiry and `attempt_cap`-interrupted validation fallbacks scoped to the per-run `CircuitBreaker`.
+- Consequences: Independence and attribution hold across fallbacks and reroutes without process-wide false-positive health penalties when Assembly's own deadline interrupts a fallback.
 
 ## 2026-12-20 — Issue #181 (Phase 2): bounded claim-support verification over retrieved excerpts
 
@@ -953,3 +974,9 @@ Append-only log of significant technical and product decisions.
 - Decision: Both buttons share one flow (`frontend/src/components/history-import.tsx`): check the type and size, read and validate the file, work out the result, ask, then write. The question gives the number of runs that are added, replaced, skipped and left out, and of usage totals that do not fit. It is asked without holding the history lock, so a run that finishes meanwhile is still saved. If the import would affect other runs by then, or replace a run that has changed, it is asked again and says so. It is also asked again before more run metrics are removed because the browser has no room for them. Opening another page before confirming counts as cancelling. A confirmed import still finishes, unless it has to ask again.
 - Consequences: Cancelling or an invalid file leaves the saved history unchanged. So does a failed IndexedDB write, because history and usage are written in one transaction. The `localStorage` fallback puts the previous history back if the usage cannot be written. If that fails too, the import stops with a warning. The size limits are the same as before.
 - Known limitation: For files over 5 MiB, the names of the sections (`version`, `history` and `usage`) are checked in the raw text before the whole file is read. If another program saved the backup again and wrote these names with escape codes, such as `"\u0068istory"`, a valid backup can be rejected as too large. Assembly exports never contain such names. Files up to 5 MiB, and escape codes inside questions and answers, are not affected. To import a rejected backup, save it again with the names written normally.
+
+## 2026-12-28 — Issue #226: contributor task discovery
+
+- Context: The curated starter list points to closed issues #70–#75.
+- Decision: Remove that list and link to open issues with the existing maintainer verification and assignment rules. Keep the requested Node.js 20.9.0 framework minimum and recommend Node.js 22.22.2+ for the locked contributor tools.
+- Consequences: No unapproved replacement tasks are advertised; contributors can follow the current workflow without treating the framework minimum as sufficient for all test dependencies.

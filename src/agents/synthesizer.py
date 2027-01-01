@@ -13,6 +13,7 @@ from src.agents.base_agent import (
     BaseAgent,
     SourceRef,
     add_attachment_context,
+    is_successful_output,
     numbered_source_block,
 )
 from src.orchestration.composer import attribution_footer
@@ -235,14 +236,18 @@ Respond with the JSON format specified in your instructions.""",
             self.family = getattr(fallback, "family", "")
 
             result = await self.run(question, context=context, temperature=0.3)
+            # run() stamps primary_success on valid replies (and "failed" on unusable ones).
+            if is_successful_output(result):
+                result.outcome = "fallback_success"
 
         _accumulate_usage()
         self.last_usage = synth_usage_total
 
         # Append attribution footer (shared format with the final composer,
         # which lifts it off and re-attaches it after its own sections).
-        result.position = result.position + attribution_footer(
-            len(agent_outputs), providers_used
-        )
+        if is_successful_output(result):
+            result.position = result.position + attribution_footer(
+                len(agent_outputs), providers_used
+            )
 
         return result

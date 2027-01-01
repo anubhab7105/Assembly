@@ -9,7 +9,8 @@ the [root README](../README.md). This file covers only frontend-specific work.
 
 ## Prerequisites
 
-- Node.js 20 or newer and npm
+- Node.js 20.9.0 or newer and npm (Next.js minimum). For contributor checks, use
+  Node.js 22.22.2+ on the 22.x line, matching CI's Node.js 22 and the locked test dependencies
 - A running backend at `http://localhost:8000` (see the root README)
 
 ## Setup
@@ -86,6 +87,7 @@ and the consent copy in `src/lib/privacy-notice.ts`.
 npm run lint
 npx tsc --noEmit          # there is no npm typecheck script
 npm test                  # Vitest (storage config)
+npx playwright install --with-deps chromium
 npx playwright test       # end-to-end
 npm run build             # static export
 npm run audit:high        # production dependency audit gate
@@ -94,6 +96,9 @@ npm run security:csp:test # CSP policy test
 ```
 
 There is no separate `npm run typecheck`; use `npx tsc --noEmit`.
+For the full CI command list, including public-site and targeted component,
+provider verification, and desktop authentication suites, see the
+[contributor checks](../CONTRIBUTING.md#frontend-from-frontend).
 
 ## Related documentation
 
