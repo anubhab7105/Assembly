@@ -3341,6 +3341,12 @@
   }
 }
 
+@media (max-width: 639px) {
+  .assembly-landing-actions {
+    display: none !important;
+  }
+}
+
 @media (max-width: 640px) {
 
   .assembly-landing-main,
@@ -3355,10 +3361,6 @@
 
   .assembly-wordmark {
     font-size: 1rem;
-  }
-
-  .assembly-landing-actions {
-    display: none !important;
   }
 
   .assembly-nav-secondary {

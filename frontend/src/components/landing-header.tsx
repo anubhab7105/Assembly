@@ -227,7 +227,7 @@ export function LandingHeader() {
       {mobileMenuOpen && (
         <div
           id="mobile-nav-menu"
-          className="sm:hidden absolute top-full left-0 right-0 border-b border-white/10 bg-[#0b0c0e]/95 backdrop-blur-2xl shadow-2xl z-50 text-white"
+          className="sm:hidden absolute top-full left-0 right-0 max-h-[calc(100dvh-56px)] overflow-y-auto border-b border-white/10 bg-[#0b0c0e]/95 backdrop-blur-2xl shadow-2xl z-50 text-white"
         >
           <nav className="flex flex-col divide-y divide-white/10 text-base font-medium" aria-label="Mobile navigation">
             <Link
