@@ -174,12 +174,18 @@ class ModelRouter:
         config: ModelsConfig | None = None,
         keys: Mapping[str, str | SecretStr] | None = None,
         limiter: Any = None,
+        accept_stale_quota: frozenset[str] = frozenset(),
     ) -> None:
         """Build the router. keys (provider → key) overrides the APP_MODE store.
 
         Keys arrive as SecretStr and are revealed only for provider
          construction — names alone are ever logged.
+
+        accept_stale_quota names the providers whose expired quota date the
+        user accepted for one request. It belongs to this router only, and
+        every other quota check still applies to them.
         """
+        self._accept_stale_quota = accept_stale_quota
         self.config = config or load_models_config()
         self._limiter = limiter if limiter is not None else get_limiter()
         self._providers: dict[str, AIProvider] = {}
@@ -224,7 +230,11 @@ class ModelRouter:
                 logger.warning(f"Router  │ ✗ {provider_id} provider — no API key")
                 continue
             try:
-                validate_provider_limits(provider_id, spec)
+                validate_provider_limits(
+                    provider_id,
+                    spec,
+                    accept_stale=provider_id in self._accept_stale_quota,
+                )
             except LimitsNotFilledError as exc:
                 logger.error(f"Router  │ ✗ {provider_id} provider — {exc}")
                 continue
@@ -291,15 +301,25 @@ class ModelRouter:
         except Exception:  # noqa: BLE001 — status hints must never break routing
             return 0.0
 
-    @staticmethod
+    def _limits_issue(
+        self, provider_id: str, spec: ProviderSpec, *, today: date | None = None
+    ) -> str | None:
+        """The shared quota guard, with this request's accepted old dates applied."""
+        return provider_limits_issue(
+            provider_id,
+            spec,
+            today=today,
+            accept_stale=provider_id in self._accept_stale_quota,
+        )
+
     def _provider_is_routable(
-        provider_id: str, spec: ProviderSpec, *, today: date | None = None
+        self, provider_id: str, spec: ProviderSpec, *, today: date | None = None
     ) -> bool:
         """True when an enabled provider has models and passes the quota metadata guard."""
         return (
             spec.enabled
             and bool(spec.models)
-            and provider_limits_issue(provider_id, spec, today=today) is None
+            and self._limits_issue(provider_id, spec, today=today) is None
         )
 
     def _metadata_excluded_providers(
@@ -318,7 +338,7 @@ class ModelRouter:
         for provider_id, spec in self.config.providers.items():
             if not spec.enabled:
                 continue
-            issue = provider_limits_issue(provider_id, spec, today=current_date)
+            issue = self._limits_issue(provider_id, spec, today=current_date)
             if issue is None:
                 continue
             candidate_models = [

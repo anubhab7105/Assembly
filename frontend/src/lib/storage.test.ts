@@ -116,6 +116,25 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(await new BrowserStorage().getUsage()).toEqual([{ provider: "groq", model: "m1", count: 3, tokens: 99 }])
   })
 
+  it("keeps which outdated quota limits a run used, through export and import", async () => {
+    const staleQuota = [{ provider_id: "groq", quota_last_verified: "2026-12-06" }]
+    const storage = new BrowserStorage()
+    await storage.saveHistory({ ...baseRecord, staleQuota })
+    const backup = await storage.exportJSON()
+    await storage.clearHistory()
+    await storage.importJSON(backup)
+    expect(await new BrowserStorage().getHistory("run-1")).toEqual({ ...baseRecord, staleQuota })
+
+    // Anything else in an imported file is dropped, and an empty list isn't stored.
+    const edited = JSON.parse(backup)
+    edited.history[0].staleQuota = [{ ...staleQuota[0], key: "sk-CANARY" }]
+    await storage.importJSON(JSON.stringify(edited))
+    expect(await storage.getHistory("run-1")).toEqual({ ...baseRecord, staleQuota })
+    edited.history[0].staleQuota = [{ provider_id: "groq", quota_last_verified: "soon" }]
+    await storage.importJSON(JSON.stringify(edited))
+    expect(await storage.getHistory("run-1")).toEqual(baseRecord)
+  })
+
   it("represents a fresh profile as empty and exports a complete versioned shape", async () => {
     // A successful IndexedDB read that has no value is a valid empty profile.
     const values = new Map<string, unknown>()

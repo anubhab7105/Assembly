@@ -1,5 +1,13 @@
 import { describe, it, expect } from "vitest";
-import { evaluateGate, gateChipText, FAMILY_GATE_THRESHOLDS } from "./diversity-gate";
+import type { CatalogProvider } from "./api-client";
+import {
+  evaluateGate,
+  gateChipText,
+  gateForCatalog,
+  providerCanRun,
+  FAMILY_GATE_THRESHOLDS,
+  type AcceptedQuota,
+} from "./diversity-gate";
 
 describe("diversity-gate chip states", () => {
   it("groq + openrouter gives 4 families and OK", () => {
@@ -21,7 +29,7 @@ describe("diversity-gate chip states", () => {
     expect(gate.level).toBe("BLOCKED");
     expect(gate.families_count).toBe(1);
     expect(gateChipText(gate)).toBe("1 families ready: llama");
-    expect(gate.reasons[0]).toContain("at least 2 independent model families");
+    expect(gate.reasons[0]).toContain("at least 2 distinct usable families");
   });
 
   it("0 families gives BLOCKED", () => {
@@ -45,5 +53,41 @@ describe("diversity-gate chip states", () => {
     expect(gate.level).toBe("BLOCKED");
     expect(gate.roles_ready).toEqual(["solver"]);
     expect(gate.reasons[0]).toContain("critic");
+  });
+});
+
+describe("gate for a catalog", () => {
+  const provider = (id: string, families: string[], changes: Partial<CatalogProvider> = {}): CatalogProvider => ({
+    id,
+    enabled: true,
+    limits_ready: true,
+    key_url: "",
+    models: families.map((family) => ({ id: `${id}-${family}`, family, roles: ["solver", "critic"], scope: "model" })),
+    ...changes,
+  });
+  const old = { limits_ready: false, quota_last_verified: "2026-12-06", stale_quota_overridable: true };
+  const groq = provider("groq", ["gpt-oss", "qwen"]);
+  const gemini = provider("gemini", ["gemini"], old);
+  const keys = ["groq", "gemini"];
+
+  it("counts families of enabled providers with a key and fresh limits", () => {
+    expect(gateForCatalog([groq, gemini], keys, []).families_ready).toEqual(["gpt-oss", "qwen"]);
+    expect(gateForCatalog([groq, gemini], ["gemini"], []).level).toBe("BLOCKED");
+    expect(gateForCatalog([{ ...groq, enabled: false }], keys, []).providers_count).toBe(0);
+    expect(gateForCatalog([groq], keys, ["groq-qwen"]).families_ready).toEqual(["qwen"]);
+    const researcher = { ...groq.models[0], id: "r", family: "llama", roles: ["researcher"] };
+    expect(gateForCatalog([{ ...groq, models: [...groq.models, researcher] }], keys, []).families_count).toBe(2);
+  });
+
+  it("adds outdated limits only for the provider and date the user accepted", () => {
+    expect(gateForCatalog([groq, gemini], keys, [], { gemini: "2026-12-06" }).level).toBe("OK");
+    const others: AcceptedQuota[] = [{}, { gemini: "2026-12-05" }, { gemini: "" }, { groq: "2026-12-06" }];
+    for (const other of others) expect(providerCanRun(gemini, keys, other)).toBe(false);
+    const accepted = { gemini: "2026-12-06" };
+    expect(providerCanRun(gemini, keys, accepted)).toBe(true);
+    expect(providerCanRun(gemini, ["groq"], accepted)).toBe(false);
+    expect(providerCanRun({ ...gemini, enabled: false }, keys, accepted)).toBe(false);
+    expect(providerCanRun({ ...gemini, stale_quota_overridable: false }, keys, accepted)).toBe(false);
+    expect(providerCanRun({ ...gemini, quota_last_verified: "" }, keys, { gemini: "" })).toBe(false);
   });
 });

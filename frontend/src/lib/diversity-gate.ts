@@ -7,6 +7,8 @@
  * so the chip updates instantly without a round-trip.
  */
 
+import type { CatalogProvider } from "./api-client";
+
 export const FAMILY_GATE_THRESHOLDS = { ok: 3, warn: 2 } as const;
 
 export type GateLevel = "OK" | "WARN" | "BLOCKED";
@@ -71,6 +73,44 @@ export function evaluateGate(
         : "No usable solver/critic model families are ready. Add valid keys for providers with verified quota limits, then try again.",
     ],
   };
+}
+
+/**
+ * Outdated quota limits the user accepted for the next run: provider id → the date that was shown.
+ * With another date in the catalog, or none, a provider isn't accepted.
+ */
+export type AcceptedQuota = Readonly<Record<string, string>>;
+
+/** Whether a run may use this provider: it has a key, and fresh limits or ones accepted for this run. */
+export function providerCanRun(
+  provider: CatalogProvider,
+  keyedIds: string[],
+  accepted: AcceptedQuota = {},
+): boolean {
+  const staleButAccepted =
+    provider.stale_quota_overridable === true &&
+    Boolean(provider.quota_last_verified) &&
+    accepted[provider.id] === provider.quota_last_verified;
+  return provider.enabled && keyedIds.includes(provider.id) && (provider.limits_ready || staleButAccepted);
+}
+
+/** The gate for the catalog, the saved keys and the model selection (empty means Auto). */
+export function gateForCatalog(
+  providers: CatalogProvider[],
+  keyedIds: string[],
+  selected: string[],
+  accepted: AcceptedQuota = {},
+): DiversityGate {
+  const families = new Set<string>();
+  const rolesReady = new Set<string>();
+  const runnable = providers.filter((provider) => providerCanRun(provider, keyedIds, accepted));
+  for (const model of runnable.flatMap((provider) => provider.models)) {
+    if (selected.length > 0 && !selected.includes(model.id)) continue;
+    const coreRoles = ["solver", "critic"].filter((role) => model.roles.includes(role));
+    if (coreRoles.length > 0) families.add(model.family);
+    coreRoles.forEach((role) => rolesReady.add(role));
+  }
+  return evaluateGate([...families], runnable.length, [...rolesReady]);
 }
 
 export function gateChipText(gate: DiversityGate): string {

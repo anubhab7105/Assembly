@@ -1,3 +1,19 @@
+## 2027-01-01 — Require contribution-source disclosure in pull requests
+
+- **Contributor guidance (`CONTRIBUTING.md`)**: added a mandatory declaration for every PR, with an independent open-source option and an event/programme option. Contributors are asked for the event name and only the applicable organiser, cohort, participant identifier, deadline, or PR/merge rules. The guide says not to share unnecessary private information.
+- **Pull-request template (`.github/pull_request_template.md`)**: added a required section with explicit independent and event/programme choices and `N/A` guidance for independent contributors, so maintainers can identify programme-related PRs before processing them.
+- **Validation**: documentation-only change; checked the template and guide for consistent field names and independent-contributor handling. No application code changed.
+
+## 2026-12-31 — Issue #253: outdated quota limits for one run, after the user accepted them
+
+- **Guard and router (`src/providers/config.py`, `src/providers/router.py`)**: the quota guard can leave out the age check, and nothing else. Only a router that is built with the accepted providers does that, and it belongs to one request. `models.yaml` and the 14 days didn't change.
+- **Request (`src/api/request_context.py`, `src/api/preflight.py`, `src/api/run.py`, `src/database/schemas.py`)**: preflight and run take `stale_quota_override_provider_ids`, and each checks it itself. If the quota metadata has another problem, they answer 422 with `stale_quota_override_invalid`. Keys and models are tested as before. The preflight answer, `run.started` and the warnings of the run name the providers with their recorded dates.
+- **Catalog (`src/api/catalog.py`)**: says for each provider how old its date is, and whether that is the only problem.
+- **Chat (`frontend/src/app/chat/page.tsx`, `frontend/src/components/stale-quota-dialog.tsx`, `frontend/src/lib/stale-quota.ts`)**: shows "Use last-known quota metadata" when old dates keep the next run from starting, and asks in a dialog. The answer stays in the page's memory. One launch uses it up, and opening another chat drops it.
+- **Readiness (`frontend/src/lib/diversity-gate.ts`, `frontend/src/components/model-picker.tsx`)**: Chat and the model picker count the usable families with the same function now. Accepted providers can be selected, and they still read as stale.
+- **History (`frontend/src/lib/storage.ts`, `frontend/src/hooks/use-execution.ts`, `frontend/src/components/process-sidebar.tsx`)**: a run that used old limits keeps the providers and dates, also through export and import.
+- **Validation**: lint, TypeScript, the production build, both audit gates and the CSP, desktop packaging and public-site checks pass. So do `npm test` (465 tests), the other Vitest suites in `ci.yml` (224 tests) and all 79 Playwright tests in Chromium. `frontend/tests/stale-quota.spec.ts` (8 tests) also passes in Firefox and WebKit. `ruff`, the event schema check and 1231 backend tests pass. The 2 tests in `tests/test_exe.py` fail here, because they need the built desktop app. The page was also tried against the real backend with the current `models.yaml`, and only the provider answers were fake. There was no run with real provider keys, because none were available.
+
 ## 2026-12-30 — Issue #224: PRD and maintainer guidance match the local-first workflow
 
 - **PRD (`docs/PRD.md`)**: section 9 now separates the public website, the supported local browser workspace, the optional remote `APP_MODE=web` backend and the experimental Windows app. R1 means the optional hosted workspace, and neither release track gates the public website. "No server-side storage in any mode" is corrected, because desktop and development backends use local SQLite. The demo ladder names the one-command start that exists now. The changelog says that PR #156 replaced the v1.4 key vault.
@@ -1781,6 +1797,14 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - `frontend/src/lib/history-import.ts`: files that have neither a `.json` name nor the JSON type are rejected before they are read. The contents are validated after reading. The check of the start and end of large files is simpler and no longer rejects valid backups because of their key order, empty usage, long usage entries or long blank space.
 - `frontend/src/app/history/page.tsx`: the list also updates after an import from the sidebar.
 - Tests cover valid imports, damaged and invalid files, confirming, cancelling, the 200-run limit, a history that changes while the question is open, and a failed write.
+
+## 2026-12-28 — Issue #226: SWoC contributor documentation
+
+- Removed closed starter links without adding unapproved replacements.
+- Aligned setup with both launchers, bootstrap and process manager; standardized the framework Node.js minimum and clarified the contributor tooling requirement.
+- Synchronized frontend commands and backend audit, Ruff, schema, migration and coverage reporting guidance with CI.
+- Validation: documentation commands compared with workflow and scripts; `git diff --check` passed. Application tests and real-key runs were skipped because this change only edits Markdown.
+- Follow-up review on PR #248: synchronized the documented frontend checks with the current CI workflow, including provider freshness, Models and Settings authentication tests, and the separate root-level desktop packaging tests. `git diff --check` passed; application tests remain delegated to the maintainer-approved CI workflow.
 
 ## 2026-12-26 — PR #220 review round: CodeRabbit findings on f619045 (pending deadline, calendar boundary, CI suite)
 

@@ -20,6 +20,13 @@ export interface CatalogProvider {
   enabled: boolean
   limits_ready: boolean
   limits_issue?: string | null
+  quota_source?: string | null
+  quota_last_verified?: string | null
+  quota_stale_after_days?: number
+  /** Days since the last quota check, by the server's calendar. */
+  quota_age_days?: number | null
+  /** The old date is the only problem, so the user may accept these limits for one run. */
+  stale_quota_overridable?: boolean
   key_url: string
   privacy_note?: string | null
   key_steps?: string[] | null
@@ -141,6 +148,11 @@ export interface RunStreamEvent {
   [key: string]: unknown
 }
 
+/** Left out of a normal request, so only a run whose user accepted old limits can ask for them. */
+function staleQuotaField(providerIds: string[] = []) {
+  return providerIds.length > 0 ? { stale_quota_override_provider_ids: providerIds } : {}
+}
+
 function createAbortError(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException("The operation was aborted.", "AbortError")
 }
@@ -231,7 +243,8 @@ export class ApiClient {
     minutes: number,
     usage: UsageEntry[] = [],
     providerKeys: Record<string, string> = {},
-    selection: ModelSelection = { selected: [], pins: {} }
+    selection: ModelSelection = { selected: [], pins: {} },
+    acceptedStaleQuota: string[] = [],
   ): Promise<PreflightResult> {
     const body = {
       question,
@@ -239,6 +252,7 @@ export class ApiClient {
       provider_keys: providerKeys,
       model_selection: selection,
       usage_snapshot: usage,
+      ...staleQuotaField(acceptedStaleQuota),
     }
     if (isDesktopTauriRuntime()) {
       return desktopBackendRequest<PreflightResult>({ op: "preflight", body })
@@ -260,6 +274,8 @@ export class ApiClient {
       attachments?: Array<{ filename: string; media_type: string; content: string }>
       selection: ModelSelection
       usage: UsageEntry[]
+      /** Providers whose outdated quota limits the user accepted for this run. */
+      acceptedStaleQuota?: string[]
       signal?: AbortSignal
       /** Called right before the request, once the desktop app has its ticket. If it throws, nothing is sent. */
       beforeSend?: () => void
@@ -301,6 +317,7 @@ export class ApiClient {
         ...(args.attachments?.length ? { attachments: args.attachments } : {}),
         model_selection: args.selection,
         usage_snapshot: args.usage,
+        ...staleQuotaField(args.acceptedStaleQuota),
       }),
       signal: args.signal,
     })

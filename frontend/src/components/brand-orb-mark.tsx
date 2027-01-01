@@ -144,7 +144,9 @@ export function BrandDottedAMark({
         return null; // Always bright luminous white on /science pitch-black hero
       }
       const isSciencePage = Boolean(canvas.closest(".assembly-science-page"));
-      if (isSciencePage) return null;
+      const isRecognitionPage = Boolean(canvas.closest(".assembly-recognition-page"));
+      const isContributorsPage = Boolean(canvas.closest(".assembly-contributors-page"));
+      if (isSciencePage || isRecognitionPage || isContributorsPage) return null;
 
       const isLightMode = typeof document !== "undefined" && !document.documentElement.classList.contains("dark");
       if (isLightMode) {
