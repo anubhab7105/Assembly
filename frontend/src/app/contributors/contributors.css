@@ -51,6 +51,15 @@
   margin: 0 auto;
 }
 
+.assembly-contributors-hero-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 0.62fr);
+  align-items: center;
+  gap: clamp(32px, 5vw, 88px);
+  width: min(100%, 1440px);
+  margin: 0 auto;
+}
+
 .assembly-contributors-hero .assembly-contributors-container {
   width: min(100%, 720px);
   margin: 0;
@@ -100,38 +109,43 @@
 }
 
 .assembly-contributors-stats {
-  display: flex;
-  width: 100%;
-  justify-content: center;
-  gap: 32px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  justify-self: end;
+  width: min(100%, 440px);
+  gap: clamp(16px, 2.6vw, 34px);
   margin: 0;
 }
 
 .assembly-contributors-stats > div {
-  display: grid;
-  grid-template-columns: auto auto;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
   align-items: center;
-  column-gap: 9px;
-  text-align: left;
+  gap: 10px;
+  text-align: center;
 }
 
 .assembly-contributors-stats svg {
-  grid-row: span 2;
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   color: var(--contributors-yellow);
 }
 
 .assembly-contributors-stats strong {
   color: #fff;
-  font-size: 1.25rem;
+  font-size: clamp(2.6rem, 4.8vw, 4.25rem);
   font-variant-numeric: tabular-nums;
-  line-height: 1.1;
+  letter-spacing: -0.065em;
+  line-height: 1;
 }
 
 .assembly-contributors-stats span {
   color: var(--contributors-muted);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  text-align: center;
+  text-wrap: balance;
 }
 
 .assembly-contributors-directory {
@@ -395,6 +409,17 @@
     padding-left: 12px;
   }
 
+  .assembly-contributors-hero-content {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .assembly-contributors-hero .assembly-contributors-stats {
+    justify-self: start;
+    max-width: 440px;
+    margin-top: 30px;
+  }
+
   .assembly-contributors-section-heading {
     align-items: flex-start;
     flex-direction: column;
@@ -411,12 +436,20 @@
     font-size: clamp(3.2rem, 17vw, 5.2rem);
   }
 
-  .assembly-contributors-stats {
-    gap: 24px;
+  .assembly-contributors-hero .assembly-contributors-stats {
+    justify-self: center;
+    width: 100%;
+    max-width: 420px;
+    gap: 16px;
+    margin-top: 26px;
   }
 
   .assembly-contributors-stats strong {
-    font-size: 1.15rem;
+    font-size: clamp(2.25rem, 10vw, 3rem);
+  }
+
+  .assembly-contributors-stats span {
+    font-size: 0.68rem;
   }
 
   .assembly-contributors-directory {
