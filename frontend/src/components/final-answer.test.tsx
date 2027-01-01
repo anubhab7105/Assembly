@@ -442,25 +442,27 @@ describe("FinalAnswer Markdown sanitization", () => {
       resolvedDisagreementCount: 0,
       verification: {
         sources_cited: 1,
-        sources_verified: 0,
+        sources_verified: 1,
         sources_contradicted: 1,
+        claims_supported: 1,
         claims_contradicted: 1,
-        claims_not_assessed: 2,
+        claims_not_assessed: 1,
       },
     }
     state.claimAssessments = [
       {
         claim_id: "claim-1",
-        claim: "Contradicted claim",
+        claim: "Visible supported claim",
         source_id: "pool-1",
         citation_number: 1,
-        status: "contradicted",
-        reason: "Contradicted by source.",
+        status: "supported",
+        reason: "Confirmed by source.",
         corroborated: false,
       },
     ]
 
     render(<FinalAnswer state={state} />)
+    expect(screen.getByTestId("evidence-contradiction-chip").textContent).toContain("Contradicted (1)")
     fireEvent.click(screen.getByTestId("confidence-label"))
     expect(screen.getByTestId("claim-assessments-list").textContent).toContain(
       "Claim Checks (showing 1 of 3)",
