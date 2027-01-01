@@ -37,14 +37,6 @@ export default function RecognitionPage() {
       <section id="main-content" tabIndex={-1} className="recognition-content">
         <div className="recognition-container">
           <div id="claim" className="recognition-claim-section">
-            <div className="recognition-claim-copy">
-              <h2>Make it <em>official.</em></h2>
-              <p>
-                Enter your GitHub username. We&apos;ll check the public contribution
-                record and generate a certificate with a QR code that opens its
-                verification page.
-              </p>
-            </div>
             <RecognitionClient />
           </div>
         </div>
