@@ -30,17 +30,32 @@ export default async function ContributorsPage() {
 
       <section className="assembly-contributors-hero">
         <RecognitionContributionBackdrop />
-        <div className="assembly-contributors-container">
-          <h1>
-            Built by many.
-            <br />
-            <em>Moving as one.</em>
-          </h1>
-          <p className="assembly-contributors-lead">
-            Assembly is shaped by developers who share ideas, solve problems, and
-            make the project better with every contribution. This page recognizes
-            the people whose pull requests have made it into the project.
-          </p>
+        <div className="assembly-contributors-hero-content">
+          <div className="assembly-contributors-container">
+            <h1>
+              Built by many.
+              <br />
+              <em>Moving as one.</em>
+            </h1>
+            <p className="assembly-contributors-lead">
+              Assembly is shaped by developers who share ideas, solve problems, and
+              make the project better with every contribution. This page recognizes
+              the people whose pull requests have made it into the project.
+            </p>
+          </div>
+
+          <div className="assembly-contributors-stats" aria-label="Contribution statistics">
+            <div>
+              <Users aria-hidden="true" />
+              <AnimatedStatNumber value={contributors.length} statKey="contributors-count" />
+              <span>contributors</span>
+            </div>
+            <div>
+              <GitPullRequest aria-hidden="true" />
+              <AnimatedStatNumber value={mergedPullRequests} statKey="merged-prs-count" />
+              <span>merged pull requests</span>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -51,19 +66,6 @@ export default async function ContributorsPage() {
               <h2>Meet the contributors<span>.</span></h2>
             </div>
             <div className="assembly-contributors-heading-aside">
-              <div className="assembly-contributors-stats" aria-label="Contribution statistics">
-                <div>
-                  <Users aria-hidden="true" />
-                  <AnimatedStatNumber value={contributors.length} statKey="contributors-count" />
-                  <span>contributors</span>
-                </div>
-                <div>
-                  <GitPullRequest aria-hidden="true" />
-                  <AnimatedStatNumber value={mergedPullRequests} statKey="merged-prs-count" />
-                  <span>merged pull requests</span>
-                </div>
-              </div>
-
               <Link className="assembly-contributors-recognition-link" href="/recognition">
                 <span className="assembly-contributors-recognition-icon"><Award aria-hidden="true" /></span>
                 <span>
