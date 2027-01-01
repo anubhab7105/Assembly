@@ -5,17 +5,17 @@
   --landing-max: 1440px;
   min-height: 100vh;
   overflow-x: clip;
-  background: #07111d;
+  background: #000;
   color: var(--contributors-text);
   font-family: "Schibsted Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 .overflow-y-auto:has(> .assembly-contributors-page) {
-  scrollbar-color: rgba(243, 240, 231, 0.24) #07111d;
+  scrollbar-color: rgba(243, 240, 231, 0.22) #000;
 }
 
 .overflow-y-auto:has(> .assembly-contributors-page)::-webkit-scrollbar-track {
-  background: #07111d;
+  background: #000;
 }
 
 .assembly-contributors-page .assembly-landing-header:not(.is-scrolled) .assembly-wordmark,
@@ -91,38 +91,47 @@
   line-height: 1.8;
 }
 
+.assembly-contributors-heading-aside {
+  display: flex;
+  width: min(100%, 380px);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
 .assembly-contributors-stats {
   display: flex;
+  width: 100%;
   justify-content: center;
-  gap: clamp(36px, 8vw, 100px);
-  margin: 48px auto 0;
+  gap: 32px;
+  margin: 0;
 }
 
 .assembly-contributors-stats > div {
   display: grid;
   grid-template-columns: auto auto;
   align-items: center;
-  column-gap: 10px;
+  column-gap: 9px;
   text-align: left;
 }
 
 .assembly-contributors-stats svg {
   grid-row: span 2;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   color: var(--contributors-yellow);
 }
 
 .assembly-contributors-stats strong {
   color: #fff;
-  font-size: 1.65rem;
+  font-size: 1.25rem;
   font-variant-numeric: tabular-nums;
   line-height: 1.1;
 }
 
 .assembly-contributors-stats span {
   color: var(--contributors-muted);
-  font-size: 0.78rem;
+  font-size: 0.72rem;
 }
 
 .assembly-contributors-directory {
@@ -159,7 +168,6 @@
   color: var(--contributors-yellow);
 }
 
-.assembly-contributors-repo-link,
 .assembly-contributors-empty a {
   display: inline-flex;
   align-items: center;
@@ -171,13 +179,11 @@
   transition: gap 180ms ease, color 180ms ease;
 }
 
-.assembly-contributors-repo-link:hover,
 .assembly-contributors-empty a:hover {
   gap: 12px;
   color: #ffc45b;
 }
 
-.assembly-contributors-repo-link svg,
 .assembly-contributors-empty a svg {
   width: 16px;
   height: 16px;
@@ -388,6 +394,11 @@
     padding-right: 12px;
     padding-left: 12px;
   }
+
+  .assembly-contributors-section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
 }
 
 @media (max-width: 680px) {
@@ -401,20 +412,15 @@
   }
 
   .assembly-contributors-stats {
-    gap: 28px;
+    gap: 24px;
   }
 
   .assembly-contributors-stats strong {
-    font-size: 1.4rem;
+    font-size: 1.15rem;
   }
 
   .assembly-contributors-directory {
     padding: 60px 20px 70px;
-  }
-
-  .assembly-contributors-section-heading {
-    align-items: flex-start;
-    flex-direction: column;
   }
 
   .assembly-contributors-grid {
@@ -435,7 +441,6 @@
   .assembly-contributor-card,
   .assembly-contributor-arrow,
   .assembly-contributors-actions a,
-  .assembly-contributors-repo-link,
   .assembly-contributors-empty a {
     transition: none;
   }
@@ -444,14 +449,14 @@
 
 .assembly-contributors-recognition-link {
   display: flex;
-  width: min(100%, 560px);
-  min-height: 82px;
+  width: 100%;
+  min-height: 60px;
   align-items: center;
-  gap: 16px;
-  margin: 28px auto 0;
-  padding: 14px 19px;
+  gap: 12px;
+  margin: 0;
+  padding: 10px 14px;
   border: 1px solid rgba(235, 227, 215, 0.72);
-  border-radius: 16px;
+  border-radius: 14px;
   background: transparent;
   color: #ebe3d7;
   text-align: left;
@@ -469,32 +474,32 @@
 
 .assembly-contributors-recognition-icon {
   display: grid;
-  width: 46px;
-  height: 46px;
-  flex: 0 0 46px;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
   place-items: center;
   border: 1px solid rgba(235, 227, 215, 0.35);
-  border-radius: 13px;
+  border-radius: 10px;
   background: transparent;
   color: #ebe3d7;
   transition: border-color 200ms ease, color 200ms ease;
 }
 
 .assembly-contributors-recognition-icon svg {
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
 }
 
 .assembly-contributors-recognition-link > span:nth-child(2) {
   display: grid;
   min-width: 0;
   flex: 1;
-  gap: 2px;
+  gap: 1px;
 }
 
 .assembly-contributors-recognition-link strong {
   color: #ebe3d7;
-  font-size: 0.88rem;
+  font-size: 0.82rem;
   font-weight: 650;
   letter-spacing: -0.01em;
   transition: color 200ms ease;
@@ -502,14 +507,14 @@
 
 .assembly-contributors-recognition-link small {
   color: rgba(235, 227, 215, 0.68);
-  font-size: 0.74rem;
-  line-height: 1.4;
+  font-size: 0.69rem;
+  line-height: 1.35;
   transition: color 200ms ease;
 }
 
 .assembly-contributors-recognition-link > svg {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   flex: 0 0 auto;
   color: #ebe3d7;
   transition: transform 180ms ease, color 200ms ease;
