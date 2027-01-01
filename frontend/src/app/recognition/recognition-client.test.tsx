@@ -271,6 +271,68 @@ describe("RecognitionClient lookup concurrency", () => {
     expect(await screen.findByRole("button", { name: "Download my Silver badge" })).toBeTruthy();
   });
 
+  it("treats an incomplete fallback user search without a match as temporarily unavailable", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/users/alice") {
+        return new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.pathname === "/search/users") {
+        return jsonResponse({
+          total_count: 0,
+          incomplete_results: true,
+          items: [],
+        });
+      }
+      throw new Error("Unexpected GitHub API request: " + url.toString());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<RecognitionClient />);
+    fireEvent.change(screen.getByLabelText("Your GitHub username"), {
+      target: { value: "alice" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
+
+    expect(
+      await screen.findByText(
+        "GitHub username lookup is temporarily unavailable. Please try again later.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("reports not found when a complete fallback user search returns no match", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/users/missing-user") {
+        return new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.pathname === "/search/users") {
+        return jsonResponse({
+          total_count: 0,
+          incomplete_results: false,
+          items: [],
+        });
+      }
+      throw new Error("Unexpected GitHub API request: " + url.toString());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<RecognitionClient />);
+    fireEvent.change(screen.getByLabelText("Your GitHub username"), {
+      target: { value: "missing-user" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
+
+    expect(await screen.findByText("GitHub username not found.")).toBeTruthy();
+  });
+
 });
 
 describe("LinkedIn recognition sharing", () => {

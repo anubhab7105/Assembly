@@ -59,6 +59,7 @@ async function lookupGitHubProfile(login: string): Promise<Profile> {
     );
     if (searchResponse.ok) {
       const searchResult = (await searchResponse.json()) as {
+        incomplete_results?: boolean;
         items?: Array<{
           id: number;
           login: string;
@@ -77,6 +78,11 @@ async function lookupGitHubProfile(login: string): Promise<Profile> {
           avatar_url: match.avatar_url,
           html_url: match.html_url,
         };
+      }
+      if (searchResult.incomplete_results) {
+        throw new Error(
+          "GitHub username lookup is temporarily unavailable. Please try again later.",
+        );
       }
       throw new Error("GitHub username not found.");
     }
