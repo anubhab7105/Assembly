@@ -1607,6 +1607,16 @@ describe("useExecution hook", () => {
     expect(unknownNumeratorContradicted.shortLabel).toBe("Contradicted (1)")
     expect(unknownNumeratorContradicted.detail).not.toContain("0/2")
     expect(unknownNumeratorContradicted.detail).not.toContain("0 contradicting")
+
+    // Source-only Phase 3 summaries (e.g. { sources_cited: 3, sources_verified: 2 })
+    // are recognized as Phase 3 outcomes rather than legacy records.
+    const sourceOnlyPhase3 = summarizeEvidenceState(
+      { sources_cited: 3, sources_verified: 2 },
+      [],
+      3,
+    )
+    expect(sourceOnlyPhase3.tone).toBe("supported")
+    expect(sourceOnlyPhase3.shortLabel).toBe("2/3 cited supported")
   })
 
 })
