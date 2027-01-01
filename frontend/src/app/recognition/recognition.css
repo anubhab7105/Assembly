@@ -198,8 +198,36 @@
 
 .recognition-workspace {
   display: grid;
-  width: min(100%, 760px);
+  width: min(100%, 1200px);
   gap: 16px;
+  margin-inline: auto;
+}
+
+.recognition-workspace--verified {
+  grid-template-columns: minmax(280px, 0.82fr) minmax(0, 1.18fr);
+  align-items: start;
+  gap: clamp(18px, 3vw, 36px);
+}
+
+.recognition-workspace--verified .recognition-lookup {
+  width: 100%;
+  max-width: none;
+  align-self: start;
+  margin: 0;
+  padding: clamp(22px, 3vw, 30px);
+  border: 1px solid rgba(235, 227, 215, 0.16);
+  border-radius: 20px;
+  background: linear-gradient(145deg, rgba(23, 24, 26, 0.96), rgba(8, 10, 13, 0.98));
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.2);
+}
+
+.recognition-workspace--verified .recognition-lookup .recognition-help,
+.recognition-workspace--verified .recognition-lookup .recognition-error {
+  text-align: left;
+}
+
+.recognition-workspace--verified .recognition-lookup .recognition-primary {
+  justify-self: start;
 }
 
 .recognition-panel {
@@ -321,7 +349,27 @@
 }
 
 .recognition-results {
+  --tier-color: #f3c75e;
+  --tier-soft: rgba(243, 199, 94, 0.1);
+  position: relative;
+  align-self: start;
+  overflow: hidden;
   padding: 22px;
+  border: 1px solid color-mix(in srgb, var(--tier-color) 42%, rgba(235, 227, 215, 0.08));
+  background: linear-gradient(145deg, rgba(25, 25, 27, 0.98), rgba(7, 9, 12, 0.98));
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.34), 0 0 34px var(--tier-soft);
+}
+
+.recognition-results::before {
+  position: absolute;
+  top: 0;
+  right: 22px;
+  left: 22px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--tier-color);
+  content: "";
+  opacity: 0.78;
 }
 
 .recognition-results-heading {
@@ -330,7 +378,7 @@
   justify-content: space-between;
   gap: 16px;
   padding-bottom: 20px;
-  border-bottom: 1px solid rgba(224, 237, 249, 0.1);
+  border-bottom: 1px solid color-mix(in srgb, var(--tier-color) 22%, transparent);
 }
 
 .recognition-profile {
@@ -344,7 +392,7 @@
   width: 58px;
   height: 58px;
   flex: 0 0 58px;
-  border: 2px solid rgba(243, 199, 94, 0.8);
+  border: 2px solid color-mix(in srgb, var(--tier-color) 78%, transparent);
   border-radius: 50%;
 }
 
@@ -383,7 +431,7 @@
 }
 
 .recognition-count strong {
-  color: #f3c75e;
+  color: var(--tier-color);
   font-size: 2.25rem;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.06em;
@@ -563,6 +611,11 @@
   .recognition-claim-section {
     gap: 48px;
     margin-top: 0;
+  }
+
+  .recognition-workspace--verified {
+    grid-template-columns: 1fr;
+    width: min(100%, 760px);
   }
 }
 
