@@ -233,12 +233,16 @@ describe("RecognitionClient lookup concurrency", () => {
     const resultsPanel = profileLogin.closest(".recognition-results");
     const workspace = resultsPanel?.parentElement;
     const lookupForm = screen.getByLabelText("Your GitHub username").closest("form");
+    const lookupColumn = lookupForm?.parentElement;
+    const claimHeading = screen.getByRole("heading", { name: "Make it official." });
 
     expect(workspace?.classList.contains("recognition-workspace--verified")).toBe(true);
     expect(resultsPanel?.classList.contains("recognition-tier-silver")).toBe(true);
-    expect(lookupForm?.parentElement).toBe(workspace);
+    expect(claimHeading.parentElement).toBe(lookupColumn);
+    expect(lookupForm?.parentElement).toBe(lookupColumn);
+    expect(lookupColumn?.parentElement).toBe(workspace);
     expect(resultsPanel?.parentElement).toBe(workspace);
-    expect(Array.from(workspace?.children ?? [])).toEqual([lookupForm, resultsPanel]);
+    expect(Array.from(workspace?.children ?? [])).toEqual([lookupColumn, resultsPanel]);
   });
 
   it("builds a LinkedIn-only composer URL with the prepared caption", () => {
