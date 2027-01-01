@@ -134,8 +134,6 @@ export function RecognitionContributionBackdrop() {
       cells = [];
       for (let col = 0; col < cols; col++) {
         for (let row = 0; row < totalRows; row++) {
-          const cx = originX + col * pitch + cellSize / 2;
-          const cy = originY + row * pitch + cellSize / 2;
           const r1 = hash2d(col, row);
           const r2 = hash2d(col + 19, row + 7);
           const cell: CellState = {
@@ -159,12 +157,14 @@ export function RecognitionContributionBackdrop() {
 
       ctx.clearRect(0, 0, width, height);
 
+      const glowCenterX = width * 0.72;
+      const glowCenterY = height * 0.46;
       const glow = ctx.createRadialGradient(
-        markCenterX,
-        markCenterY,
+        glowCenterX,
+        glowCenterY,
         24,
-        markCenterX,
-        markCenterY,
+        glowCenterX,
+        glowCenterY,
         Math.max(280, width * 0.44),
       );
       glow.addColorStop(0, "rgba(234, 162, 33, 0.16)");
