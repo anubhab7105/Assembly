@@ -220,6 +220,27 @@ describe("RecognitionClient lookup concurrency", () => {
     });
     expect(screen.queryByText("Alice")).toBeNull();
   });
+  it("moves the lookup form left of a tier-themed contributor details panel after verification", async () => {
+    mockAliceContributionCounts(7, 7);
+
+    render(<RecognitionClient />);
+    fireEvent.change(screen.getByLabelText("Your GitHub username"), {
+      target: { value: "alice" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
+
+    const profileLogin = await screen.findByText("alice");
+    const resultsPanel = profileLogin.closest(".recognition-results");
+    const workspace = resultsPanel?.parentElement;
+    const lookupForm = screen.getByLabelText("Your GitHub username").closest("form");
+
+    expect(workspace?.classList.contains("recognition-workspace--verified")).toBe(true);
+    expect(resultsPanel?.classList.contains("recognition-tier-silver")).toBe(true);
+    expect(lookupForm?.parentElement).toBe(workspace);
+    expect(resultsPanel?.parentElement).toBe(workspace);
+    expect(Array.from(workspace?.children ?? [])).toEqual([lookupForm, resultsPanel]);
+  });
+
   it("builds a LinkedIn-only composer URL with the prepared caption", () => {
     const caption = "Proud to earn my Bronze badge.\nVerify: https://example.com/verify";
     const composerUrl = new URL(buildLinkedInComposerUrl(caption));
