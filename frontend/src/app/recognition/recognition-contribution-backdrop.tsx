@@ -244,8 +244,10 @@ export function RecognitionContributionBackdrop() {
       className="recognition-backdrop"
       aria-hidden="true"
       style={{
-        position: "fixed",
+        position: "absolute",
         inset: 0,
+        width: "100%",
+        height: "100%",
         zIndex: 0,
         background: "#07111d",
         pointerEvents: "none",
