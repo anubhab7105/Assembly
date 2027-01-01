@@ -52,6 +52,8 @@
 }
 
 .assembly-contributors-hero-content {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(320px, 0.62fr);
   align-items: center;
