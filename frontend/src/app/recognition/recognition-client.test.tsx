@@ -224,7 +224,15 @@ describe("RecognitionClient lookup concurrency", () => {
     mockAliceContributionCounts(7, 7);
 
     render(<RecognitionClient />);
-    fireEvent.change(screen.getByLabelText("Your GitHub username"), {
+    const username = screen.getByLabelText("Your GitHub username");
+    const initialLookupColumn = username.closest("form")?.parentElement;
+    const initialWorkspace = initialLookupColumn?.parentElement;
+
+    expect(initialWorkspace?.classList.contains("recognition-workspace--centered")).toBe(true);
+    expect(initialWorkspace?.classList.contains("recognition-workspace--verified")).toBe(false);
+    expect(screen.queryByText("alice")).toBeNull();
+
+    fireEvent.change(username, {
       target: { value: "alice" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Check my contributions" }));
@@ -237,6 +245,7 @@ describe("RecognitionClient lookup concurrency", () => {
     const claimHeading = screen.getByRole("heading", { name: "Make it official." });
 
     expect(workspace?.classList.contains("recognition-workspace--verified")).toBe(true);
+    expect(workspace?.classList.contains("recognition-workspace--centered")).toBe(false);
     expect(resultsPanel?.classList.contains("recognition-tier-silver")).toBe(true);
     expect(claimHeading.closest(".recognition-lookup-column")).toBe(lookupColumn);
     expect(lookupForm?.parentElement).toBe(lookupColumn);
