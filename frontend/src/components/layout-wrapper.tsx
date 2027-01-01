@@ -49,6 +49,8 @@ export function isPublicSitePathname(pathname: string | null): boolean {
     "/get-started",
     "/science",
     "/contributors",
+    "/recognition",
+    "/recognition/verify",
     "/privacy",
     "/terms",
     "/cookies",

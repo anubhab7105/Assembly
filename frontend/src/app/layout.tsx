@@ -1,5 +1,5 @@
 import type { Metadata } from "next"
-import { Inter, JetBrains_Mono } from "next/font/google"
+import { Dancing_Script, Inter, JetBrains_Mono } from "next/font/google"
 import { PRODUCTION_ORIGIN, SOCIAL_IMAGE } from "@/lib/public-site"
 import "./globals.css"
 import "./chat-design.css"
@@ -14,6 +14,13 @@ const inter = Inter({
 
 const jetbrainsMono = JetBrains_Mono({
   variable: "--font-mono",
+  subsets: ["latin"],
+  display: "swap",
+})
+
+const dancingScript = Dancing_Script({
+  variable: "--font-dancing-script",
+  weight: "500",
   subsets: ["latin"],
   display: "swap",
 })
@@ -60,7 +67,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="en"
       data-scroll-behavior="smooth"
-      className={`${inter.variable} ${jetbrainsMono.variable} h-full antialiased`}
+      className={`${inter.variable} ${jetbrainsMono.variable} ${dancingScript.variable} h-full antialiased`}
       suppressHydrationWarning
     >
       <head>
