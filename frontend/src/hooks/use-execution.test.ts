@@ -1562,6 +1562,29 @@ describe("useExecution hook", () => {
     )
     expect(zeroCitedWithContradiction.tone).toBe("contradicted")
     expect(zeroCitedWithContradiction.shortLabel).toBe("Contradicted (1)")
+
+    // When a supported assessment exists without recorded sources or sources_cited,
+    // do not invent a 1/1 denominator or "single source" claim.
+    const unknownTotalSupported = summarizeEvidenceState(
+      undefined,
+      [
+        {
+          claim_id: "claim-1",
+          claim: "Supported claim",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "supported",
+          reason: "Confirmed.",
+          corroborated: false,
+        },
+      ],
+      0,
+    )
+    expect(unknownTotalSupported.tone).toBe("supported")
+    expect(unknownTotalSupported.shortLabel).toBe("1 source supported")
+    expect(unknownTotalSupported.shortLabel).not.toContain("1/1")
+    expect(unknownTotalSupported.detail).toContain("total cited sources not recorded")
+    expect(unknownTotalSupported.detail).not.toContain("single source")
   })
 
 })
