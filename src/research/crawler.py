@@ -307,6 +307,7 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
         deadline = None if timeout is None else time.monotonic() + timeout
         pending: set[asyncio.Task[httpcore.AsyncNetworkStream]] = set()
         next_idx = 0
+        last_error: BaseException | None = None
 
         try:
             while next_idx < len(validated_targets) or pending:
@@ -350,8 +351,8 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
                             httpcore.ConnectError,
                             httpcore.ConnectTimeout,
                             OSError,
-                        ):
-                            pass
+                        ) as exc:
+                            last_error = exc
                         else:
                             opened.append(stream)
                     if opened:
@@ -389,6 +390,11 @@ class _PinnedPublicNetworkBackend(httpcore.AsyncNetworkBackend):
                             await extra.aclose()
                         except Exception:
                             pass
+            if last_error is not None:
+                raise last_error
+            raise httpcore.ConnectError(
+                f"Failed to connect to any pinned IP for {host}:{port}"
+            )
         finally:
             for task in pending:
                 task.cancel()

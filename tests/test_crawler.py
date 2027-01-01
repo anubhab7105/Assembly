@@ -1669,3 +1669,42 @@ async def test_proxy_stalled_destination_tls_falls_back_without_replaying_get() 
     assert body == b"ok"
     assert idx_counter == 2
     assert get_write_indices == {1}
+
+
+@pytest.mark.asyncio
+async def test_connect_tcp_raises_last_error_when_all_pinned_ips_fail() -> None:
+    from src.research.crawler import _PinnedPublicNetworkBackend
+
+    attempted: list[str] = []
+
+    class _FailingBackend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: object = None,
+        ) -> httpcore.AsyncNetworkStream:
+            attempted.append(host)
+            raise httpcore.ConnectError(f"connect failed for {host}")
+
+        async def connect_unix_socket(
+            self,
+            path: str,
+            timeout: float | None = None,
+            socket_options: object = None,
+        ) -> httpcore.AsyncNetworkStream:
+            raise AssertionError("Not expected")
+
+        async def sleep(self, seconds: float) -> None:
+            await asyncio.sleep(seconds)
+
+    backend = _PinnedPublicNetworkBackend(
+        _FailingBackend(),
+        {("multi-fail.example", 443): ["93.184.216.34", "93.184.216.35"]},
+    )
+    with pytest.raises(httpcore.ConnectError, match="connect failed for 93.184.216.35"):
+        await backend.connect_tcp("multi-fail.example", 443, timeout=2.0)
+
+    assert attempted == ["93.184.216.34", "93.184.216.35"]
