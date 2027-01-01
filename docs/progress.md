@@ -1,3 +1,9 @@
+## 2027-01-01 — Require contribution-source disclosure in pull requests
+
+- **Contributor guidance (`CONTRIBUTING.md`)**: added a mandatory declaration for every PR, with an independent open-source option and an event/programme option. Contributors are asked for the event name and only the applicable organiser, cohort, participant identifier, deadline, or PR/merge rules. The guide says not to share unnecessary private information.
+- **Pull-request template (`.github/pull_request_template.md`)**: added a required section with explicit independent and event/programme choices and `N/A` guidance for independent contributors, so maintainers can identify programme-related PRs before processing them.
+- **Validation**: documentation-only change; checked the template and guide for consistent field names and independent-contributor handling. No application code changed.
+
 ## 2026-12-31 — Issue #253: outdated quota limits for one run, after the user accepted them
 
 - **Guard and router (`src/providers/config.py`, `src/providers/router.py`)**: the quota guard can leave out the age check, and nothing else. Only a router that is built with the accepted providers does that, and it belongs to one request. `models.yaml` and the 14 days didn't change.
