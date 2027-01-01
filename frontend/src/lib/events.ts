@@ -537,17 +537,6 @@ export function summarizeEvidenceState(
     totalAssessments,
   }
 
-  const explicitlyNoExternalSources =
-    verification?.sources_cited === 0 || verification?.external_sources_used === false
-  if (explicitlyNoExternalSources && sourcesCited === 0 && totalAssessments === 0) {
-    return {
-      ...base,
-      tone: "none",
-      shortLabel: "No external sources",
-      detail: "No external sources were cited in this answer.",
-    }
-  }
-
   if (claimsContradicted > 0 || sourcesContradicted > 0) {
     const count = claimsContradicted > 0 ? claimsContradicted : sourcesContradicted
     const citedPart =
@@ -559,6 +548,17 @@ export function summarizeEvidenceState(
       tone: "contradicted",
       shortLabel: `Contradicted (${count})`,
       detail: `${count} claim check${count === 1 ? "" : "s"} contradicted by cited source content${citedPart}.`,
+    }
+  }
+
+  const explicitlyNoExternalSources =
+    verification?.sources_cited === 0 || verification?.external_sources_used === false
+  if (explicitlyNoExternalSources && sourcesCited === 0 && totalAssessments === 0) {
+    return {
+      ...base,
+      tone: "none",
+      shortLabel: "No external sources",
+      detail: "No external sources were cited in this answer.",
     }
   }
 

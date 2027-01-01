@@ -1535,6 +1535,15 @@ describe("useExecution hook", () => {
     expect(contradictoryOverride.tone).toBe("contradicted")
     expect(contradictoryOverride.shortLabel).toBe("Contradicted (1)")
     expect(contradictoryOverride.sourcesContradicted).toBe(1)
+
+    // Non-zero contradiction counters must not be hidden by sources_cited: 0.
+    const zeroCitedWithContradiction = summarizeEvidenceState(
+      { sources_cited: 0, sources_contradicted: 1 },
+      [],
+      0,
+    )
+    expect(zeroCitedWithContradiction.tone).toBe("contradicted")
+    expect(zeroCitedWithContradiction.shortLabel).toBe("Contradicted (1)")
   })
 
 })
