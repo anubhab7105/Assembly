@@ -60,6 +60,9 @@ class RunRequest(BaseModel):
     # None (absent) means "use the server key where allowed"; a present
     # value (even empty) means keyless sources only unless it holds a key.
     search_keys: dict[str, str] | None = Field(default=None, max_length=20)
+    # Desktop only: use the Tavily key from the OS keyring. The page never
+    # holds desktop keys, so it can only ask for them. Ignored elsewhere.
+    use_saved_search_key: bool = False
     model_selection: ModelSelection = Field(default_factory=ModelSelection)
     usage_snapshot: list[UsageSnapshotEntry] = Field(
         default_factory=list, max_length=200

@@ -13,6 +13,7 @@ vi.mock("@/lib/api-client", async (importOriginal) => {
       ...actual.ApiClient,
       catalog: vi.fn(),
       testKey: vi.fn(),
+      desktopKeyIds: vi.fn(),
     },
   }
 })
@@ -60,35 +61,33 @@ describe("ModelsPage", () => {
     vi.clearAllMocks()
   })
 
-  it("hides Add key dialog and browser-storage copy in desktop mode, referencing issue #93", async () => {
+  it("shows the keys in the OS keyring in desktop mode and leaves the browser vault closed", async () => {
     ;(window as Window & { ASSEMBLY_APP_MODE?: string }).ASSEMBLY_APP_MODE = "desktop"
+    vi.mocked(ApiClient.desktopKeyIds)
+      .mockResolvedValueOnce(["groq"])
+      .mockRejectedValueOnce(new Error("Desktop backend is not running."))
 
+    const { unmount } = render(
+      <ToastProvider>
+        <ModelsPage />
+      </ToastProvider>,
+    )
+    expect(await screen.findByText("1 connected")).toBeDefined()
+    expect(screen.getByText("Connected")).toBeDefined()
+    expect(screen.getByText(/stored in Windows Credential Manager/i)).toBeDefined()
+    expect(screen.queryByText(/IndexedDB with a localStorage fallback/i)).toBeNull()
+    unmount()
+
+    // An unreadable keyring must not look like an empty one. Keys are added in Settings.
     render(
       <ToastProvider>
         <ModelsPage />
       </ToastProvider>,
     )
-
-    const unavailable = await screen.findByTestId("desktop-key-unavailable-groq")
-    expect(unavailable.textContent).toContain("#93")
-    expect(screen.queryByRole("button", { name: /add key/i })).toBeNull()
-    // The vault is never read here, so a count would be a guess.
-    expect(screen.getByText("Key status unavailable")).toBeDefined()
+    expect(await screen.findByText("Key status unavailable")).toBeDefined()
     expect(screen.queryByText(/\d+ connected/)).toBeNull()
-
-    // Initializing the vault can migrate saved keys, so desktop mode must not touch it (#93).
+    expect(screen.getByRole("link", { name: "Add key" }).getAttribute("href")).toBe("/settings")
     expect(globalVault.initialize).not.toHaveBeenCalled()
-    window.dispatchEvent(new StorageEvent("storage", { key: null }))
-    expect(globalVault.initialize).not.toHaveBeenCalled()
-
-    fireEvent.click(unavailable)
-    expect(screen.queryByRole("dialog")).toBeNull()
-    expect(screen.queryByLabelText(/api key/i)).toBeNull()
-
-    expect(screen.queryByText(/stored locally in this browser profile/i)).toBeNull()
-    expect(screen.queryByText(/IndexedDB with a localStorage fallback/i)).toBeNull()
-    expect(screen.getByText(/Browser-profile key storage is disabled in desktop mode/i)).toBeDefined()
-    expect(screen.getByText(/completed in issue #93/i)).toBeDefined()
   })
 
   it("allows opening the Add key dialog in web mode", async () => {

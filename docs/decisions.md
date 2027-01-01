@@ -2,6 +2,18 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2027-01-01 — Issue #93: desktop keys stay in the backend and the OS keyring
+
+- Context: The desktop backend could save keys in Windows Credential Manager, but no screen used it and no run read them. Desktop Settings and Models were blocked, and desktop Chat could only send keys from the WebView profile.
+- Decision:
+  - The backend reads the saved keys itself for a desktop preflight or run without `provider_keys`. The page only learns which providers have a key. Returning the keys to the page would break the rule that API responses never contain them.
+  - `use_saved_search_key` asks for the saved Tavily key, because the page can't send a key it doesn't have. Other modes ignore the field.
+  - Desktop Settings has its own small key screen (`frontend/src/components/desktop-keys-manager.tsx`). The browser key vault stays a web feature, so its read-only mode, which only desktop Chat used, is gone.
+  - All keyring writes share one lock. On Windows, `keyring` moves an existing entry aside on every write, so two writes at once could lose a key. *Remove all keys* holds the lock until every entry is gone.
+  - An unreadable keyring is a 503 and never looks like "no keys saved".
+  - The app opens in Chat instead of the public homepage, because only the workspace pages link to Settings.
+- Consequences: Keys from an older desktop build in the WebView profile are not read, moved or removed. A script in the WebView can still start runs with the saved keys or remove them, but it can't read them back. Keys stay in Credential Manager after an uninstall.
+
 ## 2026-12-31 — Issue #253: outdated quota limits for one run, after the user accepted them
 
 - Context: The router leaves out a provider whose quota limits were last checked more than 14 days ago (issue #39). On 31 December 2026 that applied to every provider with complete limits, so no investigation could start. The only way out was to check the dashboards and edit `models.yaml`.

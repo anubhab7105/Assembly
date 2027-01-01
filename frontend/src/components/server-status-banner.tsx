@@ -1,7 +1,8 @@
 "use client"
 
-import React from "react"
+import React, { useState } from "react"
 import { Button } from "@/components/ui/button"
+import { startDesktopBackend } from "@/lib/desktop-auth"
 import { AlertTriangle } from "lucide-react"
 
 /** Reachability fallback when /api/catalog fails: never a silent empty page. */
@@ -14,6 +15,23 @@ export function ServerStatusBanner({
   desktop?: boolean
   onRetry: () => void
 }) {
+  const [starting, setStarting] = useState(false)
+  const [startError, setStartError] = useState<string | null>(null)
+
+  const retry = async () => {
+    if (desktop) {
+      setStarting(true)
+      setStartError(null)
+      try {
+        await startDesktopBackend()
+      } catch (error) {
+        setStartError(error instanceof Error ? error.message : "The desktop backend didn't start.")
+      }
+      setStarting(false)
+    }
+    onRetry()
+  }
+
   const heading = desktop
     ? url
       ? `Can't reach the local desktop backend at ${url}`
@@ -21,7 +39,7 @@ export function ServerStatusBanner({
     : `Can't reach the Assembly server at ${url ?? ""}`
 
   const detail = desktop
-    ? "Check that the desktop backend sidecar finished starting and retry. This is a connection problem, not a key or permission issue."
+    ? "Retry starts the backend again if it stopped. This is a connection problem, not a key or permission issue."
     : "Check the backend is running and reachable from this browser. This is a connection problem, not a key or permission issue."
 
   return (
@@ -36,9 +54,10 @@ export function ServerStatusBanner({
           <span>{heading}</span>
         </p>
         <p className="mt-1 text-xs opacity-80">{detail}</p>
+        {startError && <p className="mt-1 text-xs">{startError}</p>}
       </div>
-      <Button size="sm" variant="outline" onClick={onRetry}>
-        Retry
+      <Button size="sm" variant="outline" disabled={starting} onClick={() => void retry()}>
+        {starting ? "Starting…" : "Retry"}
       </Button>
     </div>
   )

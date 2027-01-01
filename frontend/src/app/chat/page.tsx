@@ -180,9 +180,6 @@ function ChatGreetingHeadline({ isRevealed }: { isRevealed: boolean }) {
 
 const noopSubscribe = () => () => {}
 
-const DESKTOP_WEB_SOURCES_UNAVAILABLE =
-  "Web sources need a usable saved Tavily key, and desktop key management is not yet available (issue #93)."
-
 function ChatWorkspaceContent() {
   const searchParams = useSearchParams()
   const urlRunId = searchParams?.get("id") || null
@@ -480,12 +477,21 @@ function ChatWorkspaceContent() {
   const shownGate = preflightGateIsCurrent ? preflightGate.gate : gate
 
   /**
-   * Reads the saved keys and shows their state. Throws if that fails. The desktop app only
-   * reads them, so nothing in the WebView profile is migrated before issue #93.
+   * Reads the saved keys and shows their state. Throws if that fails. In the desktop app they
+   * stay in the OS keyring, and this page only learns which providers have one. Returns the ids
+   * of the providers with a saved key, Tavily included.
    */
   const readKeys = React.useCallback(async (options?: { move: boolean }) => {
     try {
-      const { keys, status, warning } = await globalVault.initialize(isDesktopMode() ? { readOnly: true } : options)
+      if (isDesktopMode()) {
+        const savedIds = await ApiClient.desktopKeyIds()
+        setEnabledIds(savedIds.filter((id) => id !== "tavily"))
+        if (!savedIds.includes("tavily")) setWebSourcesActive(false)
+        setVaultStatus("passwordless")
+        setVaultError(null)
+        return savedIds
+      }
+      const { keys, status, warning } = await globalVault.initialize(options)
       const modelProviderIds = Object.keys(keys).filter((id) => id !== "tavily")
       setEnabledIds(modelProviderIds)
       if (!keys.tavily?.trim()) {
@@ -495,9 +501,14 @@ function ChatWorkspaceContent() {
       setVaultError(null)
       setVaultWarning(warning ?? null)
       if (modelProviderIds.length > 0) startProviderVerificationScheduler()
+      return Object.keys(keys)
     } catch (error) {
       setVaultError(error instanceof Error ? error.message : "Your saved keys could not be read.")
-      if (!globalVault.isUnlocked()) {
+      if (isDesktopMode()) {
+        setEnabledIds([])
+        // If the backend stopped, the catalog fails too, and its banner can start the backend again.
+        setCatalogTick((tick) => tick + 1)
+      } else if (!globalVault.isUnlocked()) {
         setEnabledIds([])
         setVaultStatus(globalVault.getStatus())
       }
@@ -737,26 +748,28 @@ function ChatWorkspaceContent() {
     /**
      * Starts a request while the keys in it can't change. `send` calls `beforeSend` right before
      * the request, so a change doesn't have to wait for the answer. If one of the keys isn't
-     * saved any more, nothing is sent. Then this shows why and returns null.
+     * saved any more, nothing is sent. Then this shows why and returns null. The desktop backend
+     * reads the keys itself when it gets the request, so nothing has to be held here.
      */
     const sendWithKeys = async <T,>(
       sentKeys: Record<string, string>,
       send: (beforeSend: () => void) => Promise<T>,
     ) => {
       const sent: { answer?: Promise<T> } = {}
-      const saved = await globalVault.whileSaved(sentKeys, async () => {
+      const start = async () => {
         if (!isCurrentLaunch()) return
         await new Promise<void>((resolve) => {
           sent.answer = send(() => {
             // The desktop app waits for a ticket first. Until then, the user can start a new chat
             // or lock the keys.
-            if (!isCurrentLaunch() || !globalVault.isUnlocked()) throw new VaultLockedError()
+            if (!isCurrentLaunch() || (!desktopMode && !globalVault.isUnlocked())) throw new VaultLockedError()
             resolve()
           })
           // It can fail before it is sent. The caller awaits the answer and shows why.
           sent.answer.then(() => resolve(), () => resolve())
         })
-      }).catch(() => null)
+      }
+      const saved = desktopMode ? await start() : await globalVault.whileSaved(sentKeys, start).catch(() => null)
       if (sent.answer) return { answer: sent.answer }
       forgetAcceptedQuota()
       if (isCurrentLaunch()) {
@@ -774,8 +787,8 @@ function ChatWorkspaceContent() {
 
     try {
       // Another tab may have changed the keys. If they can't be read, nothing is sent.
-      await readKeys({ move: false })
-      const keys = await globalVault.allKeys()
+      const savedIds = await readKeys({ move: false })
+      const keys: Record<string, string> = desktopMode ? {} : await globalVault.allKeys()
       const { tavily, ...providerKeys } = keys
       const searchKeys = (webSourcesActive && tavily) ? { tavily } : undefined
       const usage: UsageEntry[] = await storage.getUsage()
@@ -795,7 +808,7 @@ function ChatWorkspaceContent() {
       const preflight = await check.answer
       if (!isCurrentLaunch()) return
       if (preflight.diversity) {
-        setPreflightGate({ signature: gateSignature(Object.keys(providerKeys)), gate: preflight.diversity })
+        setPreflightGate({ signature: gateSignature(savedIds.filter((id) => id !== "tavily")), gate: preflight.diversity })
       }
       if (!preflight.feasible) {
         forgetAcceptedQuota()
@@ -838,6 +851,7 @@ function ChatWorkspaceContent() {
           confirmedTier: effectiveTier,
           providerKeys,
           searchKeys,
+          useSavedSearchKey: desktopMode && webSourcesActive && savedIds.includes("tavily"),
           attachments: draftAttachments.map(({ filename, media_type, content }) => ({
             filename,
             media_type,
@@ -1374,12 +1388,13 @@ function ChatWorkspaceContent() {
                 onClick={async () => {
                   setShowContextPopover(false)
                   try {
-                    const keys = await globalVault.allKeys()
-                    const hasTavily = Boolean(keys.tavily?.trim())
+                    const hasTavily = desktopMode
+                      ? (await ApiClient.desktopKeyIds()).includes("tavily")
+                      : Boolean((await globalVault.allKeys()).tavily?.trim())
                     if (!hasTavily) {
                       setWebSourcesActive(false)
                       setStatus(makeChatStatus(
-                        desktopMode ? DESKTOP_WEB_SOURCES_UNAVAILABLE : "Add a Tavily key in Settings to activate web sources.",
+                        "Add a Tavily key in Settings to activate web sources.",
                         "error",
                       ))
                     } else {
@@ -1394,13 +1409,11 @@ function ChatWorkspaceContent() {
                   } catch (error) {
                     setWebSourcesActive(false)
                     setStatus(makeChatStatus(
-                      error instanceof KeyChangeBlockedError
+                      error instanceof KeyChangeBlockedError || (desktopMode && error instanceof Error)
                         ? error.message
-                        : desktopMode
-                          ? DESKTOP_WEB_SOURCES_UNAVAILABLE
-                          : vaultLocked
-                            ? "Unlock your saved keys to activate web sources."
-                            : "Add a Tavily key in Settings to activate web sources.",
+                        : vaultLocked
+                          ? "Unlock your saved keys to activate web sources."
+                          : "Add a Tavily key in Settings to activate web sources.",
                       "error",
                     ))
                   }
@@ -1511,18 +1524,7 @@ function ChatWorkspaceContent() {
           </p>
         )}
 
-        {vaultLocked && desktopMode && (
-          <p
-            role="status"
-            data-testid="desktop-keys-locked"
-            className="assembly-chat-warning-banner rounded-xl border px-3.5 py-2.5 text-xs font-medium text-warning leading-relaxed"
-          >
-            This desktop profile has saved keys that need to be unlocked or migrated. They were left unchanged, because desktop
-            key management is not yet available (issue #93). Use the supported local web workspace to run investigations today.
-          </p>
-        )}
-
-        {vaultLocked && !desktopMode && (
+        {vaultLocked && (
           // The composer is docked while a session is open, so a tall prompt scrolls inside it.
           <div className={hasSession ? "max-h-[55dvh] overflow-y-auto" : undefined}>
             <VaultUnlock
@@ -1576,12 +1578,6 @@ function ChatWorkspaceContent() {
                   Use last-known quota metadata
                 </Button>
               </div>
-            ) : desktopMode ? (
-              <p data-testid="desktop-keys-needed" className="text-xs font-medium text-warning leading-relaxed">
-                An investigation needs saved keys for at least two distinct usable families with solver and critic coverage, and
-                desktop key management is not yet available (issue #93). Use the supported local web workspace to run
-                investigations today.
-              </p>
             ) : (
               <p className="text-xs font-medium text-warning leading-relaxed">
                 Set up your provider keys in{" "}
@@ -1637,7 +1633,10 @@ function ChatWorkspaceContent() {
             <ServerStatusBanner
               desktop={catalogFailureDesktop}
               url={catalogFailureDesktop ? desktopBackendUrl : env.apiUrl}
-              onRetry={() => setCatalogTick((t) => t + 1)}
+              onRetry={() => {
+                setCatalogTick((t) => t + 1)
+                if (desktopMode) void refreshKeys()
+              }}
             />
           </div>
         )}

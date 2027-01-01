@@ -12,6 +12,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog"
+import { DesktopKeysManager } from "@/components/desktop-keys-manager"
 import { KeyProtection, VaultUnlock } from "@/components/key-protection"
 import {
   globalVault,
@@ -21,7 +22,7 @@ import {
   watchSavedKeys,
   type VaultStatus,
 } from "@/lib/key-vault"
-import { isDesktopTauriRuntime } from "@/lib/desktop-auth"
+import { isDesktopMode } from "@/lib/desktop-auth"
 import { env } from "@/lib/env"
 import { ApiClient, type Catalog, type KeyMetadataVerification } from "@/lib/api-client"
 import { ProviderFreshnessReport } from "@/components/provider-freshness-report"
@@ -114,32 +115,16 @@ function maskKey(key: string): string {
 
 const noopSubscribe = () => () => {}
 
-export function KeysManager() {
+/** The props are for the desktop app, where the backend can be started again from this page. */
+export function KeysManager({ retryTick, onRestart }: { retryTick?: number; onRestart?: () => void } = {}) {
   const desktopMode = React.useSyncExternalStore(
     noopSubscribe,
-    () => env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime(),
+    isDesktopMode,
     () => env.NEXT_PUBLIC_APP_MODE === "desktop",
   )
 
   if (desktopMode) {
-    return (
-      <div
-        data-testid="desktop-keys-unavailable"
-        className="rounded-2xl border border-border/80 bg-card/80 p-6 sm:p-8 space-y-3 max-w-2xl"
-      >
-        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#eaa221]">
-          Experimental desktop app
-        </p>
-        <h2 className="text-lg font-semibold text-foreground">
-          Desktop key management is not yet available.
-        </h2>
-        <p className="text-sm leading-6 text-muted-foreground">
-          Browser-profile key storage is disabled in desktop mode until Windows Credential Manager /
-          OS keyring integration is completed in issue #93. Use the supported local web workspace to
-          configure provider keys today.
-        </p>
-      </div>
-    )
+    return <DesktopKeysManager providers={TARGET_PROVIDERS} retryTick={retryTick} onRestart={onRestart} />
   }
 
   return <KeysManagerContent />
@@ -147,7 +132,6 @@ export function KeysManager() {
 
 function KeysManagerContent() {
   const { toast } = useToast()
-  const desktopMode = env.NEXT_PUBLIC_APP_MODE === "desktop"
   const isWebDriver = React.useSyncExternalStore(
     subscribeWebDriver,
     getClientWebDriver,
@@ -676,14 +660,6 @@ function KeysManagerContent() {
   }, [pendingDelete, handleRemove])
 
   const handleClearAll = async () => {
-    if (env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime()) {
-      toast({
-        title: "Desktop key management unavailable",
-        description: "Desktop key clearing is disabled until OS keyring integration (issue #93) is complete.",
-        variant: "warning",
-      })
-      return
-    }
     if (!confirm("Remove all saved keys from this browser? This cannot be undone.")) return
     if (await showsOldVault()) return
     const clearId = ++vaultOpSeq.current
@@ -1058,9 +1034,7 @@ function KeysManagerContent() {
             </div>
           </div>
           <p className="sr-only">
-            {desktopMode
-              ? "Stored in this WebView browser profile; sent with a run request only when Web Sources is active. Search providers may receive the full investigation question when research runs."
-              : "Stored in this browser; sent to the configured Assembly backend only with a run request when Web Sources is active. Search providers may receive the full investigation question when research runs."}
+            Stored in this browser; sent to the configured Assembly backend only with a run request when Web Sources is active. Search providers may receive the full investigation question when research runs.
           </p>
         </CardContent>
       </Card>
@@ -1299,9 +1273,7 @@ function KeysManagerContent() {
                     </p>
                   )}
                   <p className="sr-only">
-                    {desktopMode
-                      ? "Stored locally in this WebView browser profile; sent to the local backend for preflight, key tests, and runs, then used for provider requests."
-                      : "Stored locally in this browser profile; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests."}
+                    Stored locally in this browser profile; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests.
                   </p>
                 </div>
               )
@@ -1430,9 +1402,7 @@ function KeysManagerContent() {
                   </p>
                 )}
                 <p className="sr-only">
-                  {desktopMode
-                    ? "Stored locally in this WebView browser profile; sent to the local backend for preflight, key tests, and runs, then used for provider requests."
-                    : "Stored locally in this browser profile; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests."}
+                  Stored locally in this browser profile; sent to the configured Assembly backend for preflight, key tests, and runs, then used for provider requests.
                 </p>
               </div>
             )

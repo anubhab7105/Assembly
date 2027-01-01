@@ -183,7 +183,7 @@ npx vitest run --config vitest.config.mts src/components/final-answer.test.tsx s
 npx vitest run --config vitest.config.mts src/components/theme-toggle.test.tsx
 npx vitest run --config vitest.config.mts src/components/layout-wrapper.test.tsx src/components/model-picker.test.tsx
 npx vitest run --config vitest.config.mts src/lib/provider-verification-store.test.ts src/lib/provider-verification-scheduler.test.ts src/components/keys-manager.test.tsx src/components/provider-freshness-report.test.tsx
-npx vitest run --config vitest.config.mts src/lib/desktop-auth.test.ts src/components/server-status-banner.test.tsx src/app/models/page.test.tsx src/app/settings/page.test.tsx
+npx vitest run --config vitest.config.mts src/lib/desktop-auth.test.ts src/components/server-status-banner.test.tsx src/app/models/page.test.tsx src/app/settings/page.test.tsx src/components/desktop-keys-manager.test.tsx
 npm test
 npx playwright install --with-deps chromium
 npx playwright test
