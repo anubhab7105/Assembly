@@ -563,14 +563,21 @@ export function summarizeEvidenceState(
   }
 
   if (claimsSupported > 0 || sourcesSupported > 0) {
-    const denominator = sourcesCited > 0 ? sourcesCited : sourcesSupported
-    const shortLabel = `${sourcesSupported}/${denominator} cited supported`
+    const hasKnownDenominator = sourcesCited > 0
+    const shortLabel = hasKnownDenominator
+      ? `${sourcesSupported}/${sourcesCited} cited supported`
+      : sourcesSupported > 0
+        ? `${sourcesSupported} source${sourcesSupported === 1 ? "" : "s"} supported`
+        : `${claimsSupported} claim${claimsSupported === 1 ? "" : "s"} supported`
     const notes: string[] = []
+    if (!hasKnownDenominator) {
+      notes.push("total cited sources not recorded")
+    }
     if (claimsCorroborated > 0) {
       notes.push(
         `${claimsCorroborated} claim${claimsCorroborated === 1 ? "" : "s"} corroborated across independent domains`,
       )
-    } else if (denominator === 1) {
+    } else if (hasKnownDenominator && sourcesCited === 1) {
       notes.push("single source — not corroborated across independent domains")
     } else {
       notes.push("not corroborated across independent domains")
@@ -581,20 +588,29 @@ export function summarizeEvidenceState(
     if (claimsNotAssessed > 0) {
       notes.push(`${claimsNotAssessed} not assessed`)
     }
+    const lead = hasKnownDenominator
+      ? `${sourcesSupported} of ${sourcesCited} cited source${sourcesCited === 1 ? "" : "s"} support checked claims`
+      : sourcesSupported > 0
+        ? `${sourcesSupported} supported source${sourcesSupported === 1 ? "" : "s"} recorded`
+        : `${claimsSupported} supported claim${claimsSupported === 1 ? "" : "s"} recorded`
     return {
       ...base,
       tone: "supported",
       shortLabel,
-      detail: `${sourcesSupported} of ${denominator} cited source${denominator === 1 ? "" : "s"} support checked claims (${notes.join("; ")}).`,
+      detail: `${lead} (${notes.join("; ")}).`,
     }
   }
 
   if (claimsInsufficient > 0) {
+    const citedSuffix =
+      sourcesCited > 0
+        ? ` across ${sourcesCited} cited source${sourcesCited === 1 ? "" : "s"}`
+        : ""
     return {
       ...base,
       tone: "insufficient",
       shortLabel: "Insufficient evidence",
-      detail: `${claimsInsufficient} claim check${claimsInsufficient === 1 ? "" : "s"} had insufficient source content across ${sourcesCited} cited source${sourcesCited === 1 ? "" : "s"}.`,
+      detail: `${claimsInsufficient} claim check${claimsInsufficient === 1 ? "" : "s"} had insufficient source content${citedSuffix}.`,
     }
   }
 
