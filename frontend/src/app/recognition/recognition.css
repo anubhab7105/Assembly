@@ -203,10 +203,39 @@
   margin-inline: auto;
 }
 
+.recognition-lookup-column {
+  display: grid;
+  width: min(100%, 760px);
+  gap: 28px;
+}
+
 .recognition-workspace--verified {
   grid-template-columns: minmax(280px, 0.82fr) minmax(0, 1.18fr);
   align-items: start;
   gap: clamp(18px, 3vw, 36px);
+}
+
+.recognition-workspace--verified .recognition-lookup-column {
+  width: 100%;
+  min-width: 0;
+  gap: 24px;
+}
+
+.recognition-workspace--verified .recognition-claim-copy {
+  align-items: flex-start;
+  max-width: none;
+  text-align: left;
+}
+
+.recognition-workspace--verified .recognition-claim-copy h2 {
+  margin-top: 0;
+  font-size: clamp(2.7rem, 4.2vw, 4.5rem);
+}
+
+.recognition-workspace--verified .recognition-claim-copy > p {
+  max-width: 100%;
+  margin: 12px 0 0;
+  text-align: left;
 }
 
 .recognition-workspace--verified .recognition-lookup {
@@ -616,6 +645,10 @@
   .recognition-workspace--verified {
     grid-template-columns: 1fr;
     width: min(100%, 760px);
+  }
+
+  .recognition-workspace--verified .recognition-claim-copy h2 {
+    font-size: clamp(2.8rem, 10vw, 4rem);
   }
 }
 
