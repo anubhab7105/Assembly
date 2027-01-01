@@ -216,6 +216,19 @@ The repository uses Playwright browser tests. When your change affects key setup
 - Use accessible controls, clear empty/error/loading states, and responsive layouts.
 - Avoid adding dependencies or changing orchestration, provider routing, quota enforcement, or key storage without explaining why in the issue/PR.
 
+## Declare your contribution source
+
+Every pull request must state how the contribution is associated with an event or programme. This helps maintainers apply any relevant event requirements, deadlines, reporting, and recognition correctly.
+
+Choose one of these options in the pull-request description:
+
+- **Independent open-source contribution:** Select this if you are contributing independently and are not participating through an event, programme, campaign, or organised initiative. No event details are needed.
+- **Event/programme contribution:** State the event or programme's name and, where applicable, its organiser, season/cohort, participant handle or ID required by that programme, and any deadline or special pull-request/merge rules.
+
+Examples include open-source programmes, hackathons, contribution campaigns, and university or community initiatives. Be accurate and do not claim an affiliation you do not have. Do not share private personal information; include a participant ID only when the programme requires it.
+
+The contribution-source section in the pull-request template is mandatory. Do not leave it blank: select **Independent open-source contribution** and write `N/A` for event details when no organised programme applies. Pull requests with missing or unclear source information may be returned to the contributor for completion before maintainer processing.
+
 ## Pull request checklist
 
 Before submitting, make sure your pull request includes:
