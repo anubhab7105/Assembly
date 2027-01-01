@@ -1430,4 +1430,56 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(saved?.verification?.claims_supported).toBe(0)
     expect(saved?.verification?.claims_not_assessed).toBe(1)
   })
+
+  it("clears corroboration flags and counts when source filtering removes a corroborating domain", async () => {
+    const store = new BrowserStorage()
+    const oversizedUrl = `https://beta.example/${"a".repeat(2060)}`
+    await store.saveHistory({
+      ...baseRecord,
+      id: "reconcile-corroboration",
+      sources: [
+        { id: "s1", url: "https://alpha.example/doc", title: "Alpha" },
+        { id: "s2", url: oversizedUrl, title: "Oversized Beta" },
+      ],
+      verification: {
+        agents: 3,
+        sources_cited: 2,
+        sources_verified: 2,
+        sources_contradicted: 0,
+        claims_supported: 2,
+        claims_contradicted: 0,
+        claims_insufficient: 0,
+        claims_not_assessed: 0,
+        claims_corroborated: 1,
+      },
+      claimAssessments: [
+        {
+          claim_id: "claim-1",
+          claim: "Corroborated fact",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "supported",
+          reason: "Alpha confirms.",
+          corroborated: true,
+        },
+        {
+          claim_id: "claim-1",
+          claim: "Corroborated fact",
+          source_id: "pool-2",
+          citation_number: 2,
+          status: "supported",
+          reason: "Beta confirms.",
+          corroborated: true,
+        },
+      ],
+    })
+
+    const saved = await store.getHistory("reconcile-corroboration")
+    expect(saved?.sources?.map((s) => s.url)).toEqual(["https://alpha.example/doc"])
+    expect(saved?.claimAssessments).toHaveLength(1)
+    expect(saved?.claimAssessments?.[0]?.corroborated).toBe(false)
+    expect(saved?.verification?.sources_cited).toBe(1)
+    expect(saved?.verification?.sources_verified).toBe(1)
+    expect(saved?.verification?.claims_corroborated).toBe(0)
+  })
 })

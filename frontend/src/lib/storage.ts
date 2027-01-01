@@ -512,6 +512,41 @@ function normalizeHistory(
           return [{ ...assessment, citation_number: remapped }]
         })
       : rawAssessments
+    if (sourcesWereFiltered) {
+      // Revalidate corroboration against surviving sources: a claim remains
+      // corroborated only if at least 2 distinct surviving source hosts support
+      // it and no surviving assessment contradicts it.
+      const supportedHostsByClaim = new Map<string, Set<string>>()
+      const contradictedClaims = new Set<string>()
+      for (const item of alignedAssessments) {
+        if (item.status === "contradicted") {
+          contradictedClaims.add(item.claim_id)
+        } else if (
+          item.status === "supported" &&
+          item.corroborated &&
+          typeof item.citation_number === "number"
+        ) {
+          const source = normalizedSources[item.citation_number - 1]
+          if (source) {
+            try {
+              const host = new URL(source.url).hostname.toLowerCase()
+              const hosts = supportedHostsByClaim.get(item.claim_id) ?? new Set<string>()
+              hosts.add(host)
+              supportedHostsByClaim.set(item.claim_id, hosts)
+            } catch {
+              // Ignore unparseable hostnames
+            }
+          }
+        }
+      }
+      alignedAssessments = alignedAssessments.map((item) => {
+        if (!item.corroborated) return item
+        const stillCorroborated =
+          !contradictedClaims.has(item.claim_id) &&
+          (supportedHostsByClaim.get(item.claim_id)?.size ?? 0) >= 2
+        return stillCorroborated ? item : { ...item, corroborated: false }
+      })
+    }
     const boundedAssessments = boundClaimAssessments(alignedAssessments, 100)
     if (boundedAssessments.length > 0) {
       record.claimAssessments = boundedAssessments
