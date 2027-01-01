@@ -1735,14 +1735,22 @@ async def test_debate_unusable_reply_records_tokens_and_budget(
             outcome="primary_success",
         )
 
+    eval_flags: list[tuple[int, bool, bool, bool]] = []
+
     def _evaluate(
         outputs: Any,
         round_number: int = 0,
         force_finalize: bool = False,
+        time_for_round: bool = True,
         quota_ok: bool = True,
         **kwargs: Any,
     ) -> ConsensusReport:
-        decision = "FINALIZE" if (force_finalize or not quota_ok) else "DEBATE"
+        eval_flags.append((round_number, force_finalize, time_for_round, quota_ok))
+        decision = (
+            "FINALIZE"
+            if (force_finalize or not quota_ok or not time_for_round)
+            else "DEBATE"
+        )
         return ConsensusReport(
             score=0.3,
             decision=decision,
@@ -1758,17 +1766,23 @@ async def test_debate_unusable_reply_records_tokens_and_budget(
             round_number=round_number,
         )
 
+    # Use the 5-min tier (max_debate_rounds=3) while keeping the 50k cap so the
+    # token cap, not the round limit or deadline, stops the debate after round 2.
     with (
         patch.object(BaseAgent, "critique", _critique),
         patch(
             "src.orchestration.consensus.ConsensusEngine.evaluate",
             side_effect=_evaluate,
         ),
+        patch(
+            "src.orchestration.budget_controller.BudgetController.token_cap_for_tier",
+            return_value=50_000,
+        ),
     ):
         result = await orchestrator.execute(
             execution_id="test-exec-debate-unusable-tokens",
             question="Should we adopt microservices or a modular monolith?",
-            time_budget_minutes=3,
+            time_budget_minutes=5,
         )
 
     assert result.status == "completed"
@@ -1784,5 +1798,7 @@ async def test_debate_unusable_reply_records_tokens_and_budget(
     assert failed_calls[0]["output_tokens"] == 6_000
     assert failed_calls[0]["total_tokens"] == 46_000
     assert result.total_tokens == sum(c["total_tokens"] for c in result.call_log)
-    # Round 1 is initial solve; round 2 is the single debate round that hit the 45k budget cap.
+    # Round 1 allowed debate; round 2 hit the 45k token cap while time remained.
+    assert eval_flags[0] == (1, False, True, True)
+    assert eval_flags[-1] == (2, True, True, False)
     assert result.debate_rounds == 2

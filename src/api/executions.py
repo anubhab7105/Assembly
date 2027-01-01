@@ -603,20 +603,43 @@ _AGENT_RUN_STATUS_BY_OUTCOME = {
 
 
 def _persist_agent_runs(db, execution_id: str, routing: list) -> None:
-    """Store one AgentRun row per agent: model/provider names only, never keys."""
+    """Store AgentRun rows (model/provider names only, never keys).
+
+    When a completed output is kept after a replacement attempt failed or never
+    ran, record the completed output and the latest attempt as separate rows so
+    neither identity takes the other's status.
+    """
     for entry in routing or []:
+        agent_type = entry.get("agent_type", "unknown")
+        role_description = entry.get("role_description", "")
         outcome = str(entry.get("attempt_outcome") or "").strip()
         status = _AGENT_RUN_STATUS_BY_OUTCOME.get(outcome, "completed")
-        db.add(
-            AgentRun(
-                execution_id=execution_id,
-                agent_type=entry.get("agent_type", "unknown"),
-                role_description=entry.get("role_description", ""),
-                model=entry.get("model", ""),
-                provider=entry.get("provider_name", ""),
-                status=status,
+        model = str(entry.get("model") or "")
+        provider = str(entry.get("provider_name") or "")
+        if entry.get("provenance_source") == "historical_completed" and outcome in (
+            "failed",
+            "not_run",
+        ):
+            records = []
+            if model or provider:
+                records.append((model, provider, "completed"))
+            assigned_model = str(entry.get("assigned_model") or "").strip()
+            assigned_provider = str(entry.get("assigned_provider_name") or "").strip()
+            if assigned_model or assigned_provider:
+                records.append((assigned_model, assigned_provider, status))
+        else:
+            records = [(model, provider, status)]
+        for row_model, row_provider, row_status in records:
+            db.add(
+                AgentRun(
+                    execution_id=execution_id,
+                    agent_type=agent_type,
+                    role_description=role_description,
+                    model=row_model,
+                    provider=row_provider,
+                    status=row_status,
+                )
             )
-        )
 
 
 async def _run_execution(
