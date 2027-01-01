@@ -1144,17 +1144,24 @@ function withStoredRunMetrics(backup: HistoryRecord, current: HistoryRecord): Hi
   if (!merged.critiqueActivity && current.critiqueActivity) merged.critiqueActivity = current.critiqueActivity
   if (sourcesMatch(merged.sources, current.sources)) {
     const backupHasPhase3 = hasPhase3Verification(merged.verification)
+    const backupHasAssessments = Boolean(
+      merged.claimAssessments && merged.claimAssessments.length > 0,
+    )
     const canRestoreAssessments =
       !backupHasPhase3 || phase3VerificationMatches(merged.verification, current.verification)
     if (
       canRestoreAssessments &&
-      (!merged.claimAssessments || merged.claimAssessments.length === 0) &&
+      !backupHasAssessments &&
       current.claimAssessments &&
       current.claimAssessments.length > 0
     ) {
       merged.claimAssessments = current.claimAssessments
     }
-    if (!backupHasPhase3 && hasPhase3Verification(current.verification)) {
+    if (
+      !backupHasPhase3 &&
+      !backupHasAssessments &&
+      hasPhase3Verification(current.verification)
+    ) {
       merged.verification = { ...merged.verification, ...current.verification }
     }
   }

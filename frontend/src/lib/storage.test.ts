@@ -1547,4 +1547,60 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(saved?.verification?.sources_verified).toBe(2)
     expect(saved?.verification?.claims_corroborated).toBe(0)
   })
+
+  it("does not restore stored verification counts onto a backup that already supplies its own assessments", async () => {
+    const store = new BrowserStorage()
+    await store.saveHistory({
+      ...baseRecord,
+      id: "backup-assessments-only",
+      sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+      verification: {
+        agents: 3,
+        sources_cited: 1,
+        sources_verified: 0,
+        sources_contradicted: 1,
+        claims_supported: 0,
+        claims_contradicted: 1,
+      },
+      claimAssessments: [
+        {
+          claim_id: "claim-1",
+          claim: "Contested fact",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "contradicted",
+          reason: "Contradicted.",
+          corroborated: false,
+        },
+      ],
+    })
+
+    const assessmentsOnlyBackup = JSON.stringify({
+      version: 1,
+      history: [
+        {
+          ...baseRecord,
+          id: "backup-assessments-only",
+          sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+          claimAssessments: [
+            {
+              claim_id: "claim-1",
+              claim: "Supported fact",
+              source_id: "pool-1",
+              citation_number: 1,
+              status: "supported",
+              reason: "Confirmed by Alpha.",
+              corroborated: false,
+            },
+          ],
+        },
+      ],
+      usage: [],
+    })
+
+    await store.importJSON(assessmentsOnlyBackup)
+    const merged = await store.getHistory("backup-assessments-only")
+    expect(merged?.claimAssessments?.[0]?.status).toBe("supported")
+    expect(merged?.verification).toBeUndefined()
+  })
 })
