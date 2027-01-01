@@ -1585,6 +1585,28 @@ describe("useExecution hook", () => {
     expect(unknownTotalSupported.shortLabel).not.toContain("1/1")
     expect(unknownTotalSupported.detail).toContain("total cited sources not recorded")
     expect(unknownTotalSupported.detail).not.toContain("single source")
+
+    // When sources_verified and claimAssessments are both omitted, do not invent
+    // a 0/N supported-source numerator.
+    const unknownNumeratorSupported = summarizeEvidenceState(
+      { sources_cited: 3, claims_supported: 2 },
+      [],
+      3,
+    )
+    expect(unknownNumeratorSupported.tone).toBe("supported")
+    expect(unknownNumeratorSupported.shortLabel).toBe("2 claims supported")
+    expect(unknownNumeratorSupported.shortLabel).not.toContain("0/3")
+    expect(unknownNumeratorSupported.detail).toContain("2 supported claim checks recorded across 3 cited sources")
+
+    const unknownNumeratorContradicted = summarizeEvidenceState(
+      { sources_cited: 2, claims_contradicted: 1 },
+      [],
+      2,
+    )
+    expect(unknownNumeratorContradicted.tone).toBe("contradicted")
+    expect(unknownNumeratorContradicted.shortLabel).toBe("Contradicted (1)")
+    expect(unknownNumeratorContradicted.detail).not.toContain("0/2")
+    expect(unknownNumeratorContradicted.detail).not.toContain("0 contradicting")
   })
 
 })
