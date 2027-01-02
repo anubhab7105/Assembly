@@ -203,6 +203,7 @@ function ChatWorkspaceContent() {
     liveStatesRef.current = liveStates
   }, [liveStates])
   const launchGenerationRef = useRef(0)
+  const activeRunIdRef = useRef<string | null>(null)
   const citationNonceRef = useRef(0)
   const [citationRequest, setCitationRequest] = useState<CitationScrollRequest | null>(null)
 
@@ -254,6 +255,7 @@ function ChatWorkspaceContent() {
   useEffect(() => {
     const handleNewChat = () => {
       launchGenerationRef.current += 1
+      activeRunIdRef.current = null
       setSessionId(makeSessionId())
       setSessionTurns([])
       setLiveStates({})
@@ -723,6 +725,41 @@ function ChatWorkspaceContent() {
         type,
       }, ...feed].slice(0, 50)
     }
+    const appendDelayedRunWarning = (message: string, ts?: unknown) => {
+      feedSeq += 1
+      const entry: ActivityFeedEntry = {
+        id: `${feedSeq}`,
+        timestamp: typeof ts === "string" ? ts : new Date().toISOString(),
+        message,
+        type: "warning",
+      }
+      feed = [entry, ...feed].slice(0, 50)
+      // Update rendered turn state and persisted history in case persistFinalRecord already ran.
+      setSessionTurns((prev) =>
+        prev.map((turn) =>
+          turn.runId === runId && turn.persistedState
+            ? {
+                ...turn,
+                persistedState: {
+                  ...turn.persistedState,
+                  feed: [entry, ...(turn.persistedState.feed ?? [])].slice(0, 50),
+                },
+              }
+            : turn,
+        ),
+      )
+      void storage.getHistory(runId).then((saved) => {
+        if (!saved) return
+        const savedFeed = saved.feed ?? []
+        if (savedFeed.some((item) => item.id === entry.id && item.message === entry.message)) return
+        return storage.saveHistory({
+          ...saved,
+          feed: [entry, ...savedFeed].slice(0, 50),
+        })
+      }).catch(() => {
+        // Best-effort history timeline update; do not leave an unhandled rejection.
+      })
+    }
     let streamStarted = false
     let actualTier = minutes
     let runStartedAt = Date.now()
@@ -734,6 +771,7 @@ function ChatWorkspaceContent() {
       setAcceptedQuota((current) => (current === acceptedQuota ? NOTHING_ACCEPTED : current))
     }
     const runId = `local-${Date.now()}`
+    activeRunIdRef.current = runId
     const activeSessionId = sessionId
     const questionForRun =
       question.trim() ||
@@ -1038,8 +1076,8 @@ function ChatWorkspaceContent() {
             void persistUsageWithRetry(storage, event.usage as UsageEntry[], {
               onFailure: () => {
                 const usageWarning = "Usage totals couldn't be saved on this device."
-                pushStreamFeed(usageWarning, "warning", event.timestamp)
-                if (isCurrentLaunch()) {
+                appendDelayedRunWarning(usageWarning, event.timestamp)
+                if (isCurrentLaunch() && activeRunIdRef.current === runId) {
                   setStatus((current) =>
                     current?.type === "error" ? current : makeChatStatus(usageWarning, "warning"),
                   )

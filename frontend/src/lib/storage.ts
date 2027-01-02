@@ -137,6 +137,11 @@ export interface StorageService {
   setSetting(key: string, value: string): Promise<void>
   getUsage(): Promise<UsageRecord[]>
   setUsage(entries: UsageRecord[]): Promise<void>
+  /**
+   * Persist usage only if stored usage still matches expectedBaseline.
+   * Returns true when written and false when concurrent changes superseded it.
+   */
+  setUsageIfUnchanged?(entries: UsageRecord[], expectedBaseline: UsageRecord[]): Promise<boolean>
   exportJSON(): Promise<string>
   /**
    * Validate a history export and merge it. ``confirm`` is asked before anything
@@ -505,7 +510,9 @@ async function idbSet(
       return
     } catch (fallbackError) {
       const error = storageError("save data", fallbackError)
-      error.cause = idbError
+      if (!isQuotaExceededError(fallbackError)) {
+        error.cause = idbError
+      }
       throw error
     }
   }
@@ -857,6 +864,25 @@ function normalizeHistory(
   return record
 }
 
+function normalizeUsageList(entries: unknown): UsageRecord[] {
+  if (!Array.isArray(entries)) return []
+  return entries
+    .map(normalizeUsage)
+    .filter((item): item is UsageRecord => item !== null)
+    .slice(0, MAX_USAGE)
+}
+
+function usageSignature(entries: UsageRecord[]): string {
+  return JSON.stringify(
+    [...entries].sort(
+      (a, b) =>
+        `${a.provider}\u0000${a.model}`.localeCompare(`${b.provider}\u0000${b.model}`) ||
+        a.count - b.count ||
+        a.tokens - b.tokens,
+    ),
+  )
+}
+
 function normalizeUsage(value: unknown): UsageRecord | null {
   if (!isRecord(value)) return null
   if (!isNonEmptyString(value.provider) || typeof value.model !== "string") return null
@@ -1066,11 +1092,39 @@ class BaseStorage implements StorageService {
   }
 
   async setUsage(entries: UsageRecord[]): Promise<void> {
-    const valid = entries.map(normalizeUsage).filter((item): item is UsageRecord => item !== null)
+    const valid = normalizeUsageList(entries)
     // An import merges usage too, so it must not run in between.
     await this.withHistoryLock((lockState) =>
-      idbSet("usage", valid.slice(0, MAX_USAGE), () => assertLocalStorageLock("save data", lockState)),
+      idbSet("usage", valid, () => assertLocalStorageLock("save data", lockState)),
     )
+  }
+
+  async setUsageIfUnchanged(
+    entries: UsageRecord[],
+    expectedBaseline: UsageRecord[],
+  ): Promise<boolean> {
+    const valid = normalizeUsageList(entries)
+    const expected = usageSignature(normalizeUsageList(expectedBaseline))
+    return this.withHistoryLock(async (lockState) => {
+      if (typeof indexedDB !== "undefined") {
+        try {
+          return await idbReadWriteKeys(["usage"], (values) => {
+            const current = normalizeUsageList(values.usage)
+            if (usageSignature(current) !== expected) {
+              return { result: false }
+            }
+            return { write: [["usage", valid]], result: true }
+          })
+        } catch (error) {
+          if (await idbReadable("usage")) throw storageError("save data", error)
+        }
+      }
+      assertLocalStorageLock("save data", lockState)
+      const current = normalizeUsageList(await idbGet<unknown>("usage"))
+      if (usageSignature(current) !== expected) return false
+      await idbSet("usage", valid)
+      return true
+    })
   }
 
   /**
@@ -1376,23 +1430,48 @@ function isQuotaStorageError(error: unknown): boolean {
  * Quota-full errors fail fast, and final failures are reported via onFailure.
  */
 export async function persistUsageWithRetry(
-  store: Pick<StorageService, "setUsage">,
+  store: Pick<StorageService, "setUsage" | "setUsageIfUnchanged"> & {
+    getUsage?: () => Promise<UsageRecord[]>
+  },
   entries: UsageRecord[],
   options: PersistUsageOptions = {},
 ): Promise<boolean> {
   const maxAttempts = Math.max(1, options.maxAttempts ?? 2)
   const retryDelayMs = options.retryDelayMs ?? 150
   const sleep = options.sleep ?? delay
+  const canCompareOnRetry =
+    typeof store.getUsage === "function" && typeof store.setUsageIfUnchanged === "function"
+
+  let baseline: UsageRecord[] | null = null
+  if (canCompareOnRetry && maxAttempts > 1) {
+    try {
+      baseline = await store.getUsage!()
+    } catch {
+      baseline = null
+    }
+  }
 
   let lastError: unknown
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      await store.setUsage(entries)
+      if (attempt === 1) {
+        await store.setUsage(entries)
+      } else if (canCompareOnRetry) {
+        if (baseline === null) break
+        const wrote = await store.setUsageIfUnchanged!(entries, baseline)
+        if (!wrote) {
+          // Newer usage was saved during the delay; keep it instead of overwriting.
+          return true
+        }
+      } else {
+        await store.setUsage(entries)
+      }
       return true
     } catch (error) {
       lastError = error
       const retryable = error instanceof StorageError && !isQuotaStorageError(error)
       if (!retryable || attempt >= maxAttempts) break
+      if (canCompareOnRetry && baseline === null) break
       if (retryDelayMs > 0) await sleep(retryDelayMs)
     }
   }

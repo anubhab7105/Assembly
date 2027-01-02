@@ -1542,4 +1542,71 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(sleep).toHaveBeenCalledTimes(1)
     expect(onFailure).toHaveBeenCalledWith(lockError)
   })
+
+  it("skips a stale persistUsageWithRetry overwrite when usage changes during retry delay", async () => {
+    vi.stubGlobal("indexedDB", undefined)
+    vi.stubGlobal("navigator", {})
+    const tab = new BrowserStorage()
+    const initial = [{ provider: "openai", model: "gpt-4o", count: 1, tokens: 10 }]
+    const staleRetry = [{ provider: "openai", model: "gpt-4o", count: 2, tokens: 20 }]
+    const imported = [{ provider: "openai", model: "gpt-4o", count: 9, tokens: 90 }]
+    await tab.setUsage(initial)
+
+    const origSetUsage = tab.setUsage.bind(tab)
+    const setUsageSpy = vi
+      .spyOn(tab, "setUsage")
+      .mockRejectedValueOnce(new StorageError("save data"))
+      .mockImplementation(origSetUsage)
+    const sleep = vi.fn(async () => {
+      await origSetUsage(imported)
+    })
+    const onFailure = vi.fn()
+
+    const saved = await persistUsageWithRetry(tab, staleRetry, {
+      retryDelayMs: 10,
+      sleep,
+      onFailure,
+    })
+
+    expect(saved).toBe(true)
+    expect(setUsageSpy).toHaveBeenCalledTimes(1)
+    expect(sleep).toHaveBeenCalledTimes(1)
+    expect(onFailure).not.toHaveBeenCalled()
+    expect(await tab.getUsage()).toEqual(imported)
+  })
+
+  it("treats localStorage fallback QuotaExceededError from BrowserStorage.setUsage as non-retryable", async () => {
+    vi.stubGlobal("indexedDB", undefined)
+    vi.stubGlobal("navigator", {})
+    const origSetItem = window.localStorage.setItem
+    let usageWrites = 0
+    window.localStorage.setItem = (key: string, value: string) => {
+      if (key === "assembly:usage") {
+        usageWrites += 1
+        const err = new Error("Quota exceeded")
+        err.name = "QuotaExceededError"
+        throw err
+      }
+      origSetItem(key, value)
+    }
+
+    const sleep = vi.fn(async () => {})
+    const onFailure = vi.fn()
+    try {
+      const tab = new BrowserStorage()
+      const saved = await persistUsageWithRetry(
+        tab,
+        [{ provider: "openai", model: "gpt-4o", count: 1, tokens: 42 }],
+        { retryDelayMs: 50, sleep, onFailure },
+      )
+
+      expect(saved).toBe(false)
+      expect(usageWrites).toBe(1)
+      expect(sleep).not.toHaveBeenCalled()
+      expect(onFailure).toHaveBeenCalledTimes(1)
+    } finally {
+      window.localStorage.setItem = origSetItem
+      local.delete("assembly:history-lock")
+    }
+  })
 })
