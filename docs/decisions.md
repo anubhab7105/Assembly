@@ -996,5 +996,5 @@ Append-only log of significant technical and product decisions.
 ## 2027-01-02 — Add Shraoshi Basak as an Assembly maintainer
 
 - **Context:** Assembly is adding a third maintainer alongside the existing Creator & Lead Maintainer and Maintainer credits.
-- **Decision:** Display Shraoshi Basak as **Maintainer** in the global website footer after Piyush Barua. Link her name to the supplied portfolio and provide a separate GitHub profile link. Add the same role attribution and public links to the root README.
+- **Decision:** Keep Anubhab Das in the separate **Creator & Lead Maintainer** credit. Follow it with one **Maintainers** label and display Piyush Barua and Shraoshi Basak side by side, each name linked to the portfolio supplied for that maintainer. Do not add a GitHub-profile link for Shraoshi. Mirror the same grouping in the root README.
 - **Consequences:** The public project materials recognize all three maintainers while keeping the contributor directory's merged-PR statistics distinct from maintainer roles. Shraoshi's existing repository permission is write; no access changes are part of this update.
