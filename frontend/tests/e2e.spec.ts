@@ -104,7 +104,7 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expect(page.locator(".cin-landing")).toHaveCSS("color-scheme", "dark")
 
     // The homepage header exposes "Star on GitHub" instead of "Start an investigation",
-    // keeping tabindex="0" even while the header is transparent at the top.
+    // keeping it genuinely keyboard-focusable even while the header is transparent at the top.
     const header = page.locator(".assembly-landing-header")
     await expect(header).toHaveClass(/is-top/)
     await expect(header.getByRole("link", { name: "Start an investigation" })).toHaveCount(0)
@@ -115,9 +115,16 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expect(githubCta).toHaveAttribute("rel", "noopener noreferrer")
     await expect(githubCta).toHaveAttribute("aria-label", "Star Assembly on GitHub (opens in a new tab)")
     await expect(githubCta).toHaveAttribute("tabindex", "0")
+    for (let i = 0; i < 10; i++) {
+      if (await githubCta.evaluate((el) => el === document.activeElement)) break
+      await page.keyboard.press("Tab")
+    }
+    await expect(githubCta).toBeFocused()
+    await expect(header).toHaveClass(/is-top/)
+    await expect(githubCta).toBeVisible()
+    await expect(header.locator(".assembly-landing-actions")).toHaveCSS("opacity", "1")
 
-    // Scroll the exact container observed by LandingHeader so the sticky CTA
-    // becomes visible (its container uses visibility: hidden while is-top).
+    // Scroll the exact container observed by LandingHeader so the scrolled header reveals too.
     await header.evaluate((el) => {
       const scroller = el.closest(".overflow-y-auto")
       if (scroller instanceof HTMLElement) {
@@ -128,8 +135,6 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     })
     await expect(header).toHaveClass(/is-scrolled/)
     await expect(githubCta).toBeVisible({ timeout: 10000 })
-    await githubCta.focus()
-    await expect(githubCta).toBeFocused()
 
     await setupLink.click()
     await expect(page).toHaveURL(/\/get-started$/)

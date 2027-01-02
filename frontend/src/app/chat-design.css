@@ -171,6 +171,24 @@
   pointer-events: auto;
 }
 
+.assembly-landing-header:has(.assembly-nav-github-cta) .assembly-landing-actions {
+  visibility: visible;
+}
+
+.assembly-landing-header.is-top:has(.assembly-nav-github-cta) .assembly-landing-actions:focus-within {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.assembly-landing-header.is-top .assembly-nav-github-cta:focus-visible {
+  background: rgba(11, 12, 14, 0.92);
+  border-color: #0b0c0e;
+  color: #ffffff;
+  outline: 2px solid #0b0c0e;
+  outline-offset: 2px;
+}
+
 .assembly-hero-fullbleed {
   position: sticky;
   top: 0;
