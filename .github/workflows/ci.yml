@@ -50,6 +50,8 @@ jobs:
       run: npm run build
     - name: Run public-site regression tests
       run: npm run test:public-site
+    - name: Run contributor recognition tests
+      run: npx vitest run --config vitest.config.mts src/lib/contributor-recognition.test.ts src/app/recognition/recognition-client.test.tsx src/app/recognition/verify/page.test.tsx src/app/recognition/recognition-interaction.test.tsx src/app/contributors/animated-stat-number.test.tsx
     - name: Run confidence display regression tests
       run: npx vitest run --config vitest.config.mts src/components/final-answer.test.tsx src/components/execution-timing.test.tsx src/hooks/use-execution.test.ts src/lib/execution-timing.test.ts
     - name: Run theme toggle tests
@@ -59,7 +61,7 @@ jobs:
     - name: Run provider verification lifecycle tests
       run: npx vitest run --config vitest.config.mts src/lib/provider-verification-store.test.ts src/lib/provider-verification-scheduler.test.ts src/components/keys-manager.test.tsx src/components/provider-freshness-report.test.tsx
     - name: Run desktop authentication boundary tests
-      run: npx vitest run --config vitest.config.mts src/lib/desktop-auth.test.ts src/components/server-status-banner.test.tsx src/app/models/page.test.tsx src/app/settings/page.test.tsx
+      run: npx vitest run --config vitest.config.mts src/lib/desktop-auth.test.ts src/components/server-status-banner.test.tsx src/app/models/page.test.tsx src/app/settings/page.test.tsx src/components/desktop-keys-manager.test.tsx
     - name: Run Vitest storage lifecycle tests
       run: npm test
     - name: Install Playwright Browsers

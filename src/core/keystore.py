@@ -16,7 +16,7 @@ Backends (selected by APP_MODE):
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from threading import Lock
+from threading import Lock, RLock
 
 from pydantic import SecretStr
 
@@ -142,6 +142,15 @@ class RequestKeyStore(KeyStore):
         self._keys.clear()
 
 
+#: Search keys share the keyring with the provider keys, but models.yaml
+#: lists only model providers, so they are named here.
+SEARCH_KEY_PROVIDERS = ("tavily",)
+
+#: On Windows, `keyring` moves an existing entry aside on every write. Two
+#: writes at the same time can lose a key, so all of them share one lock.
+_KEYRING_WRITE_LOCK = RLock()
+
+
 class KeyringKeyStore(KeyStore):
     """Desktop mode: OS-encrypted storage (Windows Credential Manager)."""
 
@@ -178,14 +187,19 @@ class KeyringKeyStore(KeyStore):
 
     def set_key(self, provider: str, key: KeyValue) -> None:
         value = clean_key(key)
-        if value:
-            self._backend().set_password(self._service, provider, value)
-        else:
+        if not value:
             self.delete(provider)
+            return
+        try:
+            with _KEYRING_WRITE_LOCK:
+                self._backend().set_password(self._service, provider, value)
+        except Exception as exc:  # noqa: BLE001 — the OS service failed, not us
+            raise KeyringAccessError(f"OS keyring write failed: {exc}") from exc
 
     def delete(self, provider: str) -> None:
         try:
-            self._backend().delete_password(self._service, provider)
+            with _KEYRING_WRITE_LOCK:
+                self._backend().delete_password(self._service, provider)
         except Exception:  # noqa: BLE001, S110 — deleting a missing entry is fine
             pass
 
@@ -198,6 +212,10 @@ class KeyringKeyStore(KeyStore):
         deletion is verified afterwards — a backend that silently keeps
         the entry also raises.
         """
+        with _KEYRING_WRITE_LOCK:
+            self._delete_verified(provider)
+
+    def _delete_verified(self, provider: str) -> None:
         try:
             backend = self._backend()
         except RuntimeError as exc:
@@ -246,11 +264,11 @@ class KeyringKeyStore(KeyStore):
         return clean_key(value) if value else None
 
     def clear(self) -> None:
-        for provider in self._catalog_ids():
+        for provider in [*self._catalog_ids(), *SEARCH_KEY_PROVIDERS]:
             self.delete_strict(provider)
 
     def clear_strict(self) -> None:
-        """Drop every catalog provider entry, failing loud and complete.
+        """Drop every provider and search key, failing loud and complete.
 
         Three honesty rules (PR #207 review: bulk deletion must not report
         success over an unknown or partly-failed keyring):
@@ -268,7 +286,7 @@ class KeyringKeyStore(KeyStore):
         from src.providers.config import load_models_config
 
         try:
-            providers = list(load_models_config().providers)
+            providers = [*load_models_config().providers, *SEARCH_KEY_PROVIDERS]
         except Exception as exc:  # noqa: BLE001 — the catalog failed, not us
             # Catalog trouble is not keyring trouble: keep the failure
             # reason distinguishable so callers diagnose the right repair
@@ -279,12 +297,14 @@ class KeyringKeyStore(KeyStore):
             ) from exc
         failed: list[str] = []
         last_error: Exception | None = None
-        for provider in providers:
-            try:
-                self.delete_strict(provider)
-            except KeyringAccessError as exc:
-                failed.append(provider)
-                last_error = exc
+        # One lock for the whole sweep: a save waits until everything is gone.
+        with _KEYRING_WRITE_LOCK:
+            for provider in providers:
+                try:
+                    self.delete_strict(provider)
+                except KeyringAccessError as exc:
+                    failed.append(provider)
+                    last_error = exc
         if failed:
             raise KeyringAccessError(
                 f"Failed to delete stored keys for: {', '.join(sorted(failed))} "

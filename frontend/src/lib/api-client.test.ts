@@ -207,6 +207,46 @@ describe("ApiClient.startRunStream terminal handling", () => {
   });
 });
 
+describe("ApiClient accepted outdated quota limits", () => {
+  const FIELD = "stale_quota_override_provider_ids";
+  const selection = { selected: [], pins: {} };
+  const sentBody = () => JSON.parse(vi.mocked(global.fetch).mock.calls[0][1]?.body as string);
+  const run = async (acceptedStaleQuota?: string[]) => {
+    global.fetch = vi.fn().mockResolvedValue(new Response(`data: ${JSON.stringify({ event_type: "run.finished", status: "completed" })}\n\n`));
+    await ApiClient.startRunStream(
+      { question: "Why?", minutes: 3, confirmedTier: 3, providerKeys: { groq: "k" }, selection, usage: [], acceptedStaleQuota },
+      () => {},
+    );
+    return sentBody();
+  };
+
+  it("are sent with the preflight and the run", async () => {
+    mockFetchOnce({ feasible: true });
+    await ApiClient.preflight("Why?", 3, [], { groq: "k" }, selection, ["groq", "gemini"]);
+    expect(sentBody()[FIELD]).toEqual(["groq", "gemini"]);
+    expect((await run(["groq", "gemini"]))[FIELD]).toEqual(["groq", "gemini"]);
+  });
+
+  it("are left out of a normal request", async () => {
+    mockFetchOnce({ feasible: true });
+    await ApiClient.preflight("Why?", 3, [], { groq: "k" }, selection);
+    expect(sentBody()).not.toHaveProperty(FIELD);
+    expect(await run()).not.toHaveProperty(FIELD);
+    expect(await run([])).not.toHaveProperty(FIELD);
+  });
+
+  it("reach the desktop backend as well", async () => {
+    vi.mocked(isDesktopTauriRuntime).mockReturnValue(true);
+    vi.mocked(desktopBackendRequest).mockResolvedValue({ feasible: true });
+    try {
+      await ApiClient.preflight("Why?", 3, [], { groq: "k" }, selection, ["groq"]);
+      expect(desktopBackendRequest).toHaveBeenCalledWith({ op: "preflight", body: expect.objectContaining({ [FIELD]: ["groq"] }) });
+    } finally {
+      vi.mocked(isDesktopTauriRuntime).mockReturnValue(false);
+    }
+  });
+});
+
 describe("ApiClient.freshness desktop abort", () => {
   it("rejects without invoking desktopBackendRequest when signal is already aborted", async () => {
     vi.mocked(isDesktopTauriRuntime).mockReturnValue(true);

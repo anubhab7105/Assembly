@@ -314,8 +314,8 @@ describe("History import file checks", () => {
     expect(none.result).toBe("No runs were added or replaced.")
 
     const full = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 1, usageLeftOut: 0 })
-    expect(full.details[0]).toMatch(/score details of 1 run will be removed/)
-    expect(full.result).toMatch(/score details of 1 run were removed/)
+    expect(full.details[0]).toMatch(/any score details or claim checks of 1 run will be removed/)
+    expect(full.result).toMatch(/any score details or claim checks of 1 run were removed/)
 
     const usage = describeImport({ added: 0, replaced: 0, kept: 0, leftOut: 0, metricsRemoved: 0, usageLeftOut: 3 })
     expect(usage.details[0]).toMatch(/Usage totals of 3 models won't fit/)

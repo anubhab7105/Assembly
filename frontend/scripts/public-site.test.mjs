@@ -7,7 +7,7 @@ import { JSDOM } from "jsdom"
 // independent of the application config so a preview origin cannot pass.
 const origin = "https://getassembly.vercel.app"
 const repository = "https://github.com/anubhab7105/Assembly"
-const publicPaths = ["/", "/get-started", "/science", "/contributors", "/privacy", "/terms", "/cookies"]
+const publicPaths = ["/", "/get-started", "/science", "/contributors", "/recognition", "/privacy", "/terms", "/cookies"]
 const output = new URL("../out/", import.meta.url)
 
 function readExport(file) {

@@ -22,7 +22,7 @@ The browser performs early validation to provide user-facing feedback. Server-si
 - File text travels in the user's `POST /api/run` request and is held in backend memory for that run.
 - The attachment text is provided to the investigation agents as bounded, clearly delimited untrusted context. The original question, not the file body, is used for external search queries.
 - The web backend does not persist file bodies, names, or content to its server database or disk, and file text must not be included in logs, run events, or error responses.
-- Browser run history may store display metadata (sanitized filename, normalized media type and size) but **never stores the original file content**. Site/browser data clearing can remove the metadata. Saved investigation answers may contain information derived from attachments.
+- Browser run history may store display metadata (sanitized filename, normalized media type and size) but **never stores the original file content**. Site/browser data clearing can remove the metadata. Saved investigation answers and other saved run details, including disagreement descriptions and the activity feed, may contain excerpts or other information derived from attachments.
 - Selected AI providers necessarily receive relevant prompt text as part of the model request. Their own data handling policies apply. Do not upload secrets or sensitive/confidential material unless you have reviewed the provider's policy and have a valid reason to share it.
 
 ## Prompt-injection handling

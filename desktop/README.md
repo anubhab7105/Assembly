@@ -3,7 +3,7 @@
 > **Status: experimental — not independently supported.**
 >
 > The desktop shell under `desktop/` stages and opens the Next.js frontend
-> export, while sidecar, keyring, and IPC work remains incomplete.
+> export with its own backend sidecar and OS keyring storage.
 > Do not treat this as a working standalone product until the Windows release gate
 > in [#19](https://github.com/anubhab7105/Assembly/issues/19) is met.
 
@@ -14,11 +14,13 @@ Use the web frontend plus FastAPI backend described in the
 
 - Tauri 2 shell (`src-tauri/`) with a bundled Python sidecar build step.
 - A splash launcher (`splash.html` / `src/main.ts`) that starts the sidecar,
-  shows a loader, and redirects to the staged Next.js frontend at `/`.
+  shows a loader, and opens Chat in the staged Next.js frontend. The sidebar
+  there links to Settings and the saved investigations.
+- Provider keys in Windows Credential Manager (`src/core/keystore.py`). Settings
+  saves, lists and removes them through allow-listed Rust commands. The backend
+  reads them itself for a run, so a saved key never goes back to the WebView.
 - `src-tauri/capabilities/default.json` grants `core:default` and scoped
-  `opener:allow-open-url` (`https://*`, `http://*`); the full sidecar/keyring
-  IPC flows needed for a complete app are tracked separately under
-  [#93](https://github.com/anubhab7105/Assembly/issues/93).
+  `opener:allow-open-url` (`https://*`, `http://*`).
 - `src-tauri/tauri.conf.json` configures Assembly product identity
   (`productName: "Assembly"`, `identifier: "com.anubhabdas.assembly"`),
   a least-privilege desktop CSP (`script-src 'self'; style-src 'self';` with
@@ -42,7 +44,7 @@ Use the web frontend plus FastAPI backend described in the
 
 `desktop/scripts/prepare-artifacts.mjs` connects the real build outputs to Tauri and fails loudly when any artifact is missing or invalid:
 
-- **Frontend export:** `frontend/out/` (previous export deleted before `build:frontend` rebuilds it; partial output removed if the build fails; must contain non-empty `index.html` and non-empty `_next/`, never raw source or `node_modules/`) → staged cleanly to `desktop/public/` (invalidated before validation; partial output removed on failure) with executable inline JS `<script>` tags extracted to deterministic `/_next/static/desktop-inline-<hash>.js` files so Next.js hydrates under `#92`'s `script-src 'self'` CSP, and root-relative local HTML asset references (`script[src]`, `link[href]` for stylesheet/preload/icon, and `img[src]`) verified (CSS `url(...)` references are not scanned) → copied by Vite into `desktop/dist/` (`frontendDist: "../dist"`). The splash screen builds from `desktop/splash.html` (`app.windows[0].url = "splash.html"`) and redirects to `/` once the sidecar reports ready.
+- **Frontend export:** `frontend/out/` (previous export deleted before `build:frontend` rebuilds it; partial output removed if the build fails; must contain non-empty `index.html` and non-empty `_next/`, never raw source or `node_modules/`) → staged cleanly to `desktop/public/` (invalidated before validation; partial output removed on failure) with executable inline JS `<script>` tags extracted to deterministic `/_next/static/desktop-inline-<hash>.js` files so Next.js hydrates under `#92`'s `script-src 'self'` CSP, and root-relative local HTML asset references (`script[src]`, `link[href]` for stylesheet/preload/icon, and `img[src]`) verified (CSS `url(...)` references are not scanned) → copied by Vite into `desktop/dist/` (`frontendDist: "../dist"`). The splash screen builds from `desktop/splash.html` (`app.windows[0].url = "splash.html"`) and redirects to `/chat` once the sidecar reports ready.
 - **Backend sidecar:** `dist/assembly_backend.exe` (previous file deleted before rebuilding from `assembly_backend.spec`) → partial output removed if the build fails → validated as a non-empty Windows x64 PE executable (`Machine === 0x8664`) → staged to `desktop/src-tauri/binaries/backend-x86_64-pc-windows-msvc.exe` (matching `externalBin: ["binaries/backend"]`).
 
 Both staged directories (`desktop/public/` and `desktop/src-tauri/binaries/`) are gitignored. **Concurrent build or staging commands in the same checkout are unsupported** — run one build at a time.
@@ -82,9 +84,7 @@ Only `npm run tauri build` produces the MSI and NSIS installers.
 
 ### Known limitations (why desktop remains experimental)
 
-- **No in-app navigation yet:** the app opens on the public homepage, which has no link to Chat, History, Models, or Settings. History export is therefore blocked too.
-- **Desktop key management is temporarily gated:** Settings (`/settings`, including direct navigation) and key-saving in `/models` display an explanatory notice and do not write to the WebView profile or invoke OS keyring bulk deletion until [#93](https://github.com/anubhab7105/Assembly/issues/93) integrates Windows Credential Manager / OS keyring storage (including separate/explicit confirmation for OS clear and save/clear concurrency handling).
-- Sidecar/keyring/IPC integration remains incomplete on `main` (closed PRs #99 and #107 were not merged; current desktop auth scaffolding lives in `desktop/src-tauri/src/desktop_auth.rs`).
+- **Keys from an older build stay behind:** the app doesn't read, move or remove keys that an older version saved in its WebView profile. Add them again in Settings.
 - Clean isolated Windows VM verification is deferred to the parent release gate in [#19](https://github.com/anubhab7105/Assembly/issues/19) (local Windows 11 host verification only so far).
 - Inline HTML `style="..."` attributes elsewhere in the app may still be ignored under `#92`'s `style-src 'self';` CSP (all CSS stylesheets load cleanly from `/_next/static/chunks/*.css`, and the hidden provider-card container in `KeysManager` uses stylesheet classes instead of inline styles); strict CSP is intentionally not weakened. The same CSP blocks the inline script and styles inside the decorative homepage globe, so it shows as a white circle with unstyled text.
 - **Contributor avatars don't load:** `/contributors` links its avatars from GitHub, and the CSP's `img-src 'self' data:` blocks them. Names, usernames, and profile links still show.
@@ -96,4 +96,4 @@ tracked by [#19](https://github.com/anubhab7105/Assembly/issues/19).
 [`docs/windows-release.md`](../docs/windows-release.md) is a procedure draft, not
 a claim that the release works.
 
-The local browser key store (IndexedDB with a localStorage fallback, plus one-time migration or forgetting/re-adding for legacy passphrase-encrypted v3/v2 records) is implemented by the **web** frontend, by default without a passphrase or application-level encryption. The user can add a passphrase in Settings to encrypt saved keys. In **desktop mode**, the staged Next.js frontend gates Settings (`/settings`) and `/models` key management off until [#93](https://github.com/anubhab7105/Assembly/issues/93) wires them to Windows Credential Manager (`src/core/keystore.py`). See [`docs/privacy.md`](../docs/privacy.md).
+The local browser key store (IndexedDB with a localStorage fallback, plus one-time migration or forgetting/re-adding for legacy passphrase-encrypted v3/v2 records) is implemented by the **web** frontend, by default without a passphrase or application-level encryption. The user can add a passphrase in Settings to encrypt saved keys. **Desktop mode** doesn't use that store. Its keys are in Windows Credential Manager (`src/core/keystore.py`). See [`docs/privacy.md`](../docs/privacy.md).

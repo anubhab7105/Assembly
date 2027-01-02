@@ -1754,6 +1754,13 @@
   outline-offset: 4px;
 }
 
+.assembly-rich-footer-maintainer-names {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
 .assembly-rich-footer-bottom-divider {
   opacity: 0.4;
 }

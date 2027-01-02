@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 
 from src.core.config import settings
 from src.core.keystore import (
+    SEARCH_KEY_PROVIDERS,
     CatalogUnavailableError,
     KeyringAccessError,
     clean_key,
@@ -801,7 +802,8 @@ async def save_key(req: KeySaveRequest, request: Request) -> KeySaveResponse:
     # An unreadable catalog must not weaken the reject-before-side-effects
     # guarantee: without it an unknown provider could be stored unverified.
     catalog = _load_catalog_or_retryable_error()
-    if req.provider not in catalog.providers:
+    is_search_key = req.provider in SEARCH_KEY_PROVIDERS
+    if req.provider not in catalog.providers and not is_search_key:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Unknown provider: {req.provider}",
@@ -832,7 +834,20 @@ async def save_key(req: KeySaveRequest, request: Request) -> KeySaveResponse:
             ) from exc
         return KeySaveResponse(provider=req.provider, masked_key="***")
     # Store first: never lose the credential because a probe failed.
-    await asyncio.to_thread(store.set_key, req.provider, key)
+    try:
+        await asyncio.to_thread(store.set_key, req.provider, key)
+    except KeyringAccessError as exc:
+        logger.error(f"OS keyring write failed for {req.provider!r}: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "The OS keyring is unavailable (locked or access denied); "
+                "the key was not saved. Try again shortly."
+            ),
+        ) from exc
+    if is_search_key:
+        # A search key has no model list to check it against.
+        return KeySaveResponse(provider=req.provider, masked_key="***")
     # The already-validated catalog is passed through so the probe's
     # transport destination is by construction the one this request
     # validated — no second, unvalidated catalog reload (PR #207
@@ -884,6 +899,35 @@ def _load_catalog_or_retryable_error() -> ModelsConfig:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Server catalog is unavailable; try again shortly.",
+        ) from exc
+
+
+async def read_saved_keys() -> dict[str, str]:
+    """Every key in the OS keyring, for this process only.
+
+    An unreadable keyring or catalog is a retryable 503. It must never look
+    like "no keys saved".
+    """
+    catalog = _load_catalog_or_retryable_error()
+    store = get_keystore()
+
+    def _read() -> dict[str, str]:
+        found = {
+            provider: store.get_key_strict(provider)
+            for provider in [*catalog.providers, *SEARCH_KEY_PROVIDERS]
+        }
+        return {provider: key for provider, key in found.items() if key}
+
+    try:
+        return await asyncio.to_thread(_read)
+    except KeyringAccessError as exc:
+        logger.error(f"OS keyring read failed: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "The OS keyring is unavailable (locked or access denied); "
+                "try again shortly."
+            ),
         ) from exc
 
 
@@ -1253,8 +1297,7 @@ async def list_keys():
         raise HTTPException(
             status_code=400, detail="Key listing is only supported in desktop mode"
         )
-    store = get_keystore()
-    keys = await asyncio.to_thread(store.get_keys)
+    keys = await read_saved_keys()
     return [KeyMaskedResponse(provider=p, masked_key="***") for p in keys]
 
 

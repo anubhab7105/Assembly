@@ -206,24 +206,6 @@ describe("KeysManager setup page (FR-30 snapshot)", () => {
     });
   });
 
-  it("gates key management in desktop mode until OS keyring integration (#93)", async () => {
-    (window as Window & { ASSEMBLY_APP_MODE?: string }).ASSEMBLY_APP_MODE = "desktop";
-    render(
-      <ToastProvider>
-        <KeysManager />
-      </ToastProvider>,
-    );
-
-    const gate = await screen.findByTestId("desktop-keys-unavailable");
-    expect(gate.textContent).toContain("Desktop key management is not yet available");
-    expect(gate.textContent).toContain("#93");
-    expect(screen.queryByTestId("clear-all-keys")).toBeNull();
-    expect(screen.queryByTestId("universal-save")).toBeNull();
-    expect(globalVault.initialize).not.toHaveBeenCalled();
-    expect(globalVault.setKey).not.toHaveBeenCalled();
-    expect(ApiClient.clearAllKeys).not.toHaveBeenCalled();
-  });
-
   it("clears browser keys without invoking OS keyring bulk delete", async () => {
     vi.mocked(globalVault.isUnlocked).mockReturnValue(true);
     vi.mocked(globalVault.initialize).mockResolvedValue({

@@ -19,10 +19,15 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from src.api.request_context import (
+    StaleQuotaOverrideError,
     _diversity_is_blocked,
     _filtered_router,
+    accepted_stale_quota,
     build_request_context,
     diversity_payload,
+    request_keys,
+    stale_quota_payload,
+    stale_quota_warning,
     verify_run_provider_keys,
 )
 from src.core.config import settings
@@ -52,6 +57,9 @@ BLOCKED_CODE = "blocked_no_usable_keys"
 
 #: Minimum distinct model families for a healthy team (mirrors catalog).
 MINIMUM_FAMILIES = MIN_FAMILIES_TO_START
+
+#: The events with a run's warnings (src/api/events.py). run.finished has none.
+_EVENTS_WITH_WARNINGS = frozenset({"execution.completed", "execution.failed_partial"})
 
 
 def _sanitized_code(name: str) -> str:
@@ -350,8 +358,12 @@ async def _execute_run(
     search_keys: dict[str, str] | None = None,
     router_override=None,
     attachment_context: str = "",
+    request_warning: str = "",
 ) -> None:
     """Run the orchestrator, forwarding recorder events into the SSE queue.
+
+    ``request_warning`` comes from the request rather than the orchestration.
+    It is added to the warnings of execution.completed or execution.failed_partial.
 
     All initialization (import, limiter, router, orchestrator) runs inside
     the protected block so every failure — not just execute() errors —
@@ -369,7 +381,12 @@ async def _execute_run(
             if isinstance(state, str) and state:
                 stage_holder["stage"] = state[:64]
             stage_holder["events"] += 1
-        await entry.queue.put(dict(event))
+        item = dict(event)
+        if request_warning and item.get("event_type") in _EVENTS_WITH_WARNINGS:
+            data = dict(item.get("data") or {})
+            data["warnings"] = [request_warning, *(data.get("warnings") or [])]
+            item["data"] = data
+        await entry.queue.put(item)
 
     result_status = "failed"
     usage: list[dict] = []
@@ -613,22 +630,32 @@ async def start_run(req: RunRequest, request: Request):
     # the diversity verdict here and the router used below cannot diverge.
     from src.providers.router import PinViolationError
 
+    provider_keys, search_keys = await request_keys(req)
     try:
+        # Checked again here: a browser's preflight or catalog is never trusted.
+        stale_quota = accepted_stale_quota(req.stale_quota_override_provider_ids)
         (
             verified_keys,
             verified_models,
             provider_issues,
         ) = await verify_run_provider_keys(
-            dict(req.provider_keys or {}),
+            provider_keys,
             list(req.model_selection.selected or []),
+            accept_stale_quota=stale_quota,
         )
         ctx = build_request_context(
             verified_keys,
-            dict(req.search_keys) if req.search_keys is not None else None,
+            search_keys,
             verified_models,
             dict(req.model_selection.pins or {}),
             [u.model_dump() for u in (req.usage_snapshot or [])],
             provider_issues,
+            stale_quota=stale_quota,
+        )
+    except StaleQuotaOverrideError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={"code": "stale_quota_override_invalid", "detail": str(exc)},
         )
     except PinViolationError as exc:
         return JSONResponse(
@@ -781,9 +808,6 @@ async def start_run(req: RunRequest, request: Request):
                 )
             else:
                 run_id = f"run-{uuid.uuid4().hex[:12]}"
-                search_keys = (
-                    dict(req.search_keys) if req.search_keys is not None else None
-                )
                 entry = _RunEntry(
                     run_id=run_id,
                     created_at=_now(),
@@ -806,6 +830,7 @@ async def start_run(req: RunRequest, request: Request):
             "run_id": run_id,
             "time_budget_minutes": effective_tier,
             "diversity": run_diversity,
+            "stale_quota": stale_quota_payload(ctx.stale_quota),
             "attachment_truncated": attachment_data.truncated,
             "attachment_included_count": len(attachment_data.filenames),
         }
@@ -814,6 +839,8 @@ async def start_run(req: RunRequest, request: Request):
     logger.info(
         f"Run     │ start tier={effective_tier} models={len(allowed) or 'auto'}"
     )
+    if ctx.stale_quota:
+        logger.warning(f"Run     │ {stale_quota_warning(ctx.stale_quota)}")
     if ctx.quota_snapshot_token is not None:
         get_limiter().reset_usage_snapshot(ctx.quota_snapshot_token)
         ctx.quota_snapshot_token = None
@@ -831,6 +858,9 @@ async def start_run(req: RunRequest, request: Request):
             search_keys=search_keys,
             router_override=ctx.router,
             attachment_context=attachment_data.block,
+            request_warning=(
+                stale_quota_warning(ctx.stale_quota) if ctx.stale_quota else ""
+            ),
         )
     )
 

@@ -594,19 +594,68 @@ async def _deliver_to_ws(
 # ═════════════════════════════════════════════════════════════════════
 
 
+_AGENT_RUN_STATUS_BY_OUTCOME = {
+    "primary_success": "completed",
+    "fallback_success": "completed",
+    "failed": "failed",
+    "not_run": "not_run",
+}
+
+
 def _persist_agent_runs(db, execution_id: str, routing: list) -> None:
-    """Store one AgentRun row per agent: model/provider names only, never keys."""
+    """Store AgentRun rows (model/provider names only, never keys).
+
+    When a completed output is kept after a replacement attempt failed or never
+    ran, record the completed output and the latest attempt as separate rows so
+    neither identity takes the other's status.
+    """
     for entry in routing or []:
-        db.add(
-            AgentRun(
-                execution_id=execution_id,
-                agent_type=entry.get("agent_type", "unknown"),
-                role_description=entry.get("role_description", ""),
-                model=entry.get("model", ""),
-                provider=entry.get("provider_name", ""),
-                status="completed",
-            )
+        agent_type = entry.get("agent_type", "unknown")
+        role_description = entry.get("role_description", "")
+        outcome = str(entry.get("attempt_outcome") or "").strip()
+        provenance_source = entry.get("provenance_source")
+        if provenance_source == "assigned_only":
+            status = outcome if outcome in ("failed", "not_run") else "not_run"
+        else:
+            status = _AGENT_RUN_STATUS_BY_OUTCOME.get(outcome, "completed")
+        model = str(entry.get("model") or "")
+        provider = str(entry.get("provider_name") or "")
+        attempted_model = str(entry.get("attempted_model") or "").strip()
+        attempted_provider = str(entry.get("attempted_provider_name") or "").strip()
+        has_attempted = outcome == "failed" and bool(
+            attempted_model or attempted_provider
         )
+        if provenance_source == "historical_completed" and outcome in (
+            "failed",
+            "not_run",
+        ):
+            records = []
+            if model or provider:
+                records.append((model, provider, "completed"))
+            if has_attempted:
+                attempt_model, attempt_provider = attempted_model, attempted_provider
+            else:
+                attempt_model = str(entry.get("assigned_model") or "").strip()
+                attempt_provider = str(
+                    entry.get("assigned_provider_name") or ""
+                ).strip()
+            if attempt_model or attempt_provider:
+                records.append((attempt_model, attempt_provider, status))
+        elif has_attempted:
+            records = [(attempted_model, attempted_provider, status)]
+        else:
+            records = [(model, provider, status)]
+        for row_model, row_provider, row_status in records:
+            db.add(
+                AgentRun(
+                    execution_id=execution_id,
+                    agent_type=agent_type,
+                    role_description=role_description,
+                    model=row_model,
+                    provider=row_provider,
+                    status=row_status,
+                )
+            )
 
 
 async def _run_execution(

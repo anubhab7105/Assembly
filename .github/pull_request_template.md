@@ -1,3 +1,16 @@
+## Contribution source (required — complete before submitting)
+
+**Select one:**
+- [ ] Independent open-source contribution (not participating through an event/programme)
+- [ ] Event/programme contribution
+
+**Event or programme name:** [Name, or `N/A` for an independent contribution]
+**Organiser and season/cohort:** [Details, or `N/A`]
+**Participant handle/ID (only if required by the programme):** [Details, or `N/A`]
+**Deadline or special PR/merge requirements:** [Details, or `N/A`]
+
+<!-- This section is mandatory. If you are contributing independently, select the independent option and use N/A for the remaining fields. If you are participating through an event/programme, provide its name and the applicable details so maintainers can follow its requirements. -->
+
 ## Summary
 
 <!-- What changed, and why? Link the issue or discussion if available. -->

@@ -1,7 +1,10 @@
 import Image from "next/image";
-import { ArrowUpRight, GitPullRequest, Users } from "lucide-react";
+import Link from "next/link";
+import { ArrowUpRight, Award, GitPullRequest, Users } from "lucide-react";
 import { LandingHeader } from "@/components/landing-header";
 import { LandingFooter } from "@/components/landing-footer";
+import { RecognitionContributionBackdrop } from "@/app/recognition/recognition-contribution-backdrop";
+import { AnimatedStatNumber } from "./animated-stat-number";
 import { getAssemblyContributors } from "@/lib/github-contributors";
 import { ASSEMBLY_REPOSITORY, publicPageMetadata } from "@/lib/public-site";
 import "./contributors.css";
@@ -26,30 +29,30 @@ export default async function ContributorsPage() {
       <LandingHeader />
 
       <section className="assembly-contributors-hero">
-        <div className="assembly-contributors-container">
-          <span className="assembly-contributors-eyebrow">
-            The people behind the project
-          </span>
-          <h1>
-            Built by many.
-            <br />
-            <em>Moving as one.</em>
-          </h1>
-          <p className="assembly-contributors-lead">
-            Assembly is shaped by developers who share ideas, solve problems, and
-            make the project better with every contribution. This page recognizes
-            the people whose pull requests have made it into the project.
-          </p>
+        <RecognitionContributionBackdrop />
+        <div className="assembly-contributors-hero-content">
+          <div className="assembly-contributors-container">
+            <h1>
+              Built by many.
+              <br />
+              <em>Moving as one.</em>
+            </h1>
+            <p className="assembly-contributors-lead">
+              Assembly is shaped by developers who share ideas, solve problems, and
+              make the project better with every contribution. This page recognizes
+              the people whose pull requests have made it into the project.
+            </p>
+          </div>
 
           <div className="assembly-contributors-stats" aria-label="Contribution statistics">
             <div>
               <Users aria-hidden="true" />
-              <strong>{contributors.length}</strong>
+              <AnimatedStatNumber value={contributors.length} statKey="contributors-count" />
               <span>contributors</span>
             </div>
             <div>
               <GitPullRequest aria-hidden="true" />
-              <strong>{mergedPullRequests}</strong>
+              <AnimatedStatNumber value={mergedPullRequests} statKey="merged-prs-count" />
               <span>merged pull requests</span>
             </div>
           </div>
@@ -60,17 +63,18 @@ export default async function ContributorsPage() {
         <div className="assembly-contributors-container">
           <div className="assembly-contributors-section-heading">
             <div>
-              <span className="assembly-contributors-eyebrow">Community directory</span>
               <h2>Meet the contributors<span>.</span></h2>
             </div>
-            <a
-              className="assembly-contributors-repo-link"
-              href={ASSEMBLY_REPOSITORY + "/pulls?q=is%3Apr+is%3Amerged+base%3Amain"}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              View merged pull requests <ArrowUpRight aria-hidden="true" />
-            </a>
+            <div className="assembly-contributors-heading-aside">
+              <Link className="assembly-contributors-recognition-link" href="/recognition">
+                <span className="assembly-contributors-recognition-icon"><Award aria-hidden="true" /></span>
+                <span>
+                  <strong>Get your recognition badge</strong>
+                  <small>Celebrate the work you&apos;ve merged into Assembly.</small>
+                </span>
+                <ArrowUpRight aria-hidden="true" />
+              </Link>
+            </div>
           </div>
 
           {unavailable ? (

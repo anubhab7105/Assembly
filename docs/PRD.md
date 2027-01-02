@@ -148,7 +148,7 @@ Note on FR-14: the planner field `needs_code_execution` exists (`src/orchestrati
 | ID | Requirement | Pri |
 | --- | --- | --- |
 | FR-30 | Key Setup wizard with per-provider instructions and a Test button. | M |
-| FR-31 | A Windows Credential Manager adapter exists (`src/core/keystore.py`), while the supported browser-based Settings flow stores keys in browser IndexedDB/localStorage and the experimental desktop app blocks key management in its Settings and Models screens until [#93](https://github.com/anubhab7105/Assembly/issues/93). The block covers the UI only: the native key commands and backend key endpoints still exist. Do not claim Settings keys are OS-protected until the UI is integrated with the keyring adapter. | M (integration remains outstanding) |
+| FR-31 | The experimental desktop app stores new keys in Windows Credential Manager (`src/core/keystore.py`), never in its WebView profile or in files. Keys that an older build saved in the WebView profile stay there unused. The backend reads them for each preflight and run, and the page only learns which providers have one. The supported browser-based Settings flow stores keys in browser IndexedDB/localStorage, so do not claim that those keys are OS-protected. | M (the app is experimental and not released; see section 9) |
 | FR-32 | New saved keys are stored locally in the browser profile by `frontend/src/lib/key-vault.ts`, using IndexedDB with a localStorage fallback. By default, new records are not encrypted by Assembly and do not require a user-created passphrase; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. The user can add a passphrase in Settings. Assembly then saves the keys only as ciphertext, in IndexedDB or the localStorage fallback (AES-256-GCM, encryption key derived with PBKDF2-HMAC-SHA-256, 600,000 iterations), Assembly never saves the passphrase, each tab is unlocked separately, and a change that can't be saved encrypted shows an error instead of saving readable text. Records encrypted by older versions are unlocked once with the previous passphrase and saved with or without one, with keeping a passphrase preselected, or can be forgotten and re-added. Preflight/run requests send all saved model-provider keys to the configured backend; a key test sends only the tested key; a saved Tavily key is sent only when Web Sources is active. The normal local API and optional stateless hosted API use submitted web keys transiently and do not persist them in an Assembly application database or on application disk. Hosting providers may process traffic and retain their own logs. | M |
 | FR-33 | Keys are redacted from all logs, error messages and stored execution records. | M |
 | FR-34 | Per-provider quota tracker (requests per minute and per day) that the planner reads. | M |
@@ -177,9 +177,9 @@ D8 consequences, stated honestly: no cross-device sync. Web history lives in the
 | **Public website** | Live. Introduction, legal pages and the local setup guide. | Not here. Pages such as `/chat` only say that the workspace runs locally. | No investigation data. |
 | **Local browser workspace** | Supported. `start_assembly.bat` or `start_assembly.sh` starts the Next.js frontend and the FastAPI backend (`APP_MODE=dev`) on the user's machine. | In the local backend. Chat streams each run from `POST /api/run` (SSE). | History, settings, usage and keys in the browser profile. Daily quota counters in local SQLite. Separate execution-history routes can save runs there too; chat does not use them. |
 | **Remote backend** | Optional. The same FastAPI backend, deployed separately with `APP_MODE=web`, for a frontend that is set up to use it. | In the remote backend (`POST /api/run`, SSE). | The backend has no database and holds runs in memory only. History, settings, usage and keys stay in the browser profile. |
-| **Windows app** | Experimental Tauri shell with the packaged frontend and a bundled Python backend. Not released and not independently supported. | Meant to run in the bundled local backend. | History, settings and usage in the app's WebView profile. Quota counters and execution records in local SQLite, as in the local workspace. Key management is blocked for now (FR-31). |
+| **Windows app** | Experimental Tauri shell with the packaged frontend and a bundled Python backend. Not released and not independently supported. | Meant to run in the bundled local backend. | History, settings and usage in the app's WebView profile. Quota counters and execution records in local SQLite, as in the local workspace. Provider keys in Windows Credential Manager (FR-31). |
 
-There is one frontend codebase and one backend codebase, and no accounts or login on any surface (D8). Saved keys are sent to the backend with preflight, key-test and run requests (FR-32), and the backend calls the providers the user has configured.
+There is one frontend codebase and one backend codebase, and no accounts or login on any surface (D8). In a browser, saved keys are sent to the backend with preflight, key-test and run requests (FR-32). In the Windows app, the backend reads them from Windows Credential Manager (FR-31). The backend calls the providers the user has configured.
 
 ### 9.1 Release tracks
 
@@ -190,7 +190,7 @@ Neither track gates the public website or the supported local workspace.
 | R1 — optional hosted workspace | A deployed frontend that shows the workspace + a remote stateless backend (`APP_MODE=web`, D8). This is not the public website, which runs no investigations. | The [hosted web rehearsal](hosted-rehearsal.md), before R1 is offered to users or used in a demo. |
 | R2 — Windows desktop app | Tauri shell + bundled backend (separate release). | The open items below. R2 does not gate R1. |
 
-R2 open pre-release items: key management is blocked in the desktop Settings and Models screens (the native key commands still exist) and the sidecar/keyring/IPC work is incomplete ([#93](https://github.com/anubhab7105/Assembly/issues/93)); the app has no link from its homepage to the workspace pages; the installers are unsigned; and no clean-VM install test has been recorded ([#19](https://github.com/anubhab7105/Assembly/issues/19)). The Tauri build does package the Next.js export and the backend sidecar under the Assembly name. See `docs/windows-release.md` for the build and checklist procedure.
+R2 open pre-release items: the installers are unsigned, and no clean-VM install test has been recorded ([#19](https://github.com/anubhab7105/Assembly/issues/19)). The Tauri build does package the Next.js export and the backend sidecar under the Assembly name. See `docs/windows-release.md` for the build and checklist procedure.
 
 Details and rationale are in the companion document TECH\_STACK.md.
 
@@ -323,6 +323,10 @@ Other safeguards, unchanged: keys from at least three providers loaded and teste
 *Free-tier limits quoted in the companion documents come from third-party summaries checked in October 2026 and must be verified in each provider's own dashboard before the demo.*
 
 ## 17. Changelog
+
+### v1.4 update — January 1, 2027
+
+- Issue #93: FR-31 is built in the experimental desktop app. Its keys are in Windows Credential Manager, and section 9 says so. Key storage in the browser workspace (FR-32) hasn't changed.
 
 ### v1.4 corrections — December 30, 2026
 

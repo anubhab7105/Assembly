@@ -117,6 +117,42 @@ export interface ActivityFeedEntry {
   type: "info" | "warning" | "success" | "error"
 }
 
+export type ClaimAssessmentStatus =
+  | "not_assessed"
+  | "insufficient_evidence"
+  | "supported"
+  | "contradicted"
+
+export interface ClaimAssessmentData {
+  claim_id: string
+  claim: string
+  source_id: string
+  citation_number?: number | null
+  status: ClaimAssessmentStatus
+  reason: string
+  corroborated?: boolean
+}
+
+export interface VerificationSummaryData {
+  agents?: number
+  families?: number
+  rounds?: number
+  disagreements_resolved?: number
+  sources_verified?: number
+  citations_checked?: number
+  citations_dropped?: number
+  research_degraded?: boolean
+  research_failures?: number
+  external_sources_used?: boolean
+  sources_cited?: number
+  sources_contradicted?: number
+  claims_supported?: number
+  claims_contradicted?: number
+  claims_insufficient?: number
+  claims_not_assessed?: number
+  claims_corroborated?: number
+}
+
 export interface ExecutionCompletedData {
   // Wire names sent by the backend (orchestrator execution.completed).
   answer: string
@@ -129,13 +165,8 @@ export interface ExecutionCompletedData {
   debate_rounds?: number
   tokens_used?: number
   elapsed_seconds?: number
-  verification?: {
-    agents?: number
-    families?: number
-    rounds?: number
-    disagreements_resolved?: number
-    sources_verified?: number
-  }
+  verification?: VerificationSummaryData
+  claim_assessments?: ClaimAssessmentData[]
   /** `[]` means no critique round ran; absent or null means not recorded. */
   critique_activity?: CritiqueActivity[] | null
   uncertainty_note?: string
@@ -281,4 +312,343 @@ export function normalizeConfidenceLabel(value: unknown): "High" | "Moderate" | 
   if (normalized === "moderate" || normalized === "medium") return "Moderate"
   if (normalized === "low") return "Low"
   return null
+}
+
+const VALID_CLAIM_STATUSES = new Set<ClaimAssessmentStatus>([
+  "not_assessed",
+  "insufficient_evidence",
+  "supported",
+  "contradicted",
+])
+
+const VERIFICATION_NUMBER_KEYS = [
+  "agents",
+  "families",
+  "rounds",
+  "disagreements_resolved",
+  "sources_verified",
+  "citations_checked",
+  "citations_dropped",
+  "research_failures",
+  "sources_cited",
+  "sources_contradicted",
+  "claims_supported",
+  "claims_contradicted",
+  "claims_insufficient",
+  "claims_not_assessed",
+  "claims_corroborated",
+] as const
+
+const VERIFICATION_BOOLEAN_KEYS = [
+  "research_degraded",
+  "external_sources_used",
+] as const
+
+/** Sanitize a VerificationSummary payload, preserving known fields and tolerating legacy or extended records. */
+export function normalizeVerificationSummary(value: unknown): VerificationSummaryData | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const normalized: VerificationSummaryData = {}
+  let hasAny = false
+
+  for (const key of VERIFICATION_NUMBER_KEYS) {
+    const raw = record[key]
+    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+      normalized[key] = raw
+      hasAny = true
+    }
+  }
+  for (const key of VERIFICATION_BOOLEAN_KEYS) {
+    const raw = record[key]
+    if (typeof raw === "boolean") {
+      normalized[key] = raw
+      hasAny = true
+    }
+  }
+  return hasAny ? normalized : undefined
+}
+
+const CLAIM_STATUS_PRIORITY: Record<ClaimAssessmentStatus, number> = {
+  contradicted: 0,
+  supported: 1,
+  insufficient_evidence: 2,
+  not_assessed: 3,
+}
+
+function truncateCodePoints(text: string, maxCodePoints: number): string {
+  const trimmed = text.trim()
+  const codePoints = Array.from(trimmed)
+  return codePoints.length <= maxCodePoints ? trimmed : codePoints.slice(0, maxCodePoints).join("")
+}
+
+/** Bound an already-normalized list of assessments, retaining evaluated outcomes ahead of unassessed rows. */
+export function boundClaimAssessments(
+  items: ClaimAssessmentData[],
+  maxItems = 100,
+): ClaimAssessmentData[] {
+  if (!Number.isFinite(maxItems) || items.length <= maxItems) {
+    return items
+  }
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => {
+      const diff = CLAIM_STATUS_PRIORITY[a.item.status] - CLAIM_STATUS_PRIORITY[b.item.status]
+      return diff !== 0 ? diff : a.index - b.index
+    })
+    .slice(0, maxItems)
+    .sort((a, b) => a.index - b.index)
+    .map((entry) => entry.item)
+}
+
+/** Sanitize and bound claim-source assessments from live events or stored history. */
+export function normalizeClaimAssessments(
+  value: unknown,
+  maxItems = 100,
+): ClaimAssessmentData[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const parsed: ClaimAssessmentData[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const item = value[index]
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    const claimId = typeof rec.claim_id === "string" ? rec.claim_id.trim().slice(0, 64) : ""
+    const sourceId = typeof rec.source_id === "string" ? rec.source_id.trim().slice(0, 64) : ""
+    const status = typeof rec.status === "string" && VALID_CLAIM_STATUSES.has(rec.status as ClaimAssessmentStatus)
+      ? (rec.status as ClaimAssessmentStatus)
+      : null
+    if (!claimId || !sourceId || !status) continue
+    const claim = typeof rec.claim === "string" ? truncateCodePoints(rec.claim, 500) : ""
+    const reason = typeof rec.reason === "string" ? truncateCodePoints(rec.reason, 200) : ""
+    const citationNumber =
+      typeof rec.citation_number === "number" &&
+      Number.isInteger(rec.citation_number) &&
+      rec.citation_number >= 1
+        ? rec.citation_number
+        : null
+    parsed.push({
+      claim_id: claimId,
+      claim,
+      source_id: sourceId,
+      citation_number: citationNumber,
+      status,
+      reason,
+      corroborated: rec.corroborated === true,
+    })
+  }
+  return boundClaimAssessments(parsed, maxItems)
+}
+
+export type EvidenceSummaryTone =
+  | "supported"
+  | "contradicted"
+  | "insufficient"
+  | "not_assessed"
+  | "none"
+
+export interface EvidenceSummaryView {
+  tone: EvidenceSummaryTone
+  shortLabel: string
+  detail: string
+  sourcesCited: number
+  sourcesSupported: number
+  sourcesContradicted: number
+  claimsSupported: number
+  claimsContradicted: number
+  claimsInsufficient: number
+  claimsNotAssessed: number
+  claimsCorroborated: number
+  totalAssessments: number
+}
+
+/** True when a verification summary carries any Phase 3-only source or claim outcome field. */
+export function hasPhase3Verification(
+  verification: VerificationSummaryData | null | undefined,
+): boolean {
+  return Boolean(
+    verification &&
+      (typeof verification.sources_cited === "number" ||
+        typeof verification.sources_contradicted === "number" ||
+        typeof verification.claims_supported === "number" ||
+        typeof verification.claims_contradicted === "number" ||
+        typeof verification.claims_insufficient === "number" ||
+        typeof verification.claims_not_assessed === "number" ||
+        typeof verification.claims_corroborated === "number"),
+  )
+}
+
+/**
+ * Single source of truth for claim-level evidence verification labels and denominators
+ * shared across the process sidebar, final answer drawer, and history views.
+ */
+export function summarizeEvidenceState(
+  verification: VerificationSummaryData | null | undefined,
+  claimAssessments: ClaimAssessmentData[] | null | undefined,
+  citedCount: number,
+): EvidenceSummaryView {
+  const assessments = Array.isArray(claimAssessments) ? claimAssessments : []
+  const sourcesCited =
+    typeof verification?.sources_cited === "number"
+      ? verification.sources_cited
+      : Math.max(0, citedCount)
+
+  const supportedFromAssessments = new Set(
+    assessments.filter((a) => a.status === "supported").map((a) => a.source_id),
+  ).size
+  const contradictedFromAssessments = new Set(
+    assessments.filter((a) => a.status === "contradicted").map((a) => a.source_id),
+  ).size
+
+  const hasPhase3Outcomes =
+    assessments.length > 0 || hasPhase3Verification(verification)
+  const hasKnownSupportedNumerator =
+    (hasPhase3Outcomes && typeof verification?.sources_verified === "number") ||
+    assessments.length > 0
+  const sourcesSupported =
+    hasPhase3Outcomes && typeof verification?.sources_verified === "number"
+      ? verification.sources_verified
+      : supportedFromAssessments
+  const sourcesContradicted = Math.max(
+    typeof verification?.sources_contradicted === "number"
+      ? verification.sources_contradicted
+      : 0,
+    contradictedFromAssessments,
+  )
+
+  const claimsSupported =
+    typeof verification?.claims_supported === "number"
+      ? verification.claims_supported
+      : assessments.filter((a) => a.status === "supported").length
+  const claimsContradicted = Math.max(
+    typeof verification?.claims_contradicted === "number"
+      ? verification.claims_contradicted
+      : 0,
+    assessments.filter((a) => a.status === "contradicted").length,
+  )
+  const claimsInsufficient =
+    typeof verification?.claims_insufficient === "number"
+      ? verification.claims_insufficient
+      : assessments.filter((a) => a.status === "insufficient_evidence").length
+  const claimsNotAssessed =
+    typeof verification?.claims_not_assessed === "number"
+      ? verification.claims_not_assessed
+      : assessments.filter((a) => a.status === "not_assessed").length
+  const claimsCorroborated =
+    typeof verification?.claims_corroborated === "number"
+      ? verification.claims_corroborated
+      : new Set(assessments.filter((a) => a.corroborated).map((a) => a.claim_id)).size
+
+  const totalAssessments =
+    claimsSupported + claimsContradicted + claimsInsufficient + claimsNotAssessed
+
+  const base = {
+    sourcesCited,
+    sourcesSupported,
+    sourcesContradicted,
+    claimsSupported,
+    claimsContradicted,
+    claimsInsufficient,
+    claimsNotAssessed,
+    claimsCorroborated,
+    totalAssessments,
+  }
+
+  if (claimsContradicted > 0 || sourcesContradicted > 0) {
+    const count = claimsContradicted > 0 ? claimsContradicted : sourcesContradicted
+    const citedDetails: string[] = []
+    if (hasKnownSupportedNumerator && sourcesCited > 0) {
+      citedDetails.push(`${sourcesSupported}/${sourcesCited} cited supported`)
+    }
+    if (sourcesContradicted > 0) {
+      citedDetails.push(`${sourcesContradicted} contradicting`)
+    }
+    const citedPart = citedDetails.length > 0 ? ` (${citedDetails.join(", ")})` : ""
+    const lead =
+      claimsContradicted > 0
+        ? `${claimsContradicted} claim check${claimsContradicted === 1 ? "" : "s"} contradicted by cited source content`
+        : `${sourcesContradicted} cited source${sourcesContradicted === 1 ? "" : "s"} contradicted checked claims`
+    return {
+      ...base,
+      tone: "contradicted",
+      shortLabel: `Contradicted (${count})`,
+      detail: `${lead}${citedPart}.`,
+    }
+  }
+
+  const explicitlyNoExternalSources =
+    verification?.sources_cited === 0 || verification?.external_sources_used === false
+  if (explicitlyNoExternalSources && sourcesCited === 0 && totalAssessments === 0) {
+    return {
+      ...base,
+      tone: "none",
+      shortLabel: "No external sources",
+      detail: "No external sources were cited in this answer.",
+    }
+  }
+
+  if (claimsSupported > 0 || sourcesSupported > 0) {
+    const hasKnownDenominator = sourcesCited > 0
+    const canShowSourceFraction = hasKnownSupportedNumerator && hasKnownDenominator
+    const shortLabel = canShowSourceFraction
+      ? `${sourcesSupported}/${sourcesCited} cited supported`
+      : hasKnownSupportedNumerator && sourcesSupported > 0
+        ? `${sourcesSupported} source${sourcesSupported === 1 ? "" : "s"} supported`
+        : `${claimsSupported} claim${claimsSupported === 1 ? "" : "s"} supported`
+    const notes: string[] = []
+    if (!hasKnownDenominator) {
+      notes.push("total cited sources not recorded")
+    }
+    if (claimsCorroborated > 0) {
+      notes.push(
+        `${claimsCorroborated} claim${claimsCorroborated === 1 ? "" : "s"} corroborated across independent domains`,
+      )
+    } else if (hasKnownDenominator && sourcesCited === 1) {
+      notes.push("single source — not corroborated across independent domains")
+    } else {
+      notes.push("not corroborated across independent domains")
+    }
+    if (claimsInsufficient > 0) {
+      notes.push(`${claimsInsufficient} insufficient`)
+    }
+    if (claimsNotAssessed > 0) {
+      notes.push(`${claimsNotAssessed} not assessed`)
+    }
+    const lead = canShowSourceFraction
+      ? `${sourcesSupported} of ${sourcesCited} cited source${sourcesCited === 1 ? "" : "s"} support checked claims`
+      : hasKnownSupportedNumerator && sourcesSupported > 0
+        ? `${sourcesSupported} supported source${sourcesSupported === 1 ? "" : "s"} recorded`
+        : `${claimsSupported} supported claim check${claimsSupported === 1 ? "" : "s"} recorded${
+            hasKnownDenominator
+              ? ` across ${sourcesCited} cited source${sourcesCited === 1 ? "" : "s"}`
+              : ""
+          }`
+    return {
+      ...base,
+      tone: "supported",
+      shortLabel,
+      detail: `${lead} (${notes.join("; ")}).`,
+    }
+  }
+
+  if (claimsInsufficient > 0) {
+    const citedSuffix =
+      sourcesCited > 0
+        ? ` across ${sourcesCited} cited source${sourcesCited === 1 ? "" : "s"}`
+        : ""
+    return {
+      ...base,
+      tone: "insufficient",
+      shortLabel: "Insufficient evidence",
+      detail: `${claimsInsufficient} claim check${claimsInsufficient === 1 ? "" : "s"} had insufficient source content${citedSuffix}.`,
+    }
+  }
+
+  return {
+    ...base,
+    tone: "not_assessed",
+    shortLabel: "Not assessed",
+    detail:
+      sourcesCited > 0
+        ? "Claim-level support has not been assessed for these cited sources."
+        : "Claim-level support has not been assessed for this run.",
+  }
 }

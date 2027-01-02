@@ -3,7 +3,12 @@ import { renderHook, act, waitFor } from "@testing-library/react"
 import { useExecution, buildLiveRunExecutionState, executionStateFromHistory } from "./use-execution"
 import { env } from "@/lib/env"
 import { liveRun } from "@/lib/live-run"
-import type { ActivityFeedEntry, ProgressEvent } from "@/lib/events"
+import {
+  normalizeClaimAssessments,
+  summarizeEvidenceState,
+  type ActivityFeedEntry,
+  type ProgressEvent,
+} from "@/lib/events"
 
 // Mock WebSocket
 class MockWebSocket {
@@ -694,6 +699,24 @@ describe("useExecution hook", () => {
     expect(result.current.warnings).toEqual([])
   })
 
+  it("shows which outdated quota limits a run uses, live and from history", async () => {
+    vi.useRealTimers()
+    const staleQuota = [{ provider_id: "groq", quota_last_verified: "2026-12-06" }]
+    liveRun.begin("local-stale-live", "Q?", 3, [])
+    liveRun.append("local-stale-live", { event_type: "run.started", run_id: "r", stale_quota: [...staleQuota, { provider_id: "x" }] })
+    const live = renderHook(() => useExecution("local-stale-live"))
+    expect(live.result.current.staleQuota).toEqual(staleQuota)
+    live.unmount()
+    liveRun.clear("local-stale-live")
+
+    const { storage } = await import("@/lib/storage")
+    vi.mocked(storage.getHistory).mockResolvedValue({
+      id: "local-stale-history", question: "Q?", answer: "A.", status: "completed", created_at: new Date().toISOString(), minutes: 3, staleQuota,
+    })
+    const saved = renderHook(() => useExecution("local-stale-history"))
+    await waitFor(() => expect(saved.result.current.staleQuota).toEqual(staleQuota))
+  })
+
   it("restores degraded metadata, missingRoles, and warnings from history", async () => {
     vi.useRealTimers()
     const { storage } = await import("@/lib/storage")
@@ -1285,6 +1308,315 @@ describe("useExecution hook", () => {
     expect(result.current.warnings).toEqual(["Degraded execution: unavailable role(s): critic."])
     expect(result.current.confidence).toBe("Moderate")
     expect(result.current.feed[0]?.type).toBe("warning")
+  })
+
+  it("propagates claim_assessments and verification counts from execution.completed and history", () => {
+    const { result } = renderHook(() => useExecution("exec_verified"))
+
+    act(() => {
+      mockSocket().mockMessage({
+        event_type: "execution.completed",
+        execution_id: "exec_verified",
+        seq: 1,
+        state: "completed",
+        timestamp: new Date().toISOString(),
+        data: {
+          status: "completed",
+          answer: "Claim A [1] and Claim B [2].",
+          sources: [
+            { title: "Doc 1", url: "https://alpha.example/doc1" },
+            { title: "Doc 2", url: "https://beta.example/doc2" },
+          ],
+          confidence_label: "High",
+          verification: {
+            agents: 3,
+            families: 3,
+            rounds: 2,
+            disagreements_resolved: 1,
+            sources_verified: 1,
+            sources_cited: 2,
+            sources_contradicted: 1,
+            claims_supported: 1,
+            claims_contradicted: 1,
+            claims_insufficient: 0,
+            claims_not_assessed: 0,
+            claims_corroborated: 0,
+          },
+          claim_assessments: [
+            {
+              claim_id: "claim-1",
+              claim: "Claim A",
+              source_id: "pool-1",
+              citation_number: 1,
+              status: "supported",
+              reason: "Doc 1 confirms Claim A.",
+              corroborated: false,
+            },
+            {
+              claim_id: "claim-2",
+              claim: "Claim B",
+              source_id: "pool-2",
+              citation_number: 2,
+              status: "contradicted",
+              reason: "Doc 2 contradicts Claim B.",
+              corroborated: false,
+            },
+          ],
+        },
+      })
+    })
+
+    expect(result.current.claimAssessments).toHaveLength(2)
+    expect(result.current.claimAssessments?.[1]?.status).toBe("contradicted")
+    expect(result.current.summary?.verification?.sources_cited).toBe(2)
+    expect(result.current.summary?.verification?.claims_contradicted).toBe(1)
+
+    const summary = summarizeEvidenceState(
+      result.current.summary?.verification,
+      result.current.claimAssessments,
+      result.current.sources.length,
+    )
+    expect(summary.tone).toBe("contradicted")
+    expect(summary.shortLabel).toBe("Contradicted (1)")
+
+    const restored = executionStateFromHistory({
+      id: "hist_verified",
+      question: "Q",
+      answer: "Claim A [1]",
+      status: "completed",
+      created_at: new Date().toISOString(),
+      minutes: 5,
+      sources: [{ title: "Doc 1", url: "https://alpha.example/doc1" }],
+      verification: {
+        sources_cited: 1,
+        sources_verified: 1,
+        claims_supported: 1,
+        claims_corroborated: 0,
+      },
+      claimAssessments: [
+        {
+          claim_id: "claim-1",
+          claim: "Claim A",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "supported",
+          reason: "Confirmed.",
+          corroborated: false,
+        },
+      ],
+    })
+    expect(restored.claimAssessments).toHaveLength(1)
+    const singleSourceSummary = summarizeEvidenceState(
+      restored.summary?.verification,
+      restored.claimAssessments,
+      restored.sources.length,
+    )
+    expect(singleSourceSummary.tone).toBe("supported")
+    expect(singleSourceSummary.shortLabel).toBe("1/1 cited supported")
+    expect(singleSourceSummary.detail).toContain("single source")
+    expect(singleSourceSummary.detail).not.toContain("100%")
+
+    // Legacy history without Phase 3 fields resolves cleanly to Not assessed,
+    // even when a pre-Phase-1 record had a non-zero sources_verified count.
+    const legacy = executionStateFromHistory({
+      id: "hist_legacy",
+      question: "Legacy Q",
+      answer: "Answer [1]",
+      status: "completed",
+      created_at: new Date().toISOString(),
+      minutes: 5,
+      sources: [{ title: "Old Doc", url: "https://old.example/doc" }],
+      verification: { agents: 3, sources_verified: 1 },
+    })
+    expect(legacy.claimAssessments).toEqual([])
+    const legacySummary = summarizeEvidenceState(
+      legacy.summary?.verification,
+      legacy.claimAssessments,
+      legacy.sources.length,
+    )
+    expect(legacySummary.tone).toBe("not_assessed")
+    expect(legacySummary.shortLabel).toBe("Not assessed")
+  })
+
+  it("retains evaluated outcomes ahead of unassessed rows when bounding claim assessments", () => {
+    const raw = [
+      {
+        claim_id: "claim-1",
+        claim: "Supported claim",
+        source_id: "pool-1",
+        citation_number: 1,
+        status: "supported",
+        reason: "Confirmed.",
+      },
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        claim_id: `claim-unassessed-${idx + 1}`,
+        claim: `Unassessed ${idx + 1}`,
+        source_id: "pool-1",
+        citation_number: 1,
+        status: "not_assessed",
+        reason: "Not assessed.",
+      })),
+      {
+        claim_id: "claim-99",
+        claim: "Contradicted claim",
+        source_id: "pool-1",
+        citation_number: 1,
+        status: "contradicted",
+        reason: "Directly contradicts.",
+      },
+    ]
+
+    const bounded = normalizeClaimAssessments(raw, 5)
+    expect(bounded).toHaveLength(5)
+    expect(bounded?.some((item) => item.claim_id === "claim-1" && item.status === "supported")).toBe(true)
+    expect(bounded?.some((item) => item.claim_id === "claim-99" && item.status === "contradicted")).toBe(true)
+  })
+
+  it("truncates assessment claim and reason by Unicode code point without splitting surrogate pairs", () => {
+    const exactClaim = `${"x".repeat(499)}😀`
+    const overClaim = `${"x".repeat(500)}😀`
+    const exactReason = `${"r".repeat(199)}😀`
+    const overReason = `${"r".repeat(200)}😀`
+
+    const normalized = normalizeClaimAssessments([
+      {
+        claim_id: "claim-exact",
+        claim: exactClaim,
+        source_id: "pool-1",
+        citation_number: 1,
+        status: "supported",
+        reason: exactReason,
+      },
+      {
+        claim_id: "claim-over",
+        claim: overClaim,
+        source_id: "pool-2",
+        citation_number: 2,
+        status: "supported",
+        reason: overReason,
+      },
+    ])
+
+    expect(normalized?.[0]?.claim).toBe(exactClaim)
+    expect(normalized?.[0]?.reason).toBe(exactReason)
+    expect(normalized?.[1]?.claim).toBe("x".repeat(500))
+    expect(normalized?.[1]?.reason).toBe("r".repeat(200))
+  })
+
+  it("keeps legacy records with missing source metadata as Not assessed and reserves No external sources for explicit zero", () => {
+    const legacyNoSourcesField = executionStateFromHistory({
+      id: "hist_legacy_no_sources",
+      question: "Legacy Q",
+      answer: "Answer citing [1].\n\n### Sources\n1. [Doc](https://old.example/doc)",
+      status: "completed",
+      created_at: new Date().toISOString(),
+      minutes: 5,
+    })
+    const legacySummary = summarizeEvidenceState(
+      legacyNoSourcesField.summary?.verification,
+      legacyNoSourcesField.claimAssessments,
+      legacyNoSourcesField.sources.length,
+    )
+    expect(legacySummary.tone).toBe("not_assessed")
+    expect(legacySummary.shortLabel).toBe("Not assessed")
+
+    const explicitZero = summarizeEvidenceState(
+      { sources_cited: 0, external_sources_used: false },
+      [],
+      0,
+    )
+    expect(explicitZero.tone).toBe("none")
+    expect(explicitZero.shortLabel).toBe("No external sources")
+
+    // A retained contradicted assessment is never hidden by stale zero counters.
+    const contradictoryOverride = summarizeEvidenceState(
+      {
+        sources_cited: 1,
+        sources_verified: 1,
+        sources_contradicted: 0,
+        claims_supported: 1,
+        claims_contradicted: 0,
+      },
+      [
+        {
+          claim_id: "claim-1",
+          claim: "Contested claim",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "contradicted",
+          reason: "Source contradicts the claim.",
+          corroborated: false,
+        },
+      ],
+      1,
+    )
+    expect(contradictoryOverride.tone).toBe("contradicted")
+    expect(contradictoryOverride.shortLabel).toBe("Contradicted (1)")
+    expect(contradictoryOverride.sourcesContradicted).toBe(1)
+
+    // Non-zero contradiction counters must not be hidden by sources_cited: 0.
+    const zeroCitedWithContradiction = summarizeEvidenceState(
+      { sources_cited: 0, sources_contradicted: 1 },
+      [],
+      0,
+    )
+    expect(zeroCitedWithContradiction.tone).toBe("contradicted")
+    expect(zeroCitedWithContradiction.shortLabel).toBe("Contradicted (1)")
+
+    // When a supported assessment exists without recorded sources or sources_cited,
+    // do not invent a 1/1 denominator or "single source" claim.
+    const unknownTotalSupported = summarizeEvidenceState(
+      undefined,
+      [
+        {
+          claim_id: "claim-1",
+          claim: "Supported claim",
+          source_id: "pool-1",
+          citation_number: 1,
+          status: "supported",
+          reason: "Confirmed.",
+          corroborated: false,
+        },
+      ],
+      0,
+    )
+    expect(unknownTotalSupported.tone).toBe("supported")
+    expect(unknownTotalSupported.shortLabel).toBe("1 source supported")
+    expect(unknownTotalSupported.shortLabel).not.toContain("1/1")
+    expect(unknownTotalSupported.detail).toContain("total cited sources not recorded")
+    expect(unknownTotalSupported.detail).not.toContain("single source")
+
+    // When sources_verified and claimAssessments are both omitted, do not invent
+    // a 0/N supported-source numerator.
+    const unknownNumeratorSupported = summarizeEvidenceState(
+      { sources_cited: 3, claims_supported: 2 },
+      [],
+      3,
+    )
+    expect(unknownNumeratorSupported.tone).toBe("supported")
+    expect(unknownNumeratorSupported.shortLabel).toBe("2 claims supported")
+    expect(unknownNumeratorSupported.shortLabel).not.toContain("0/3")
+    expect(unknownNumeratorSupported.detail).toContain("2 supported claim checks recorded across 3 cited sources")
+
+    const unknownNumeratorContradicted = summarizeEvidenceState(
+      { sources_cited: 2, claims_contradicted: 1 },
+      [],
+      2,
+    )
+    expect(unknownNumeratorContradicted.tone).toBe("contradicted")
+    expect(unknownNumeratorContradicted.shortLabel).toBe("Contradicted (1)")
+    expect(unknownNumeratorContradicted.detail).not.toContain("0/2")
+    expect(unknownNumeratorContradicted.detail).not.toContain("0 contradicting")
+
+    // Source-only Phase 3 summaries (e.g. { sources_cited: 3, sources_verified: 2 })
+    // are recognized as Phase 3 outcomes rather than legacy records.
+    const sourceOnlyPhase3 = summarizeEvidenceState(
+      { sources_cited: 3, sources_verified: 2 },
+      [],
+      3,
+    )
+    expect(sourceOnlyPhase3.tone).toBe("supported")
+    expect(sourceOnlyPhase3.shortLabel).toBe("2/3 cited supported")
   })
 
 })

@@ -66,6 +66,8 @@ export default function ModelsPage() {
   )
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [savedKeys, setSavedKeys] = useState<Record<string, string>>({})
+  /** Desktop only: the providers with a key in the OS keyring, or null if it couldn't be read. */
+  const [desktopKeyIds, setDesktopKeyIds] = useState<string[] | null>(null)
   const [vaultStatus, setVaultStatus] = useState<VaultStatus>("loading")
   const [loading, setLoading] = useState(true)
   const [provider, setProvider] = useState<CatalogProvider | null>(null)
@@ -75,8 +77,11 @@ export default function ModelsPage() {
   const [messageTone, setMessageTone] = useState<"success" | "warning" | "danger">("success")
 
   const syncVault = useCallback(async (options?: { move: boolean }): Promise<VaultStatus> => {
-    // Reading the vault can migrate keys, and the desktop app must leave them alone until issue #93.
-    if (isDesktopMode()) return "loading"
+    // Desktop keys are in the OS keyring, so the browser vault stays closed.
+    if (isDesktopMode()) {
+      setDesktopKeyIds(await ApiClient.desktopKeyIds().catch(() => null))
+      return "loading"
+    }
     const vault = await globalVault.initialize(options).catch(() => null)
     const status = vault?.status ?? "loading"
     setSavedKeys(vault?.keys ?? {})
@@ -108,14 +113,12 @@ export default function ModelsPage() {
   }, [desktopMode, syncVault])
 
   const providers = catalog?.providers.filter((item) => item.enabled) ?? []
-  const connected = providers.filter((item) => !!savedKeys[item.id]).length
+  const hasKey = (id: string) => (desktopMode ? !!desktopKeyIds?.includes(id) : !!savedKeys[id])
+  const connected = providers.filter((item) => hasKey(item.id)).length
   const families = catalog?.families.length ?? 0
   const minimum = catalog?.minimum_families ?? 2
 
   const openKeyDialog = (nextProvider: CatalogProvider) => {
-    if (isDesktopMode()) {
-      return
-    }
     setProvider(nextProvider)
     setKeyInput("")
     setMessage(null)
@@ -124,11 +127,6 @@ export default function ModelsPage() {
 
   const saveKey = async () => {
     if (!provider || !keyInput.trim() || testing) return
-    if (isDesktopMode()) {
-      setMessageTone("warning")
-      setMessage("Desktop key management is not yet available until OS keyring integration (issue #93) is complete.")
-      return
-    }
     const key = keyInput.replace(/[\u200B-\u200D\uFEFF]/g, "").trim()
     setTesting(true)
     setMessage(null)
@@ -230,7 +228,7 @@ export default function ModelsPage() {
           {!loading && catalog && (
             <div className="cin-run-summary" aria-live="polite">
               <span>
-                {desktopMode
+                {desktopMode && !desktopKeyIds
                   ? "Key status unavailable"
                   : vaultStatus === "locked" || vaultStatus === "legacy"
                     ? "Saved keys are locked"
@@ -275,7 +273,7 @@ export default function ModelsPage() {
           ) : (
             <div className="cin-model-grid">
               {providers.map((item) => {
-                const isConnected = !!savedKeys[item.id]
+                const isConnected = hasKey(item.id)
                 const roles = providerRoles(item)
                 const familiesForProvider = familyList(item)
                 return (
@@ -307,13 +305,10 @@ export default function ModelsPage() {
                           Connected
                         </span>
                       ) : desktopMode ? (
-                        <span
-                          data-testid={`desktop-key-unavailable-${item.id}`}
-                          className="text-xs font-medium leading-snug text-muted-foreground"
-                        >
-                          <KeyRound className="mr-1.5 inline size-3.5 align-text-bottom" aria-hidden />
-                          Key setup unavailable (issue #93)
-                        </span>
+                        <Link href="/settings" className="cin-model-state is-idle">
+                          <KeyRound className="mr-1.5 size-3.5" aria-hidden />
+                          Add key
+                        </Link>
                       ) : (
                         <button
                           type="button"
@@ -353,7 +348,7 @@ export default function ModelsPage() {
               <h2>Bring your own key.</h2>
               <p>
                 {desktopMode
-                  ? "Desktop key management is not yet available. Browser-profile key storage is disabled in desktop mode until Windows Credential Manager / OS keyring integration is completed in issue #93. Use the supported local web workspace to configure provider keys today."
+                  ? "There is no shared operator key and no billing path. A provider's limits are checked before it can join a run. Saved keys are stored in Windows Credential Manager, and only the local backend reads them for checks and runs."
                   : "There is no shared operator key and no billing path. A provider's limits are checked before it can join a run, and saved keys are stored locally in this browser profile (IndexedDB with a localStorage fallback) as readable text unless you add a passphrase, then sent transiently to the configured backend for tests and runs."}
               </p>
             </div>

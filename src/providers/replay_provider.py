@@ -21,8 +21,10 @@ import asyncio
 import collections
 import copy
 import dataclasses
+import inspect
 import json
 import time
+from collections.abc import Collection
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -402,10 +404,52 @@ class RecordingRouter:
         return routing
 
     def fallback_for(
-        self, decision: Any, error: Exception, *args: Any, **kwargs: Any
+        self,
+        decision: Any,
+        error: Exception,
+        allowed_families: list[str] | None = None,
+        *,
+        forbid_families: Collection[str] | None = None,
+        exclude_models: Collection[tuple[str, str]] | None = None,
     ) -> Any:
         """Fall back through the inner router, wrapping the replacement."""
-        fallback = self._inner.fallback_for(decision, error, *args, **kwargs)
+        inner_fallback = self._inner.fallback_for
+        kwargs: dict[str, Any] = {}
+        if (
+            allowed_families is not None
+            or forbid_families is not None
+            or exclude_models is not None
+        ):
+            try:
+                params = list(inspect.signature(inner_fallback).parameters.values())
+            except (TypeError, ValueError):
+                params = []
+            else:
+                has_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params
+                )
+                kw_names = {
+                    p.name
+                    for p in params
+                    if p.kind
+                    in (
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        inspect.Parameter.KEYWORD_ONLY,
+                    )
+                }
+                if allowed_families is not None and (
+                    has_var_kw or "allowed_families" in kw_names
+                ):
+                    kwargs["allowed_families"] = allowed_families
+                if forbid_families is not None and (
+                    has_var_kw or "forbid_families" in kw_names
+                ):
+                    kwargs["forbid_families"] = forbid_families
+                if exclude_models is not None and (
+                    has_var_kw or "exclude_models" in kw_names
+                ):
+                    kwargs["exclude_models"] = exclude_models
+        fallback = inner_fallback(decision, error, **kwargs)
         if fallback is None:
             return None
         return self._wrap(fallback)

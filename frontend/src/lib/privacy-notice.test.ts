@@ -23,7 +23,7 @@ describe("privacy-notice", () => {
 
   it("discloses that saved keys are readable text by default and who can read them", () => {
     const notice = WEB_PRIVACY_PARAGRAPHS.join(" ");
-    expect(PRIVACY_NOTICE_VERSION).toBe(11);
+    expect(PRIVACY_NOTICE_VERSION).toBe(12);
     expect(notice).toContain("stored locally in this browser profile");
     expect(notice).toContain("By default, new keys are saved as readable text. They are not encrypted by Assembly");
     expect(notice).toContain("do not require a separate vault passphrase");
@@ -34,11 +34,8 @@ describe("privacy-notice", () => {
     expect(notice).toContain("Key removal clears remaining legacy encrypted records before committing the deletion");
   });
 
-  it.each([
-    ["web", WEB_PRIVACY_PARAGRAPHS],
-    ["desktop", DESKTOP_PRIVACY_PARAGRAPHS],
-  ])("describes the optional passphrase and its limits in the %s notice", (_mode, paragraphs) => {
-    const notice = paragraphs.join(" ");
+  it("describes the optional passphrase and its limits in the web notice", () => {
+    const notice = WEB_PRIVACY_PARAGRAPHS.join(" ");
     expect(notice).toContain("You can add a passphrase in Settings to encrypt saved keys");
     expect(notice).toContain("Assembly then saves them only as ciphertext in IndexedDB or localStorage");
     expect(notice).toContain("that was open before Assembly was updated. Until you do, it can still save readable keys");
@@ -81,7 +78,7 @@ describe("privacy-notice", () => {
     expect(notice).toContain("server-side validation is authoritative");
     expect(notice).toContain("PDF, DOCX, images, and OCR are not supported");
     expect(notice).toContain("filename, media type, and size metadata, not the file body");
-    expect(notice).toContain("Saved investigation answers may contain information derived from attachments");
+    expect(notice).toContain("Saved investigation answers and other saved run details, including disagreement descriptions and the activity feed, may contain excerpts or other information derived from attachments");
     expect(notice).toContain("Hosting providers may process network traffic");
     expect(notice).toContain("Assembly does not require user registration");
   });
@@ -89,8 +86,10 @@ describe("privacy-notice", () => {
   it("keeps the experimental desktop notice modest", () => {
     const notice = DESKTOP_PRIVACY_PARAGRAPHS.join(" ");
     expect(notice).toContain("experimental and is not a released or independently supported product");
-    expect(notice).toContain("not OS-protected");
-    expect(notice).toContain("By default, they are saved as readable text and are not encrypted by Assembly");
+    expect(notice).toContain("Settings saves provider keys in Windows Credential Manager, not in browser/WebView storage");
+    expect(notice).toContain("Other programs that run under the same account can read them");
+    expect(notice).toContain("The keys stay in Windows Credential Manager when you uninstall the app");
+    expect(notice).not.toContain("passphrase");
     expect(notice).toContain("not encrypted at rest by Assembly");
     expect(notice).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo");
   });
