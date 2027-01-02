@@ -1,3 +1,13 @@
+## 2027-01-02 - Issue #222: align attachment limits and privacy disclosures
+
+- **Attachment limits**: Distinguished the chat composer limits (5 files, 256 KiB per file, 384 KiB combined) from the shared validator and backend limits (100 files, 10 MiB per file, 50 MiB combined).
+- **Documentation and privacy**: Aligned attachment documentation, Settings privacy notices, and public privacy disclosures with the existing implementation. Clarified UTF-8 text-only support, the 24,000-character formatted prompt-context limit, truncation, backend processing, model-provider data handling, and browser history metadata retention.
+- **Regression coverage**: Updated existing test expectations and added five assertions covering the revised attachment and privacy wording.
+- **Review follow-up**: Addressed CodeRabbit findings, corrected the distinction between composer and backend limits, updated the privacy policy revision date, and escaped an apostrophe in the privacy notice. Verified that the existing chat composer warning messages match their validation constants.
+- **Validation**: Initial targeted frontend tests passed (100/100). Follow-up regression tests passed (24/24), along with TypeScript validation, production build, static page generation (18/18), and Git whitespace checks. The broader frontend suite reported 700 passing tests, one assertion failure and one suite initialization failure; both failures were reproduced on unchanged upstream commit 55added.
+- **Scope**: No changes to runtime attachment validation logic, supported formats, backend behaviour, or dependencies. A real-provider end-to-end run was not performed because this contribution concerns documentation, disclosure wording, and corresponding regression coverage.
+- **Codex review follow-up (PR #261)**: Added this progress entry to satisfy the Definition of Done in AGENTS.md.
+
 ## 2026-12-30 — Issue #224: PRD and maintainer guidance match the local-first workflow
 
 - **PRD (`docs/PRD.md`)**: section 9 now separates the public website, the supported local browser workspace, the optional remote `APP_MODE=web` backend and the experimental Windows app. R1 means the optional hosted workspace, and neither release track gates the public website. "No server-side storage in any mode" is corrected, because desktop and development backends use local SQLite. The demo ladder names the one-command start that exists now. The changelog says that PR #156 replaced the v1.4 key vault.
