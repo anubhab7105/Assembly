@@ -134,7 +134,12 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
       }
     })
     await expect(header).toHaveClass(/is-scrolled/)
+    // Remove focus so :focus-within cannot mask a broken .is-scrolled reveal.
+    await githubCta.blur()
+    await expect(githubCta).not.toBeFocused()
     await expect(githubCta).toBeVisible({ timeout: 10000 })
+    await expect(header.locator(".assembly-landing-actions")).toHaveCSS("opacity", "1")
+    await githubCta.click({ trial: true })
 
     await setupLink.click()
     await expect(page).toHaveURL(/\/get-started$/)
