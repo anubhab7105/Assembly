@@ -26,8 +26,7 @@ Assembly is for developers, researchers, and curious users who want to experimen
 ## Project maintainers
 
 - **Anubhab Das — Creator & Lead Maintainer:** [Portfolio](https://www.anubhab.xyz)
-- **Piyush Barua — Maintainer:** [Portfolio](https://portfolio-blue-five-15.vercel.app/)
-- **Shraoshi Basak — Maintainer:** [GitHub](https://github.com/shraoshi-2006) · [Portfolio](https://shraoshi-2006.github.io/pp/)
+- **Maintainers:** [Piyush Barua](https://portfolio-blue-five-15.vercel.app/) · [Shraoshi Basak](https://shraoshi-2006.github.io/pp/)
 
 **Do not rely on Assembly as the sole source for medical, legal, financial, security-critical, emergency, or other high-stakes decisions.** Always independently verify important claims.
 
