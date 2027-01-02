@@ -142,6 +142,11 @@ export interface StorageService {
    * Returns true when written and false when concurrent changes superseded it.
    */
   setUsageIfUnchanged?(entries: UsageRecord[], expectedBaseline: UsageRecord[]): Promise<boolean>
+  /**
+   * Atomically prepend a feed entry to an existing history record if it still exists.
+   * Returns true when persisted and false when the record is missing or already has the entry.
+   */
+  appendHistoryFeedEntry?(id: string, entry: ActivityFeedEntry): Promise<boolean>
   exportJSON(): Promise<string>
   /**
    * Validate a history export and merge it. ``confirm`` is asked before anything
@@ -1042,6 +1047,48 @@ class BaseStorage implements StorageService {
       await writeWithRoom(next, (history) => idbSet("history", history))
     })
     notifyHistoryChange()
+  }
+
+  async appendHistoryFeedEntry(id: string, entry: ActivityFeedEntry): Promise<boolean> {
+    const applyUpdate = (items: unknown): { next: HistoryRecord[]; updated: boolean } => {
+      const existing = Array.isArray(items)
+        ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
+        : []
+      const index = existing.findIndex((item) => item.id === id)
+      if (index === -1) return { next: existing, updated: false }
+      const target = existing[index]
+      const currentFeed = target.feed ?? []
+      if (currentFeed.some((item) => item.id === entry.id && item.message === entry.message)) {
+        return { next: existing, updated: false }
+      }
+      const next = [...existing]
+      next[index] = {
+        ...target,
+        feed: [entry, ...currentFeed].slice(0, 50),
+      }
+      return { next, updated: true }
+    }
+
+    const updated = await this.withHistoryLock(async (lockState) => {
+      if (typeof indexedDB !== "undefined") {
+        try {
+          return await idbReadWriteKeys(["history"], (values) => {
+            const outcome = applyUpdate(values.history)
+            if (!outcome.updated) return { result: false }
+            return { write: [["history", outcome.next]], result: true }
+          })
+        } catch (error) {
+          if (await idbReadable("history")) throw storageError("save data", error)
+        }
+      }
+      assertLocalStorageLock("save data", lockState)
+      const outcome = applyUpdate(await idbGet<unknown>("history"))
+      if (!outcome.updated) return false
+      await idbSet("history", outcome.next)
+      return true
+    })
+    if (updated) notifyHistoryChange()
+    return updated
   }
 
   async deleteHistory(id: string): Promise<void> {

@@ -193,6 +193,7 @@ function ChatWorkspaceContent() {
   const [sessionId, setSessionId] = useState<string>(() => makeSessionId())
   const [sessionTurns, setSessionTurns] = useState<SessionTurnRecord[]>([])
   const [liveStates, setLiveStates] = useState<Record<string, ExecutionState>>({})
+  const [delayedRunWarnings, setDelayedRunWarnings] = useState<Record<string, ActivityFeedEntry[]>>({})
   const [selectedRunId, setSelectedRunId] = useState<string | null>(urlRunId)
   const sessionTurnsRef = useRef<SessionTurnRecord[]>(sessionTurns)
   useEffect(() => {
@@ -259,6 +260,7 @@ function ChatWorkspaceContent() {
       setSessionId(makeSessionId())
       setSessionTurns([])
       setLiveStates({})
+      setDelayedRunWarnings({})
       setSelectedRunId(null)
       setCitationRequest(null)
       setQuestion("")
@@ -283,6 +285,12 @@ function ChatWorkspaceContent() {
       sessionTurnsRef.current = remaining
       setSessionTurns(remaining)
       setLiveStates((prev) => {
+        if (!(deletedId in prev)) return prev
+        const next = { ...prev }
+        delete next[deletedId]
+        return next
+      })
+      setDelayedRunWarnings((prev) => {
         if (!(deletedId in prev)) return prev
         const next = { ...prev }
         delete next[deletedId]
@@ -728,35 +736,18 @@ function ChatWorkspaceContent() {
     const appendDelayedRunWarning = (message: string, ts?: unknown) => {
       feedSeq += 1
       const entry: ActivityFeedEntry = {
-        id: `${feedSeq}`,
+        id: `delayed-warning-${feedSeq}`,
         timestamp: typeof ts === "string" ? ts : new Date().toISOString(),
         message,
         type: "warning",
       }
       feed = [entry, ...feed].slice(0, 50)
-      // Update rendered turn state and persisted history in case persistFinalRecord already ran.
-      setSessionTurns((prev) =>
-        prev.map((turn) =>
-          turn.runId === runId && turn.persistedState
-            ? {
-                ...turn,
-                persistedState: {
-                  ...turn.persistedState,
-                  feed: [entry, ...(turn.persistedState.feed ?? [])].slice(0, 50),
-                },
-              }
-            : turn,
-        ),
-      )
-      void storage.getHistory(runId).then((saved) => {
-        if (!saved) return
-        const savedFeed = saved.feed ?? []
-        if (savedFeed.some((item) => item.id === entry.id && item.message === entry.message)) return
-        return storage.saveHistory({
-          ...saved,
-          feed: [entry, ...savedFeed].slice(0, 50),
-        })
-      }).catch(() => {
+      // Store separately by run ID so warnings survive liveStates rebuilds and renderedRuns merges.
+      setDelayedRunWarnings((prev) => ({
+        ...prev,
+        [runId]: [entry, ...(prev[runId] ?? [])].slice(0, 50),
+      }))
+      void storage.appendHistoryFeedEntry?.(runId, entry).catch(() => {
         // Best-effort history timeline update; do not leave an unhandled rejection.
       })
     }
@@ -1337,12 +1328,30 @@ function ChatWorkspaceContent() {
 
   const vaultLocked = vaultStatus === "locked" || vaultStatus === "legacy"
   const hasSession = sessionTurns.length > 0
-  const renderedRuns: ProcessRunEntry[] = sessionTurns.map((turn) => ({
-    runId: turn.runId,
-    question: turn.question,
-    createdAt: turn.createdAt,
-    state: liveStates[turn.runId] ?? turn.persistedState,
-  }))
+  const renderedRuns: ProcessRunEntry[] = sessionTurns.map((turn) => {
+    const baseState = liveStates[turn.runId] ?? turn.persistedState
+    const extraWarnings = delayedRunWarnings[turn.runId]
+    if (!extraWarnings?.length) {
+      return {
+        runId: turn.runId,
+        question: turn.question,
+        createdAt: turn.createdAt,
+        state: baseState,
+      }
+    }
+    const existingFeed = baseState.feed ?? []
+    const missing = extraWarnings.filter(
+      (entry) => !existingFeed.some((item) => item.id === entry.id && item.message === entry.message),
+    )
+    return {
+      runId: turn.runId,
+      question: turn.question,
+      createdAt: turn.createdAt,
+      state: missing.length > 0
+        ? { ...baseState, feed: [...missing, ...existingFeed].slice(0, 50) }
+        : baseState,
+    }
+  })
 
   const composerSection = (
     <div className={`assembly-chat-form-stack space-y-3 ${hasSession ? "ag-composer-docked" : ""}`}>

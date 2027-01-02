@@ -1609,4 +1609,35 @@ describe("BrowserStorage lifecycle contracts", () => {
       local.delete("assembly:history-lock")
     }
   })
+
+  it("prepends feed warnings atomically via appendHistoryFeedEntry and skips missing records", async () => {
+    vi.stubGlobal("indexedDB", undefined)
+    vi.stubGlobal("navigator", {})
+    const tab = new BrowserStorage()
+    const warning = {
+      id: "delayed-warning-1",
+      timestamp: "2027-01-02T07:00:00.000Z",
+      message: "Usage totals couldn't be saved on this device.",
+      type: "warning" as const,
+    }
+
+    // Missing record: leave history untouched and return false.
+    expect(await tab.appendHistoryFeedEntry("missing-run", warning)).toBe(false)
+    expect(local.get("assembly:history")).toBeUndefined()
+
+    await tab.saveHistory({ ...baseRecord, id: "warn-run", answer: "final answer" })
+    expect(await tab.appendHistoryFeedEntry("warn-run", warning)).toBe(true)
+    const updated = await tab.getHistory("warn-run")
+    expect(updated?.answer).toBe("final answer")
+    expect(updated?.feed?.[0]).toEqual(warning)
+
+    // Duplicate call is a no-op.
+    expect(await tab.appendHistoryFeedEntry("warn-run", warning)).toBe(false)
+    expect((await tab.getHistory("warn-run"))?.feed).toHaveLength(1)
+
+    // Deleted record is never resurrected.
+    await tab.deleteHistory("warn-run")
+    expect(await tab.appendHistoryFeedEntry("warn-run", warning)).toBe(false)
+    expect(await tab.listHistory()).toEqual([])
+  })
 })
