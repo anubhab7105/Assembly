@@ -23,6 +23,11 @@ Execution budgets currently include 3, 5, 10, and 15 minutes. Actual results dep
 
 Assembly is for developers, researchers, and curious users who want to experiment with model diversity, structured debate, evidence checks, and multi-agent orchestration. It is also for contributors interested in Python APIs, frontend UX, provider integrations, testing, documentation, privacy, and reliability.
 
+## Project maintainers
+
+- **Anubhab Das — Creator & Lead Maintainer:** [Portfolio](https://www.anubhab.xyz)
+- **Maintainers:** [Piyush Barua](https://portfolio-blue-five-15.vercel.app/) · [Shraoshi Basak](https://shraoshi-2006.github.io/pp/)
+
 **Do not rely on Assembly as the sole source for medical, legal, financial, security-critical, emergency, or other high-stakes decisions.** Always independently verify important claims.
 
 ## Architecture at a glance
