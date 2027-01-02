@@ -197,14 +197,16 @@ export function LandingHeader() {
             <Star className="size-3.5 shrink-0 text-[#eaa221]" aria-hidden="true" />
           </a>
         )}
-        <Link
-          href="/get-started"
-          className="assembly-nav-cta"
-          tabIndex={0}
-        >
-          Start an investigation
-          <ArrowUpRight className="size-4" />
-        </Link>
+        {!isHome && (
+          <Link
+            href="/get-started"
+            className="assembly-nav-cta"
+            tabIndex={0}
+          >
+            Start an investigation
+            <ArrowUpRight className="size-4" />
+          </Link>
+        )}
       </div>
 
       {/* Mobile Hamburger Button */}
