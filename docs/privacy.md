@@ -36,6 +36,7 @@ The Tauri desktop shell is experimental and is not a released or independently s
 When local development or desktop execution endpoints are used, requests go to the local FastAPI backend over loopback. In the desktop app, Settings saves provider keys in Windows Credential Manager, not in browser/WebView storage. The local backend reads them there for checks and runs, and the page only learns which providers have a key.
 
 Desktop/development execution-history routes can store execution records in local SQLite when those routes are used. That database is not encrypted at rest by Assembly. The history and settings of the desktop app are in separate WebView storage.
+Local execution-history records, including saved investigation answers, disagreements, and activity-feed entries, may contain excerpts or other information derived from attachments.
 
 When the Researcher role performs a search, the full investigation question may be sent to providers used by the search router: Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo. Research is conditional and can return no external sources. Selected model providers receive the prompts, context, and supported attachment contents needed for inference.
 

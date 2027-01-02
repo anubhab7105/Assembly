@@ -89,6 +89,7 @@ describe("privacy-notice", () => {
     expect(notice).toContain("Settings saves provider keys in Windows Credential Manager, not in browser/WebView storage");
     expect(notice).toContain("Other programs that run under the same account can read them");
     expect(notice).toContain("The keys stay in Windows Credential Manager when you uninstall the app");
+    expect(notice).toContain("Local execution-history records, including saved investigation answers, disagreements, and activity-feed entries, may contain excerpts or other information derived from attachments");
     expect(notice).not.toContain("passphrase");
     expect(notice).toContain("not encrypted at rest by Assembly");
     expect(notice).toContain("Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo");
