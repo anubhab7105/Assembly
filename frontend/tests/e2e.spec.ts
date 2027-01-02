@@ -1,6 +1,7 @@
 import http from "node:http"
 import type { AddressInfo } from "node:net"
 import { test, expect } from "@playwright/test"
+import { ASSEMBLY_REPOSITORY } from "../src/lib/public-site"
 
 const CANARY_KEY = "sk-CANARY-123456789-TEST-KEY"
 async function unlockVault(page: import("@playwright/test").Page) {
@@ -102,19 +103,45 @@ test.describe("Assembly End-to-End flow (stateless)", () => {
     await expect(page.getByRole("button", { name: /Switch to (light|dark) mode/ })).toHaveCount(0)
     await expect(page.locator(".cin-landing")).toHaveCSS("color-scheme", "dark")
 
-    // Scroll the exact container observed by LandingHeader so the sticky CTA
-    // visibility test does not depend on which overflow container appears first.
-    const cta = page.getByRole("link", { name: "Start an investigation" }).first()
-    await page.locator(".assembly-landing-header").evaluate((header) => {
-      const scroller = header.closest(".overflow-y-auto")
+    // The homepage header exposes "Star on GitHub" instead of "Start an investigation",
+    // keeping it genuinely keyboard-focusable even while the header is transparent at the top.
+    const header = page.locator(".assembly-landing-header")
+    await expect(header).toHaveClass(/is-top/)
+    await expect(header.getByRole("link", { name: "Start an investigation" })).toHaveCount(0)
+
+    const githubCta = header.locator(".assembly-nav-github-cta")
+    await expect(githubCta).toHaveAttribute("href", ASSEMBLY_REPOSITORY)
+    await expect(githubCta).toHaveAttribute("target", "_blank")
+    await expect(githubCta).toHaveAttribute("rel", "noopener noreferrer")
+    await expect(githubCta).toHaveAttribute("aria-label", "Star Assembly on GitHub (opens in a new tab)")
+    await expect(githubCta).toHaveAttribute("tabindex", "0")
+    for (let i = 0; i < 10; i++) {
+      if (await githubCta.evaluate((el) => el === document.activeElement)) break
+      await page.keyboard.press("Tab")
+    }
+    await expect(githubCta).toBeFocused()
+    await expect(header).toHaveClass(/is-top/)
+    await expect(githubCta).toBeVisible()
+    await expect(header.locator(".assembly-landing-actions")).toHaveCSS("opacity", "1")
+
+    // Scroll the exact container observed by LandingHeader so the scrolled header reveals too.
+    await header.evaluate((el) => {
+      const scroller = el.closest(".overflow-y-auto")
       if (scroller instanceof HTMLElement) {
         scroller.scrollTo({ top: 200 })
       } else {
         window.scrollTo({ top: 200 })
       }
     })
-    await expect(cta).toBeVisible({ timeout: 10000 })
-    await cta.click()
+    await expect(header).toHaveClass(/is-scrolled/)
+    // Remove focus so :focus-within cannot mask a broken .is-scrolled reveal.
+    await githubCta.blur()
+    await expect(githubCta).not.toBeFocused()
+    await expect(githubCta).toBeVisible({ timeout: 10000 })
+    await expect(header.locator(".assembly-landing-actions")).toHaveCSS("opacity", "1")
+    await githubCta.click({ trial: true })
+
+    await setupLink.click()
     await expect(page).toHaveURL(/\/get-started$/)
     await expect(page.getByRole("heading", { name: /Run Assembly locally/i })).toBeVisible()
   })
