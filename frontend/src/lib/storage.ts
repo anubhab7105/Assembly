@@ -143,10 +143,10 @@ export interface StorageService {
   getUsage(): Promise<UsageRecord[]>
   setUsage(entries: UsageRecord[]): Promise<void>
   /**
-   * Persist usage only if stored usage still matches expectedBaseline.
-   * Returns true when written and false when concurrent changes superseded it.
+   * Atomically merge new usage entries into the current usage list under the history lock
+   * so concurrent imports or runs are preserved.
    */
-  setUsageIfUnchanged?(entries: UsageRecord[], expectedBaseline: UsageRecord[]): Promise<boolean>
+  appendUsageEntries?(entries: UsageRecord[]): Promise<void>
   /**
    * Atomically prepend a feed entry to an existing history record if it still exists.
    * Returns true when persisted and false when the record is missing or already has the entry.
@@ -998,17 +998,6 @@ function normalizeUsageList(entries: unknown): UsageRecord[] {
     .slice(0, MAX_USAGE)
 }
 
-function usageSignature(entries: UsageRecord[]): string {
-  return JSON.stringify(
-    [...entries].sort(
-      (a, b) =>
-        `${a.provider}\u0000${a.model}`.localeCompare(`${b.provider}\u0000${b.model}`) ||
-        a.count - b.count ||
-        a.tokens - b.tokens,
-    ),
-  )
-}
-
 function normalizeUsage(value: unknown): UsageRecord | null {
   if (!isRecord(value)) return null
   if (!isNonEmptyString(value.provider) || typeof value.model !== "string") return null
@@ -1171,10 +1160,14 @@ class BaseStorage implements StorageService {
   }
 
   async appendHistoryFeedEntry(id: string, entry: ActivityFeedEntry): Promise<boolean> {
-    const applyUpdate = (items: unknown): { next: HistoryRecord[]; updated: boolean } => {
+    const applyUpdate = (
+      items: unknown,
+      usageItems: unknown,
+    ): { next: HistoryRecord[]; updated: boolean } => {
       const existing = Array.isArray(items)
         ? items.map((item) => normalizeHistory(item)).filter((item): item is HistoryRecord => item !== null)
         : []
+      const usage = normalizeUsageList(usageItems)
       const index = existing.findIndex((item) => item.id === id)
       if (index === -1) return { next: existing, updated: false }
       const target = existing[index]
@@ -1187,14 +1180,17 @@ class BaseStorage implements StorageService {
         ...target,
         feed: [entry, ...currentFeed].slice(0, 50),
       }
+      if (calculateBackupSerializedBytes(next, usage) > MAX_BACKUP_EXPORT_BYTES) {
+        return { next: existing, updated: false }
+      }
       return { next, updated: true }
     }
 
     const updated = await this.withHistoryLock(async (lockState) => {
       if (typeof indexedDB !== "undefined") {
         try {
-          return await idbReadWriteKeys(["history"], (values) => {
-            const outcome = applyUpdate(values.history)
+          return await idbReadWriteKeys(["history", "usage"], (values) => {
+            const outcome = applyUpdate(values.history, values.usage)
             if (!outcome.updated) return { result: false }
             return { write: [["history", outcome.next]], result: true }
           })
@@ -1203,7 +1199,10 @@ class BaseStorage implements StorageService {
         }
       }
       assertLocalStorageLock("save data", lockState)
-      const outcome = applyUpdate(await idbGet<unknown>("history"))
+      const outcome = applyUpdate(
+        await idbGet<unknown>("history"),
+        await idbGet<unknown>("usage"),
+      )
       if (!outcome.updated) return false
       await idbSet("history", outcome.next)
       return true
@@ -1267,31 +1266,27 @@ class BaseStorage implements StorageService {
     )
   }
 
-  async setUsageIfUnchanged(
-    entries: UsageRecord[],
-    expectedBaseline: UsageRecord[],
-  ): Promise<boolean> {
-    const valid = normalizeUsageList(entries)
-    const expected = usageSignature(normalizeUsageList(expectedBaseline))
-    return this.withHistoryLock(async (lockState) => {
+  async appendUsageEntries(entries: UsageRecord[]): Promise<void> {
+    const delta = normalizeUsageList(entries)
+    if (delta.length === 0) return
+    await this.withHistoryLock(async (lockState) => {
+      const merge = (currentRaw: unknown): UsageRecord[] =>
+        [...normalizeUsageList(currentRaw), ...delta].slice(-MAX_USAGE)
+
       if (typeof indexedDB !== "undefined") {
         try {
-          return await idbReadWriteKeys(["usage"], (values) => {
-            const current = normalizeUsageList(values.usage)
-            if (usageSignature(current) !== expected) {
-              return { result: false }
-            }
-            return { write: [["usage", valid]], result: true }
-          })
+          await idbReadWriteKeys(["usage"], (values) => ({
+            write: [["usage", merge(values.usage)]],
+            result: undefined,
+          }))
+          return
         } catch (error) {
           if (await idbReadable("usage")) throw storageError("save data", error)
         }
       }
       assertLocalStorageLock("save data", lockState)
-      const current = normalizeUsageList(await idbGet<unknown>("usage"))
-      if (usageSignature(current) !== expected) return false
-      await idbSet("usage", valid)
-      return true
+      const next = merge(await idbGet<unknown>("usage"))
+      await idbSet("usage", next)
     })
   }
 
@@ -1655,48 +1650,27 @@ function isQuotaStorageError(error: unknown): boolean {
  * Quota-full errors fail fast, and final failures are reported via onFailure.
  */
 export async function persistUsageWithRetry(
-  store: Pick<StorageService, "setUsage" | "setUsageIfUnchanged"> & {
-    getUsage?: () => Promise<UsageRecord[]>
-  },
+  store: Pick<StorageService, "setUsage" | "appendUsageEntries">,
   entries: UsageRecord[],
   options: PersistUsageOptions = {},
 ): Promise<boolean> {
   const maxAttempts = Math.max(1, options.maxAttempts ?? 2)
   const retryDelayMs = options.retryDelayMs ?? 150
   const sleep = options.sleep ?? delay
-  const canCompareOnRetry =
-    typeof store.getUsage === "function" && typeof store.setUsageIfUnchanged === "function"
-
-  let baseline: UsageRecord[] | null = null
-  if (canCompareOnRetry && maxAttempts > 1) {
-    try {
-      baseline = await store.getUsage!()
-    } catch {
-      baseline = null
-    }
-  }
+  const write =
+    typeof store.appendUsageEntries === "function"
+      ? () => store.appendUsageEntries!(entries)
+      : () => store.setUsage(entries)
 
   let lastError: unknown
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      if (attempt === 1) {
-        await store.setUsage(entries)
-      } else if (canCompareOnRetry) {
-        if (baseline === null) break
-        const wrote = await store.setUsageIfUnchanged!(entries, baseline)
-        if (!wrote) {
-          // Newer usage was saved during the delay; keep it instead of overwriting.
-          return true
-        }
-      } else {
-        await store.setUsage(entries)
-      }
+      await write()
       return true
     } catch (error) {
       lastError = error
       const retryable = error instanceof StorageError && !isQuotaStorageError(error)
       if (!retryable || attempt >= maxAttempts) break
-      if (canCompareOnRetry && baseline === null) break
       if (retryDelayMs > 0) await sleep(retryDelayMs)
     }
   }

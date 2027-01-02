@@ -1059,7 +1059,9 @@ function ChatWorkspaceContent() {
             })
           }
           if (event.event_type === "run.finished" && Array.isArray(event.usage)) {
-            void persistUsageWithRetry(storage, event.usage as UsageEntry[], {
+            const returnedUsage = event.usage as UsageEntry[]
+            const runDelta = returnedUsage.slice(usage.length)
+            void persistUsageWithRetry(storage, runDelta, {
               onFailure: () => {
                 const usageWarning = "Usage totals couldn't be saved on this device."
                 appendDelayedRunWarning(usageWarning, event.timestamp)

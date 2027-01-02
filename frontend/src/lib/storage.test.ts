@@ -1543,36 +1543,41 @@ describe("BrowserStorage lifecycle contracts", () => {
     expect(onFailure).toHaveBeenCalledWith(lockError)
   })
 
-  it("skips a stale persistUsageWithRetry overwrite when usage changes during retry delay", async () => {
+  it("merges run usage delta atomically across an intervening import and retry", async () => {
     vi.stubGlobal("indexedDB", undefined)
     vi.stubGlobal("navigator", {})
     const tab = new BrowserStorage()
     const initial = [{ provider: "openai", model: "gpt-4o", count: 1, tokens: 10 }]
-    const staleRetry = [{ provider: "openai", model: "gpt-4o", count: 2, tokens: 20 }]
-    const imported = [{ provider: "openai", model: "gpt-4o", count: 9, tokens: 90 }]
+    const imported = { provider: "anthropic", model: "claude", count: 9, tokens: 90 }
+    const runDelta = { provider: "run", model: "", count: 1, tokens: 20 }
+    const otherRun = { provider: "run", model: "", count: 1, tokens: 35 }
     await tab.setUsage(initial)
 
-    const origSetUsage = tab.setUsage.bind(tab)
-    const setUsageSpy = vi
-      .spyOn(tab, "setUsage")
+    // Simulate an import landing between pre-run read and run.finished.
+    await tab.setUsage([...initial, imported])
+
+    const origAppend = tab.appendUsageEntries.bind(tab)
+    const appendSpy = vi
+      .spyOn(tab, "appendUsageEntries")
       .mockRejectedValueOnce(new StorageError("save data"))
-      .mockImplementation(origSetUsage)
+      .mockImplementation(origAppend)
     const sleep = vi.fn(async () => {
-      await origSetUsage(imported)
+      // Simulate another tab's run saving usage during the retry delay.
+      await origAppend([otherRun])
     })
     const onFailure = vi.fn()
 
-    const saved = await persistUsageWithRetry(tab, staleRetry, {
+    const saved = await persistUsageWithRetry(tab, [runDelta], {
       retryDelayMs: 10,
       sleep,
       onFailure,
     })
 
     expect(saved).toBe(true)
-    expect(setUsageSpy).toHaveBeenCalledTimes(1)
+    expect(appendSpy).toHaveBeenCalledTimes(2)
     expect(sleep).toHaveBeenCalledTimes(1)
     expect(onFailure).not.toHaveBeenCalled()
-    expect(await tab.getUsage()).toEqual(imported)
+    expect(await tab.getUsage()).toEqual([...initial, imported, otherRun, runDelta])
   })
 
   it("treats localStorage fallback QuotaExceededError from BrowserStorage.setUsage as non-retryable", async () => {
@@ -1639,6 +1644,23 @@ describe("BrowserStorage lifecycle contracts", () => {
     await tab.deleteHistory("warn-run")
     expect(await tab.appendHistoryFeedEntry("warn-run", warning)).toBe(false)
     expect(await tab.listHistory()).toEqual([])
+
+    // Oversized append beyond MAX_BACKUP_EXPORT_BYTES is rejected without changing saved history.
+    await tab.saveHistory({ ...baseRecord, id: "big-run", answer: "keep me" })
+    const encode = TextEncoder.prototype.encode
+    const encodeSpy = vi.spyOn(TextEncoder.prototype, "encode").mockImplementation(function (this: TextEncoder, text) {
+      const isBackup = text?.startsWith("{\n")
+      if (isBackup && text?.includes(warning.id)) {
+        return { byteLength: MAX_BACKUP_EXPORT_BYTES + 1 } as Uint8Array<ArrayBuffer>
+      }
+      return encode.call(this, text)
+    })
+    try {
+      expect(await tab.appendHistoryFeedEntry("big-run", warning)).toBe(false)
+      expect((await tab.getHistory("big-run"))?.feed).toBeUndefined()
+    } finally {
+      encodeSpy.mockRestore()
+    }
   })
 
   it("remaps claim assessment citation numbers when malformed sources are removed", async () => {
