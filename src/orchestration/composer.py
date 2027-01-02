@@ -271,6 +271,13 @@ class VerificationSummary:
     research_failures: int = 0
     circuit_breaker_trips: tuple[str, ...] = ()
     external_sources_used: bool = False
+    sources_cited: int = 0
+    sources_contradicted: int = 0
+    claims_supported: int = 0
+    claims_contradicted: int = 0
+    claims_insufficient: int = 0
+    claims_not_assessed: int = 0
+    claims_corroborated: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -285,12 +292,20 @@ class VerificationSummary:
             "research_failures": self.research_failures,
             "circuit_breaker_trips": list(self.circuit_breaker_trips),
             "external_sources_used": self.external_sources_used,
+            "sources_cited": self.sources_cited,
+            "sources_contradicted": self.sources_contradicted,
+            "claims_supported": self.claims_supported,
+            "claims_contradicted": self.claims_contradicted,
+            "claims_insufficient": self.claims_insufficient,
+            "claims_not_assessed": self.claims_not_assessed,
+            "claims_corroborated": self.claims_corroborated,
         }
 
 
 AssessmentStatus = Literal[
     "not_assessed", "insufficient_evidence", "supported", "contradicted"
 ]
+MAX_ASSESSMENT_CLAIM_CHARS = 500
 MAX_ASSESSMENT_REASON_CHARS = 200
 
 
@@ -576,6 +591,17 @@ def compose_final_answer(
         research_failures=max(0, int(research_failures or 0)),
         circuit_breaker_trips=tuple(circuit_breaker_trips or ()),
         external_sources_used=external_sources_used,
+        sources_cited=len(final_sources),
+        sources_contradicted=len(
+            {a.source_id for a in assessments if a.status == "contradicted"}
+        ),
+        claims_supported=sum(1 for a in assessments if a.status == "supported"),
+        claims_contradicted=sum(1 for a in assessments if a.status == "contradicted"),
+        claims_insufficient=sum(
+            1 for a in assessments if a.status == "insufficient_evidence"
+        ),
+        claims_not_assessed=sum(1 for a in assessments if a.status == "not_assessed"),
+        claims_corroborated=len(corroborated),
     )
 
     sections = [rewritten_body] if rewritten_body else []
@@ -627,3 +653,27 @@ def compose_final_answer(
         warnings=warnings,
         score=score,
     )
+
+
+def serialize_claim_assessments(composed: ComposedAnswer) -> list[dict]:
+    """Serialize claim-source assessments into bounded wire-safe dicts."""
+    serialized: list[dict] = []
+    for assessment in composed.assessments:
+        claim_text = " ".join(assessment.claim.split())
+        if len(claim_text) > MAX_ASSESSMENT_CLAIM_CHARS:
+            claim_text = claim_text[: MAX_ASSESSMENT_CLAIM_CHARS - 1].rstrip() + "…"
+        reason_text = " ".join(assessment.reason.split())
+        if len(reason_text) > MAX_ASSESSMENT_REASON_CHARS:
+            reason_text = reason_text[: MAX_ASSESSMENT_REASON_CHARS - 1].rstrip() + "…"
+        serialized.append(
+            {
+                "claim_id": assessment.claim_id,
+                "claim": claim_text,
+                "source_id": assessment.source_id,
+                "citation_number": composed.citation_numbers.get(assessment.source_id),
+                "status": assessment.status,
+                "reason": reason_text,
+                "corroborated": assessment.claim_id in composed.corroborated_claims,
+            }
+        )
+    return serialized

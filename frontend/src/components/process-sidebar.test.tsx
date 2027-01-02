@@ -239,4 +239,286 @@ describe("ProcessSidebar", () => {
       expect(screen.getByRole("region", { name: "Disagreements" }).textContent).toContain("1/1 resolved")
     })
   })
+
+  describe("claim-level evidence verification indicators", () => {
+    const renderRun = (overrides: Partial<ExecutionState>) =>
+      render(
+        <ProcessSidebar
+          sessionKey="sess-verify"
+          activeRunId="run-v"
+          runs={[
+            { runId: "run-v", question: "Verify Q", state: makeRunState({ status: "completed", ...overrides }) },
+          ]}
+        />,
+      )
+
+    it("surfaces contradicted evidence as Contradicted rather than verified", () => {
+      renderRun({
+        sources: [
+          { id: "s1", url: "https://alpha.example/doc", title: "Alpha" },
+          { id: "s2", url: "https://beta.example/doc", title: "Beta" },
+        ],
+        summary: {
+          agentCount: 3,
+          providers: ["groq"],
+          debateRounds: 1,
+          tokens: 100,
+          elapsedSeconds: 5,
+          modelFamilies: null,
+          familyCount: 3,
+          resolvedDisagreementCount: 0,
+          verification: {
+            sources_cited: 2,
+            sources_verified: 1,
+            sources_contradicted: 1,
+            claims_supported: 1,
+            claims_contradicted: 1,
+            claims_insufficient: 0,
+            claims_not_assessed: 0,
+            claims_corroborated: 0,
+          },
+        },
+        claimAssessments: [
+          {
+            claim_id: "claim-1",
+            claim: "Boiling point is 100C",
+            source_id: "pool-1",
+            citation_number: 1,
+            status: "supported",
+            reason: "Alpha confirms 100C.",
+            corroborated: false,
+          },
+          {
+            claim_id: "claim-2",
+            claim: "Boiling point is 50C",
+            source_id: "pool-2",
+            citation_number: 2,
+            status: "contradicted",
+            reason: "Beta states 100C, contradicting 50C.",
+            corroborated: false,
+          },
+        ],
+      })
+
+      expect(screen.getByTestId("source-verification-pill").textContent).toContain("Contradicted (1)")
+      expect(screen.getByTestId("source-verification-detail").textContent).toContain("1/2 cited supported")
+      expect(screen.getByText("Contradicted")).toBeDefined()
+      expect(screen.getByText(/Beta states 100C, contradicting 50C\./)).toBeDefined()
+    })
+
+    it("distinguishes single-source support from multi-domain corroboration", () => {
+      const { unmount } = renderRun({
+        sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+        summary: {
+          agentCount: 2,
+          providers: null,
+          debateRounds: 1,
+          tokens: null,
+          elapsedSeconds: 4,
+          modelFamilies: null,
+          familyCount: 2,
+          resolvedDisagreementCount: 0,
+          verification: {
+            sources_cited: 1,
+            sources_verified: 1,
+            claims_supported: 1,
+            claims_corroborated: 0,
+          },
+        },
+        claimAssessments: [
+          {
+            claim_id: "claim-1",
+            claim: "Fact A",
+            source_id: "pool-1",
+            citation_number: 1,
+            status: "supported",
+            reason: "Alpha confirms Fact A.",
+            corroborated: false,
+          },
+        ],
+      })
+
+      expect(screen.getByTestId("source-verification-pill").textContent).toContain("1/1 cited supported")
+      expect(screen.getByTestId("source-verification-detail").textContent).toContain("single source")
+      expect(screen.getByTestId("source-verification-detail").textContent).not.toContain("100%")
+      unmount()
+
+      renderRun({
+        sources: [
+          { id: "s1", url: "https://alpha.example/doc", title: "Alpha" },
+          { id: "s2", url: "https://beta.example/doc", title: "Beta" },
+        ],
+        summary: {
+          agentCount: 2,
+          providers: null,
+          debateRounds: 1,
+          tokens: null,
+          elapsedSeconds: 4,
+          modelFamilies: null,
+          familyCount: 2,
+          resolvedDisagreementCount: 0,
+          verification: {
+            sources_cited: 2,
+            sources_verified: 2,
+            claims_supported: 2,
+            claims_corroborated: 1,
+          },
+        },
+        claimAssessments: [
+          {
+            claim_id: "claim-1",
+            claim: "Fact A",
+            source_id: "pool-1",
+            citation_number: 1,
+            status: "supported",
+            reason: "Alpha confirms Fact A.",
+            corroborated: true,
+          },
+          {
+            claim_id: "claim-1",
+            claim: "Fact A",
+            source_id: "pool-2",
+            citation_number: 2,
+            status: "supported",
+            reason: "Beta independently confirms Fact A.",
+            corroborated: true,
+          },
+        ],
+      })
+
+      expect(screen.getByTestId("source-verification-pill").textContent).toContain("2/2 cited supported")
+      expect(screen.getByTestId("source-verification-detail").textContent).toContain("1 claim corroborated")
+      expect(screen.getAllByText("Supported · Corroborated")).toHaveLength(2)
+    })
+
+    it("renders Insufficient evidence when source content cannot substantiate the claim", () => {
+      renderRun({
+        sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+        summary: {
+          agentCount: 2,
+          providers: null,
+          debateRounds: 1,
+          tokens: null,
+          elapsedSeconds: 4,
+          modelFamilies: null,
+          familyCount: 2,
+          resolvedDisagreementCount: 0,
+          verification: {
+            sources_cited: 1,
+            sources_verified: 0,
+            claims_insufficient: 1,
+          },
+        },
+        claimAssessments: [
+          {
+            claim_id: "claim-1",
+            claim: "Unbacked claim",
+            source_id: "pool-1",
+            citation_number: 1,
+            status: "insufficient_evidence",
+            reason: "Excerpt does not mention the claim.",
+            corroborated: false,
+          },
+        ],
+      })
+
+      expect(screen.getByTestId("source-verification-pill").textContent).toContain("Insufficient evidence")
+      expect(screen.getByText(/Excerpt does not mention the claim\./)).toBeDefined()
+    })
+
+    it("matches the displayed reason to the assessment status that determines the source badge", () => {
+      renderRun({
+        sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+        summary: {
+          agentCount: 2,
+          providers: null,
+          debateRounds: 1,
+          tokens: null,
+          elapsedSeconds: 4,
+          modelFamilies: null,
+          familyCount: 2,
+          resolvedDisagreementCount: 0,
+          verification: {
+            sources_cited: 1,
+            sources_verified: 1,
+            claims_supported: 1,
+            claims_insufficient: 1,
+            claims_corroborated: 0,
+          },
+        },
+        claimAssessments: [
+          {
+            claim_id: "claim-1",
+            claim: "Unbacked detail",
+            source_id: "pool-1",
+            citation_number: 1,
+            status: "insufficient_evidence",
+            reason: "Excerpt does not mention the secondary detail.",
+            corroborated: false,
+          },
+          {
+            claim_id: "claim-2",
+            claim: "Core claim",
+            source_id: "pool-1",
+            citation_number: 1,
+            status: "supported",
+            reason: "Alpha directly confirms the core claim.",
+            corroborated: false,
+          },
+        ],
+      })
+
+      expect(screen.getByText("Supported")).toBeDefined()
+      expect(screen.getByText(/Alpha directly confirms the core claim\./)).toBeDefined()
+      expect(screen.queryByText(/Excerpt does not mention the secondary detail\./)).toBeNull()
+    })
+
+    it("shows Contradicted with its reason when one source has both supported and contradicted claims", () => {
+      renderRun({
+        sources: [{ id: "s1", url: "https://alpha.example/doc", title: "Alpha" }],
+        summary: {
+          agentCount: 2,
+          providers: null,
+          debateRounds: 1,
+          tokens: null,
+          elapsedSeconds: 4,
+          modelFamilies: null,
+          familyCount: 2,
+          resolvedDisagreementCount: 0,
+          verification: {
+            sources_cited: 1,
+            sources_verified: 1,
+            sources_contradicted: 1,
+            claims_supported: 1,
+            claims_contradicted: 1,
+            claims_corroborated: 0,
+          },
+        },
+        claimAssessments: [
+          {
+            claim_id: "claim-1",
+            claim: "Supported claim",
+            source_id: "pool-1",
+            citation_number: 1,
+            status: "supported",
+            reason: "Alpha confirms the first claim.",
+            corroborated: false,
+          },
+          {
+            claim_id: "claim-2",
+            claim: "Contradicted claim",
+            source_id: "pool-1",
+            citation_number: 1,
+            status: "contradicted",
+            reason: "Alpha contradicts the second claim.",
+            corroborated: false,
+          },
+        ],
+      })
+
+      expect(screen.getByText("Contradicted")).toBeDefined()
+      expect(screen.getByText(/Alpha contradicts the second claim\./)).toBeDefined()
+      expect(screen.queryByText(/Alpha confirms the first claim\./)).toBeNull()
+    })
+  })
 })

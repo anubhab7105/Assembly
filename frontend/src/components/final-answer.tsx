@@ -13,6 +13,7 @@ import { useToast } from "@/components/ui/toast"
 import { useComfort } from "@/components/cinematic/comfort"
 import { ExternalLink } from "@/components/external-link"
 import { ExecutionState } from "@/hooks/use-execution"
+import { summarizeEvidenceState, type ClaimAssessmentStatus } from "@/lib/events"
 import "katex/dist/katex.min.css"
 import "highlight.js/styles/github-dark.css"
 
@@ -248,6 +249,36 @@ export function FinalAnswer({ state, runId, onCitationClick }: FinalAnswerProps)
       state.summary?.verification?.disagreements_resolved ??
       null
     : resolvedCount
+  const evidenceSummary = summarizeEvidenceState(
+    state.summary?.verification,
+    state.claimAssessments,
+    state.sources.length,
+  )
+  const claimAssessments = state.claimAssessments ?? []
+  const assessmentStatusLabel = (status: ClaimAssessmentStatus): string => {
+    switch (status) {
+      case "supported":
+        return "Supported"
+      case "contradicted":
+        return "Contradicted"
+      case "insufficient_evidence":
+        return "Insufficient evidence"
+      default:
+        return "Not assessed"
+    }
+  }
+  const assessmentStatusClass = (status: ClaimAssessmentStatus): string => {
+    switch (status) {
+      case "supported":
+        return "text-success"
+      case "contradicted":
+        return "text-danger"
+      case "insufficient_evidence":
+        return "text-warning"
+      default:
+        return "text-muted-foreground"
+    }
+  }
 
   const handleCitationNavigation = (
     event: React.MouseEvent<HTMLAnchorElement>,
@@ -312,6 +343,16 @@ export function FinalAnswer({ state, runId, onCitationClick }: FinalAnswerProps)
                   : "Degraded mode"}
               </span>
             )}
+            {evidenceSummary.tone === "contradicted" && (
+              <span
+                data-testid="evidence-contradiction-chip"
+                title={evidenceSummary.detail}
+                className="inline-flex items-center gap-1.5 rounded-full border border-danger/30 bg-danger/15 px-2.5 py-1 text-xs font-semibold text-danger"
+              >
+                <ShieldAlert className="size-3.5" aria-hidden />
+                {evidenceSummary.shortLabel}
+              </span>
+            )}
             <span className="cin-chip">
               <CheckCircle2 className="size-3.5" aria-hidden />
               {resolvedDisagreementCount === null
@@ -358,6 +399,53 @@ export function FinalAnswer({ state, runId, onCitationClick }: FinalAnswerProps)
                 : `${resolvedDisagreementCount} resolved`}
             </p>
           </div>
+          <div data-testid="evidence-verification-summary">
+            <p>Evidence Verification</p>
+            <p
+              className={
+                evidenceSummary.tone === "contradicted"
+                  ? "text-danger"
+                  : evidenceSummary.tone === "supported"
+                    ? "text-success"
+                    : evidenceSummary.tone === "insufficient"
+                      ? "text-warning"
+                      : undefined
+              }
+            >
+              {evidenceSummary.shortLabel}
+            </p>
+            <p className="mt-1 text-xs font-normal text-muted-foreground">
+              {evidenceSummary.detail}
+            </p>
+          </div>
+          {claimAssessments.length > 0 && (
+            <div className="col-span-full border-t border-white/10 pt-3" data-testid="claim-assessments-list">
+              <p className="mb-2">
+                {evidenceSummary.totalAssessments > claimAssessments.length
+                  ? `Claim Checks (showing ${claimAssessments.length} of ${evidenceSummary.totalAssessments})`
+                  : `Claim Checks (${claimAssessments.length})`}
+              </p>
+              <ul className="space-y-1.5 text-xs">
+                {claimAssessments.map((item, idx) => (
+                  <li key={`${item.claim_id}-${item.source_id}-${idx}`} className="flex flex-wrap items-baseline gap-1.5">
+                    <span className={`font-semibold ${assessmentStatusClass(item.status)}`}>
+                      {assessmentStatusLabel(item.status)}
+                    </span>
+                    {item.corroborated && (
+                      <span className="rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-semibold text-success">
+                        Corroborated
+                      </span>
+                    )}
+                    {item.citation_number !== null && item.citation_number !== undefined && (
+                      <span className="text-muted-foreground">[{item.citation_number}]</span>
+                    )}
+                    {item.claim && <span className="text-foreground">{item.claim}</span>}
+                    {item.reason && <span className="text-muted-foreground">— {item.reason}</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
 

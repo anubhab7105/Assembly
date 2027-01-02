@@ -345,4 +345,128 @@ describe("FinalAnswer Markdown sanitization", () => {
     expect(clicks).toEqual([1])
   })
 
+  it("displays contradiction warning chip and per-claim verification drawer details", () => {
+    const state = makeState("Moderate")
+    state.sources = [
+      { id: "s1", url: "https://alpha.example/a", title: "Alpha Source" },
+      { id: "s2", url: "https://beta.example/b", title: "Beta Source" },
+    ]
+    state.summary = {
+      agentCount: 3,
+      providers: ["groq"],
+      debateRounds: 1,
+      tokens: 150,
+      elapsedSeconds: 8,
+      modelFamilies: ["llama", "gemini"],
+      familyCount: 2,
+      resolvedDisagreementCount: 1,
+      verification: {
+        agents: 3,
+        families: 2,
+        rounds: 1,
+        disagreements_resolved: 1,
+        sources_cited: 2,
+        sources_verified: 1,
+        sources_contradicted: 1,
+        claims_supported: 1,
+        claims_contradicted: 1,
+        claims_corroborated: 0,
+      },
+    }
+    state.claimAssessments = [
+      {
+        claim_id: "claim-1",
+        claim: "Supported claim",
+        source_id: "pool-1",
+        citation_number: 1,
+        status: "supported",
+        reason: "Alpha confirms.",
+        corroborated: false,
+      },
+      {
+        claim_id: "claim-2",
+        claim: "Contested claim",
+        source_id: "pool-2",
+        citation_number: 2,
+        status: "contradicted",
+        reason: "Beta directly contradicts.",
+        corroborated: false,
+      },
+    ]
+
+    render(<FinalAnswer state={state} />)
+    expect(screen.getByTestId("evidence-contradiction-chip").textContent).toContain("Contradicted (1)")
+
+    fireEvent.click(screen.getByTestId("confidence-label"))
+    expect(screen.getByTestId("evidence-verification-summary").textContent).toContain("Contradicted (1)")
+    expect(screen.getByTestId("evidence-verification-summary").textContent).toContain("1/2 cited supported")
+    const list = screen.getByTestId("claim-assessments-list")
+    expect(list.textContent).toContain("Supported claim")
+    expect(list.textContent).toContain("Contested claim")
+    expect(list.textContent).toContain("Beta directly contradicts.")
+  })
+
+  it("shows Not assessed in verification drawer for legacy cited runs without assessments", () => {
+    const state = makeState("High")
+    state.sources = [{ id: "s1", url: "https://old.example/a", title: "Legacy Source", verified: true }]
+    state.summary = {
+      agentCount: 2,
+      providers: null,
+      debateRounds: 1,
+      tokens: null,
+      elapsedSeconds: 5,
+      modelFamilies: null,
+      familyCount: 2,
+      resolvedDisagreementCount: 0,
+      verification: { agents: 2, sources_verified: 0 },
+    }
+
+    render(<FinalAnswer state={state} />)
+    expect(screen.queryByTestId("evidence-contradiction-chip")).toBeNull()
+    fireEvent.click(screen.getByTestId("confidence-label"))
+    expect(screen.getByTestId("evidence-verification-summary").textContent).toContain("Not assessed")
+    expect(screen.queryByTestId("claim-assessments-list")).toBeNull()
+  })
+
+  it("discloses omitted claim assessments when aggregate total exceeds displayed rows", () => {
+    const state = makeState("Moderate")
+    state.sources = [{ id: "s1", url: "https://alpha.example/a", title: "Alpha Source" }]
+    state.summary = {
+      agentCount: 2,
+      providers: null,
+      debateRounds: 1,
+      tokens: null,
+      elapsedSeconds: 5,
+      modelFamilies: null,
+      familyCount: 2,
+      resolvedDisagreementCount: 0,
+      verification: {
+        sources_cited: 1,
+        sources_verified: 1,
+        sources_contradicted: 1,
+        claims_supported: 1,
+        claims_contradicted: 1,
+        claims_not_assessed: 1,
+      },
+    }
+    state.claimAssessments = [
+      {
+        claim_id: "claim-1",
+        claim: "Visible supported claim",
+        source_id: "pool-1",
+        citation_number: 1,
+        status: "supported",
+        reason: "Confirmed by source.",
+        corroborated: false,
+      },
+    ]
+
+    render(<FinalAnswer state={state} />)
+    expect(screen.getByTestId("evidence-contradiction-chip").textContent).toContain("Contradicted (1)")
+    fireEvent.click(screen.getByTestId("confidence-label"))
+    expect(screen.getByTestId("claim-assessments-list").textContent).toContain(
+      "Claim Checks (showing 1 of 3)",
+    )
+  })
+
 })

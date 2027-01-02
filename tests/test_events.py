@@ -687,3 +687,69 @@ def test_openapi_exposes_event_models(monkeypatch) -> None:
     assert "/api/executions/{execution_id}/events" in body["paths"]
     assert "ProgressEvent" in body["components"]["schemas"]
     assert "EventListResponse" in body["components"]["schemas"]
+
+
+def test_execution_completed_claim_assessments_contract() -> None:
+    recorder = EventRecorder("exec-claim-assessments")
+    wire = recorder.emit(
+        ProgressEventType.EXECUTION_COMPLETED,
+        {
+            **_minimal_payload(ProgressEventType.EXECUTION_COMPLETED),
+            "verification": {
+                "sources_cited": 2,
+                "sources_verified": 1,
+                "sources_contradicted": 1,
+                "claims_supported": 1,
+                "claims_contradicted": 1,
+                "claims_insufficient": 0,
+                "claims_not_assessed": 0,
+                "claims_corroborated": 0,
+            },
+            "claim_assessments": [
+                {
+                    "claim_id": "claim-1",
+                    "claim": "Water boils at 100C at 1 atm.",
+                    "source_id": "pool-1",
+                    "citation_number": 1,
+                    "status": "supported",
+                    "reason": "Confirmed by source text.",
+                    "corroborated": False,
+                },
+                {
+                    "claim_id": "claim-2",
+                    "claim": "Boiling point is 50C at 1 atm.",
+                    "source_id": "pool-2",
+                    "citation_number": 2,
+                    "status": "contradicted",
+                    "reason": "Source reports 100C, not 50C.",
+                    "corroborated": False,
+                },
+            ],
+        },
+    )
+    assert len(wire["data"]["claim_assessments"]) == 2
+    assert wire["data"]["claim_assessments"][1]["status"] == "contradicted"
+
+    # Legacy payloads omitting claim_assessments still validate with [].
+    legacy = recorder.emit(
+        ProgressEventType.EXECUTION_COMPLETED,
+        _minimal_payload(ProgressEventType.EXECUTION_COMPLETED),
+    )
+    assert legacy["data"]["claim_assessments"] == []
+
+    # Invalid assessment status is rejected strictly.
+    with pytest.raises(ValidationError):
+        recorder.emit(
+            ProgressEventType.EXECUTION_COMPLETED,
+            {
+                **_minimal_payload(ProgressEventType.EXECUTION_COMPLETED),
+                "claim_assessments": [
+                    {
+                        "claim_id": "claim-1",
+                        "claim": "Test",
+                        "source_id": "pool-1",
+                        "status": "verified",
+                    }
+                ],
+            },
+        )

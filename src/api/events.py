@@ -217,6 +217,21 @@ class SynthesisStartedPayload(_Strict):
     """No payload per §8 (\"none\"); the event itself is the signal."""
 
 
+class ClaimAssessmentPayload(_Strict):
+    claim_id: str = Field(min_length=1, max_length=64)
+    claim: str = Field(default="", max_length=500)
+    source_id: str = Field(min_length=1, max_length=64)
+    citation_number: int | None = Field(default=None, ge=1)
+    status: Literal[
+        "not_assessed",
+        "insufficient_evidence",
+        "supported",
+        "contradicted",
+    ] = "not_assessed"
+    reason: str = Field(default="", max_length=200)
+    corroborated: bool = False
+
+
 class ExecutionCompletedPayload(_Strict):
     status: str = Field(default="completed", pattern="^(completed|failed)$")
     answer: str = ""
@@ -230,6 +245,7 @@ class ExecutionCompletedPayload(_Strict):
     elapsed_seconds: float = Field(default=0.0, ge=0.0)
     resolved_disagreement_count: int | None = Field(default=None, ge=0)
     verification: dict = Field(default_factory=dict)
+    claim_assessments: list[ClaimAssessmentPayload] = Field(default_factory=list)
     # [] means no critique round ran; None means not recorded.
     critique_activity: list[CritiqueActivityPayload] | None = None
     degraded: bool = False
