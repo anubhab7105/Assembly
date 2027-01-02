@@ -1,3 +1,14 @@
+
+## 2027-01-02 - Issue #222: align attachment limits and privacy disclosures
+
+- **Attachment limits**: Distinguished the chat composer limits (5 files, 256 KiB per file, 384 KiB combined) from the shared validator and backend limits (100 files, 10 MiB per file, 50 MiB combined).
+- **Documentation and privacy**: Aligned attachment documentation, Settings privacy notices, and public privacy disclosures with the existing implementation. Clarified UTF-8 text-only support, the 24,000-character formatted prompt-context limit, truncation, backend processing, model-provider data handling, and browser history metadata retention.
+- **Regression coverage**: Updated existing test expectations and added five assertions covering the revised attachment and privacy wording.
+- **Review follow-up**: Addressed CodeRabbit findings, corrected the distinction between composer and backend limits, updated the privacy policy revision date, and escaped an apostrophe in the privacy notice. Verified that the existing chat composer warning messages match their validation constants.
+- **Validation**: Initial targeted frontend tests passed (100/100). Follow-up regression tests passed (24/24), along with TypeScript validation, production build, static page generation (18/18), and Git whitespace checks. The broader frontend suite reported 700 passing tests, one assertion failure and one suite initialization failure; both failures were reproduced on unchanged upstream commit 55added.
+- **Scope**: No changes to runtime attachment validation logic, supported formats, backend behaviour, or dependencies. A real-provider end-to-end run was not performed because this contribution concerns documentation, disclosure wording, and corresponding regression coverage.
+- **Codex review follow-up (PR #261)**: Added this progress entry to satisfy the Definition of Done in AGENTS.md.
+
 ## 2027-01-01 — Issue #93: desktop keys in Windows Credential Manager
 
 - **Backend (`src/core/keystore.py`, `src/api/keys.py`, `src/api/request_context.py`)**: a desktop preflight or run without keys reads the saved ones from the OS keyring. The Tavily key can be saved too, and `use_saved_search_key` asks for it. Keyring writes share one lock. A keyring that can't be read or written is a 503.
@@ -25,6 +36,7 @@
 - **Readiness (`frontend/src/lib/diversity-gate.ts`, `frontend/src/components/model-picker.tsx`)**: Chat and the model picker count the usable families with the same function now. Accepted providers can be selected, and they still read as stale.
 - **History (`frontend/src/lib/storage.ts`, `frontend/src/hooks/use-execution.ts`, `frontend/src/components/process-sidebar.tsx`)**: a run that used old limits keeps the providers and dates, also through export and import.
 - **Validation**: lint, TypeScript, the production build, both audit gates and the CSP, desktop packaging and public-site checks pass. So do `npm test` (465 tests), the other Vitest suites in `ci.yml` (224 tests) and all 79 Playwright tests in Chromium. `frontend/tests/stale-quota.spec.ts` (8 tests) also passes in Firefox and WebKit. `ruff`, the event schema check and 1231 backend tests pass. The 2 tests in `tests/test_exe.py` fail here, because they need the built desktop app. The page was also tried against the real backend with the current `models.yaml`, and only the provider answers were fake. There was no run with real provider keys, because none were available.
+
 
 ## 2026-12-30 — Issue #224: PRD and maintainer guidance match the local-first workflow
 

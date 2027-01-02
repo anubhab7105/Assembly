@@ -9,7 +9,7 @@ export const metadata = publicPageMetadata(
 
 export default function PrivacyPage() {
   return (
-    <LegalPageLayout title="Privacy Policy" lastUpdated="December 26, 2026">
+    <LegalPageLayout title="Privacy Policy" lastUpdated="December 31, 2026">
       <section className="space-y-4">
         <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground border-b border-border/30 pb-3">
           The short version
@@ -110,7 +110,7 @@ export default function PrivacyPage() {
           File attachments
         </h2>
         <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
-          The current chat composer accepts up to five text/source files, with a maximum of 256 KiB per file and 384 KiB combined. It supports text and source/configuration formats; PDF, DOCX, images, and OCR are not supported by this composer. Attachment contents are sent to the configured Assembly backend during the active investigation and may be included in selected model-provider requests. Browser history retains attachment filename, media type, and size metadata, not the file body.
+          The current chat composer accepts up to five supported UTF-8 text files per investigation, with a 256 KiB per-file limit and a 384 KiB combined limit. The shared frontend attachment validator and backend have separate, larger limits of 100 files per investigation, with a 10 MiB per-file limit and a 50 MiB combined limit. Frontend validation provides early feedback; server-side validation is authoritative. The supported extensions are text and source/configuration formats; PDF, DOCX, images, and OCR are not supported by this composer. Attachment contents are sent to the configured Assembly backend and processed in memory for the active run. The formatted attachment prompt context is limited to 24,000 characters, including context wrappers, and may be truncated. Relevant attachment text may be included in selected model-provider requests, subject to those providers&apos; data-handling policies. Browser history stores attachment filename, media type, and size metadata, not the file body. Saved investigation answers and other saved run details, including disagreement descriptions and the activity feed, may contain excerpts or other information derived from attachments.
         </p>
       </section>
 

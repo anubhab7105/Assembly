@@ -18,7 +18,7 @@ The local FastAPI service and the deployed stateless APP_MODE=web backend proces
 
 Investigation history, settings, usage data, and the privacy acknowledgment are stored in this browser using IndexedDB with a localStorage fallback. Browser history and settings are not encrypted by Assembly. You can export history where the UI offers export, delete saved history and keys in the app, or clear browser site data. Clearing site data can permanently remove browser-held records; browser storage is not a cross-device backup.
 
-The current chat composer accepts up to five text/source files, with a 256 KiB limit per file and 384 KiB total per investigation. The supported extensions are text and source/configuration formats; PDF, DOCX, images, and OCR are not supported by this composer. Attachment contents are sent to the configured Assembly backend for the active run and may be included in selected model-provider requests. Browser history stores attachment filename, media type, and size metadata, not the file body.
+The current chat composer accepts up to five supported UTF-8 text files per investigation, with a 256 KiB per-file limit and a 384 KiB combined limit. The shared frontend attachment validator and backend have separate, larger limits of 100 files per investigation, with a 10 MiB per-file limit and a 50 MiB combined limit. Frontend validation provides early feedback; server-side validation is authoritative. The supported extensions are text and source/configuration formats; PDF, DOCX, images, and OCR are not supported by this composer. Attachment contents are sent to the configured Assembly backend and processed in memory for the active run. The formatted attachment prompt context is limited to 24,000 characters, including context wrappers, and may be truncated. Relevant attachment text may be included in selected model-provider requests, subject to those providers' data-handling policies. Browser history stores attachment filename, media type, and size metadata, not the file body. Saved investigation answers and other saved run details, including disagreement descriptions and the activity feed, may contain excerpts or other information derived from attachments.
 
 Assembly does not require user registration or an Assembly account. Local browser storage is controlled by this browser profile and may be cleared by browser settings, privacy tools, or device policies.
 
@@ -36,6 +36,7 @@ The Tauri desktop shell is experimental and is not a released or independently s
 When local development or desktop execution endpoints are used, requests go to the local FastAPI backend over loopback. In the desktop app, Settings saves provider keys in Windows Credential Manager, not in browser/WebView storage. The local backend reads them there for checks and runs, and the page only learns which providers have a key.
 
 Desktop/development execution-history routes can store execution records in local SQLite when those routes are used. That database is not encrypted at rest by Assembly. The history and settings of the desktop app are in separate WebView storage.
+Local execution-history records, including saved investigation answers, disagreements, and activity-feed entries, may contain excerpts or other information derived from attachments.
 
 When the Researcher role performs a search, the full investigation question may be sent to providers used by the search router: Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo. Research is conditional and can return no external sources. Selected model providers receive the prompts, context, and supported attachment contents needed for inference.
 
@@ -101,9 +102,4 @@ search providers, or hosting infrastructure. If cleanup of legacy ciphertext fai
 
 ## File attachments
 
-The current chat composer accepts up to five UTF-8 text/source/config files,
-limited to 256 KiB each and 384 KiB combined. PDF, DOCX, images, and OCR are not
-supported by this composer. Attachment contents are sent to the configured
-Assembly backend during the active run and may be forwarded to selected model
-providers as part of inference requests. Browser history retains only
-sanitized filename, media type, and size metadata, not attachment contents.
+The current chat composer accepts up to five supported UTF-8 text files per investigation, with a 256 KiB per-file limit and a 384 KiB combined limit. The shared frontend attachment validator and backend have separate, larger limits of 100 files per investigation, with a 10 MiB per-file limit and a 50 MiB combined limit. Frontend validation provides early feedback; server-side validation is authoritative. The supported extensions are text and source/configuration formats; PDF, DOCX, images, and OCR are not supported by this composer. Attachment contents are sent to the configured Assembly backend and processed in memory for the active run. The formatted attachment prompt context is limited to 24,000 characters, including context wrappers, and may be truncated. Relevant attachment text may be included in selected model-provider requests, subject to those providers' data-handling policies. Browser history stores attachment filename, media type, and size metadata, not the file body. Saved investigation answers and other saved run details, including disagreement descriptions and the activity feed, may contain excerpts or other information derived from attachments.
