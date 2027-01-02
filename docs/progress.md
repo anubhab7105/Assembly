@@ -1908,3 +1908,10 @@ Final composition records unassessed claim/source pairs and preserves citation n
 - Updated both nested lockfile copies and their compatible transitive dependencies: @isaacs/nonrecursive-glob-match 1.1.13 and brace-expansion 5.1.6.
 - Extended the audit regression test to assert the patched package and transitive lockfile versions.
 - Verification is delegated to pull-request CI, which runs npm ci --legacy-peer-deps, npm run audit:high, and npm run audit:test.
+
+## 2027-01-02 — Add Shraoshi Basak as an Assembly maintainer
+
+- Added Shraoshi Basak after Piyush Barua in the global footer, with links to her supplied portfolio and GitHub profile.
+- Added a three-person maintainer roster to the root README and recorded the attribution decision in docs/decisions.md.
+- Verified that shraoshi-2006 already has write permission on the repository; no collaborator-permission changes were made.
+- **Verification:** Reviewed the exact source changes and their target links. Local frontend lint, TypeScript, tests, and production build were not run in this API-only edit; pull-request CI is required before merge. The production website will update when the PR is merged and the Vercel deployment completes.
