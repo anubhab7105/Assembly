@@ -22,6 +22,9 @@ Actions workflow.
 - [Attachments](attachments.md) — supported text attachment behaviour and limits.
 - [Tech stack notes](TECH_STACK.md) — implementation choices; contains historical design recommendations.
 - [Project notes](project.md) — current architecture summary plus the historical Phase-1 log.
+- [Research behaviour](research-behavior.md) — research gate and failure handling.
+- [Research citation testing](RESEARCH_CITATION_TESTING.md) — offline provenance test contract and its limits.
+- [Documentation drift](doc-drift.md) — current open and resolved discrepancies, with issue and PR status as checked on 2027-01-01.
 
 ## Runbooks and procedures
 
@@ -46,18 +49,19 @@ behaviour.
 - [Early-finish analysis](early-finish-analysis.md) — point-in-time analysis.
 - [Fix backlog](fix-backlog.md) — undated task list; several items are now implemented.
 - [PRD gap report](prd-gap-report.md) — earlier gap analysis; recheck before relying on it.
-- [Documentation drift](doc-drift.md) — open/resolved drift tracker, rechecked 2026-12-17 (#16 resolved 2026-12-01; #82 encryption wording superseded by PR #156, aligned in #199).
+- [Legacy authentication table retirement](legacy-auth-table-retirement.md) — point-in-time safety review; no destructive migration was approved by that review.
+- [Provider quota metadata audit (2026-12-06)](quota-metadata-audit-2026-12-06.md) — dated evidence; check current provider dashboards and `models.yaml` before relying on limits.
 
 ## Demo material
 
 - [Demo script](demo-script.md) — narration and timing.
 - [Slides outline](slides-outline.md) — slide content; benchmark numbers are placeholders until [#18](https://github.com/anubhab7105/Assembly/issues/18) lands.
-- [Research behaviour](research-behavior.md) — research and citation expectations.
-- [Research citation testing](RESEARCH_CITATION_TESTING.md) — in-memory fixture tests for citation handling.
 
 ## Documentation status
 
 Not every table or recommendation in older design documents is a statement about
 the currently implemented product. Provider model IDs and quotas change
-frequently and must be checked before use. Items owned by another issue are
-listed in [doc-drift.md](doc-drift.md) rather than silently deleted.
+frequently and must be checked before use. The [drift tracker](doc-drift.md)
+was rechecked on 2027-01-01. It records open discrepancies and marks corrections
+resolved only after their documentation changes have merged and been checked
+against the implementation.

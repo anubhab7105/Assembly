@@ -1,20 +1,33 @@
-# Documentation drift (rechecked 2026-12-17; #16 resolved, #199 aligned)
+# Documentation drift (rechecked 2027-01-01)
 
 Statements in tracked documentation that contradict the current code or the
-current PRD ([`docs/PRD.md`](PRD.md), v1.4, 2026-11-28). Re-verified against
-`src/`, `frontend/`, and `bench/` at this date: there is no `src/api/auth.py`,
-no `src/core/security.py`, no `get_current_user`, and no `User` table; web runs
-are stateless SSE in `src/api/run.py`.
+current PRD ([`docs/PRD.md`](PRD.md), v1.4). The 2027-01-01 review checked the
+focused issues and PRs below against the current tree, including attachment
+limits, security and deployment guidance, event and family gates, CI and
+frontend requirements. Web runs remain stateless SSE in `src/api/run.py`.
 
 Each entry stays listed until the source is actually corrected. Items owned by
 another issue are listed separately so they are not silently dropped or
 duplicated.
 
+## Open — Markdown sweep
+
+| Owner | Discrepancy in current main | Correction status |
+|---|---|---|
+| [#222](https://github.com/anubhab7105/Assembly/issues/222) | `attachments.md`, `privacy.md`, `architecture.md` and the Settings privacy notice still describe 5 files / 256 KiB / 384 KiB. Frontend and backend enforce 100 files, 10 MiB each and 50 MiB combined; prompt context is separately capped at 24,000 characters. | [PR #261](https://github.com/anubhab7105/Assembly/pull/261) open. Keep open until merged and wording rechecked. |
+| [#225](https://github.com/anubhab7105/Assembly/issues/225) | `WORKFLOW.md` omits lifecycle/round events and says to continue with one family. `src/api/events.py` defines the event contract; `src/providers/router.py` blocks below two families, warns at two and is OK at three. | [PR #249](https://github.com/anubhab7105/Assembly/pull/249) open. Keep open until merged and checked. |
+| [#226](https://github.com/anubhab7105/Assembly/issues/226) | The root README still lists closed #70–#75 as starter tasks. Contributor CI summaries and Node prerequisites differ from `.github/workflows/ci.yml` and the locked frontend tools. CI uses Node 22; the locked Vitest requires Node 22.12+ on the 22 line (Next alone requires 20.9+). | [PR #248](https://github.com/anubhab7105/Assembly/pull/248) open. Keep open until merged and checked. |
+
+## Resolved — Markdown sweep (2027-01-01)
+
+- **[#223](https://github.com/anubhab7105/Assembly/issues/223), [PR #231](https://github.com/anubhab7105/Assembly/pull/231) merged.** The threat model now marks the stdout/URL token exposure as mitigated while retaining local memory-access risk. Demo and slide wording distinguishes the Settings vault from the desktop keyring endpoint. The demo weights match `src/core/config.py` (0.30 / 0.20 / 0.25 / 0.15 / 0.10). The current vault supports an optional passphrase.
+- **[#224](https://github.com/anubhab7105/Assembly/issues/224), [PR #255](https://github.com/anubhab7105/Assembly/pull/255) merged.** The PRD and `AGENTS.md` distinguish the public introduction, supported local workspace, optional stateless web backend and experimental desktop shell. The PRD labels superseded key-vault history and distinguishes local SQLite from web mode. `csp.md` uses the canonical origin from `frontend/src/lib/public-site.ts` and distinguishes SSE from desktop/dev WebSockets.
+
 ## Open — owned by #18 (benchmark)
 
 - `docs/PRD.md:101` (§7.1) and `docs/WORKFLOW.md:104` (§4) — per-tier call bands are still estimates ("to be measured" / "replace with measured numbers"). A small real pilot now exists in `bench/results/` (`graded_pilot-*.csv`: 10 + 5 + 1 rows, all recorded live with `verification_status=verified`), but it is not the 30–50 question benchmark the PRD targets, `bench/pilot_questions.jsonl` still carries `NEEDS HUMAN VERIFICATION` markers, and `bench/results/pilot-assembly.jsonl` records errors on all five runs. Keep the "estimated" labels until #18 lands a full graded benchmark. Do not describe the pilot as a benchmark result.
 
-## Resolved in this PR
+## Previously resolved — historical sweep
 
 - **#82 encryption wording (historical — superseded by [PR #156](https://github.com/anubhab7105/Assembly/pull/156), aligned in #199).**
   On 2026-12-01, docs and UI were updated for the earlier #82 passphrase-derived
@@ -63,12 +76,11 @@ duplicated.
   history behind their banners.
 - `bench/results/demo/` is synthetic by design and already labelled.
 
-## Known gaps in this file
+## Historical verification limits
 
 - External `http(s)` links were not fetched; only relative links were checked.
-- GitHub issue status for #16, #18, #19, #82, #85, #92, #93 cannot be verified
-  from the repository. Ownership labels here follow the issue scope, not a live
-  issue lookup.
+- Earlier reviews could not verify GitHub issue status from the repository
+  alone. The 2027-01-01 review checked the focused issues and PRs listed above.
 
 ## Resolved — public copy, privacy, and local-first product (2026-12-01; key-storage wording superseded by PR #156)
 
