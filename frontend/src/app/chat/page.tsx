@@ -30,7 +30,7 @@ import {
   type CritiqueActivity,
 } from "@/lib/run-metrics"
 import { requiresCapacityConfirmation } from "@/lib/capacity-confirmation"
-import { storage, type HistoryRecord, type HistoryTeamMember } from "@/lib/storage"
+import { persistUsageWithRetry, storage, type HistoryRecord, type HistoryTeamMember } from "@/lib/storage"
 import { liveRun } from "@/lib/live-run"
 import { env } from "@/lib/env"
 import { ServerStatusBanner } from "@/components/server-status-banner"
@@ -197,6 +197,7 @@ function ChatWorkspaceContent() {
   const [sessionId, setSessionId] = useState<string>(() => makeSessionId())
   const [sessionTurns, setSessionTurns] = useState<SessionTurnRecord[]>([])
   const [liveStates, setLiveStates] = useState<Record<string, ExecutionState>>({})
+  const [delayedRunWarnings, setDelayedRunWarnings] = useState<Record<string, ActivityFeedEntry[]>>({})
   const [selectedRunId, setSelectedRunId] = useState<string | null>(urlRunId)
   const sessionTurnsRef = useRef<SessionTurnRecord[]>(sessionTurns)
   useEffect(() => {
@@ -207,6 +208,7 @@ function ChatWorkspaceContent() {
     liveStatesRef.current = liveStates
   }, [liveStates])
   const launchGenerationRef = useRef(0)
+  const activeRunIdRef = useRef<string | null>(null)
   const citationNonceRef = useRef(0)
   const [citationRequest, setCitationRequest] = useState<CitationScrollRequest | null>(null)
 
@@ -258,9 +260,11 @@ function ChatWorkspaceContent() {
   useEffect(() => {
     const handleNewChat = () => {
       launchGenerationRef.current += 1
+      activeRunIdRef.current = null
       setSessionId(makeSessionId())
       setSessionTurns([])
       setLiveStates({})
+      setDelayedRunWarnings({})
       setSelectedRunId(null)
       setCitationRequest(null)
       setQuestion("")
@@ -285,6 +289,12 @@ function ChatWorkspaceContent() {
       sessionTurnsRef.current = remaining
       setSessionTurns(remaining)
       setLiveStates((prev) => {
+        if (!(deletedId in prev)) return prev
+        const next = { ...prev }
+        delete next[deletedId]
+        return next
+      })
+      setDelayedRunWarnings((prev) => {
         if (!(deletedId in prev)) return prev
         const next = { ...prev }
         delete next[deletedId]
@@ -722,6 +732,24 @@ function ChatWorkspaceContent() {
         type,
       }, ...feed].slice(0, 50)
     }
+    const appendDelayedRunWarning = (message: string, ts?: unknown) => {
+      feedSeq += 1
+      const entry: ActivityFeedEntry = {
+        id: `delayed-warning-${feedSeq}`,
+        timestamp: typeof ts === "string" ? ts : new Date().toISOString(),
+        message,
+        type: "warning",
+      }
+      feed = [entry, ...feed].slice(0, 50)
+      // Store separately by run ID so warnings survive liveStates rebuilds and renderedRuns merges.
+      setDelayedRunWarnings((prev) => ({
+        ...prev,
+        [runId]: [entry, ...(prev[runId] ?? [])].slice(0, 50),
+      }))
+      void storage.appendHistoryFeedEntry?.(runId, entry).catch(() => {
+        // Best-effort history timeline update; do not leave an unhandled rejection.
+      })
+    }
     let streamStarted = false
     let actualTier = minutes
     let runStartedAt = Date.now()
@@ -733,6 +761,7 @@ function ChatWorkspaceContent() {
       setAcceptedQuota((current) => (current === acceptedQuota ? NOTHING_ACCEPTED : current))
     }
     const runId = `local-${Date.now()}`
+    activeRunIdRef.current = runId
     const activeSessionId = sessionId
     const questionForRun =
       question.trim() ||
@@ -1030,7 +1059,19 @@ function ChatWorkspaceContent() {
             })
           }
           if (event.event_type === "run.finished" && Array.isArray(event.usage)) {
-            void storage.setUsage(event.usage as UsageEntry[]).catch(() => {})
+            const returnedUsage = event.usage as UsageEntry[]
+            const runDelta = returnedUsage.slice(usage.length)
+            void persistUsageWithRetry(storage, runDelta, {
+              onFailure: () => {
+                const usageWarning = "Usage totals couldn't be saved on this device."
+                appendDelayedRunWarning(usageWarning, event.timestamp)
+                if (isCurrentLaunch() && activeRunIdRef.current === runId) {
+                  setStatus((current) =>
+                    current?.type === "error" ? current : makeChatStatus(usageWarning, "warning"),
+                  )
+                }
+              },
+            })
           }
         },
       )
@@ -1289,12 +1330,30 @@ function ChatWorkspaceContent() {
 
   const vaultLocked = vaultStatus === "locked" || vaultStatus === "legacy"
   const hasSession = sessionTurns.length > 0
-  const renderedRuns: ProcessRunEntry[] = sessionTurns.map((turn) => ({
-    runId: turn.runId,
-    question: turn.question,
-    createdAt: turn.createdAt,
-    state: liveStates[turn.runId] ?? turn.persistedState,
-  }))
+  const renderedRuns: ProcessRunEntry[] = sessionTurns.map((turn) => {
+    const baseState = liveStates[turn.runId] ?? turn.persistedState
+    const extraWarnings = delayedRunWarnings[turn.runId]
+    if (!extraWarnings?.length) {
+      return {
+        runId: turn.runId,
+        question: turn.question,
+        createdAt: turn.createdAt,
+        state: baseState,
+      }
+    }
+    const existingFeed = baseState.feed ?? []
+    const missing = extraWarnings.filter(
+      (entry) => !existingFeed.some((item) => item.id === entry.id && item.message === entry.message),
+    )
+    return {
+      runId: turn.runId,
+      question: turn.question,
+      createdAt: turn.createdAt,
+      state: missing.length > 0
+        ? { ...baseState, feed: [...missing, ...existingFeed].slice(0, 50) }
+        : baseState,
+    }
+  })
 
   const composerSection = (
     <div className={`assembly-chat-form-stack space-y-3 ${hasSession ? "ag-composer-docked" : ""}`}>

@@ -4,7 +4,7 @@ import React, { useState, useEffect, useSyncExternalStore, Suspense } from "reac
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { ToastProvider, useToast } from "@/components/ui/toast"
-import { storage, type HistoryRecord } from "@/lib/storage"
+import { storage, StorageError, type HistoryRecord } from "@/lib/storage"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
@@ -133,7 +133,16 @@ export function SidebarContent({ onClose }: { onClose?: () => void }) {
     e.stopPropagation()
     e.preventDefault()
     if (!confirm("Delete this execution?")) return
-    await storage.deleteHistory(id)
+    try {
+      await storage.deleteHistory(id)
+    } catch (error) {
+      const description =
+        error instanceof StorageError
+          ? `${error.message} Please try again.`
+          : "Couldn't delete this execution. Please try again."
+      toast({ title: "Delete failed", description, variant: "danger" })
+      return
+    }
     setExecutions((prev) => prev.filter((x) => x.id !== id))
     window.dispatchEvent(new CustomEvent("assembly:history-change"))
     window.dispatchEvent(new CustomEvent("assembly:history-deleted", { detail: { id } }))
@@ -281,7 +290,7 @@ export function SidebarContent({ onClose }: { onClose?: () => void }) {
                     </Link>
                     <button
                       type="button"
-                      onClick={(e) => handleDelete(e, ex.id)}
+                      onClick={(e) => { void handleDelete(e, ex.id) }}
                       aria-label={`Delete run: ${ex.question.slice(0, 60)}`}
                       className="absolute right-3.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-muted-foreground hover:text-danger hover:bg-black/5 dark:hover:bg-white/10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
                       title="Delete execution"

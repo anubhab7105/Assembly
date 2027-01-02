@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { calculateBackupSerializedBytes, MAX_BACKUP_EXPORT_BYTES } from "./history-file-limits"
-import { BrowserStorage, type HistoryRecord, StorageError } from "./storage"
+import { BrowserStorage, type HistoryRecord, persistUsageWithRetry, StorageError } from "./storage"
 
 const local = new Map<string, string>()
 
@@ -12,10 +12,12 @@ function setLocalStorage(options?: { blocked?: boolean; full?: boolean; failAt?:
       return local.get(key) ?? null
     },
     setItem: (key: string, value: string) => {
-      writeCount += 1
+      if (key !== "assembly:history-lock") writeCount += 1
       if (options?.blocked) throw new Error("localStorage blocked")
       if (options?.full) throw new Error("quota exceeded")
-      if (options?.failAt === writeCount) throw new Error("simulated one-off quota failure")
+      if (key !== "assembly:history-lock" && options?.failAt === writeCount) {
+        throw new Error("simulated one-off quota failure")
+      }
       local.set(key, value)
     },
     removeItem: (key: string) => {
@@ -822,8 +824,10 @@ describe("BrowserStorage lifecycle contracts", () => {
       let writes = 0
       window.localStorage.setItem = (key, value) => {
         // The history is written. Then the usage and the rollback both fail.
-        writes += 1
-        if (writes > 1) throw new DOMException("Full", "QuotaExceededError")
+        if (key !== "assembly:history-lock") {
+          writes += 1
+          if (writes > 1) throw new DOMException("Full", "QuotaExceededError")
+        }
         setItem(key, value)
       }
       const confirm = vi.fn(async () => true)
@@ -1127,6 +1131,536 @@ describe("BrowserStorage lifecycle contracts", () => {
 
     const all = await store.listHistory()
     expect(all.map((item) => item.id).sort()).toEqual(["concurrent-1", "concurrent-2"])
+  })
+
+  it("serializes two BrowserStorage instances sharing IndexedDB when Web Locks is unavailable", async () => {
+    vi.stubGlobal("navigator", {})
+    const values = new Map<string, unknown>()
+    type TxOp = { op: "get" | "put" | "delete"; key: string }
+    const transactions: Array<{ id: number; mode: string; ops: TxOp[] }> = []
+    let nextTxId = 0
+    vi.stubGlobal("indexedDB", {
+      open: () => {
+        const req: { result?: unknown; onsuccess?: () => void } = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            transaction: (_store: string, mode: string) => {
+              const record = { id: ++nextTxId, mode, ops: [] as TxOp[] }
+              transactions.push(record)
+              const tx: { oncomplete?: () => void; onabort?: () => void; error?: Error } = {}
+              return Object.assign(tx, {
+                objectStore: () => ({
+                  get: (key: string) => {
+                    record.ops.push({ op: "get", key })
+                    const rq: { result?: unknown; onsuccess?: () => void } = {}
+                    queueMicrotask(() => {
+                      rq.result = structuredClone(values.get(key))
+                      rq.onsuccess?.()
+                    })
+                    return rq
+                  },
+                  put: (value: unknown, key: string) => {
+                    record.ops.push({ op: "put", key })
+                    queueMicrotask(() => {
+                      values.set(key, structuredClone(value))
+                      tx.oncomplete?.()
+                    })
+                  },
+                  delete: (key: string) => {
+                    record.ops.push({ op: "delete", key })
+                    queueMicrotask(() => {
+                      values.delete(key)
+                      tx.oncomplete?.()
+                    })
+                  },
+                }),
+                abort: () => tx.onabort?.(),
+              })
+            },
+            close: () => {},
+          },
+        }
+        queueMicrotask(() => req.onsuccess?.())
+        return req
+      },
+    })
+
+    const assertAtomicHistoryWrites = (fromIndex: number, expectedWrites: number) => {
+      const historyPuts = transactions
+        .slice(fromIndex)
+        .filter((tx) => tx.ops.some((entry) => entry.op === "put" && entry.key === "history"))
+      expect(historyPuts).toHaveLength(expectedWrites)
+      for (const tx of historyPuts) {
+        expect(tx.mode).toBe("readwrite")
+        const readIndex = tx.ops.findIndex((entry) => entry.op === "get" && entry.key === "history")
+        const writeIndex = tx.ops.findIndex((entry) => entry.op === "put" && entry.key === "history")
+        expect(readIndex).toBeGreaterThanOrEqual(0)
+        expect(readIndex).toBeLessThan(writeIndex)
+      }
+    }
+
+    const tabA = new BrowserStorage()
+    const tabB = new BrowserStorage()
+
+    const saveStart = transactions.length
+    await Promise.all([
+      tabA.saveHistory({ ...baseRecord, id: "tab-a-run" }),
+      tabB.saveHistory({ ...baseRecord, id: "tab-b-run" }),
+    ])
+    expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["tab-a-run", "tab-b-run"])
+    assertAtomicHistoryWrites(saveStart, 2)
+
+    // Delete from one tab while the other saves a new record.
+    const deleteSaveStart = transactions.length
+    await Promise.all([
+      tabA.deleteHistory("tab-a-run"),
+      tabB.saveHistory({ ...baseRecord, id: "tab-b-run-2" }),
+    ])
+    expect((await tabB.listHistory()).map((item) => item.id).sort()).toEqual(["tab-b-run", "tab-b-run-2"])
+    assertAtomicHistoryWrites(deleteSaveStart, 2)
+
+    // Clearing in one tab and saving in another must never leave corrupt state.
+    const clearSaveStart = transactions.length
+    await Promise.all([
+      tabA.clearHistory(),
+      tabB.saveHistory({ ...baseRecord, id: "after-clear" }),
+    ])
+    const afterClearIds = (await tabA.listHistory()).map((item) => item.id)
+    expect([[], ["after-clear"]]).toContainEqual(afterClearIds)
+    assertAtomicHistoryWrites(clearSaveStart, 1)
+
+    // Import confirmation runs outside the lock so another tab can save meanwhile,
+    // and revalidation inside the transaction prompts again before writing.
+    await tabA.clearHistory()
+    await tabA.saveHistory({ ...baseRecord, id: "existing" })
+    const backup = JSON.stringify({
+      version: 1,
+      history: [{ ...baseRecord, id: "imported-run" }],
+      usage: [],
+    })
+    const confirm = vi.fn(async () => {
+      if (confirm.mock.calls.length === 1) {
+        await tabB.saveHistory({ ...baseRecord, id: "imported-run", answer: "Saved by tab B." })
+      }
+      return true
+    })
+    const importStart = transactions.length
+    await tabA.importJSON(backup, confirm)
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["existing", "imported-run"])
+    assertAtomicHistoryWrites(importStart, 2)
+    const releasedIdb = local.get("assembly:history-lock")
+    expect(releasedIdb).toBeDefined()
+    expect(JSON.parse(releasedIdb!).expiresAt).toBe("0".repeat(16))
+  })
+
+  it("coordinates history mutations through navigator.locks when Web Locks is available", async () => {
+    const lockCalls: Array<{ name: string; mode: string }> = []
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: async <T>(
+          name: string,
+          options: { mode: string },
+          callback: () => Promise<T>,
+        ) => {
+          lockCalls.push({ name, mode: options.mode })
+          return callback()
+        },
+      },
+    })
+
+    const tabA = new BrowserStorage()
+    const tabB = new BrowserStorage()
+    await Promise.all([
+      tabA.saveHistory({ ...baseRecord, id: "wl-a" }),
+      tabB.saveHistory({ ...baseRecord, id: "wl-b" }),
+    ])
+    expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["wl-a", "wl-b"])
+    expect(lockCalls).toEqual([
+      { name: "assembly:history-lock", mode: "exclusive" },
+      { name: "assembly:history-lock", mode: "exclusive" },
+    ])
+    expect(local.has("assembly:history-lock")).toBe(false)
+  })
+
+  it("preserves concurrent saves and releases the localStorage lease lock when IndexedDB and Web Locks are unavailable", async () => {
+    vi.stubGlobal("navigator", {})
+    const tabA = new BrowserStorage()
+    const tabB = new BrowserStorage()
+
+    await Promise.all([
+      tabA.saveHistory({ ...baseRecord, id: "ls-a" }),
+      tabB.saveHistory({ ...baseRecord, id: "ls-b" }),
+    ])
+    expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["ls-a", "ls-b"])
+    const released = local.get("assembly:history-lock")
+    expect(released).toBeDefined()
+    expect(JSON.parse(released!).expiresAt).toBe("0".repeat(16))
+  })
+
+  it("coordinates independent module contexts through the localStorage lease lock and rejects on timeout", async () => {
+    vi.stubGlobal("navigator", {})
+
+    // Load two independent copies of storage.ts so they do not share sharedHistoryLock.
+    vi.resetModules()
+    const modA = await import("./storage")
+    vi.resetModules()
+    const modB = await import("./storage")
+    const tabA = new modA.BrowserStorage()
+    const tabB = new modB.BrowserStorage()
+
+    await Promise.all([
+      tabA.saveHistory({ ...baseRecord, id: "iso-a" }),
+      tabB.saveHistory({ ...baseRecord, id: "iso-b" }),
+    ])
+    expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["iso-a", "iso-b"])
+    const releasedIso = local.get("assembly:history-lock")
+    expect(releasedIso).toBeDefined()
+    expect(JSON.parse(releasedIso!).expiresAt).toBe("0".repeat(16))
+
+    // When another tab holds an unexpired lease past the wait deadline, do not
+    // run the non-transactional localStorage fallback unlocked.
+    const realNow = Date.now
+    let calls = 0
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      calls += 1
+      return calls <= 2 ? 1_000 : 10_000
+    })
+    local.set("assembly:history-lock", JSON.stringify({ token: "other-tab", expiresAt: 60_000 }))
+    try {
+      await expect(tabA.saveHistory({ ...baseRecord, id: "should-timeout" })).rejects.toBeInstanceOf(modA.StorageError)
+      expect((await tabA.listHistory()).map((item) => item.id)).not.toContain("should-timeout")
+    } finally {
+      Date.now = realNow
+      local.delete("assembly:history-lock")
+    }
+  })
+
+  it("rejects localStorage fallback mutations when indexedDB is defined but unusable and another tab holds a lease", async () => {
+    vi.stubGlobal("navigator", {})
+    vi.stubGlobal("indexedDB", {
+      open: () => {
+        const req: { error?: Error; onerror?: () => void } = {
+          error: new Error("IndexedDB blocked"),
+        }
+        queueMicrotask(() => req.onerror?.())
+        return req
+      },
+    })
+
+    local.set("assembly:history", JSON.stringify([{ ...baseRecord, id: "existing" }]))
+    local.set(
+      "assembly:history-lock",
+      JSON.stringify({ token: "other-tab", expiresAt: Number.MAX_SAFE_INTEGER }),
+    )
+
+    const realNow = Date.now
+    let now = 1_000
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      now += 6_000
+      return now
+    })
+
+    const tab = new BrowserStorage()
+    const backup = JSON.stringify({
+      version: 1,
+      history: [{ ...baseRecord, id: "imported" }],
+      usage: [],
+    })
+    try {
+      await expect(tab.saveHistory({ ...baseRecord, id: "blocked-save" })).rejects.toBeInstanceOf(StorageError)
+      await expect(tab.deleteHistory("existing")).rejects.toBeInstanceOf(StorageError)
+      await expect(tab.clearHistory()).rejects.toBeInstanceOf(StorageError)
+      await expect(tab.importJSON(backup)).rejects.toBeInstanceOf(StorageError)
+      expect((await tab.listHistory()).map((item) => item.id)).toEqual(["existing"])
+    } finally {
+      Date.now = realNow
+      local.delete("assembly:history-lock")
+    }
+  })
+
+  it("deterministically serializes independent modules when paused between reading and writing history", async () => {
+    vi.stubGlobal("navigator", {})
+
+    let releasePause!: () => void
+    const pauseGate = new Promise<void>((resolve) => {
+      releasePause = resolve
+    })
+    let markTabAPaused!: () => void
+    const tabAPaused = new Promise<void>((resolve) => {
+      markTabAPaused = resolve
+    })
+
+    // Reject IndexedDB opens so tabs fall back to localStorage, and deterministically
+    // pause Tab A's fallback read-modify-write right after it reads "assembly:history"
+    // (on the open() call inside getUsage()).
+    let openCount = 0
+    vi.stubGlobal("indexedDB", {
+      open: () => {
+        openCount += 1
+        const current = openCount
+        const req: { error?: Error; onerror?: () => void } = {
+          error: new Error("IndexedDB unavailable"),
+        }
+        if (current === 4) {
+          markTabAPaused()
+          void pauseGate.then(() => req.onerror?.())
+        } else {
+          queueMicrotask(() => req.onerror?.())
+        }
+        return req
+      },
+    })
+
+    vi.resetModules()
+    const modA = await import("./storage")
+    vi.resetModules()
+    const modB = await import("./storage")
+    const tabA = new modA.BrowserStorage()
+    const tabB = new modB.BrowserStorage()
+
+    const readEvents: string[] = []
+    const origGetItem = window.localStorage.getItem
+    window.localStorage.getItem = (key: string) => {
+      if (key === "assembly:history") readEvents.push(key)
+      return origGetItem(key)
+    }
+
+    try {
+      const saveA = tabA.saveHistory({ ...baseRecord, id: "det-a" })
+      await tabAPaused
+      expect(readEvents).toHaveLength(1)
+
+      const saveB = tabB.saveHistory({ ...baseRecord, id: "det-b" })
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      // Tab B must still be waiting on Tab A's lease instead of reading stale history.
+      expect(readEvents).toHaveLength(1)
+
+      releasePause()
+      await Promise.all([saveA, saveB])
+      expect((await tabA.listHistory()).map((item) => item.id).sort()).toEqual(["det-a", "det-b"])
+      const releasedDet = local.get("assembly:history-lock")
+      expect(releasedDet).toBeDefined()
+      expect(JSON.parse(releasedDet!).expiresAt).toBe("0".repeat(16))
+    } finally {
+      window.localStorage.getItem = origGetItem
+      local.delete("assembly:history-lock")
+    }
+  })
+
+  it("reuses the reserved fixed-width lease slot when full and explains quota failure without one", async () => {
+    vi.stubGlobal("navigator", {})
+    const tab = new BrowserStorage()
+
+    // First save provisions the fixed-width lease slot.
+    await tab.saveHistory({ ...baseRecord, id: "quota-keep" })
+    const slotLength = local.get("assembly:history-lock")?.length ?? 0
+    expect(slotLength).toBeGreaterThan(0)
+
+    // Simulate quota exhaustion: rejecting any new key or growing an existing key.
+    const origSetItem = window.localStorage.setItem
+    window.localStorage.setItem = (key: string, value: string) => {
+      const current = local.get(key)
+      if (current === undefined || value.length > current.length) {
+        const err = new Error("Quota exceeded")
+        err.name = "QuotaExceededError"
+        throw err
+      }
+      origSetItem(key, value)
+    }
+
+    try {
+      await tab.deleteHistory("quota-keep")
+      expect(await tab.listHistory()).toEqual([])
+      expect(local.get("assembly:history-lock")?.length).toBe(slotLength)
+
+      // Without a reserved slot on an already-full store, never proceed unlocked.
+      local.delete("assembly:history-lock")
+      await expect(tab.deleteHistory("quota-keep")).rejects.toThrow(/Free some browser storage/i)
+    } finally {
+      window.localStorage.setItem = origSetItem
+      local.delete("assembly:history-lock")
+    }
+  })
+
+  it("retries persistUsageWithRetry on transient lock StorageError and succeeds", async () => {
+    const sleep = vi.fn(async () => {})
+    const onFailure = vi.fn()
+    const setUsage = vi
+      .fn<BrowserStorage["setUsage"]>()
+      .mockRejectedValueOnce(new StorageError("save data"))
+      .mockResolvedValueOnce(undefined)
+
+    const saved = await persistUsageWithRetry(
+      { setUsage },
+      [{ provider: "openai", model: "gpt-4o", count: 1, tokens: 42 }],
+      { retryDelayMs: 50, sleep, onFailure },
+    )
+
+    expect(saved).toBe(true)
+    expect(setUsage).toHaveBeenCalledTimes(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
+    expect(sleep).toHaveBeenCalledWith(50)
+    expect(onFailure).not.toHaveBeenCalled()
+  })
+
+  it("fails fast without sleeping when persistUsageWithRetry hits a quota-full StorageError", async () => {
+    const sleep = vi.fn(async () => {})
+    const onFailure = vi.fn()
+    const quotaError = new StorageError(
+      "save data",
+      "Browser storage is full, so the history lock couldn't be saved. Free some browser storage and try again.",
+    )
+    const setUsage = vi.fn<BrowserStorage["setUsage"]>().mockRejectedValue(quotaError)
+
+    const saved = await persistUsageWithRetry(
+      { setUsage },
+      [{ provider: "openai", model: "gpt-4o", count: 1, tokens: 42 }],
+      { retryDelayMs: 50, sleep, onFailure },
+    )
+
+    expect(saved).toBe(false)
+    expect(setUsage).toHaveBeenCalledTimes(1)
+    expect(sleep).not.toHaveBeenCalled()
+    expect(onFailure).toHaveBeenCalledWith(quotaError)
+  })
+
+  it("reports final failure after persistUsageWithRetry exhausts maxAttempts", async () => {
+    const sleep = vi.fn(async () => {})
+    const onFailure = vi.fn()
+    const lockError = new StorageError("save data")
+    const setUsage = vi.fn<BrowserStorage["setUsage"]>().mockRejectedValue(lockError)
+
+    const saved = await persistUsageWithRetry(
+      { setUsage },
+      [{ provider: "openai", model: "gpt-4o", count: 1, tokens: 42 }],
+      { maxAttempts: 2, retryDelayMs: 25, sleep, onFailure },
+    )
+
+    expect(saved).toBe(false)
+    expect(setUsage).toHaveBeenCalledTimes(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
+    expect(onFailure).toHaveBeenCalledWith(lockError)
+  })
+
+  it("merges run usage delta atomically across an intervening import and retry", async () => {
+    vi.stubGlobal("indexedDB", undefined)
+    vi.stubGlobal("navigator", {})
+    const tab = new BrowserStorage()
+    const initial = [{ provider: "openai", model: "gpt-4o", count: 1, tokens: 10 }]
+    const imported = { provider: "anthropic", model: "claude", count: 9, tokens: 90 }
+    const runDelta = { provider: "run", model: "", count: 1, tokens: 20 }
+    const otherRun = { provider: "run", model: "", count: 1, tokens: 35 }
+    await tab.setUsage(initial)
+
+    // Simulate an import landing between pre-run read and run.finished.
+    await tab.setUsage([...initial, imported])
+
+    const origAppend = tab.appendUsageEntries.bind(tab)
+    const appendSpy = vi
+      .spyOn(tab, "appendUsageEntries")
+      .mockRejectedValueOnce(new StorageError("save data"))
+      .mockImplementation(origAppend)
+    const sleep = vi.fn(async () => {
+      // Simulate another tab's run saving usage during the retry delay.
+      await origAppend([otherRun])
+    })
+    const onFailure = vi.fn()
+
+    const saved = await persistUsageWithRetry(tab, [runDelta], {
+      retryDelayMs: 10,
+      sleep,
+      onFailure,
+    })
+
+    expect(saved).toBe(true)
+    expect(appendSpy).toHaveBeenCalledTimes(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
+    expect(onFailure).not.toHaveBeenCalled()
+    expect(await tab.getUsage()).toEqual([...initial, imported, otherRun, runDelta])
+  })
+
+  it("treats localStorage fallback QuotaExceededError from BrowserStorage.setUsage as non-retryable", async () => {
+    vi.stubGlobal("indexedDB", undefined)
+    vi.stubGlobal("navigator", {})
+    const origSetItem = window.localStorage.setItem
+    let usageWrites = 0
+    window.localStorage.setItem = (key: string, value: string) => {
+      if (key === "assembly:usage") {
+        usageWrites += 1
+        const err = new Error("Quota exceeded")
+        err.name = "QuotaExceededError"
+        throw err
+      }
+      origSetItem(key, value)
+    }
+
+    const sleep = vi.fn(async () => {})
+    const onFailure = vi.fn()
+    try {
+      const tab = new BrowserStorage()
+      const saved = await persistUsageWithRetry(
+        tab,
+        [{ provider: "openai", model: "gpt-4o", count: 1, tokens: 42 }],
+        { retryDelayMs: 50, sleep, onFailure },
+      )
+
+      expect(saved).toBe(false)
+      expect(usageWrites).toBe(1)
+      expect(sleep).not.toHaveBeenCalled()
+      expect(onFailure).toHaveBeenCalledTimes(1)
+    } finally {
+      window.localStorage.setItem = origSetItem
+      local.delete("assembly:history-lock")
+    }
+  })
+
+  it("prepends feed warnings atomically via appendHistoryFeedEntry and skips missing records", async () => {
+    vi.stubGlobal("indexedDB", undefined)
+    vi.stubGlobal("navigator", {})
+    const tab = new BrowserStorage()
+    const warning = {
+      id: "delayed-warning-1",
+      timestamp: "2027-01-02T07:00:00.000Z",
+      message: "Usage totals couldn't be saved on this device.",
+      type: "warning" as const,
+    }
+
+    // Missing record: leave history untouched and return false.
+    expect(await tab.appendHistoryFeedEntry("missing-run", warning)).toBe(false)
+    expect(local.get("assembly:history")).toBeUndefined()
+
+    await tab.saveHistory({ ...baseRecord, id: "warn-run", answer: "final answer" })
+    expect(await tab.appendHistoryFeedEntry("warn-run", warning)).toBe(true)
+    const updated = await tab.getHistory("warn-run")
+    expect(updated?.answer).toBe("final answer")
+    expect(updated?.feed?.[0]).toEqual(warning)
+
+    // Duplicate call is a no-op.
+    expect(await tab.appendHistoryFeedEntry("warn-run", warning)).toBe(false)
+    expect((await tab.getHistory("warn-run"))?.feed).toHaveLength(1)
+
+    // Deleted record is never resurrected.
+    await tab.deleteHistory("warn-run")
+    expect(await tab.appendHistoryFeedEntry("warn-run", warning)).toBe(false)
+    expect(await tab.listHistory()).toEqual([])
+
+    // Oversized append beyond MAX_BACKUP_EXPORT_BYTES is rejected without changing saved history.
+    await tab.saveHistory({ ...baseRecord, id: "big-run", answer: "keep me" })
+    const encode = TextEncoder.prototype.encode
+    const encodeSpy = vi.spyOn(TextEncoder.prototype, "encode").mockImplementation(function (this: TextEncoder, text) {
+      const isBackup = text?.startsWith("{\n")
+      if (isBackup && text?.includes(warning.id)) {
+        return { byteLength: MAX_BACKUP_EXPORT_BYTES + 1 } as Uint8Array<ArrayBuffer>
+      }
+      return encode.call(this, text)
+    })
+    try {
+      expect(await tab.appendHistoryFeedEntry("big-run", warning)).toBe(false)
+      expect((await tab.getHistory("big-run"))?.feed).toBeUndefined()
+    } finally {
+      encodeSpy.mockRestore()
+    }
   })
 
   it("remaps claim assessment citation numbers when malformed sources are removed", async () => {
