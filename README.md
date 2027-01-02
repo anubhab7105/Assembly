@@ -22,6 +22,7 @@ Execution budgets currently include 3, 5, 10, and 15 minutes. Actual results dep
 ## Who it is for
 
 Assembly is for developers, researchers, and curious users who want to experiment with model diversity, structured debate, evidence checks, and multi-agent orchestration. It is also for contributors interested in Python APIs, frontend UX, provider integrations, testing, documentation, privacy, and reliability.
+
 ## Project maintainers
 
 - **Anubhab Das — Creator & Lead Maintainer:** [Portfolio](https://www.anubhab.xyz)
