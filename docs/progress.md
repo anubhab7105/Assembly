@@ -1911,7 +1911,7 @@ Final composition records unassessed claim/source pairs and preserves citation n
 
 ## 2027-01-02 — Add Shraoshi Basak as an Assembly maintainer
 
-- Added Shraoshi Basak after Piyush Barua in the global footer, with links to her supplied portfolio and GitHub profile.
-- Added a three-person maintainer roster to the root README and recorded the attribution decision in docs/decisions.md.
+- Kept Anubhab Das in the separate Creator & Lead Maintainer block, then grouped Piyush Barua and Shraoshi Basak side by side under one Maintainers label; both names link to their portfolios.
+- Removed the Shraoshi GitHub-profile link. Mirrored the grouped maintainer presentation in the root README and recorded the decision in docs/decisions.md.
 - Verified that shraoshi-2006 already has write permission on the repository; no collaborator-permission changes were made.
 - **Verification:** Reviewed the exact source changes and their target links. Local frontend lint, TypeScript, tests, and production build were not run in this API-only edit; pull-request CI is required before merge. The production website will update when the PR is merged and the Vercel deployment completes.
