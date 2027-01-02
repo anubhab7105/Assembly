@@ -251,6 +251,30 @@ describe("KeyVault local persistence", () => {
     expect(store.has("assembly_keys_v1")).toBe(false)
   })
 
+  it("removes an old copy that had to stay while it checks a saved key", async () => {
+    localStorageBag.set("assembly:keys_v1", JSON.stringify({ groq: CANARY_A }))
+    const { removeItem } = window.localStorage
+    window.localStorage.removeItem = () => { throw new Error("blocked") }
+    const vault = new KeyVault()
+    await vault.initialize()
+    window.localStorage.removeItem = removeItem
+
+    expect(savedText()).toContain("assembly:keys_v1")
+    expect(await vault.whileSaved({ groq: CANARY_A }, () => undefined)).toBe(true)
+    expect(savedText()).not.toContain("assembly:keys_v1")
+  })
+
+  it("removes an old copy next to an encrypted vault while it checks a saved key", async () => {
+    const vault = new KeyVault()
+    await vault.initialize()
+    await vault.setKey("groq", CANARY_A)
+    await vault.enableProtection("seven quiet rivers at dawn")
+    localStorageBag.set("assembly:keys_v1", JSON.stringify({ groq: CANARY_A }))
+
+    expect(await vault.whileSaved({ groq: CANARY_A }, () => undefined)).toBe(true)
+    expect(savedText()).not.toContain("assembly:keys_v1")
+  })
+
   it.each([
     ["a legacy plaintext record", "assembly_keys_v1", "The keys saved by an older version couldn't be moved"],
     ["an encrypted v2 vault", "assembly_keys_encrypted_v2", "Your keys couldn't be saved without a passphrase"],

@@ -77,8 +77,8 @@ flowchart LR
 - **Backend:** FastAPI and Python under `src/`; the API exposes catalog, preflight, key-testing, and streamed run endpoints.
 - **Orchestration:** planner, agent manager, model router, consensus, debate, research, and synthesis modules.
 - **Configuration:** `models.yaml` is the source of truth for configured provider/model IDs, roles, families, and quota metadata.
-- **Storage and key handling:** new Settings keys are stored locally in the browser profile using IndexedDB with a localStorage fallback. By default, Assembly does not encrypt these records or require a passphrase. Anyone with access to the browser profile/OS account or same-origin JavaScript (including injected code in an XSS incident) may be able to read saved keys. You can add a passphrase in Settings to encrypt them. Each tab is then unlocked separately until it is locked, refreshed or closed, and a script that can read the page can still read the keys while they are unlocked. Vaults encrypted by older versions can be migrated once using the previous passphrase, or forgotten and re-added. Preflight and run requests send all saved model-provider keys to the configured backend, independently of model selection; a key-test request sends only the provider key being tested. A saved Tavily key is sent with a run request only when Web Sources is active. When the Researcher role performs a search, the full investigation question may be sent to providers used by the active SearchRouter (Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo). Research is conditional, providers can fail, and a run may return no external sources. The application uses submitted keys transiently and does not write them to its database or disk. Application logs record metadata and query lengths, not raw request bodies, search-query text or key values; hosting platforms may keep their own operational logs. The experimental Tauri shell is not yet integrated with the Settings flow; the Windows Credential Manager adapter is not the primary key store. Local SQLite is used for separate desktop/development execution history.
-- **Desktop:** the Tauri app under `desktop/` is **experimental and not independently supported**. Its frontend is still a scaffold, the Next.js build is not wired in, and packaging, keyring, and sidecar/IPC work is incomplete. Use the web frontend plus FastAPI backend described below.
+- **Storage and key handling:** new Settings keys are stored locally in the browser profile using IndexedDB with a localStorage fallback. By default, Assembly does not encrypt these records or require a passphrase. Anyone with access to the browser profile/OS account or same-origin JavaScript (including injected code in an XSS incident) may be able to read saved keys. You can add a passphrase in Settings to encrypt them. Each tab is then unlocked separately until it is locked, refreshed or closed, and a script that can read the page can still read the keys while they are unlocked. Vaults encrypted by older versions can be migrated once using the previous passphrase, or forgotten and re-added. Preflight and run requests send all saved model-provider keys to the configured backend, independently of model selection; a key-test request sends only the provider key being tested. A saved Tavily key is sent with a run request only when Web Sources is active. When the Researcher role performs a search, the full investigation question may be sent to providers used by the active SearchRouter (Tavily, Wikipedia, arXiv, Semantic Scholar, and DuckDuckGo). Research is conditional, providers can fail, and a run may return no external sources. The application uses submitted keys transiently and does not write them to its database or disk. Application logs record metadata and query lengths, not raw request bodies, search-query text or key values; hosting platforms may keep their own operational logs. The experimental desktop app saves its keys in Windows Credential Manager instead. Local SQLite is used for separate desktop/development execution history.
+- **Desktop:** the Tauri app under `desktop/` is **experimental and not independently supported**. It packages the Next.js export and the backend sidecar, and it keeps provider keys in Windows Credential Manager, but the release verification is incomplete. Use the web frontend plus FastAPI backend described below.
 
 > **Desktop status:** experimental and not independently supported. Do not treat the Tauri build as a working standalone product until the Windows release gate in [#19](https://github.com/anubhab7105/Assembly/issues/19) is met. See [the Windows release guide](docs/windows-release.md).
 
@@ -93,7 +93,7 @@ The hosted website is the public introduction to Assembly. The interactive inves
 Install the following before starting Assembly:
 
 - Python 3.11 or newer
-- Node.js 20.9.0 or newer (npm is included)
+- Node.js 20.9.0 or newer (npm is included); use Node.js 22.22.2+ on the 22.x line for contributor checks, matching CI's Node.js 22 and the locked test dependencies
 - Git
 
 ### 1. Clone the repository
@@ -183,7 +183,7 @@ npm run audit:high
 - **External dependencies:** model and search APIs can rate-limit, return errors, change models, or be unavailable. Free-tier terms and quotas are controlled by each provider.
 - **Model diversity:** distinct families can reduce some shared failure modes, but they do not guarantee independent reasoning or factual accuracy.
 - **Credential hygiene:** never commit API keys, paste them into issues, or include them in logs and screenshots. Browser-persisted keys should be treated as sensitive local data.
-- **Desktop maturity:** the Tauri desktop app is experimental and not independently supported; packaging, sidecar, and keyring work is incomplete. Use the web path for supported local development.
+- **Desktop maturity:** the Tauri desktop app is experimental and not independently supported; its release verification is incomplete. Use the web path for supported local development.
 - **Performance and test coverage:** large or long-running tasks can be slow; not every provider/model combination is exercised against live APIs in CI.
 
 ## Ways to contribute
@@ -197,20 +197,13 @@ You don't have to build a new agent to make Assembly better. High-impact contrib
 - **Security and privacy:** strengthen key handling, redaction, safe defaults, dependency review, and threat-model documentation.
 - **Docs and developer experience:** make setup clearer, reduce first-run friction, and add small reproducible examples.
 
-The following starter tasks are individually scoped and have acceptance criteria in their issue descriptions. Before implementing any of them, follow the maintainer verification and assignment process in [CONTRIBUTING.md](CONTRIBUTING.md#issue-reporting-verification-assignment-and-claiming). Do not begin implementation or open a pull request until the issue is verified, the scope is approved, and GitHub shows it assigned to your account by a maintainer.
+Find potential tasks in the [open issue tracker](https://github.com/anubhab7105/Assembly/issues?q=is%3Aissue%20state%3Aopen). Before implementing an issue, follow the maintainer verification and assignment process in [CONTRIBUTING.md](CONTRIBUTING.md#issue-reporting-verification-assignment-and-claiming). Wait for scope approval and explicit maintainer assignment to your account.
 
 Found a legitimate bug, regression, documentation gap, or actionable improvement that is not already tracked? **Please create an issue in the GitHub Issues section.** Reporting a problem is a valued contribution, even when you do not plan to fix it yourself. You may express interest in working on an issue you create, but issue creation does not reserve it or authorize implementation. Maintainers must review and verify the report and explicitly assign it to you before you start. Suspected security vulnerabilities must be reported privately as described in [SECURITY.md](SECURITY.md), not through a public issue.
 
-- **CI and API contracts:** [#70 — Fail CI when the generated execution event schema is stale](https://github.com/anubhab7105/Assembly/issues/70) — add an offline check that keeps the committed event schema aligned with the backend.
-- **Developer experience:** [#71 — Test dev launcher cleanup when startup fails](https://github.com/anubhab7105/Assembly/issues/71) — add deterministic tests for child-process cleanup in the local web launcher.
-- **Frontend reliability:** [#72 — Show a recoverable error when saved history cannot be loaded](https://github.com/anubhab7105/Assembly/issues/72) — distinguish storage failures from a genuinely empty history and allow retry.
-- **Frontend testing:** [#73 — Test theme preference synchronization across browser tabs](https://github.com/anubhab7105/Assembly/issues/73) — cover the existing cross-tab storage-event behavior.
-- **Local data safety:** [#74 — Reject oversized history imports before reading the file](https://github.com/anubhab7105/Assembly/issues/74) — enforce a reasonable file-size limit before parsing imports.
-- **Accessibility:** [#75 — Announce offline connectivity changes to screen readers](https://github.com/anubhab7105/Assembly/issues/75) — expose the existing offline notice as a polite status message.
-
 Issues labeled **good first issue** are intended as approachable newcomer tasks. **help wanted** identifies work where additional community contributions are especially welcome.
 
-Whether you choose a listed starter task or report a new problem, wait for maintainer verification and assignment before doing implementation work. The project follows a one-active-issue-at-a-time contribution process; see [the contributor guide](CONTRIBUTING.md#active-issue-limits-and-fair-allocation) for details.
+Whether you choose an existing issue or report a new problem, wait for maintainer verification and assignment before doing implementation work. The project follows a one-active-issue-at-a-time contribution process; see [the contributor guide](CONTRIBUTING.md#active-issue-limits-and-fair-allocation) for details.
 
 ## Local web demo fallback
 

@@ -6,15 +6,78 @@ Keys stay in memory only and are never logged (names alone are ever logged).
 """
 
 import asyncio
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 
-from src.core.keystore import wrap_keys
+from src.core.config import settings
+from src.core.keystore import SEARCH_KEY_PROVIDERS, wrap_keys
 from src.core.logging_config import logger
+from src.database.schemas import RunRequest
 from src.providers.config import load_models_config
 from src.providers.quota import fingerprint_key, get_limiter
 
 
-def _resolve_selection(selected: list[str]) -> tuple[set[str], dict[str, str]]:
+class StaleQuotaOverrideError(ValueError):
+    """A request accepts outdated quota limits where that is not possible."""
+
+
+def accepted_stale_quota(provider_ids: Iterable[str]) -> dict[str, str]:
+    """Providers whose expired quota date this request accepts, with that date.
+
+    The client's word is not enough: the expired date has to be the only
+    problem, so missing, invalid, future or incomplete metadata and disabled
+    providers raise StaleQuotaOverrideError. A provider that is fresh again
+    needs no exception and is left out.
+    """
+    from src.providers.config import only_quota_age_expired, provider_limits_issue
+
+    catalog = load_models_config()
+    accepted: dict[str, str] = {}
+    for provider_id in dict.fromkeys(provider_ids):
+        spec = catalog.providers.get(provider_id)
+        # The id is not repeated here: it is unchecked input.
+        if spec is None:
+            raise StaleQuotaOverrideError(
+                "Outdated quota limits were accepted for a provider that is not in the model catalog."
+            )
+        if not spec.enabled or not spec.models:
+            problem = "has no models" if spec.enabled else "is disabled"
+            raise StaleQuotaOverrideError(
+                f"Outdated quota limits cannot be used for {provider_id!r}: the provider {problem}."
+            )
+        issue = provider_limits_issue(provider_id, spec, accept_stale=True)
+        if issue:
+            raise StaleQuotaOverrideError(
+                f"Outdated quota limits cannot be used for {provider_id!r}, because its date is not the only problem. {issue}"
+            )
+        if spec.quota_last_verified and only_quota_age_expired(provider_id, spec):
+            accepted[provider_id] = spec.quota_last_verified.isoformat()
+    return accepted
+
+
+def stale_quota_warning(stale_quota: Mapping[str, str]) -> str:
+    """What the user should know about a run with outdated quota limits."""
+    names = ", ".join(
+        f"{provider_id} (last verified {verified})"
+        for provider_id, verified in stale_quota.items()
+    )
+    return (
+        f"Outdated quota limits were accepted for {names}. Capacity was estimated "
+        "from them, so it can be wrong, and a provider can still answer with a rate limit (429)."
+    )
+
+
+def stale_quota_payload(stale_quota: Mapping[str, str]) -> list[dict[str, str]]:
+    """The same facts for clients: provider ids and dates, never keys."""
+    return [
+        {"provider_id": provider_id, "quota_last_verified": verified}
+        for provider_id, verified in stale_quota.items()
+    ]
+
+
+def _resolve_selection(
+    selected: list[str], accept_stale_quota: Collection[str] = ()
+) -> tuple[set[str], dict[str, str]]:
     """Validate selected model ids; Auto is represented by an empty selection."""
     from src.providers.config import provider_limits_issue
     from src.providers.router import PinViolationError
@@ -37,7 +100,9 @@ def _resolve_selection(selected: list[str]) -> tuple[set[str], dict[str, str]]:
             if not spec.enabled:
                 disabled.add(model.id)
                 continue
-            issue = provider_limits_issue(provider_id, spec)
+            issue = provider_limits_issue(
+                provider_id, spec, accept_stale=provider_id in accept_stale_quota
+            )
             if issue:
                 unready[model.id] = issue
             else:
@@ -59,9 +124,33 @@ def _resolve_selection(selected: list[str]) -> tuple[set[str], dict[str, str]]:
     return set(wanted), {model_id: known[model_id] for model_id in wanted}
 
 
+async def request_keys(req: RunRequest) -> tuple[dict[str, str], dict[str, str] | None]:
+    """Provider and search keys for one preflight or run.
+
+    They come with the request. In desktop mode, missing ones come from the
+    OS keyring instead, so the keys never have to pass through the page.
+    """
+    provider_keys = dict(req.provider_keys or {})
+    search_keys = dict(req.search_keys) if req.search_keys is not None else None
+    needs_search_key = req.use_saved_search_key and search_keys is None
+    if settings.app_mode != "desktop" or (provider_keys and not needs_search_key):
+        return provider_keys, search_keys
+
+    from src.api.keys import read_saved_keys
+
+    saved = await read_saved_keys()
+    saved_search = {
+        provider: saved.pop(provider)
+        for provider in SEARCH_KEY_PROVIDERS
+        if provider in saved
+    }
+    return provider_keys or saved, saved_search if needs_search_key else search_keys
+
+
 async def verify_run_provider_keys(
     provider_keys: dict[str, str] | None,
     selected: list[str] | None,
+    accept_stale_quota: Collection[str] = (),
 ) -> tuple[dict[str, str], list[str], list[str]]:
     """Verify the exact keys and models supplied for this preflight/run.
 
@@ -69,6 +158,9 @@ async def verify_run_provider_keys(
     eligible for this request only after its own auth-only model-list test
     succeeds and the provider's quota metadata is fresh and complete. The
     returned model ids are limited to models confirmed for those keys.
+
+    ``accept_stale_quota`` only leaves out the age check for those providers.
+    Their keys and models are tested like all others.
     """
     from src.api.keys import verify_provider_key
     from src.core.keystore import clean_key
@@ -141,7 +233,8 @@ async def verify_run_provider_keys(
                 None,
                 "The provider did not return verification metadata.",
             )
-        if not verification.quota_metadata_ready:
+        accept_stale = provider_id in accept_stale_quota
+        if not verification.quota_metadata_ready and not accept_stale:
             return (
                 provider_id,
                 None,
@@ -159,7 +252,7 @@ async def verify_run_provider_keys(
             )
         # Keep the shared readiness guard as a second check, using the same
         # source/date/limits policy that the router and capacity limiter use.
-        issue = provider_limits_issue(provider_id, spec)
+        issue = provider_limits_issue(provider_id, spec, accept_stale=accept_stale)
         if issue:
             return provider_id, None, issue
         return provider_id, available, None
@@ -271,7 +364,10 @@ def diversity_payload(router: object, allowed: set[str]) -> dict[str, object]:
 
 
 def _filtered_router(
-    provider_keys: dict[str, str], allowed: set[str], pins: dict[str, str]
+    provider_keys: dict[str, str],
+    allowed: set[str],
+    pins: dict[str, str],
+    accept_stale_quota: Collection[str] = (),
 ):
     """Build a ModelRouter restricted to selected models + validated role pins.
 
@@ -298,10 +394,14 @@ def _filtered_router(
             from src.providers.config import ModelsConfig
 
             base_router = ModelRouter(
-                config=ModelsConfig(providers=filtered_providers), keys=revealed
+                config=ModelsConfig(providers=filtered_providers),
+                keys=revealed,
+                accept_stale_quota=frozenset(accept_stale_quota),
             )
     if base_router is None:
-        base_router = ModelRouter(keys=revealed)
+        base_router = ModelRouter(
+            keys=revealed, accept_stale_quota=frozenset(accept_stale_quota)
+        )
 
     if not pins:
         return base_router
@@ -485,7 +585,9 @@ class RequestContext:
     """One request's routing input: router + selection + quota snapshot.
 
     `has_search_key` records only whether a Tavily search key was supplied
-    (never the value). The quota snapshot holds counts only.
+    (never the value). The quota snapshot holds counts only. `stale_quota` maps
+    the providers that this router uses with accepted outdated limits to the
+    date of their last check.
     """
 
     router: object
@@ -495,6 +597,7 @@ class RequestContext:
     has_search_key: bool = False
     quota_snapshot_token: object | None = None
     provider_issues: list[str] = field(default_factory=list)
+    stale_quota: dict[str, str] = field(default_factory=dict)
 
     async def aclose(self) -> None:
         """Release resources owned by this short-lived request router."""
@@ -510,15 +613,18 @@ def build_request_context(
     pins: dict[str, str] | None,
     usage_snapshot: list[dict] | None,
     provider_issues: list[str] | None = None,
+    stale_quota: Mapping[str, str] | None = None,
 ) -> RequestContext:
     """Build the shared context for preflight and run (keys in, names out).
 
     Loads the client usage snapshot into the limiter (so capacity math sees
     max(server memory, client snapshot)) and snapshots per-bucket counts.
+    ``stale_quota`` is the result of accepted_stale_quota() for this request.
     """
     from src.core.keystore import reveal, wrap_keys
 
-    allowed, selected_providers = _resolve_selection(list(selected or []))
+    accepted = dict(stale_quota or {})
+    allowed, selected_providers = _resolve_selection(list(selected or []), accepted)
     resolved_pins = dict(pins or {})
     supplied_keys = dict(provider_keys or {})
     from src.providers.router import PinViolationError
@@ -528,12 +634,13 @@ def build_request_context(
             raise PinViolationError(
                 f"Selected models from {provider_id!r} require a saved API key for that provider."
             )
-    router = _filtered_router(supplied_keys, allowed, resolved_pins)
+    router = _filtered_router(supplied_keys, allowed, resolved_pins, accepted)
     live_router = getattr(router, "_w", router)
+    live_providers = getattr(live_router, "_providers", {})
     unavailable = sorted(
         provider_id
         for provider_id in set(selected_providers.values())
-        if provider_id not in getattr(live_router, "_providers", {})
+        if provider_id not in live_providers
     )
     if unavailable:
         raise PinViolationError(
@@ -566,4 +673,9 @@ def build_request_context(
         has_search_key=has_search,
         quota_snapshot_token=snapshot_token,
         provider_issues=list(provider_issues or []),
+        stale_quota={
+            provider_id: verified
+            for provider_id, verified in accepted.items()
+            if provider_id in live_providers
+        },
     )

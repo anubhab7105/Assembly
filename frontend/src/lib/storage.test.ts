@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { calculateBackupSerializedBytes, MAX_BACKUP_EXPORT_BYTES } from "./history-file-limits"
-import { BrowserStorage, type HistoryRecord, StorageError } from "./storage"
+import { BrowserStorage, type HistoryRecord, persistUsageWithRetry, StorageError } from "./storage"
 
 const local = new Map<string, string>()
 
@@ -116,6 +116,25 @@ describe("BrowserStorage lifecycle contracts", () => {
     await fresh.importJSON(backup)
     expect(await new BrowserStorage().getHistory("run-1")).toEqual(baseRecord)
     expect(await new BrowserStorage().getUsage()).toEqual([{ provider: "groq", model: "m1", count: 3, tokens: 99 }])
+  })
+
+  it("keeps which outdated quota limits a run used, through export and import", async () => {
+    const staleQuota = [{ provider_id: "groq", quota_last_verified: "2026-12-06" }]
+    const storage = new BrowserStorage()
+    await storage.saveHistory({ ...baseRecord, staleQuota })
+    const backup = await storage.exportJSON()
+    await storage.clearHistory()
+    await storage.importJSON(backup)
+    expect(await new BrowserStorage().getHistory("run-1")).toEqual({ ...baseRecord, staleQuota })
+
+    // Anything else in an imported file is dropped, and an empty list isn't stored.
+    const edited = JSON.parse(backup)
+    edited.history[0].staleQuota = [{ ...staleQuota[0], key: "sk-CANARY" }]
+    await storage.importJSON(JSON.stringify(edited))
+    expect(await storage.getHistory("run-1")).toEqual({ ...baseRecord, staleQuota })
+    edited.history[0].staleQuota = [{ provider_id: "groq", quota_last_verified: "soon" }]
+    await storage.importJSON(JSON.stringify(edited))
+    expect(await storage.getHistory("run-1")).toEqual(baseRecord)
   })
 
   it("represents a fresh profile as empty and exports a complete versioned shape", async () => {
@@ -1462,5 +1481,65 @@ describe("BrowserStorage lifecycle contracts", () => {
       window.localStorage.setItem = origSetItem
       local.delete("assembly:history-lock")
     }
+  })
+
+  it("retries persistUsageWithRetry on transient lock StorageError and succeeds", async () => {
+    const sleep = vi.fn(async () => {})
+    const onFailure = vi.fn()
+    const setUsage = vi
+      .fn<BrowserStorage["setUsage"]>()
+      .mockRejectedValueOnce(new StorageError("save data"))
+      .mockResolvedValueOnce(undefined)
+
+    const saved = await persistUsageWithRetry(
+      { setUsage },
+      [{ provider: "openai", model: "gpt-4o", count: 1, tokens: 42 }],
+      { retryDelayMs: 50, sleep, onFailure },
+    )
+
+    expect(saved).toBe(true)
+    expect(setUsage).toHaveBeenCalledTimes(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
+    expect(sleep).toHaveBeenCalledWith(50)
+    expect(onFailure).not.toHaveBeenCalled()
+  })
+
+  it("fails fast without sleeping when persistUsageWithRetry hits a quota-full StorageError", async () => {
+    const sleep = vi.fn(async () => {})
+    const onFailure = vi.fn()
+    const quotaError = new StorageError(
+      "save data",
+      "Browser storage is full, so the history lock couldn't be saved. Free some browser storage and try again.",
+    )
+    const setUsage = vi.fn<BrowserStorage["setUsage"]>().mockRejectedValue(quotaError)
+
+    const saved = await persistUsageWithRetry(
+      { setUsage },
+      [{ provider: "openai", model: "gpt-4o", count: 1, tokens: 42 }],
+      { retryDelayMs: 50, sleep, onFailure },
+    )
+
+    expect(saved).toBe(false)
+    expect(setUsage).toHaveBeenCalledTimes(1)
+    expect(sleep).not.toHaveBeenCalled()
+    expect(onFailure).toHaveBeenCalledWith(quotaError)
+  })
+
+  it("reports final failure after persistUsageWithRetry exhausts maxAttempts", async () => {
+    const sleep = vi.fn(async () => {})
+    const onFailure = vi.fn()
+    const lockError = new StorageError("save data")
+    const setUsage = vi.fn<BrowserStorage["setUsage"]>().mockRejectedValue(lockError)
+
+    const saved = await persistUsageWithRetry(
+      { setUsage },
+      [{ provider: "openai", model: "gpt-4o", count: 1, tokens: 42 }],
+      { maxAttempts: 2, retryDelayMs: 25, sleep, onFailure },
+    )
+
+    expect(saved).toBe(false)
+    expect(setUsage).toHaveBeenCalledTimes(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
+    expect(onFailure).toHaveBeenCalledWith(lockError)
   })
 })

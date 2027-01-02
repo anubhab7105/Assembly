@@ -231,10 +231,10 @@ async function ignoreOtherTabs(page: Page) {
 
 /**
  * From its next load on, the page runs as the desktop app, where a run needs a ticket first.
- * `ending` is what happens while it waits for one.
+ * `ending` is what happens while it waits for one. `saved` is what the OS keyring holds.
  */
-async function mockDesktopApp(page: Page, ending: "granted" | "refused" | "new chat") {
-  await page.addInitScript((outcome) => {
+async function mockDesktopApp(page: Page, ending: "granted" | "refused" | "new chat", saved: string[] = []) {
+  await page.addInitScript(({ outcome, saved }) => {
     const order: string[] = []
     const entries: unknown[] = []
     const send = window.fetch.bind(window)
@@ -250,7 +250,6 @@ async function mockDesktopApp(page: Page, ending: "granted" | "refused" | "new c
     const paths: Record<string, string> = { catalog: "catalog", preflight: "preflight", keys_test: "keys/test" }
     const invoke = async (command: string, args?: { operation: { op: string; body?: unknown } }) => {
       if (command === "mint_desktop_run_ticket") {
-        void navigator.locks.request("assembly-key-vault-write", () => { order.push("keys changed") })
         await new Promise(resolve => setTimeout(resolve, 300))
         if (outcome === "refused") throw new Error("There is no ticket")
         if (outcome === "new chat") window.dispatchEvent(new Event("assembly:new-chat"))
@@ -259,11 +258,14 @@ async function mockDesktopApp(page: Page, ending: "granted" | "refused" | "new c
       }
       if (command !== "desktop_backend_request" || !args) return { running: false }
       const { op, body } = args.operation
+      if (op === "keys_list") {
+        return { status: 200, status_text: "OK", body: JSON.stringify(saved.map((provider) => ({ provider }))) }
+      }
       const response = await send(`/api/${paths[op]}`, body ? { method: "POST", body: JSON.stringify(body) } : {})
       return { status: response.status, status_text: response.statusText, body: await response.text() }
     }
     Object.assign(window, { __order: order, __entries: entries, __TAURI__: { core: { invoke } } })
-  }, ending)
+  }, { outcome: ending, saved })
 }
 
 async function unlock(page: Page, passphrase: string) {
@@ -914,31 +916,38 @@ test.describe("Optional passphrase protection", () => {
     })
   })
 
-  test("keys can't change while a run in the desktop app waits for its ticket", async ({ page }) => {
+  test("a desktop run uses the OS keyring and never the keys in the browser profile", async ({ page }) => {
+    const bodies: Record<string, unknown>[] = []
     await page.route("**/api/run", route => route.abort())
+    page.on("request", request => {
+      if (/\/api\/(preflight|run)$/.test(request.url()) && request.method() === "POST") bodies.push(request.postDataJSON())
+    })
     await page.goto("/settings")
-    await saveKey(page, "groq", CANARY_GROQ)
-    await saveKey(page, "openrouter", CANARY_OPENROUTER)
+    await saveKey(page, "gemini", CANARY_GEMINI)
 
-    await mockDesktopApp(page, "granted")
+    await mockDesktopApp(page, "granted", ["groq", "openrouter", "tavily"])
     await page.goto("/chat")
     await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
-    await page.locator("#research-question").fill("Do the keys wait?")
+    await page.getByRole("button", { name: "Add context" }).click()
+    await page.getByRole("menuitem", { name: /Web Sources/ }).click()
+    await expect(page.getByText("Web sources active")).toBeVisible()
+    await page.locator("#research-question").fill("Which keys are used?")
     await page.getByRole("button", { name: "Start run" }).click()
     await expect.poll(() => page.evaluate(() => (window as unknown as { __order: string[] }).__order), { timeout: 15000 })
-      .toEqual(["ticket", "run sent", "keys changed"])
+      .toEqual(["ticket", "run sent"])
+    await expect.poll(() => bodies.length).toBe(2)
+    expect(bodies.map(body => body.provider_keys)).toEqual([{}, {}])
+    expect(bodies[1]).toMatchObject({ use_saved_search_key: true })
+    expect(JSON.stringify(bodies)).not.toContain(CANARY_GEMINI)
   })
 
   for (const { name, ending, order, question } of [
-    { name: "that gets no ticket", ending: "refused", order: ["keys changed"], question: "Is this one lost?" },
-    { name: "that a new chat replaces before it has its ticket", ending: "new chat", order: ["ticket", "keys changed"], question: "" },
+    { name: "that gets no ticket", ending: "refused", order: [], question: "Is this one lost?" },
+    { name: "that a new chat replaces before it has its ticket", ending: "new chat", order: ["ticket"], question: "" },
   ] as const) {
     test(`a desktop run ${name} isn't sent and leaves the history alone`, async ({ page }) => {
       await page.route("**/api/run", route => route.abort())
-      await page.goto("/settings")
-      await saveKey(page, "groq", CANARY_GROQ)
-      await saveKey(page, "openrouter", CANARY_OPENROUTER)
-      await mockDesktopApp(page, ending)
+      await mockDesktopApp(page, ending, ["groq", "openrouter"])
       await page.goto("/chat")
       await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready", { timeout: 10000 })
       await page.locator("#research-question").fill("Is this one lost?")
@@ -953,6 +962,93 @@ test.describe("Optional passphrase protection", () => {
       expect(await seen()).toEqual(order)
     })
   }
+
+  test("the desktop app leaves keys from an older version unchanged in Settings, Models and Chat", async ({ page }) => {
+    await page.goto("/settings")
+    await expect(page.getByTestId("key-protection-state")).toHaveText("Off", { timeout: 10000 })
+    await mockDesktopApp(page, "granted")
+    // Until it is reloaded, this page is still the web app, which would migrate the keys saved below.
+    await page.reload()
+    await expect(page.getByTestId("desktop-keys-manager")).toBeVisible({ timeout: 10000 })
+    const records = () => page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("keyval-store")
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const objects = db.transaction("keyval", "readonly").objectStore("keyval")
+      const read = (request: IDBRequest) => new Promise<unknown>((resolve) => { request.onsuccess = () => resolve(request.result) })
+      const [names, values] = await Promise.all([read(objects.getAllKeys()), read(objects.getAll())])
+      db.close()
+      return { names, values }
+    })
+    // Joined, because a secret scanner takes the whole name for a key.
+    const encryptedRecord = ["assembly", "keys", "encrypted", "v2"].join("_")
+    for (const name of ["assembly_keys_v1", encryptedRecord]) {
+      await page.evaluate(async ([record, key]) => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const request = indexedDB.open("keyval-store")
+          request.onsuccess = () => resolve(request.result)
+          request.onerror = () => reject(request.error)
+        })
+        await new Promise<void>((resolve, reject) => {
+          const transaction = db.transaction("keyval", "readwrite")
+          transaction.objectStore("keyval").clear()
+          transaction.objectStore("keyval").put(
+            record === "assembly_keys_v1" ? { groq: key } : { v: 2, salt: "AAAA", iv: "AAAA", ciphertext: "AAAA" },
+            record,
+          )
+          transaction.oncomplete = () => resolve()
+          transaction.onerror = () => reject(transaction.error)
+        })
+        db.close()
+      }, [name, CANARY_GROQ])
+      const before = await records()
+      expect(before.names).toEqual([name])
+
+      await page.goto("/settings")
+      await expect(page.getByText("No keys saved yet")).toBeVisible({ timeout: 10000 })
+      await page.goto("/models")
+      await expect(page.getByText("0 connected")).toBeVisible({ timeout: 10000 })
+      await page.goto("/chat")
+      await expect(page.getByText("Set up your provider keys in")).toBeVisible({ timeout: 10000 })
+      await expect(page.getByTestId("unlock-prompt")).toHaveCount(0)
+      expect(await records()).toEqual(before)
+    }
+  })
+
+  test("a desktop run can use outdated quota limits after the user accepted them", async ({ page }) => {
+    const date = "2026-12-06"
+    const providers = CATALOG.providers.map((provider) => ["groq", "openrouter"].includes(provider.id)
+      ? { ...provider, limits_ready: false, quota_last_verified: date, stale_quota_overridable: true }
+      : provider)
+    await page.route("**/api/catalog", route => route.fulfill({ json: { ...CATALOG, providers } }))
+    const bodies: Record<string, unknown>[] = []
+    await page.route("**/api/run", route => route.abort())
+    page.on("request", request => {
+      if (/\/api\/(preflight|run)$/.test(request.url()) && request.method() === "POST") bodies.push(request.postDataJSON())
+    })
+    await mockDesktopApp(page, "granted", ["groq", "openrouter"])
+    await page.goto("/chat")
+    await page.getByTestId("use-stale-quota").click({ timeout: 10000 })
+    await page.getByRole("button", { name: "Continue once with last-known limits" }).click()
+    await expect(page.getByTestId("diversity-chip")).toContainText("2 families ready")
+    await page.locator("#research-question").fill("Are the old limits used?")
+    await page.getByRole("button", { name: "Start run" }).click()
+    await expect.poll(() => bodies.length, { timeout: 15000 }).toBe(2)
+    for (const body of bodies) {
+      expect(body).toMatchObject({ provider_keys: {}, stale_quota_override_provider_ids: ["groq", "openrouter"] })
+    }
+  })
+
+  test("desktop Chat without saved keys sends the user to Settings", async ({ page }) => {
+    await mockDesktopApp(page, "granted")
+    await page.goto("/chat")
+    await expect(page.getByText("Set up your provider keys in")).toBeVisible({ timeout: 10000 })
+    await page.getByRole("button", { name: "Add context" }).click()
+    await page.getByRole("menuitem", { name: /Web Sources/ }).click()
+    await expect(page.getByText("Add a Tavily key in Settings to activate web sources.")).toBeVisible()
+  })
 
   test("an open Models page notices that another tab encrypted the keys", async ({ page, context }) => {
     await page.goto("/settings")

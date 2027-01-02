@@ -6,7 +6,9 @@ from pydantic import BaseModel, ConfigDict
 from src.providers.config import (
     QUOTA_METADATA_MAX_AGE_DAYS,
     load_models_config,
+    only_quota_age_expired,
     provider_limits_issue,
+    quota_age_days,
 )
 from src.providers.router import FAMILY_GATE_THRESHOLDS
 
@@ -44,6 +46,11 @@ class CatalogProvider(BaseModel):
     quota_source: str | None = None
     quota_last_verified: str | None = None
     quota_stale_after_days: int = QUOTA_METADATA_MAX_AGE_DAYS
+    #: Days since the last check, by the server's calendar.
+    quota_age_days: int | None = None
+    #: The old date is the only problem, so the user may accept it for one run.
+    #: limits_issue alone cannot say that: it names the date before the limits.
+    stale_quota_overridable: bool = False
     key_url: str = ""
     privacy_note: str | None = None
     key_steps: list[str] | None = None
@@ -115,6 +122,8 @@ def get_catalog() -> CatalogResponse:
                     else None
                 ),
                 quota_stale_after_days=QUOTA_METADATA_MAX_AGE_DAYS,
+                quota_age_days=quota_age_days(spec),
+                stale_quota_overridable=only_quota_age_expired(pid, spec),
                 key_url=spec.key_url,
                 privacy_note=spec.privacy_note,
                 key_steps=list(spec.key_steps) if spec.key_steps else None,

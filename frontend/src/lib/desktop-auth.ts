@@ -57,7 +57,7 @@ export type DesktopOperation =
   | { op: "providers_freshness" }
   | { op: "preflight"; body: Record<string, unknown> }
   | { op: "keys_list" }
-  | { op: "keys_save"; body: Record<string, unknown> }
+  | { op: "keys_save"; provider: string; key: string }
   | { op: "keys_delete"; provider: string }
   | { op: "keys_clear" }
   | { op: "keys_test"; body: Record<string, unknown> }
@@ -86,6 +86,11 @@ export function isDesktopTauriRuntime(): boolean {
   return env.NEXT_PUBLIC_APP_MODE === "desktop" && getTauriInvoke() !== null
 }
 
+/** Desktop builds and Tauri WebViews keep keys in the OS keyring, never in the browser profile. */
+export function isDesktopMode(): boolean {
+  return env.NEXT_PUBLIC_APP_MODE === "desktop" || isDesktopTauriRuntime()
+}
+
 export function sanitizeDesktopError(message: string, sensitiveValues: string[] = []): string {
   let clean = message
   for (const secret of sensitiveValues) {
@@ -97,6 +102,21 @@ export function sanitizeDesktopError(message: string, sensitiveValues: string[] 
     .replace(/(ASSEMBLY_TOKEN=)[^\s&"'}\]]+/gi, "$1***")
     .replace(/(X-Assembly-Token\s*:\s*)\S+/gi, "$1***")
     .replace(/(Authorization\s*:\s*Bearer\s+)\S+/gi, "$1***")
+}
+
+/** Rust commands reject with a plain string. */
+function rethrowDesktopError(error: unknown): never {
+  throw error instanceof Error ? error : new Error(sanitizeDesktopError(String(error)))
+}
+
+/** The backend's own explanation, for example that the OS keyring is locked. */
+function errorDetail(body: string): string {
+  try {
+    const { detail } = JSON.parse(body) as { detail?: unknown }
+    return typeof detail === "string" ? detail : ""
+  } catch {
+    return ""
+  }
 }
 
 export async function resolveDesktopApiUrl(): Promise<string> {
@@ -112,6 +132,15 @@ export async function resolveDesktopApiUrl(): Promise<string> {
     throw new Error("Desktop backend is not ready.")
   }
   return info.api_url
+}
+
+/** Starts the backend again if it stopped. Does nothing while it is running. */
+export async function startDesktopBackend(): Promise<void> {
+  const invoke = getTauriInvoke()
+  if (!invoke) {
+    throw new Error("Desktop IPC bridge is unavailable.")
+  }
+  await invoke<BackendInfo>("start_desktop_backend").catch(rethrowDesktopError)
 }
 
 export async function getDesktopBackendDisplayUrl(): Promise<string | null> {
@@ -139,10 +168,11 @@ export async function desktopBackendRequest<T>(operation: DesktopOperation): Pro
     throw new Error("Desktop IPC bridge is unavailable.")
   }
   const response = await invoke<DesktopApiResponse>("desktop_backend_request", { operation })
+    .catch(rethrowDesktopError)
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(
-      sanitizeDesktopError(`API Error: ${response.status} ${response.status_text}`.trim()),
-    )
+    const status = `API Error: ${response.status} ${response.status_text}`.trim()
+    const detail = errorDetail(response.body)
+    throw new Error(sanitizeDesktopError(detail ? `${status}. ${detail}` : status))
   }
   if (!response.body) {
     return undefined as T

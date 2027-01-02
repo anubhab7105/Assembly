@@ -370,6 +370,39 @@ describe("desktop-auth trust boundary", () => {
     )
   })
 
+  it("shows the backend's explanation and turns a plain Rust error into an Error", async () => {
+    window.ASSEMBLY_APP_MODE = "desktop"
+    attachTauriInvoke(
+      vi.fn()
+        .mockResolvedValueOnce({ status: 503, status_text: "Service Unavailable", body: '{"detail":"The OS keyring is locked."}' })
+        // A validation error can repeat the request, so only a plain sentence is shown.
+        .mockResolvedValueOnce({ status: 422, status_text: "Unprocessable Entity", body: '{"detail":[{"input":"gsk_canary"}]}' })
+        .mockRejectedValueOnce("Desktop backend is not running."),
+    )
+    await expect(desktopBackendRequest({ op: "keys_list" })).rejects.toThrow(
+      new Error("API Error: 503 Service Unavailable. The OS keyring is locked."),
+    )
+    await expect(desktopBackendRequest({ op: "keys_list" })).rejects.toThrow(new Error("API Error: 422 Unprocessable Entity"))
+    await expect(desktopBackendRequest({ op: "keys_list" })).rejects.toThrow(new Error("Desktop backend is not running."))
+  })
+
+  it("asks for the saved search key without sending any key", async () => {
+    window.ASSEMBLY_APP_MODE = "desktop"
+    attachTauriInvoke(vi.fn().mockResolvedValue({ ticket: "t", expires_in: 30, scope: "run_stream", api_url: "http://127.0.0.1:45123" }))
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 503 }))
+    globalThis.fetch = fetchMock
+    const run = (useSavedSearchKey: boolean) => ApiClient.startRunStream(
+      { question: "q", minutes: 3, confirmedTier: 3, providerKeys: {}, useSavedSearchKey, selection: { selected: [], pins: {} }, usage: [] },
+      () => {},
+    ).catch(() => undefined)
+    await run(true)
+    await run(false)
+    const [asked, plain] = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))
+    expect(asked).toMatchObject({ provider_keys: {}, use_saved_search_key: true })
+    expect(asked).not.toHaveProperty("search_keys")
+    expect(plain).not.toHaveProperty("use_saved_search_key")
+  })
+
   it("keeps getDesktopBackendDisplayUrl read-only without populating streaming URL cache", async () => {
     window.ASSEMBLY_APP_MODE = "desktop"
     const invokeMock = vi

@@ -6,6 +6,7 @@ exact stopping conditions, the adversarial round, and report shape.
 All LLM calls go through MockProvider (offline).
 """
 
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,7 @@ from src.orchestration.consensus import (
     ConsensusEngine,
 )
 from src.orchestration.orchestrator import Orchestrator
+from src.providers.base import ProviderResponse
 from src.providers.mock_provider import MockProvider
 
 
@@ -458,6 +460,109 @@ async def test_adversarial_round_none_without_critic() -> None:
     assert await engine.adversarial_round(None, "Q?", _unanimous(), 1) is None
 
 
+def test_select_adversarial_critic_prefers_fully_peer_independent_critic() -> None:
+    # Consensus block is on fam-s; researcher is outside consensus on fam-r.
+    outputs = [
+        _out("s1", "Consensus.", "fam-s"),
+        _out("s2", "Consensus.", "fam-s"),
+        _out("r1", "Alternative.", "fam-r", agent_type="researcher"),
+    ]
+    colliding_critic = SimpleNamespace(
+        agent_id="c1", agent_type="critic", family="fam-r"
+    )
+    clean_critic = SimpleNamespace(agent_id="c2", agent_type="critic", family="fam-c")
+    assert (
+        ConsensusEngine.select_adversarial_critic(
+            [colliding_critic, clean_critic], outputs
+        )
+        is clean_critic
+    )
+
+
+async def test_adversarial_round_excludes_same_family_peer_outputs() -> None:
+    provider = _RecordingProvider(scripts={"critic": _counter_script()})
+    critic = CriticAgent(
+        agent_id="agent_02", provider=provider, model="m", family="fam-r"
+    )
+    outputs = [
+        _out("agent_01", "Consensus position X.", "fam-s", n_sources=1),
+        _out(
+            "agent_03",
+            "Researcher position Y.",
+            "fam-r",
+            agent_type="researcher",
+            n_sources=1,
+        ),
+        _out(
+            "agent_02", "Prior critic view.", "fam-r", agent_type="critic", n_sources=1
+        ),
+    ]
+    engine = ConsensusEngine()
+    updated, _report = await engine.adversarial_round(
+        critic, "Is X the answer?", outputs, 1
+    )
+    assert updated is not None
+    assert provider.seen_messages
+    prompt = provider.seen_messages[0]
+    assert "agent_01" in prompt
+    assert "agent_03" not in prompt
+
+    # Returns None when every peer output shares the critic's family.
+    all_same_family = [
+        _out("agent_01", "Same-family view.", "fam-r", n_sources=1),
+        _out(
+            "agent_02", "Prior critic view.", "fam-r", agent_type="critic", n_sources=1
+        ),
+    ]
+    assert await engine.adversarial_round(critic, "Q?", all_same_family, 1) is None
+
+
+async def test_adversarial_round_rejects_non_exception_failed_output() -> None:
+    from src.agents.base_agent import FAILED_POSITION, AgentValidationError
+
+    prior_critic = _out(
+        "agent_02",
+        "Prior valid critic view.",
+        "fam-c",
+        agent_type="critic",
+        n_sources=1,
+    )
+    outputs = [
+        _out("agent_01", "Consensus position X.", "fam-s", n_sources=1),
+        prior_critic,
+    ]
+
+    failed_output = AgentOutput(
+        agent_id="agent_02",
+        agent_type="critic",
+        position=FAILED_POSITION,
+        confidence=0.1,
+        family="fam-c",
+        outcome="failed",
+        tokens_used=321,
+        input_tokens=200,
+        output_tokens=121,
+    )
+
+    class _FailedCritic:
+        agent_id = "agent_02"
+        agent_type = "critic"
+        family = "fam-c"
+
+        async def adversarial_challenge(
+            self, question: str, others: list[AgentOutput], round_number: int
+        ) -> AgentOutput:
+            return failed_output
+
+    with pytest.raises(AgentValidationError) as exc_info:
+        await ConsensusEngine().adversarial_round(
+            _FailedCritic(), "Is X the answer?", outputs, 1
+        )
+    assert exc_info.value.output is failed_output
+    assert outputs[1] is prior_critic
+    assert outputs[1].position == "Prior valid critic view."
+
+
 # ── Report shape ────────────────────────────────────────────────
 
 
@@ -635,3 +740,244 @@ async def test_orchestrator_runs_adversarial_strike() -> None:
     assert [(c["attempted"], c["completed"], c["failed"]) for c in strikes] == [
         (1, 1, 0)
     ]
+
+
+class _UnusableAdversarialProvider(MockProvider):
+    """Returns a schema-valid FAILED_POSITION JSON reply for adversarial strikes."""
+
+    def __init__(
+        self,
+        provider_name: str,
+        input_tokens: int,
+        output_tokens: int,
+        total_tokens: int,
+        on_adversarial: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(provider_name=provider_name)
+        self._adv_input_tokens = input_tokens
+        self._adv_output_tokens = output_tokens
+        self._adv_total_tokens = total_tokens
+        self._on_adversarial = on_adversarial
+
+    async def generate(
+        self,
+        messages: list,
+        model: str,
+        temperature: float = 0.2,
+        max_tokens: int = 2048,
+    ) -> ProviderResponse:
+        import json
+
+        from src.agents.base_agent import FAILED_POSITION
+
+        last_user = next(
+            (m.content for m in reversed(messages) if m.role == "user"), ""
+        )
+        if "ADVERSARIAL CHALLENGE" in last_user:
+            if self._on_adversarial is not None:
+                self._on_adversarial()
+            self.calls.append(
+                {
+                    "model": model,
+                    "script_key": "adversarial",
+                    "prompt_chars": len(last_user),
+                }
+            )
+            payload = {
+                "position": FAILED_POSITION,
+                "reasoning_summary": "Unable to complete adversarial challenge.",
+                "confidence": 0.1,
+                "evidence": [],
+                "supports": [],
+                "disagrees_with": [],
+                "remaining_uncertainty": [],
+                "sources": [],
+            }
+            return ProviderResponse(
+                content=json.dumps(payload),
+                model=model,
+                provider=self.provider_name,
+                input_tokens=self._adv_input_tokens,
+                output_tokens=self._adv_output_tokens,
+                total_tokens=self._adv_total_tokens,
+            )
+        return await super().generate(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+
+
+def _setup_unusable_adversarial_router(
+    input_tokens: int,
+    output_tokens: int,
+    total_tokens: int,
+    on_adversarial: Callable[[], None] | None = None,
+) -> _FamilyRouter:
+    solver_script = {
+        "position": "Answer A.",
+        "reasoning_summary": "Solver view.",
+        "confidence": 0.9,
+        "evidence": [
+            {"claim": "Solver claim 1.", "source_id": "s1"},
+            {"claim": "Solver claim 2.", "source_id": "s2"},
+            {"claim": "Solver claim 3.", "source_id": ""},
+        ],
+        "supports": ["agent_02"],
+        "disagrees_with": [],
+        "remaining_uncertainty": [],
+        "sources": [{"title": "T", "url": "https://example.com/t", "snippet": "x"}],
+    }
+    critic_script = {
+        "position": "Answer B.",
+        "reasoning_summary": "Critic view, agrees with solver.",
+        "confidence": 0.9,
+        "evidence": [
+            {"claim": "Critic claim 1.", "source_id": "s2"},
+            {"claim": "Critic claim 2.", "source_id": "s3"},
+            {"claim": "Critic claim 3.", "source_id": ""},
+        ],
+        "supports": ["agent_01"],
+        "disagrees_with": [],
+        "remaining_uncertainty": [],
+        "sources": [{"title": "U", "url": "https://example.com/u", "snippet": "y"}],
+    }
+    plan_script = {
+        "problem_type": "general",
+        "complexity": "medium",
+        "needs_research": False,
+        "team": [
+            {"agent_type": "solver", "role_description": "s"},
+            {"agent_type": "critic", "role_description": "c"},
+        ],
+        "reasoning": "test plan",
+    }
+    router = _FamilyRouter()
+    router._providers["mock-c"] = _UnusableAdversarialProvider(
+        provider_name="mock-c",
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=total_tokens,
+        on_adversarial=on_adversarial,
+    )
+    router._providers["mock-s"]._scripts.update(
+        {
+            "solver": solver_script,
+            "plan": plan_script,
+            "synthesize": {
+                "position": "FINAL: Answer A wins on stronger evidence.",
+                "reasoning_summary": "Synthesis.",
+                "confidence": 0.9,
+                "evidence": [{"claim": "Solver claim.", "source_id": "s1"}],
+                "supports": [],
+                "disagrees_with": [],
+                "remaining_uncertainty": [],
+                "sources": [
+                    {"title": "T", "url": "https://example.com/t", "snippet": "x"}
+                ],
+            },
+        }
+    )
+    router._providers["mock-c"]._scripts.update({"critic": critic_script})
+    return router
+
+
+async def test_unusable_adversarial_reply_records_usage_and_falls_through_to_debate() -> (
+    None
+):
+    router = _setup_unusable_adversarial_router(
+        input_tokens=400, output_tokens=100, total_tokens=500
+    )
+    orch = Orchestrator()
+    orch.router = router
+    events: list[dict] = []
+
+    async def on_progress(event: dict) -> None:
+        events.append(event)
+
+    result = await orch.execute(
+        execution_id="test-unusable-adv-usage",
+        question="Which answer?",
+        time_budget_minutes=3,
+        on_progress=on_progress,
+    )
+    assert result.status == "completed"
+    adv_calls = [c for c in result.call_log if c["stage"] == "adversarial"]
+    assert len(adv_calls) == 1
+    assert adv_calls[0]["ok"] is False
+    assert adv_calls[0]["input_tokens"] == 400
+    assert adv_calls[0]["output_tokens"] == 100
+    assert adv_calls[0]["total_tokens"] == 500
+    assert result.total_tokens == sum(c["total_tokens"] for c in result.call_log)
+    assert any(c["stage"] == "debate" for c in result.call_log)
+
+    completed = next(e for e in events if e["event_type"] == "execution.completed")
+    strikes = [
+        c for c in completed["data"]["critique_activity"] if c["kind"] == "adversarial"
+    ]
+    assert [(c["attempted"], c["completed"], c["failed"]) for c in strikes] == [
+        (1, 0, 1)
+    ]
+
+
+async def test_unusable_adversarial_reply_respects_token_budget_threshold() -> None:
+    # time_budget_minutes=3 has max_tokens=50_000 and 0.9 stopping threshold=45_000.
+    router = _setup_unusable_adversarial_router(
+        input_tokens=40_000, output_tokens=6_000, total_tokens=46_000
+    )
+    orch = Orchestrator()
+    orch.router = router
+
+    result = await orch.execute(
+        execution_id="test-unusable-adv-budget",
+        question="Which answer?",
+        time_budget_minutes=3,
+    )
+    assert result.status == "completed"
+    adv_calls = [c for c in result.call_log if c["stage"] == "adversarial"]
+    assert len(adv_calls) == 1
+    assert adv_calls[0]["ok"] is False
+    assert adv_calls[0]["total_tokens"] == 46_000
+    assert not any(c["stage"] == "debate" for c in result.call_log)
+    assert result.debate_rounds == 1
+    assert result.total_tokens >= 46_000
+    assert result.total_tokens == sum(c["total_tokens"] for c in result.call_log)
+
+
+async def test_unusable_adversarial_reply_respects_round_launch_gate() -> None:
+    from src.orchestration.capacity import AGENT_CALL_SECONDS
+    from src.orchestration.time_controller import Deadline, FakeClock
+
+    clock = FakeClock()
+    deadline = Deadline(budget_seconds=180.0, clock=clock)
+
+    def _consume_time_below_round_estimate() -> None:
+        clock.advance(
+            deadline.budget_seconds - (deadline.synth_reserve + AGENT_CALL_SECONDS / 2)
+        )
+
+    router = _setup_unusable_adversarial_router(
+        input_tokens=400,
+        output_tokens=100,
+        total_tokens=500,
+        on_adversarial=_consume_time_below_round_estimate,
+    )
+    orch = Orchestrator()
+    orch.router = router
+
+    result = await orch.execute(
+        execution_id="test-unusable-adv-round-gate",
+        question="Which answer?",
+        time_budget_minutes=3,
+        deadline=deadline,
+    )
+    assert result.status == "completed"
+    assert not deadline.should_synthesize_now()
+    assert not deadline.can_start_round(AGENT_CALL_SECONDS)
+    adv_calls = [c for c in result.call_log if c["stage"] == "adversarial"]
+    assert len(adv_calls) == 1
+    assert adv_calls[0]["ok"] is False
+    assert not any(c["stage"] == "debate" for c in result.call_log)
+    assert result.debate_rounds == 1
+    assert result.total_tokens == sum(c["total_tokens"] for c in result.call_log)

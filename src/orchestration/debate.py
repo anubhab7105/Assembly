@@ -10,12 +10,22 @@ when teams are large or debates run for many rounds.
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any
 
-from src.agents.base_agent import AgentOutput, BaseAgent, is_successful_output
+from src.agents.base_agent import (
+    FAILED_POSITION,
+    AgentOutput,
+    BaseAgent,
+    is_successful_output,
+)
 from src.core.logging_config import logger
 from src.orchestration.time_controller import TaskTracker
 from src.orchestration.workspace import EventType, WorkspaceEvent, workspace
+
+
+class RoundDeadlineExceeded(TimeoutError):
+    """Assembly's own per-call deadline expired, not a provider timeout."""
 
 
 class DebateManager:
@@ -51,6 +61,9 @@ class DebateManager:
         # Critique counts of the latest round, for the caller to report. After a
         # cancelled round they cover the calls that had already ended.
         self.last_critique_activity: dict[str, int] = {}
+        # Non-exception unusable outputs from the latest round, kept separate
+        # from carry-forward positions so callers account for their tokens once.
+        self.last_failed_outputs: list[AgentOutput] = []
 
     async def run_debate_round(
         self,
@@ -63,6 +76,9 @@ class DebateManager:
         attachment_context: str = "",
         on_critique_activity: Callable[[dict[str, int]], Awaitable[None]] | None = None,
         on_agent_failed: Callable[[BaseAgent], None] | None = None,
+        on_agent_settled: (
+            Callable[[BaseAgent, AgentOutput | BaseException], None] | None
+        ) = None,
     ) -> list[AgentOutput]:
         """
         Run one debate round: all agents review each other's work in parallel.
@@ -100,15 +116,37 @@ class DebateManager:
         # Each agent critiques all others IN PARALLEL, compressed to fit
         # THAT agent's own model context (per-recipient budgets).
         # Aligned with ``agents``. No peers means a solo re-run, which is not
-        # an agent-to-agent critique.
-        peer_outputs = [
-            [
+        # an agent-to-agent critique. Critics also skip same-family outputs to
+        # preserve independence.
+        peer_outputs: list[list[AgentOutput]] = []
+        for agent in agents:
+            critic_family = (
+                (getattr(agent, "family", "") or "").strip()
+                if getattr(agent, "agent_type", "") == "critic"
+                else ""
+            )
+            eligible_outputs = [
                 o
                 for o in current_outputs
                 if o.agent_id != agent.agent_id and is_successful_output(o)
             ]
-            for agent in agents
-        ]
+            if critic_family:
+                others_raw = [
+                    o
+                    for o in eligible_outputs
+                    if (getattr(o, "family", "") or "").strip() != critic_family
+                ]
+                if len(others_raw) < len(eligible_outputs):
+                    logger.warning(
+                        "Debate  │ Excluding %d same-family output(s) (%s) "
+                        "from critic %s to preserve independence",
+                        len(eligible_outputs) - len(others_raw),
+                        critic_family,
+                        agent.agent_id,
+                    )
+            else:
+                others_raw = eligible_outputs
+            peer_outputs.append(others_raw)
         attempted = sum(1 for peers in peer_outputs if peers)
         activity = {
             "attempted": attempted,
@@ -117,13 +155,15 @@ class DebateManager:
             "independent_reruns": len(agents) - attempted,
         }
         self.last_critique_activity = activity
+        self.last_failed_outputs = []
         tasks = []
         for agent, others_raw in zip(agents, peer_outputs, strict=True):
             if others_raw:
                 per_other = self._per_other_chars(agent, len(others_raw))
                 others = self._compress_outputs(others_raw, per_other)
                 if attachment_context:
-                    coro = self._agent_critique(
+                    make_coro: Callable[[], Awaitable[AgentOutput]] = partial(
+                        self._agent_critique,
                         agent,
                         question,
                         others,
@@ -133,7 +173,8 @@ class DebateManager:
                     )
                 else:
                     # Preserve the legacy call shape when no files were attached.
-                    coro = self._agent_critique(
+                    make_coro = partial(
+                        self._agent_critique,
                         agent,
                         question,
                         others,
@@ -142,7 +183,32 @@ class DebateManager:
                     )
             else:
                 # No others to critique — re-run independently
-                coro = self._timed_run(agent, question, timeout_s, attachment_context)
+                make_coro = partial(
+                    self._timed_run, agent, question, timeout_s, attachment_context
+                )
+            if on_agent_settled is not None:
+                callback = on_agent_settled
+
+                async def _run_and_notify(
+                    target: BaseAgent = agent,
+                    factory: Callable[[], Awaitable[AgentOutput]] = make_coro,
+                    cb: Callable[[BaseAgent, AgentOutput | BaseException], None] = (
+                        callback
+                    ),
+                ) -> AgentOutput:
+                    try:
+                        # Create the inner coroutine only after this wrapper starts,
+                        # so early parent cancellation never leaves it unawaited.
+                        res = await factory()
+                    except BaseException as exc:
+                        cb(target, exc)
+                        raise
+                    cb(target, res)
+                    return res
+
+                coro: Awaitable[AgentOutput] = _run_and_notify()
+            else:
+                coro = make_coro()
             tasks.append(
                 own_tracker.create(
                     coro, name=f"assembly:{self.execution_id}:{agent.agent_id}"
@@ -217,18 +283,39 @@ class DebateManager:
         # Collect valid results
         updated_outputs = []
         for i, result in enumerate(results):
-            if isinstance(result, Exception):
-                logger.error(
-                    "Debate  │ Agent %s failed (type=%s)",
-                    agents[i].agent_id,
-                    type(result).__name__,
-                )
+            if isinstance(result, BaseException) or not is_successful_output(result):
+                if isinstance(result, BaseException):
+                    logger.error(
+                        "Debate  │ Agent %s failed (type=%s)",
+                        agents[i].agent_id,
+                        type(result).__name__,
+                    )
+                else:
+                    logger.error(
+                        "Debate  │ Agent %s returned unusable output (outcome=%s)",
+                        agents[i].agent_id,
+                        getattr(result, "outcome", "unknown"),
+                    )
+                    self.last_failed_outputs.append(result)
                 # Keep the agent's previous output, marked as failed
                 prev = output_map.get(agents[i].agent_id)
                 if prev:
                     # Mark this output as a stale carry-forward (used by consensus fix D)
                     prev.failed_round = round_number
                     updated_outputs.append(prev)
+                else:
+                    updated_outputs.append(
+                        AgentOutput(
+                            agent_id=agents[i].agent_id,
+                            agent_type=agents[i].agent_type,
+                            position=FAILED_POSITION,
+                            reasoning_summary="Agent failed during debate round.",
+                            confidence=0.1,
+                            confidence_raw=0.1,
+                            failed_round=round_number,
+                            outcome="failed",
+                        )
+                    )
             else:
                 updated_outputs.append(result)
                 # Publish to workspace
@@ -379,12 +466,30 @@ class DebateManager:
                 if context
                 else await agent.critique(question, others, round_number)
             )
-        async with asyncio.timeout(timeout_s):
-            return (
-                await agent.critique(question, others, round_number, context=context)
-                if context
-                else await agent.critique(question, others, round_number)
-            )
+        return await self._within_deadline(
+            agent.critique(question, others, round_number, context=context)
+            if context
+            else agent.critique(question, others, round_number),
+            timeout_s,
+        )
+
+    @staticmethod
+    async def _within_deadline(
+        call: Awaitable[AgentOutput], timeout_s: float
+    ) -> AgentOutput:
+        """Await one agent call, telling our deadline apart from its own timeout."""
+        inner_timeout = False
+        try:
+            async with asyncio.timeout(timeout_s):
+                try:
+                    return await call
+                except TimeoutError:
+                    inner_timeout = True
+                    raise
+        except TimeoutError as exc:
+            if inner_timeout:
+                raise
+            raise RoundDeadlineExceeded("debate round deadline") from exc
 
     @staticmethod
     async def _timed_run(
@@ -401,10 +506,12 @@ class DebateManager:
                 if attachment_context
                 else None,
             )
-        async with asyncio.timeout(timeout_s):
-            return await agent.run(
+        return await DebateManager._within_deadline(
+            agent.run(
                 question,
                 context={"attachment_context": attachment_context}
                 if attachment_context
                 else None,
-            )
+            ),
+            timeout_s,
+        )

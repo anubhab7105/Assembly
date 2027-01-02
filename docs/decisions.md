@@ -2,6 +2,33 @@
 
 Append-only log of significant technical and product decisions.
 
+## 2027-01-01 — Issue #93: desktop keys stay in the backend and the OS keyring
+
+- Context: The desktop backend could save keys in Windows Credential Manager, but no screen used it and no run read them. Desktop Settings and Models were blocked, and desktop Chat could only send keys from the WebView profile.
+- Decision:
+  - The backend reads the saved keys itself for a desktop preflight or run without `provider_keys`. The page only learns which providers have a key. Returning the keys to the page would break the rule that API responses never contain them.
+  - `use_saved_search_key` asks for the saved Tavily key, because the page can't send a key it doesn't have. Other modes ignore the field.
+  - Desktop Settings has its own small key screen (`frontend/src/components/desktop-keys-manager.tsx`). The browser key vault stays a web feature, so its read-only mode, which only desktop Chat used, is gone.
+  - All keyring writes share one lock. On Windows, `keyring` moves an existing entry aside on every write, so two writes at once could lose a key. *Remove all keys* holds the lock until every entry is gone.
+  - An unreadable keyring is a 503 and never looks like "no keys saved".
+  - The app opens in Chat instead of the public homepage, because only the workspace pages link to Settings.
+- Consequences: Keys from an older desktop build in the WebView profile are not read, moved or removed. A script in the WebView can still start runs with the saved keys or remove them, but it can't read them back. Keys stay in Credential Manager after an uninstall.
+
+## 2026-12-31 — Issue #253: outdated quota limits for one run, after the user accepted them
+
+- Context: The router leaves out a provider whose quota limits were last checked more than 14 days ago (issue #39). On 31 December 2026 that applied to every provider with complete limits, so no investigation could start. The only way out was to check the dashboards and edit `models.yaml`.
+- Decision:
+  - The user can accept the old date for one run. The request names the providers in `stale_quota_override_provider_ids`, and only the age check is left out for them. The source, a date in the future, the required limits, the key and the available models are checked as before.
+  - The server decides, once for the preflight and again for the run. If the quota metadata of such a provider has another problem, or the provider is disabled or unknown, the request fails with 422 and `stale_quota_override_invalid`. A rejected key or a missing model keeps the provider out as before. If too few families are left then, the preflight says that the run isn't feasible, and the run answers 400. The state "stale" doesn't say whether the date is the only problem, because the date is checked before the limits: Mistral and OpenRouter are stale and have empty limits too. So the catalog says for each provider whether only its date is in the way (`stale_quota_overridable`).
+  - The accepted providers belong to the router of that one request. Nothing is written to `models.yaml`, to shared state or to a setting, so requests at the same time don't affect each other.
+  - Chat offers this only when these providers keep the run from starting: too few families are ready without them, or one of their models is selected or pinned. The dialog names them with the date, its age and the source. One launch uses up the acceptance, even if the launch fails, and opening another chat drops it. It is kept only while the user answers the question about a smaller plan.
+  - `run.started`, the warnings in `execution.completed` or `execution.failed_partial`, and the saved history name the providers and their real dates. The history only lists what the server confirmed.
+- Consequences:
+  - The 14 days stay the rule for every request without this field, and for the freshness report, Settings and Models.
+  - The recorded limits count like fresh ones, with the same safety margin. They can be wrong, so a run can hit a rate limit that its plan didn't expect.
+  - `POST /api/executions`, the route of the local desktop and development history, doesn't take the field. It still leaves such providers out.
+  - Checking the dashboards is still the fix. This only bridges the time until somebody does.
+
 ## 2026-12-28 — Issue #232: less rendering work on the landing page
 
 - Context: With Lighthouse's mobile settings, the landing page blocked the main thread for more than three seconds in total while it loaded. Most of that came from one line in the frame of the globe. It measures a logo outline in 5,656 steps, for a figure that is hidden. The orbit ring, the dotted "A" marks, the control list and the step tabs also ran all the time, wherever the reader was on the page, and so did the wordmark in the last section once it had started.
@@ -24,6 +51,12 @@ Append-only log of significant technical and product decisions.
 - Decision: `SOCIAL_IMAGE` in `frontend/src/lib/public-site.ts` is the one definition of the image, used by both the root layout and `publicPageMetadata()`. The root `twitter` object sets only the card type, and Next.js fills the title, description and image from each page's Open Graph values.
 - Consequences: A new page that sets its own `openGraph` without `publicPageMetadata()` has to include the image itself. The public-site tests check it for the listed public pages only. A later root `twitter.title` or `twitter.description` would override the per-page values again.
 
+## 2026-12-26 — Issue #192: Stage Next.js static export at Tauri root and externalize inline scripts under strict CSP
+
+- Context: `desktop/package.json` copied raw `../frontend` (including source files and `node_modules/`) into `desktop/public/frontend` and invoked PyInstaller inline without validating either artifact or `tauri.conf.json`. Once the real `frontend/out/` export was staged under `/frontend/index.html`, root-relative `/_next/...` and `/theme-bootstrap.js` URLs 404'd and Next.js inline hydration scripts were blocked by `#92`'s `script-src 'self'; style-src 'self';` CSP, producing an unstyled launch.
+- Decision: Stage `frontend/out/` directly at the Tauri origin root (`desktop/public/` → `desktop/dist/`), export with `NEXT_PUBLIC_ASSEMBLY_LOCAL=true` and `NEXT_PUBLIC_APP_MODE=desktop` so workspace routes render instead of the hosted setup notice and always select desktop runtime, move the desktop splash screen to `desktop/splash.html` (`app.windows[0].url = "splash.html"`, redirecting to `/` after sidecar startup so Next.js matches the public homepage route), and extract executable inline JS `<script>` tags during staging into deterministic `/_next/static/desktop-inline-<sha256>.js` files using a quote-aware HTML attribute parser. Temporarily gate desktop Settings (`/settings`, including direct navigation) and `/models` key saving with an explanatory notice until `#93` integrates Windows Credential Manager / OS keyring storage, open the browser key vault read-only in desktop `/chat` (and not at all in desktop `/models`) so saved keys are never migrated, unlocked, or rewritten there, remove the implicit OS-keyring bulk delete from the browser-only `Clear all keys` flow, guard concurrent Tavily save vs clear in `KeysManager`, and move the hidden provider-card container's inline styles into stylesheet classes for `style-src 'self'`. Invalidate previous staged outputs before build/validation and clean up partial output on failure; keep `frontend/next.config.ts`, `#92`'s strict CSP, and `#93`'s Rust keyring implementation out of this PR.
+- Consequences: The packaged Tauri app renders the styled, hydrated Assembly frontend with no dev server and no `'unsafe-inline'` or `'unsafe-eval'` CSP relaxation. There are known exceptions. The CSP blocks the inline script and styles inside the embedded document of the decorative globe near the bottom of the homepage, so it shows as a white circle with unstyled text. It also blocks the GitHub-hosted avatars on `/contributors` (`img-src 'self' data:`); names, usernames, and profile links still show. Web builds also pick up the hardened `KeysManager` Tavily save/clear ordering and non-inline hidden-card CSS class, with desktop Settings/Models key management temporarily gated until `#93`. Concurrent build/staging commands in the same checkout remain explicitly unsupported, and clean isolated Windows VM verification remains deferred under `#19`.
+
 ## 2026-12-26 — Issue #186: optional passphrase protection for saved browser keys
 
 - Context: Since PR #156, Settings saves provider and search keys as readable text in the browser profile. [Issue #186](https://github.com/anubhab7105/Assembly/issues/186) asked for that choice to be reviewed. With test keys in Chromium, Firefox and WebKit, a saved key could be recovered from the profile files. Another project served on the same address and port could read it too, because the browser treats both as the same site. The maintainer approved the decision below in the issue.
@@ -45,6 +78,12 @@ Append-only log of significant technical and product decisions.
   - Older frontends don't know the encrypted record. After a rollback, encrypted keys don't show up. A tab that was open before the update keeps the keys it had loaded until it reads them again. Both save new keys as readable text, but a frontend from before #156 saves them in a v3 vault of its own. Their "Clear all keys" leaves the encrypted ones in place. Settings and the privacy notice tell users to refresh such tabs. [deploy.md](deploy.md) section 6 covers a rollback.
   - Options not taken: encrypting with a key the browser stores (the raw key was in the same files), passkeys (Chromium and Firefox refuse them on `127.0.0.1`) and the OS keyring (its endpoint only works in desktop mode, see [#93](https://github.com/anubhab7105/Assembly/issues/93)).
   - The local workspace sends no Content Security Policy, because only `frontend/vercel.json` sets one. [csp.md](csp.md) describes this. Adding a local policy is left to a separate issue.
+
+## 2026-12-26 — Orchestration follow-up (split from PR #214): fallback independence, provenance, and run-local timeout health scoping
+
+- Context: Under tight multi-family budgets, concurrent validation fallbacks, retries, circuit reroutes, debate rounds, and adversarial strikes could collapse solver/critic family independence or overwrite completed-output provenance. Run-local outer deadlines and `attempt_cap` expiries during validation fallbacks could also poison process-wide `cross_run_health()`.
+- Decision: Track in-flight validation-fallback families before awaiting provider calls and release them on failure/sync; separate active assignments from completed output provenance; filter same-family peer outputs in debate and adversarial rounds; record explicit `not_run` on cancelled direct rounds; and keep outer deadline expiry and `attempt_cap`-interrupted validation fallbacks scoped to the per-run `CircuitBreaker`.
+- Consequences: Independence and attribution hold across fallbacks and reroutes without process-wide false-positive health penalties when Assembly's own deadline interrupts a fallback.
 
 ## 2026-12-20 — Issue #181 (Phase 2): bounded claim-support verification over retrieved excerpts
 
@@ -941,3 +980,9 @@ Append-only log of significant technical and product decisions.
 - Decision: Both buttons share one flow (`frontend/src/components/history-import.tsx`): check the type and size, read and validate the file, work out the result, ask, then write. The question gives the number of runs that are added, replaced, skipped and left out, and of usage totals that do not fit. It is asked without holding the history lock, so a run that finishes meanwhile is still saved. If the import would affect other runs by then, or replace a run that has changed, it is asked again and says so. It is also asked again before more run metrics are removed because the browser has no room for them. Opening another page before confirming counts as cancelling. A confirmed import still finishes, unless it has to ask again.
 - Consequences: Cancelling or an invalid file leaves the saved history unchanged. So does a failed IndexedDB write, because history and usage are written in one transaction. The `localStorage` fallback puts the previous history back if the usage cannot be written. If that fails too, the import stops with a warning. The size limits are the same as before.
 - Known limitation: For files over 5 MiB, the names of the sections (`version`, `history` and `usage`) are checked in the raw text before the whole file is read. If another program saved the backup again and wrote these names with escape codes, such as `"\u0068istory"`, a valid backup can be rejected as too large. Assembly exports never contain such names. Files up to 5 MiB, and escape codes inside questions and answers, are not affected. To import a rejected backup, save it again with the names written normally.
+
+## 2026-12-28 — Issue #226: contributor task discovery
+
+- Context: The curated starter list points to closed issues #70–#75.
+- Decision: Remove that list and link to open issues with the existing maintainer verification and assignment rules. Keep the requested Node.js 20.9.0 framework minimum and recommend Node.js 22.22.2+ for the locked contributor tools.
+- Consequences: No unapproved replacement tasks are advertised; contributors can follow the current workflow without treating the framework minimum as sufficient for all test dependencies.

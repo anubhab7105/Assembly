@@ -70,39 +70,75 @@ Use a short descriptive branch name such as `fix/stream-cancellation`, `feat/pro
 
 ## Install dependencies
 
-Use Python 3.11+ and Node.js 20+.
+Use Python 3.11+ and Node.js 20.9.0 or newer (the Next.js minimum).
+For contributor checks, use Node.js 22.22.2+ on the 22.x line: CI selects Node.js
+22, and the locked Vitest/jsdom dependencies require newer versions than the
+framework minimum.
+
+Start with the supported launcher from the repository root:
+
+```powershell
+# Windows
+.\start_assembly.bat
+```
 
 ```bash
-# Repository root: create and activate .venv first
-python -m pip install --upgrade pip
+# macOS / Linux
+./start_assembly.sh
+```
+
+Both launchers run `scripts/bootstrap_local.py`, which creates `.venv`, installs
+`requirements.txt`, runs `npm ci --legacy-peer-deps` in `frontend/`, and applies
+SQLite migrations. Dependency manifests are fingerprinted so unchanged installs
+can be skipped. They then run `scripts/dev_web.py` to start both services, set
+the local workspace flag and API URL, wait for readiness, and open
+`http://127.0.0.1:3000/chat`. Keep the terminal open; Ctrl+C stops both services.
+
+Install development dependencies separately after bootstrap. Activate the
+virtual environment before running the checks below:
+
+```powershell
+# Windows PowerShell, repository root
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements-dev.txt
-cp .env.example .env
 ```
-
-Set a unique random value for `QUOTA_SALT` in your local `.env`. Do not commit `.env` or real provider credentials.
-
-Then install frontend dependencies:
 
 ```bash
-cd frontend
-npm ci --legacy-peer-deps
+# macOS / Linux, repository root
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
 ```
 
-For local UI work, run the backend from the repository root in one terminal and the frontend from `frontend/` in another. See the [README quick start](README.md#quick-start) for the exact commands.
+For setup without starting services, run `python scripts/bootstrap_local.py`
+with Python 3.11+ (`python3` on macOS / Linux). Once bootstrapped, the process
+manager can also be run directly with the virtual environment active:
+`python scripts/dev_web.py`.
+
+Normal local setup does not require copying `.env.example` or manually setting
+`QUOTA_SALT`. Add provider keys in the application's Settings. See the
+[README quick start](README.md#quick-start) and the
+[frontend guide](frontend/README.md#local-workspace) for frontend-only work.
 
 ## Run checks
 
 Run the checks relevant to your change before opening a pull request. The GitHub Actions workflow is the final shared baseline. It has two jobs:
 
-- **`build-and-test`** (frontend): Gitleaks secret scan, `npm ci --legacy-peer-deps`, `npm run audit:high`, `npm run audit:test`, `npm run security:csp:test`, ESLint, `npx tsc --noEmit`, production build, targeted Vitest suites (confidence display, privacy dialog, theme toggle, sidebar history), `npm test`, and Playwright.
-- **`backend-test`**: installs `requirements.txt` + `requirements-dev.txt`, runs the Python dependency audit **gate** (`python scripts/audit_python.py`), checks Ruff lint/format and the committed execution event schema, then applies SQLite migrations and runs the offline pytest suite with coverage. The Cobertura XML report is uploaded as a workflow artifact, including when tests fail.
+- **`build-and-test`** (frontend, Node.js 22): Gitleaks secret scan, dependency installation, npm audit gate and its regression tests, CSP policy tests, ESLint, TypeScript, production build, public-site regressions, targeted Vitest suites listed below, storage lifecycle tests, and Chromium Playwright tests. The Playwright report is uploaded even on failure and retained for 7 days.
+- **`backend-test`** (Python 3.11): installs `requirements.txt`, `requirements-dev.txt`, `alembic`, and `pip-audit`; runs the Python dependency audit gate, repository-wide Ruff lint/format checks, the committed event-schema check, SQLite migrations, and offline pytest with coverage. It validates the Cobertura report's source files and relative paths, then uploads `coverage.xml` even on failure (if generated), retained for 14 days.
+
+See [`.github/workflows/ci.yml`](.github/workflows/ci.yml) for the authoritative
+job definitions and report validation.
 
 ### Backend (from the repository root)
 
 Install development dependencies before running the Python test suite.
 
 ```bash
-python -m pip install -r requirements-dev.txt
+python -m pip install -r requirements.txt -r requirements-dev.txt alembic pip-audit
+python scripts/audit_python.py
+python -m ruff check .
+python -m ruff format --check .
+python scripts/export_event_schema.py --check
 alembic upgrade head
 pytest
 ```
@@ -126,13 +162,31 @@ Replace the example path with each Python file you changed. Prefer focused check
 
 ### Frontend (from `frontend/`)
 
+First run the desktop packaging tests from the repository root, matching the separate CI step:
+
 ```bash
+node --test desktop/scripts/desktop-config.test.mjs desktop/scripts/prepare-artifacts.test.mjs
+```
+
+Then run the frontend checks from `frontend/`:
+
+```bash
+npm ci --legacy-peer-deps
 npm run audit:high
+npm run audit:test
+npm run security:csp:test
 npm run lint
 npx tsc --noEmit
-npx playwright install chromium
-npx playwright test
 npm run build
+npm run test:public-site
+npx vitest run --config vitest.config.mts src/components/final-answer.test.tsx src/components/execution-timing.test.tsx src/hooks/use-execution.test.ts src/lib/execution-timing.test.ts
+npx vitest run --config vitest.config.mts src/components/theme-toggle.test.tsx
+npx vitest run --config vitest.config.mts src/components/layout-wrapper.test.tsx src/components/model-picker.test.tsx
+npx vitest run --config vitest.config.mts src/lib/provider-verification-store.test.ts src/lib/provider-verification-scheduler.test.ts src/components/keys-manager.test.tsx src/components/provider-freshness-report.test.tsx
+npx vitest run --config vitest.config.mts src/lib/desktop-auth.test.ts src/components/server-status-banner.test.tsx src/app/models/page.test.tsx src/app/settings/page.test.tsx src/components/desktop-keys-manager.test.tsx
+npm test
+npx playwright install --with-deps chromium
+npx playwright test
 ```
 
 Use Prettier for formatting changed frontend files, following the surrounding style:
@@ -161,6 +215,19 @@ The repository uses Playwright browser tests. When your change affects key setup
 - Add database migrations when the schema changes. Explain upgrade/backward-compatibility considerations.
 - Use accessible controls, clear empty/error/loading states, and responsive layouts.
 - Avoid adding dependencies or changing orchestration, provider routing, quota enforcement, or key storage without explaining why in the issue/PR.
+
+## Declare your contribution source
+
+Every pull request must state how the contribution is associated with an event or programme. This helps maintainers apply any relevant event requirements, deadlines, reporting, and recognition correctly.
+
+Choose one of these options in the pull-request description:
+
+- **Independent open-source contribution:** Select this if you are contributing independently and are not participating through an event, programme, campaign, or organised initiative. No event details are needed.
+- **Event/programme contribution:** State the event or programme's name and, where applicable, its organiser, season/cohort, participant handle or ID required by that programme, and any deadline or special pull-request/merge rules.
+
+Examples include open-source programmes, hackathons, contribution campaigns, and university or community initiatives. Be accurate and do not claim an affiliation you do not have. Do not share private personal information; include a participant ID only when the programme requires it.
+
+The contribution-source section in the pull-request template is mandatory. Do not leave it blank: select **Independent open-source contribution** and write `N/A` for event details when no organised programme applies. Pull requests with missing or unclear source information may be returned to the contributor for completion before maintainer processing.
 
 ## Pull request checklist
 

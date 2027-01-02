@@ -217,7 +217,7 @@ The event is sent when the calls start, as calls end, and with the final counts;
 | Provider outage or timeout | Timeout | Cancel that agent; replace with another family; keep going |
 | Bad JSON from agent | Validator | Retry once; then fallback model |
 | Two agents strongly disagree | Pairwise disagreement high | Create a verification task: search or code test, then re-evaluate |
-| All but one family lost | Capacity check | Warn, continue single-family with extra caution, label answer lower confidence |
+| Fewer usable model families | Capacity check / router diversity gate | At the routing gate, count distinct families with at least one usable solver- or critic-capable model; a researcher-only family does not count. Three or more counted families give OK; exactly two gives WARN (proceed with a visible warning); fewer than two gives BLOCKED (no supported single-family fallback). Usable models must also collectively cover both solver and critic roles; missing either role blocks the gate regardless of family count. |
 | Desktop client disconnects | WebSocket close | Keep running; desktop client re-attaches by execution ID (`after_seq` replay, `src/api/executions.py`) |
 | Web client disconnects | SSE close | Cancel the run (stateless cancel, `src/api/run.py`); use the recorded replay as the demo fallback |
 | User presses Stop on a streamed run | `POST /api/run/{run_id}/cancel` | Cancel the run and keep its stream open for up to 3 seconds, so the last events still arrive (`src/api/run.py`, `frontend/src/lib/live-run.ts`) |
@@ -230,22 +230,30 @@ Assembly supports exactly **one backend worker process** in every mode (local de
 
 ## 8. Progress events (backend → UI)
 
+The canonical backend event names and payload fields are defined in `src/api/events.py`. The table describes the `data` payload. The enclosing event also has `event_type`, `execution_id`, `seq` and `timestamp`. Live events carry the envelope `state`, the execution lifecycle state at emission (section 2). Persisted events do not retain that envelope field: WebSocket replay omits `state`, and the REST event log returns it as `null`. The `agent.status` payload additionally has its own `data.state` associated with the reported role or agent activity. Read these as separate fields, even when their values coincide.
+
 | Event | Payload (summary) |
 |---|---|
-| `execution.started` | id, tier, deadline |
-| `plan.ready` | problem type, complexity, agent count |
-| `team.ready` | roles with families (display names) |
-| `agent.status` | role, activity text, state |
-| `round.started` / `round.finished` | round number, goal |
-| `disagreement.opened` / `disagreement.resolved` | short description |
-| `source.found` | discovered source (title, domain, URL) |
-| `consensus.updated` | score, factors, weights, score_basis, new_info_rate, decision, reason, round |
-| `critique.activity` | round, kind, attempted, completed, failed, independent_reruns |
-| `quota.warning` | provider, remaining |
-| `timer.tick` | seconds remaining |
-| `synthesis.started` | none |
-| `execution.completed` | answer, final cited-source list, confidence label, summary stats, `critique_activity`, `degraded`, `missing_roles`, `warnings` |
+| `execution.started` | `tier_minutes`, `deadline_seconds` |
+| `plan.ready` | `problem_type`, `complexity`, `agent_count` |
+| `plan.adjusted` | `reason`, `added` and `removed` (adjustment summaries), `final_roles` (role names after adjustment) |
+| `team.ready` | `roles`: each with `agent_id`, `agent_type`, `model`, `provider_name`, `role_description`, `family` |
+| `agent.status` | `role`, `agent_id`, `activity`, `state` |
+| `round.started` | `round`, `goal` |
+| `round.finished` | `round`, `outcome` |
+| `round.stagnated` | `round`, `reason`, `delta` (round-change metrics) |
+| `disagreement.opened` | `description`, `agents` (agent IDs), `round` |
+| `disagreement.resolved` | `description`, `agents` (agent IDs), `round` |
+| `source.found` | `title`, `domain`, `url`, `snippet` for a discovered source |
+| `source.verified` (historical only) | `title`, `domain`, `url`, `snippet`; accepted for compatibility, not emitted by new runs |
+| `consensus.updated` | `score`, `factors`, `weights`, `score_basis`, `new_info_rate`, `decision`, `reason`, `round` |
+| `critique.activity` | `round`, `kind`, `attempted`, `completed`, `failed`, `independent_reruns` |
+| `quota.warning` | `provider`, `remaining`, `detail` |
+| `timer.tick` | `seconds_remaining` |
+| `synthesis.started` | Empty payload |
+| `execution.completed` | `status` (`completed` \| `failed`), `answer`, `sources` (final cited-source list), `confidence_label`, `consensus_score`, `agent_count`, `providers_used`, `tokens_used`, `debate_rounds`, `elapsed_seconds`, `resolved_disagreement_count`, `verification`, `critique_activity`, `degraded`, `warnings`, `missing_roles` |
 | `execution.failed_partial` | `status` (`failed_partial` \| `failed`), `reason`, `missing_roles`, `warnings`, empty `answer` when no solver succeeds |
+| `execution.cancelled` | `status` (`cancelled`), `reason` |
 
 New Phase 1 runs emit `source.found` on discovery. A discovered source may be absent from the final cited-source list in `execution.completed`. Citation inclusion alone does not establish semantic support for a claim. In Phase 2, post-synthesis claim-support evaluation (`src/research/claim_verifier.py`) checks cited claim-source pairs against bounded sanitized retrieved excerpts (`search_results`) before final composition, populating `verification.sources_verified` with the count of distinct cited sources assessed as `supported`. Unretrieved, unsafe, empty, or failed evaluations remain `not_assessed`, and `source.verified` remains historical-only and unemitted.
 
@@ -255,15 +263,15 @@ Insight Mode is Optional and not built: there is no extra stream or toggle — t
 
 ## 9. Key (BYOK) flow
 
-**Experimental desktop shell (when web frontend is integrated)**
+**Experimental desktop shell**
 ```text
-Planned desktop flow (Tauri shell is experimental and not yet wired to web Settings):
-WebView Settings stores new keys in the embedded WebView browser profile using IndexedDB/localStorage, by default without application-level encryption or a passphrase
-Preflight, test and run requests send keys from the WebView to the local backend over loopback
-Local backend uses the submitted keys to authenticate with the selected provider
+Settings sends a new key once through the Rust shell to the local backend, which saves it in the OS keyring (Windows Credential Manager) and then checks it with its model provider (a Tavily key is saved without a check)
+Settings, Models and Chat only learn which providers have a key
+Preflight and run requests carry no keys; a run asks for the saved Tavily key only when Web Sources is active
+Local backend reads the keys from the OS keyring for each request and authenticates with the selected provider
 ```
 
-The experimental Tauri shell is not yet integrated with the web Settings flow, and the current Settings save path does not use the Windows Credential Manager adapter as its primary key store. By default, new browser/WebView key values are not encrypted by Assembly; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. A passphrase added in Settings encrypts them, and each tab is then unlocked separately until it is locked, refreshed or closed. Encrypted records from older versions can be migrated once with the previous passphrase or forgotten and re-added.
+The experimental Tauri shell doesn't use the browser key vault, so passphrases and the migration of older records exist only in the web workspace. There, new key values are by default not encrypted by Assembly; anyone with access to the browser profile/OS account or same-origin JavaScript may be able to read them. A passphrase added in Settings encrypts them, and each tab is then unlocked separately until it is locked, refreshed or closed. Encrypted records from older versions can be migrated there once with the previous passphrase or forgotten and re-added.
 
 **Hosted website** (`POST /api/run`, SSE, stateless)
 ```text

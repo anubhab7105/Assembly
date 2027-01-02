@@ -1,14 +1,16 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { KeysManager } from "@/components/keys-manager";
-import { PrivacySection } from "@/components/privacy-section";
+import { PrivacySection, ProviderPrivacyNotes } from "@/components/privacy-section";
 import { ServerStatusBanner } from "@/components/server-status-banner";
 import { ApiClient } from "@/lib/api-client";
-import { getDesktopBackendDisplayUrl, isDesktopTauriRuntime } from "@/lib/desktop-auth";
+import { getDesktopBackendDisplayUrl, isDesktopMode, isDesktopTauriRuntime } from "@/lib/desktop-auth";
 import { env } from "@/lib/env";
 import { X } from "lucide-react";
+
+const noopSubscribe = () => () => {};
 
 export default function SetupPage() {
   const [notes, setNotes] = useState<{ id: string; privacy_note?: string | null }[]>([]);
@@ -16,6 +18,11 @@ export default function SetupPage() {
   const [catalogFailureDesktop, setCatalogFailureDesktop] = useState(false);
   const [desktopBackendUrl, setDesktopBackendUrl] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
+  const desktopMode = useSyncExternalStore(
+    noopSubscribe,
+    isDesktopMode,
+    () => env.NEXT_PUBLIC_APP_MODE === "desktop",
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -84,12 +91,17 @@ export default function SetupPage() {
             onRetry={() => setRetryTick((t) => t + 1)}
           />
         )}
-        <div key={retryTick}>
-          <KeysManager />
+        {/* The desktop screen reads its list again by itself, so a typed key stays. */}
+        <div key={desktopMode ? "desktop" : retryTick}>
+          <KeysManager retryTick={retryTick} onRestart={() => setRetryTick((t) => t + 1)} />
         </div>
-        <div className="sr-only">
-          <PrivacySection providers={notes} />
-        </div>
+        {desktopMode ? (
+          <ProviderPrivacyNotes providers={notes} />
+        ) : (
+          <div className="sr-only">
+            <PrivacySection providers={notes} />
+          </div>
+        )}
       </main>
     </div>
   )

@@ -4,8 +4,8 @@ import React, { Suspense, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { globalVault, KeyChangeBlockedError, VaultLockedError, watchSavedKeys, type VaultStatus } from "@/lib/key-vault"
-import { ApiClient, type Catalog, type UsageEntry, type RunStreamEvent } from "@/lib/api-client"
-import { getDesktopBackendDisplayUrl, isDesktopTauriRuntime } from "@/lib/desktop-auth"
+import { ApiClient, type Catalog, type CatalogProvider, type UsageEntry, type RunStreamEvent } from "@/lib/api-client"
+import { getDesktopBackendDisplayUrl, isDesktopMode, isDesktopTauriRuntime } from "@/lib/desktop-auth"
 import {
   normalizeAgentState,
   normalizeConfidenceLabel,
@@ -26,11 +26,12 @@ import {
   type CritiqueActivity,
 } from "@/lib/run-metrics"
 import { requiresCapacityConfirmation } from "@/lib/capacity-confirmation"
-import { storage, type HistoryRecord, type HistoryTeamMember } from "@/lib/storage"
+import { persistUsageWithRetry, storage, type HistoryRecord, type HistoryTeamMember } from "@/lib/storage"
 import { liveRun } from "@/lib/live-run"
 import { env } from "@/lib/env"
 import { ServerStatusBanner } from "@/components/server-status-banner"
-import { evaluateGate, gateChipText, type DiversityGate } from "@/lib/diversity-gate"
+import { gateChipText, gateForCatalog, type AcceptedQuota, type DiversityGate } from "@/lib/diversity-gate"
+import { acceptQuota, acceptedUses, describeStaleQuota, normalizeStaleQuota, staleQuotaOffer, type StaleQuotaUse } from "@/lib/stale-quota"
 import { failureMessage, isPresentableRun, withSaveResult } from "@/lib/run-outcome"
 import { makeChatStatus, type ChatStatus } from "@/lib/chat-status"
 import {
@@ -39,6 +40,7 @@ import {
 } from "@/lib/attachments"
 import { VaultUnlock } from "@/components/key-protection"
 import { ModelPicker, type ModelSelection } from "@/components/model-picker"
+import { StaleQuotaDialog } from "@/components/stale-quota-dialog"
 import { startProviderVerificationScheduler } from "@/lib/provider-verification-scheduler"
 import { Button } from "@/components/ui/button"
 import { ChatStatusMessage } from "@/components/chat-status-message"
@@ -68,6 +70,7 @@ import { FinalAnswer } from "@/components/final-answer"
 import { ProcessSidebar, type CitationScrollRequest, type ProcessRunEntry } from "@/components/process-sidebar"
 import { buildFollowUpQuestion } from "@/lib/follow-up-context"
 
+const NOTHING_ACCEPTED: AcceptedQuota = {}
 const TIME_BUDGETS = [3, 5, 10, 15]
 const MAX_ATTACHMENTS = 5
 const MAX_FILE_BYTES = 256 * 1024
@@ -175,9 +178,16 @@ function ChatGreetingHeadline({ isRevealed }: { isRevealed: boolean }) {
   )
 }
 
+const noopSubscribe = () => () => {}
+
 function ChatWorkspaceContent() {
   const searchParams = useSearchParams()
   const urlRunId = searchParams?.get("id") || null
+  const desktopMode = React.useSyncExternalStore(
+    noopSubscribe,
+    isDesktopMode,
+    () => env.NEXT_PUBLIC_APP_MODE === "desktop",
+  )
 
   const [isIntroComplete, setIsIntroComplete] = useState(() => chatIntroHasPlayedInCurrentSession || Boolean(urlRunId))
   const [sessionId, setSessionId] = useState<string>(() => makeSessionId())
@@ -203,6 +213,8 @@ function ChatWorkspaceContent() {
     tier: number
     requested: number
     explanation: string
+    /** The outdated limits this launch was started with. */
+    acceptedQuota: AcceptedQuota
   } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const threadEndRef = useRef<HTMLDivElement>(null)
@@ -221,12 +233,22 @@ function ChatWorkspaceContent() {
   const [vaultError, setVaultError] = useState<string | null>(null)
   const [vaultWarning, setVaultWarning] = useState<string | null>(null)
   const [preflightGate, setPreflightGate] = useState<{ signature: string; gate: DiversityGate } | null>(null)
+  // Outdated quota limits the user accepted for the next run. Kept here only, never saved.
+  const [acceptedQuota, setAcceptedQuota] = useState<AcceptedQuota>(NOTHING_ACCEPTED)
+  // The question keeps its list while the dialog closes.
+  const [staleQuotaQuestion, setStaleQuotaQuestion] = useState<{ open: boolean; providers: CatalogProvider[] }>({ open: false, providers: [] })
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [showContextPopover, setShowContextPopover] = useState(false)
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const [showBudgetDropdown, setShowBudgetDropdown] = useState(false)
   const budgetMenuRef = useRef<HTMLDivElement>(null)
   const [webSourcesActive, setWebSourcesActive] = useState(false)
+
+  /** The user accepted the outdated limits for this chat, so another one has to ask again. */
+  const dropAcceptedQuota = React.useCallback(() => {
+    setAcceptedQuota(NOTHING_ACCEPTED)
+    setStaleQuotaQuestion((question) => ({ ...question, open: false }))
+  }, [])
 
   // Reset completely on "+ New chat" — clears center thread and removes any right sidebar.
   useEffect(() => {
@@ -242,11 +264,12 @@ function ChatWorkspaceContent() {
       setStatus(null)
       setPreflightGate(null)
       setPendingTierConfirmation(null)
+      dropAcceptedQuota()
       setLoading(false)
     }
     window.addEventListener("assembly:new-chat", handleNewChat)
     return () => window.removeEventListener("assembly:new-chat", handleNewChat)
-  }, [])
+  }, [dropAcceptedQuota])
 
   // Remove deleted runs from the active chat thread without wiping sibling turns.
   useEffect(() => {
@@ -270,6 +293,7 @@ function ChatWorkspaceContent() {
         setCitationRequest(null)
         setStatus(null)
         setPendingTierConfirmation(null)
+        dropAcceptedQuota()
       } else {
         setSelectedRunId((currentSelected) =>
           currentSelected === deletedId ? remaining[remaining.length - 1].runId : currentSelected,
@@ -278,7 +302,7 @@ function ChatWorkspaceContent() {
     }
     window.addEventListener("assembly:history-deleted", handleHistoryDeleted)
     return () => window.removeEventListener("assembly:history-deleted", handleHistoryDeleted)
-  }, [])
+  }, [dropAcceptedQuota])
 
   // Load saved or live session when navigating to `/chat?id=<runId>` (e.g. clicking History).
   useEffect(() => {
@@ -309,6 +333,7 @@ function ChatWorkspaceContent() {
       }])
       setLiveStates({ [urlRunId]: liveState })
       setSelectedRunId(urlRunId)
+      dropAcceptedQuota()
       setStatus(null)
       setIsIntroComplete(true)
     }
@@ -371,6 +396,7 @@ function ChatWorkspaceContent() {
       setSessionTurns(hydratedTurns)
       setLiveStates(nextLiveStates)
       setSelectedRunId(target.id)
+      dropAcceptedQuota()
       setStatus(null)
       setIsIntroComplete(true)
     }).catch(() => {
@@ -380,7 +406,7 @@ function ChatWorkspaceContent() {
     return () => {
       cancelled = true
     }
-  }, [urlRunId])
+  }, [urlRunId, dropAcceptedQuota])
 
   // Subscribe to any active `liveRun` entries in the current session.
   const activeRunIdsKey = sessionTurns.map((t) => t.runId).join("|")
@@ -427,31 +453,21 @@ function ChatWorkspaceContent() {
     }
   }, [showContextPopover, showBudgetDropdown])
 
-  const gate = React.useMemo(() => {
-    const enabled = new Set(enabledIds)
-    const fams: string[] = []
-    const rolesReady = new Set<string>()
-    if (catalog) {
-      for (const p of catalog.providers) {
-        if (!p.enabled || !p.limits_ready || !enabled.has(p.id)) continue
-        for (const m of p.models) {
-          if (selection.selected.length > 0 && !selection.selected.includes(m.id)) continue
-          const coreRoles = ["solver", "critic"].filter((role) => m.roles.includes(role))
-          if (coreRoles.length > 0 && !fams.includes(m.family)) fams.push(m.family)
-          coreRoles.forEach((role) => rolesReady.add(role))
-        }
-      }
+  const { gate, staleQuota, nextStaleQuota } = React.useMemo(() => {
+    const providers = catalog?.providers ?? []
+    return {
+      gate: gateForCatalog(providers, enabledIds, selection.selected, acceptedQuota),
+      // What the user can accept, and what the next run uses because they did.
+      staleQuota: staleQuotaOffer(providers, enabledIds, selection, acceptedQuota),
+      nextStaleQuota: acceptedUses(providers, enabledIds, selection.selected, acceptedQuota),
     }
-    const runnableProviderCount = catalog?.providers.filter(
-      (provider) => provider.enabled && provider.limits_ready && enabled.has(provider.id),
-    ).length ?? 0
-    return evaluateGate(fams, runnableProviderCount, [...rolesReady])
-  }, [catalog, enabledIds, selection.selected])
+  }, [catalog, enabledIds, selection, acceptedQuota])
 
   const gateSignature = (providerIds: string[]) => JSON.stringify({
     enabledIds: [...providerIds].sort(),
     selected: [...selection.selected].sort(),
     pins: selection.pins,
+    staleQuota: nextStaleQuota,
   })
   const preflightGateIsCurrent = preflightGate?.signature === gateSignature(enabledIds)
   const canRetryCachedPreflight =
@@ -460,9 +476,21 @@ function ChatWorkspaceContent() {
     gate.level !== "BLOCKED"
   const shownGate = preflightGateIsCurrent ? preflightGate.gate : gate
 
-  /** Reads the saved keys and shows their state. Throws if that fails. */
+  /**
+   * Reads the saved keys and shows their state. Throws if that fails. In the desktop app they
+   * stay in the OS keyring, and this page only learns which providers have one. Returns the ids
+   * of the providers with a saved key, Tavily included.
+   */
   const readKeys = React.useCallback(async (options?: { move: boolean }) => {
     try {
+      if (isDesktopMode()) {
+        const savedIds = await ApiClient.desktopKeyIds()
+        setEnabledIds(savedIds.filter((id) => id !== "tavily"))
+        if (!savedIds.includes("tavily")) setWebSourcesActive(false)
+        setVaultStatus("passwordless")
+        setVaultError(null)
+        return savedIds
+      }
       const { keys, status, warning } = await globalVault.initialize(options)
       const modelProviderIds = Object.keys(keys).filter((id) => id !== "tavily")
       setEnabledIds(modelProviderIds)
@@ -473,9 +501,14 @@ function ChatWorkspaceContent() {
       setVaultError(null)
       setVaultWarning(warning ?? null)
       if (modelProviderIds.length > 0) startProviderVerificationScheduler()
+      return Object.keys(keys)
     } catch (error) {
       setVaultError(error instanceof Error ? error.message : "Your saved keys could not be read.")
-      if (!globalVault.isUnlocked()) {
+      if (isDesktopMode()) {
+        setEnabledIds([])
+        // If the backend stopped, the catalog fails too, and its banner can start the backend again.
+        setCatalogTick((tick) => tick + 1)
+      } else if (!globalVault.isUnlocked()) {
         setEnabledIds([])
         setVaultStatus(globalVault.getStatus())
       }
@@ -676,6 +709,10 @@ function ChatWorkspaceContent() {
     let degradedMode = false
     let missingRoles: string[] = []
     let warnings: string[] = []
+    const acceptedStaleQuota = nextStaleQuota.map((use) => use.provider_id)
+    // What the run really uses. Only the server knows, so this stays empty until the run starts.
+    let runStaleQuota: StaleQuotaUse[] = []
+    let runningRecord: HistoryRecord | null = null
     let feedSeq = 0
     const pushStreamFeed = (message: string, type: ActivityFeedEntry["type"] = "info", ts?: unknown) => {
       feedSeq += 1
@@ -691,6 +728,11 @@ function ChatWorkspaceContent() {
     let runStartedAt = Date.now()
     const launchGeneration = launchGenerationRef.current
     const isCurrentLaunch = () => launchGenerationRef.current === launchGeneration
+    /** One launch uses up the accepted limits, whatever comes of it. A later one has to ask again. */
+    const forgetAcceptedQuota = () => {
+      // By now, the user may have accepted them for another chat or for the next run.
+      setAcceptedQuota((current) => (current === acceptedQuota ? NOTHING_ACCEPTED : current))
+    }
     const runId = `local-${Date.now()}`
     const activeSessionId = sessionId
     const questionForRun =
@@ -706,27 +748,30 @@ function ChatWorkspaceContent() {
     /**
      * Starts a request while the keys in it can't change. `send` calls `beforeSend` right before
      * the request, so a change doesn't have to wait for the answer. If one of the keys isn't
-     * saved any more, nothing is sent. Then this shows why and returns null.
+     * saved any more, nothing is sent. Then this shows why and returns null. The desktop backend
+     * reads the keys itself when it gets the request, so nothing has to be held here.
      */
     const sendWithKeys = async <T,>(
       sentKeys: Record<string, string>,
       send: (beforeSend: () => void) => Promise<T>,
     ) => {
       const sent: { answer?: Promise<T> } = {}
-      const saved = await globalVault.whileSaved(sentKeys, async () => {
+      const start = async () => {
         if (!isCurrentLaunch()) return
         await new Promise<void>((resolve) => {
           sent.answer = send(() => {
             // The desktop app waits for a ticket first. Until then, the user can start a new chat
             // or lock the keys.
-            if (!isCurrentLaunch() || !globalVault.isUnlocked()) throw new VaultLockedError()
+            if (!isCurrentLaunch() || (!desktopMode && !globalVault.isUnlocked())) throw new VaultLockedError()
             resolve()
           })
           // It can fail before it is sent. The caller awaits the answer and shows why.
           sent.answer.then(() => resolve(), () => resolve())
         })
-      }).catch(() => null)
+      }
+      const saved = desktopMode ? await start() : await globalVault.whileSaved(sentKeys, start).catch(() => null)
       if (sent.answer) return { answer: sent.answer }
+      forgetAcceptedQuota()
       if (isCurrentLaunch()) {
         void refreshKeys({ move: false })
         setStatus(makeChatStatus(
@@ -742,8 +787,8 @@ function ChatWorkspaceContent() {
 
     try {
       // Another tab may have changed the keys. If they can't be read, nothing is sent.
-      await readKeys({ move: false })
-      const keys = await globalVault.allKeys()
+      const savedIds = await readKeys({ move: false })
+      const keys: Record<string, string> = desktopMode ? {} : await globalVault.allKeys()
       const { tavily, ...providerKeys } = keys
       const searchKeys = (webSourcesActive && tavily) ? { tavily } : undefined
       const usage: UsageEntry[] = await storage.getUsage()
@@ -756,15 +801,19 @@ function ChatWorkspaceContent() {
           usage,
           providerKeys,
           { selected: selection.selected, pins: selection.pins },
+          acceptedStaleQuota,
         )
       })
       if (!check) return
       const preflight = await check.answer
       if (!isCurrentLaunch()) return
       if (preflight.diversity) {
-        setPreflightGate({ signature: gateSignature(Object.keys(providerKeys)), gate: preflight.diversity })
+        setPreflightGate({ signature: gateSignature(savedIds.filter((id) => id !== "tavily")), gate: preflight.diversity })
       }
       if (!preflight.feasible) {
+        forgetAcceptedQuota()
+        // The limits may have expired while this page was open.
+        if (preflight.diversity?.level === "BLOCKED") setCatalogTick((tick) => tick + 1)
         setStatus(makeChatStatus(`Not feasible: ${preflight.explanation ?? "quota exhausted"}`, "error"))
         setLoading(false)
         return
@@ -776,6 +825,7 @@ function ChatWorkspaceContent() {
           tier: feasibleTier,
           requested: requestedTier,
           explanation: preflight.explanation ?? "Your available provider capacity supports a different plan.",
+          acceptedQuota,
         })
         setStatus(makeChatStatus(
           acceptedProposalIsStale
@@ -801,6 +851,7 @@ function ChatWorkspaceContent() {
           confirmedTier: effectiveTier,
           providerKeys,
           searchKeys,
+          useSavedSearchKey: desktopMode && webSourcesActive && savedIds.includes("tavily"),
           attachments: draftAttachments.map(({ filename, media_type, content }) => ({
             filename,
             media_type,
@@ -808,6 +859,7 @@ function ChatWorkspaceContent() {
           })),
           selection: { selected: selection.selected, pins: selection.pins },
           usage,
+          acceptedStaleQuota,
           signal,
           beforeSend,
         },
@@ -840,6 +892,10 @@ function ChatWorkspaceContent() {
             : null
           if (event.event_type === "run.started") {
             streamStarted = true
+            runStaleQuota = normalizeStaleQuota(event.stale_quota)
+            if (runningRecord && runStaleQuota.length > 0) {
+              void storage.saveHistory({ ...runningRecord, staleQuota: runStaleQuota }).catch(() => {})
+            }
             pushStreamFeed("Investigation started. Planning the work.", "success", event.timestamp)
           }
           if (event.event_type === "plan.ready") {
@@ -979,7 +1035,17 @@ function ChatWorkspaceContent() {
             })
           }
           if (event.event_type === "run.finished" && Array.isArray(event.usage)) {
-            void storage.setUsage(event.usage as UsageEntry[]).catch(() => {})
+            void persistUsageWithRetry(storage, event.usage as UsageEntry[], {
+              onFailure: () => {
+                const usageWarning = "Usage totals couldn't be saved on this device."
+                pushStreamFeed(usageWarning, "warning", event.timestamp)
+                if (isCurrentLaunch()) {
+                  setStatus((current) =>
+                    current?.type === "error" ? current : makeChatStatus(usageWarning, "warning"),
+                  )
+                }
+              },
+            })
           }
         },
       )
@@ -990,6 +1056,7 @@ function ChatWorkspaceContent() {
        * entry can push out the oldest run.
        */
       const showRun = () => {
+        forgetAcceptedQuota()
         actualTier = effectiveTier
         setMinutes(effectiveTier)
         setPendingTierConfirmation(null)
@@ -998,7 +1065,7 @@ function ChatWorkspaceContent() {
         setStatus(null)
 
         runStartedAt = Date.now()
-        void storage.saveHistory({
+        runningRecord = {
           id: runId,
           sessionId: activeSessionId,
           question: questionForRun,
@@ -1008,7 +1075,8 @@ function ChatWorkspaceContent() {
           minutes: effectiveTier,
           attachments: historyAttachments,
           sources: [],
-        }).catch(() => {
+        }
+        void storage.saveHistory(runningRecord).catch(() => {
           // The live run proceeds without reload recovery if storage is unavailable.
         })
 
@@ -1103,6 +1171,7 @@ function ChatWorkspaceContent() {
           degraded: degradedMode,
           missingRoles,
           warnings,
+          staleQuota: runStaleQuota,
         })
         liveRun.clear(runId)
         if (isCurrentLaunch()) {
@@ -1139,6 +1208,7 @@ function ChatWorkspaceContent() {
         degraded: degradedMode,
         missingRoles,
         warnings,
+        staleQuota: runStaleQuota,
       })
       liveRun.clear(runId)
       if (isCurrentLaunch()) {
@@ -1186,6 +1256,7 @@ function ChatWorkspaceContent() {
             degraded: degradedMode,
             missingRoles,
             warnings,
+            staleQuota: runStaleQuota,
           }
           const finalSnapshot = executionStateFromHistory(failedRecord)
           setSessionTurns((prev) =>
@@ -1199,7 +1270,11 @@ function ChatWorkspaceContent() {
         }
       }
       liveRun.clear(runId)
+      forgetAcceptedQuota()
       if (isCurrentLaunch()) {
+        // The server may have refused a provider that could still run when this page was opened.
+        const chosen = selection.selected.length + Object.keys(selection.pins).length
+        if (acceptedStaleQuota.length > 0 || chosen > 0) setCatalogTick((tick) => tick + 1)
         setPendingTierConfirmation(null)
         setStatus(makeChatStatus(message, "error"))
         setLoading(false)
@@ -1215,6 +1290,12 @@ function ChatWorkspaceContent() {
     window.addEventListener("beforeunload", onBeforeUnload)
     return () => window.removeEventListener("beforeunload", onBeforeUnload)
   }, [loading])
+
+  const cancelTierConfirmation = () => {
+    setPendingTierConfirmation(null)
+    // The question can come up over another chat, where the user has accepted them again.
+    setAcceptedQuota((current) => (current === pendingTierConfirmation?.acceptedQuota ? NOTHING_ACCEPTED : current))
+  }
 
   const vaultLocked = vaultStatus === "locked" || vaultStatus === "legacy"
   const hasSession = sessionTurns.length > 0
@@ -1317,11 +1398,15 @@ function ChatWorkspaceContent() {
                 onClick={async () => {
                   setShowContextPopover(false)
                   try {
-                    const keys = await globalVault.allKeys()
-                    const hasTavily = Boolean(keys.tavily?.trim())
+                    const hasTavily = desktopMode
+                      ? (await ApiClient.desktopKeyIds()).includes("tavily")
+                      : Boolean((await globalVault.allKeys()).tavily?.trim())
                     if (!hasTavily) {
                       setWebSourcesActive(false)
-                      setStatus(makeChatStatus("Add a Tavily key in Settings to activate web sources.", "error"))
+                      setStatus(makeChatStatus(
+                        "Add a Tavily key in Settings to activate web sources.",
+                        "error",
+                      ))
                     } else {
                       const nextState = !webSourcesActive
                       setWebSourcesActive(nextState)
@@ -1334,7 +1419,7 @@ function ChatWorkspaceContent() {
                   } catch (error) {
                     setWebSourcesActive(false)
                     setStatus(makeChatStatus(
-                      error instanceof KeyChangeBlockedError
+                      error instanceof KeyChangeBlockedError || (desktopMode && error instanceof Error)
                         ? error.message
                         : vaultLocked
                           ? "Unlock your saved keys to activate web sources."
@@ -1464,7 +1549,7 @@ function ChatWorkspaceContent() {
           </div>
         )}
 
-        {!vaultLocked && !vaultError && shownGate.level === "BLOCKED" && (
+        {!vaultLocked && !vaultError && (shownGate.level === "BLOCKED" || staleQuota.length > 0) && (
           <div className="assembly-chat-warning-banner rounded-xl border px-3.5 py-2.5">
             {canRetryCachedPreflight ? (
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -1487,6 +1572,22 @@ function ChatWorkspaceContent() {
                   Recheck availability
                 </Button>
               </div>
+            ) : staleQuota.length > 0 ? (
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs font-medium text-warning leading-relaxed">
+                  The next investigation can&apos;t use {staleQuota.map((provider) => provider.id).join(", ")}, because
+                  the recorded quota limits are out of date.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="use-stale-quota"
+                  onClick={() => setStaleQuotaQuestion({ open: true, providers: staleQuota })}
+                >
+                  Use last-known quota metadata
+                </Button>
+              </div>
             ) : (
               <p className="text-xs font-medium text-warning leading-relaxed">
                 Set up your provider keys in{" "}
@@ -1499,14 +1600,40 @@ function ChatWorkspaceContent() {
           </div>
         )}
 
+        {!vaultLocked && nextStaleQuota.length > 0 && (
+          <div
+            role="status"
+            data-testid="stale-quota-accepted"
+            className="assembly-chat-warning-banner flex flex-col gap-2 rounded-xl border px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <p className="text-xs font-medium text-warning leading-relaxed">
+              The next investigation uses outdated quota limits: {describeStaleQuota(nextStaleQuota)}.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={loading}
+              onClick={() => {
+                setAcceptedQuota(NOTHING_ACCEPTED)
+                textareaRef.current?.focus()
+              }}
+            >
+              Don&apos;t use them
+            </Button>
+          </div>
+        )}
+
         {!vaultLocked && (!hasSession || shownGate.level !== "OK") && (
           <div
             data-testid="diversity-chip"
             className={`assembly-readiness-chip flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
-              shownGate.level === "OK" ? "border-success/30 bg-success-subtle/40" : shownGate.level === "WARN" ? "border-warning/30 bg-warning-subtle" : "border-danger/30 bg-danger/10"
+              shownGate.level === "BLOCKED" ? "border-danger/30 bg-danger/10" : shownGate.level === "WARN" || nextStaleQuota.length > 0 ? "border-warning/30 bg-warning-subtle" : "border-success/30 bg-success-subtle/40"
             }`}
           >
-            <span className="font-medium">{gateChipText(shownGate)}</span>
+            <span className="font-medium">
+              {gateChipText(shownGate)}{nextStaleQuota.length > 0 && " (outdated limits)"}
+            </span>
             {shownGate.level !== "OK" && <span className="text-muted-foreground">{shownGate.reasons[0]}</span>}
           </div>
         )}
@@ -1516,7 +1643,10 @@ function ChatWorkspaceContent() {
             <ServerStatusBanner
               desktop={catalogFailureDesktop}
               url={catalogFailureDesktop ? desktopBackendUrl : env.apiUrl}
-              onRetry={() => setCatalogTick((t) => t + 1)}
+              onRetry={() => {
+                setCatalogTick((t) => t + 1)
+                if (desktopMode) void refreshKeys()
+              }}
             />
           </div>
         )}
@@ -1706,7 +1836,17 @@ function ChatWorkspaceContent() {
         </div>
       )}
 
-      <Dialog open={Boolean(pendingTierConfirmation)} onOpenChange={(open) => { if (!open) setPendingTierConfirmation(null) }}>
+      <StaleQuotaDialog
+        {...staleQuotaQuestion}
+        questionRef={textareaRef}
+        onCancel={() => setStaleQuotaQuestion((question) => ({ ...question, open: false }))}
+        onAccept={() => {
+          setAcceptedQuota(acceptQuota(staleQuotaQuestion.providers))
+          setStaleQuotaQuestion((question) => ({ ...question, open: false }))
+        }}
+      />
+
+      <Dialog open={Boolean(pendingTierConfirmation)} onOpenChange={(open) => { if (!open) cancelTierConfirmation() }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{pendingTierConfirmation?.tier === pendingTierConfirmation?.requested ? "Confirm the updated investigation plan?" : "Use a smaller investigation plan?"}</DialogTitle>
@@ -1722,7 +1862,7 @@ function ChatWorkspaceContent() {
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setPendingTierConfirmation(null)}>Cancel</Button>
+            <Button variant="outline" onClick={cancelTierConfirmation}>Cancel</Button>
             <Button
               disabled={!pendingTierConfirmation || loading}
               onClick={() => {
@@ -1747,7 +1887,7 @@ function ChatWorkspaceContent() {
               Auto selection by default. Optional model overrides and role pins.
             </DialogDescription>
           </DialogHeader>
-          <ModelPicker value={selection} onChange={setSelection} keyedProviderIds={enabledIds} keysLocked={vaultLocked} />
+          <ModelPicker value={selection} onChange={setSelection} keyedProviderIds={enabledIds} keysLocked={vaultLocked} acceptedQuota={acceptedQuota} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowModelSettings(false)}>Done</Button>
           </DialogFooter>

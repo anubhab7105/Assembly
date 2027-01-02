@@ -1,6 +1,7 @@
 """Assembly — Pydantic Schemas (stateless web + desktop local)."""
 
 from datetime import datetime
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -59,10 +60,18 @@ class RunRequest(BaseModel):
     # None (absent) means "use the server key where allowed"; a present
     # value (even empty) means keyless sources only unless it holds a key.
     search_keys: dict[str, str] | None = Field(default=None, max_length=20)
+    # Desktop only: use the Tavily key from the OS keyring. The page never
+    # holds desktop keys, so it can only ask for them. Ignored elsewhere.
+    use_saved_search_key: bool = False
     model_selection: ModelSelection = Field(default_factory=ModelSelection)
     usage_snapshot: list[UsageSnapshotEntry] = Field(
         default_factory=list, max_length=200
     )
+    # Providers whose expired quota date the user accepted, for this request
+    # only. The server checks again that the date is the only problem.
+    stale_quota_override_provider_ids: list[
+        Annotated[str, Field(min_length=1, max_length=64)]
+    ] = Field(default_factory=list, max_length=20)
 
 
 class UsageCounters(BaseModel):
@@ -150,6 +159,15 @@ class PlannerSuggestionResponse(BaseModel):
     estimated_rounds: int = 1
 
 
+class StaleQuotaProvider(BaseModel):
+    """A provider that is used with outdated quota limits the user accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_id: str
+    quota_last_verified: str
+
+
 class PreflightResponse(BaseModel):
     """Capacity verdict for a question + tier, without running anything."""
 
@@ -186,6 +204,8 @@ class PreflightResponse(BaseModel):
     diversity: DiversityGateResponse = DiversityGateResponse()
     # FR-2: final team roles after the core-role guarantee (+ synthesizer).
     final_roles: list[str] = []
+    # Capacity above was estimated from outdated limits of these providers.
+    stale_quota: list[StaleQuotaProvider] = []
 
 
 # ═════════════════════════════════════════════════════════════════════

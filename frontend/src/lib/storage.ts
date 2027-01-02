@@ -22,6 +22,7 @@ import {
   MAX_USAGE,
   serializeAssemblyBackup,
 } from "./history-file-limits"
+import { normalizeStaleQuota, type StaleQuotaUse } from "./stale-quota"
 
 function notifyHistoryChange() {
   if (
@@ -97,6 +98,8 @@ export interface HistoryRecord {
   missingRoles?: string[]
   /** Sanitized degradation warnings emitted for the run. */
   warnings?: string[]
+  /** Providers this run used with outdated quota limits, after the user accepted them. */
+  staleQuota?: StaleQuotaUse[]
 }
 
 export interface UsageRecord {
@@ -849,6 +852,8 @@ function normalizeHistory(
   ) {
     record.warnings = [...new Set(value.warnings)]
   }
+  const staleQuota = normalizeStaleQuota(value.staleQuota)
+  if (staleQuota.length > 0) record.staleQuota = staleQuota
   return record
 }
 
@@ -1349,6 +1354,51 @@ function withStoredRunMetrics(backup: HistoryRecord, current: HistoryRecord): Hi
 function isOlderCopy(backup: HistoryRecord, current: HistoryRecord): boolean {
   if (current.answer.trim() && !backup.answer.trim()) return true
   return backup.status === "running" && current.status !== "running"
+}
+
+export interface PersistUsageOptions {
+  maxAttempts?: number
+  retryDelayMs?: number
+  sleep?: (ms: number) => Promise<void>
+  onFailure?: (error: unknown) => void
+}
+
+function isQuotaStorageError(error: unknown): boolean {
+  if (isQuotaExceededError(error)) return true
+  if (error instanceof StorageError) {
+    return isQuotaExceededError(error.cause) || /storage is full/i.test(error.message)
+  }
+  return false
+}
+
+/**
+ * Persist usage totals with a single retry on transient storage lock contention.
+ * Quota-full errors fail fast, and final failures are reported via onFailure.
+ */
+export async function persistUsageWithRetry(
+  store: Pick<StorageService, "setUsage">,
+  entries: UsageRecord[],
+  options: PersistUsageOptions = {},
+): Promise<boolean> {
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 2)
+  const retryDelayMs = options.retryDelayMs ?? 150
+  const sleep = options.sleep ?? delay
+
+  let lastError: unknown
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await store.setUsage(entries)
+      return true
+    } catch (error) {
+      lastError = error
+      const retryable = error instanceof StorageError && !isQuotaStorageError(error)
+      if (!retryable || attempt >= maxAttempts) break
+      if (retryDelayMs > 0) await sleep(retryDelayMs)
+    }
+  }
+
+  options.onFailure?.(lastError)
+  return false
 }
 
 export class BrowserStorage extends BaseStorage { }
