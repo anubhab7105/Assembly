@@ -992,3 +992,9 @@ Append-only log of significant technical and product decisions.
 - Context: The curated starter list points to closed issues #70–#75.
 - Decision: Remove that list and link to open issues with the existing maintainer verification and assignment rules. Keep the requested Node.js 20.9.0 framework minimum and recommend Node.js 22.22.2+ for the locked contributor tools.
 - Consequences: No unapproved replacement tasks are advertised; contributors can follow the current workflow without treating the framework minimum as sufficient for all test dependencies.
+
+## 2027-01-02 — Add Shraoshi Basak as an Assembly maintainer
+
+- **Context:** Assembly is adding a third maintainer alongside the existing Creator & Lead Maintainer and Maintainer credits.
+- **Decision:** Display Shraoshi Basak as **Maintainer** in the global website footer after Piyush Barua. Link her name to the supplied portfolio and provide a separate GitHub profile link. Add the same role attribution and public links to the root README.
+- **Consequences:** The public project materials recognize all three maintainers while keeping the contributor directory's merged-PR statistics distinct from maintainer roles. Shraoshi's existing repository permission is write; no access changes are part of this update.
