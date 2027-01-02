@@ -190,7 +190,7 @@ export function LandingHeader() {
             rel="noopener noreferrer"
             className="assembly-nav-github-cta"
             aria-label="Star Assembly on GitHub (opens in a new tab)"
-            tabIndex={isHeaderSolid ? 0 : -1}
+            tabIndex={0}
           >
             <GitHubIcon className="size-4 shrink-0" />
             <span>Star on GitHub</span>
