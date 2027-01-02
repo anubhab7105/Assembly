@@ -46,6 +46,7 @@ from src.orchestration.composer import (
     attribution_footer,
     compose_final_answer,
     extract_claim_source_candidates,
+    serialize_claim_assessments,
 )
 from src.orchestration.consensus import ConsensusEngine, ConsensusReport
 from src.orchestration.debate import DebateManager, RoundDeadlineExceeded
@@ -155,6 +156,7 @@ class ExecutionResult:
         degraded: bool = False,
         warnings: list | None = None,
         verification: dict | None = None,
+        claim_assessments: list[dict] | None = None,
         call_log: list | None = None,
         missing_roles: list[str] | None = None,
         agent_outcomes: list[dict] | None = None,
@@ -177,6 +179,8 @@ class ExecutionResult:
         # Verification summary from the final composer (agents, families,
         # rounds, disagreements resolved, sources verified).
         self.verification = verification or {}
+        # Bounded per-(claim, source) verification outcomes for UI / audit.
+        self.claim_assessments = claim_assessments or []
         # Per-LLM-call token log for measurement (stage, role,
         # provider/model/family, input/output/reasoning/total). Names and
         # counts only — never keys or prompt content.
@@ -2115,6 +2119,7 @@ class Orchestrator:
                 warnings=list(getattr(agent_manager.last_routing, "warnings", []) or [])
                 + warnings,
                 verification=composed.verification.to_dict(),
+                claim_assessments=serialize_claim_assessments(composed),
                 call_log=list(call_log),
                 missing_roles=missing_roles,
                 agent_outcomes=agent_outcomes,
@@ -2138,6 +2143,7 @@ class Orchestrator:
                         "disagreements_resolved"
                     ),
                     "verification": result.verification,
+                    "claim_assessments": result.claim_assessments,
                     "critique_activity": list(critique_activity.values()),
                     "degraded": result.degraded,
                     "warnings": result.warnings,

@@ -1,4 +1,13 @@
-import type { SourceData, ActivityFeedEntry } from "./events"
+import {
+  boundClaimAssessments,
+  hasPhase3Verification,
+  normalizeClaimAssessments,
+  normalizeVerificationSummary,
+  type ActivityFeedEntry,
+  type ClaimAssessmentData,
+  type SourceData,
+  type VerificationSummaryData,
+} from "./events"
 import {
   normalizeConsensusMetrics,
   normalizeCritiqueActivityList,
@@ -69,13 +78,9 @@ export interface HistoryRecord {
   /** Distinct model families used by the completed team, when known. */
   modelFamilies?: string[]
   /** Verification summary captured by the orchestrator when the run completed. */
-  verification?: {
-    agents?: number
-    families?: number
-    rounds?: number
-    disagreements_resolved?: number
-    sources_verified?: number
-  }
+  verification?: VerificationSummaryData
+  /** Bounded claim-source assessments captured when the run completed; omitted for legacy histories. */
+  claimAssessments?: ClaimAssessmentData[]
   /** Backend consensus values from the final evaluation; omitted when not recorded. */
   consensusMetrics?: ConsensusMetrics
   /** Critique calls per round. `[]` means none ran; omitted when not recorded. */
@@ -640,26 +645,62 @@ interface NormalizeHistoryOptions {
   isIncoming?: boolean
 }
 
-function normalizeSourcesList(raw: unknown): SourceData[] {
-  if (!Array.isArray(raw)) return []
-  return raw.flatMap((item): SourceData[] => {
-    if (!isRecord(item) || !isNonEmptyString(item.url) || item.url.length > 2048) return []
+const PUBLIC_SUFFIX_2 = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "com.au",
+  "co.jp",
+  "co.in",
+  "com.br",
+])
+
+/** Heuristic eTLD+1 mirroring backend `registrable_domain()` in `src/research/citation_manager.py`. */
+function registrableDomain(host: string): string {
+  const cleaned = host.trim().replace(/^\.+|\.+$/g, "").toLowerCase()
+  if (!cleaned) return ""
+  if (cleaned.startsWith("[") || cleaned.includes(":") || /^\d+(?:\.\d+){3}$/.test(cleaned)) {
+    return cleaned
+  }
+  const labels = cleaned.split(".").filter(Boolean)
+  if (labels.length <= 2) return labels.join(".")
+  if (PUBLIC_SUFFIX_2.has(labels.slice(-2).join("."))) {
+    return labels.slice(-3).join(".")
+  }
+  return labels.slice(-2).join(".")
+}
+
+function normalizeSourcesWithIndexMap(
+  raw: unknown,
+): { sources: SourceData[]; citationMap: Map<number, number> } {
+  const sources: SourceData[] = []
+  const citationMap = new Map<number, number>()
+  if (!Array.isArray(raw)) return { sources, citationMap }
+  raw.forEach((item, index) => {
+    if (!isRecord(item) || !isNonEmptyString(item.url) || item.url.length > 2048) return
 
     let parsedUrl: URL
     try {
       parsedUrl = new URL(item.url)
     } catch {
-      return []
+      return
     }
-    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return []
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return
 
     const source: SourceData = { url: item.url }
     if (typeof item.id === "string" && item.id.length > 0) source.id = item.id.slice(0, 120)
     if (typeof item.title === "string") source.title = item.title.slice(0, 1000)
     if (typeof item.snippet === "string") source.snippet = item.snippet.slice(0, 2000)
     if (typeof item.verified === "boolean") source.verified = item.verified
-    return [source]
+    sources.push(source)
+    citationMap.set(index + 1, sources.length)
   })
+  return { sources, citationMap }
+}
+
+function normalizeSourcesList(raw: unknown): SourceData[] {
+  return normalizeSourcesWithIndexMap(raw).sources
 }
 
 function normalizeTeamList(raw: unknown): HistoryTeamMember[] {
@@ -752,24 +793,105 @@ function normalizeHistory(
   if (Array.isArray(value.modelFamilies) && value.modelFamilies.every((item) => typeof item === "string")) {
     record.modelFamilies = [...new Set(value.modelFamilies)]
   }
-  if (
-    isRecord(value.verification) &&
-    Object.entries(value.verification).every(([key, metric]) =>
-      ["agents", "families", "rounds", "disagreements_resolved", "sources_verified"].includes(key)
-        ? typeof metric === "number" && Number.isFinite(metric) && metric >= 0
-        : false
-    )
-  ) {
-    record.verification = {
-      ...(typeof value.verification.agents === "number" ? { agents: value.verification.agents } : {}),
-      ...(typeof value.verification.families === "number" ? { families: value.verification.families } : {}),
-      ...(typeof value.verification.rounds === "number" ? { rounds: value.verification.rounds } : {}),
-      ...(typeof value.verification.disagreements_resolved === "number"
-        ? { disagreements_resolved: value.verification.disagreements_resolved }
-        : {}),
-      ...(typeof value.verification.sources_verified === "number"
-        ? { sources_verified: value.verification.sources_verified }
-        : {}),
+  const normalizedVerification = normalizeVerificationSummary(value.verification)
+  if (normalizedVerification) {
+    record.verification = normalizedVerification
+  }
+  const { sources: normalizedSources, citationMap } = normalizeSourcesWithIndexMap(value.sources)
+  const sourcesWereFiltered =
+    Array.isArray(value.sources) && normalizedSources.length < value.sources.length
+  // Parse all valid assessments first, remap/filter against surviving sources,
+  // and apply the 100-row bound only after removed sources are filtered out.
+  const rawAssessments = normalizeClaimAssessments(value.claimAssessments, Number.POSITIVE_INFINITY)
+  let alignedAssessments: ClaimAssessmentData[] | null = null
+  if (rawAssessments && rawAssessments.length > 0) {
+    alignedAssessments = Array.isArray(value.sources)
+      ? rawAssessments.flatMap((assessment): ClaimAssessmentData[] => {
+          if (assessment.citation_number === null || assessment.citation_number === undefined) {
+            return [assessment]
+          }
+          const remapped = citationMap.get(assessment.citation_number)
+          if (remapped === undefined) return []
+          return [{ ...assessment, citation_number: remapped }]
+        })
+      : rawAssessments
+    if (sourcesWereFiltered) {
+      // Revalidate corroboration against surviving sources using registrable
+      // domains (matching backend `registrable_domain()`): a claim remains
+      // corroborated only if at least 2 distinct surviving registrable domains
+      // support it and no surviving assessment contradicts it.
+      const supportedDomainsByClaim = new Map<string, Set<string>>()
+      const contradictedClaims = new Set<string>()
+      for (const item of alignedAssessments) {
+        if (item.status === "contradicted") {
+          contradictedClaims.add(item.claim_id)
+        } else if (
+          item.status === "supported" &&
+          item.corroborated &&
+          typeof item.citation_number === "number"
+        ) {
+          const source = normalizedSources[item.citation_number - 1]
+          if (source) {
+            try {
+              const domain = registrableDomain(new URL(source.url).hostname)
+              if (domain) {
+                const domains = supportedDomainsByClaim.get(item.claim_id) ?? new Set<string>()
+                domains.add(domain)
+                supportedDomainsByClaim.set(item.claim_id, domains)
+              }
+            } catch {
+              // Ignore unparseable hostnames
+            }
+          }
+        }
+      }
+      alignedAssessments = alignedAssessments.map((item) => {
+        if (!item.corroborated) return item
+        const stillCorroborated =
+          !contradictedClaims.has(item.claim_id) &&
+          (supportedDomainsByClaim.get(item.claim_id)?.size ?? 0) >= 2
+        return stillCorroborated ? item : { ...item, corroborated: false }
+      })
+    }
+    const boundedAssessments = boundClaimAssessments(alignedAssessments, 100)
+    if (boundedAssessments.length > 0) {
+      record.claimAssessments = boundedAssessments
+    }
+  }
+  if (sourcesWereFiltered && record.verification) {
+    if (alignedAssessments !== null) {
+      record.verification = {
+        ...record.verification,
+        sources_cited: normalizedSources.length,
+        external_sources_used: normalizedSources.length > 0,
+        sources_verified: new Set(
+          alignedAssessments.filter((a) => a.status === "supported").map((a) => a.source_id),
+        ).size,
+        sources_contradicted: new Set(
+          alignedAssessments.filter((a) => a.status === "contradicted").map((a) => a.source_id),
+        ).size,
+        claims_supported: alignedAssessments.filter((a) => a.status === "supported").length,
+        claims_contradicted: alignedAssessments.filter((a) => a.status === "contradicted").length,
+        claims_insufficient: alignedAssessments.filter(
+          (a) => a.status === "insufficient_evidence",
+        ).length,
+        claims_not_assessed: alignedAssessments.filter((a) => a.status === "not_assessed").length,
+        claims_corroborated: new Set(
+          alignedAssessments.filter((a) => a.corroborated).map((a) => a.claim_id),
+        ).size,
+      }
+    } else {
+      const reconciled = { ...record.verification }
+      delete reconciled.sources_verified
+      delete reconciled.sources_contradicted
+      delete reconciled.claims_supported
+      delete reconciled.claims_contradicted
+      delete reconciled.claims_insufficient
+      delete reconciled.claims_not_assessed
+      delete reconciled.claims_corroborated
+      reconciled.sources_cited = normalizedSources.length
+      reconciled.external_sources_used = normalizedSources.length > 0
+      record.verification = reconciled
     }
   }
   const consensusMetrics = normalizeConsensusMetrics(value.consensusMetrics)
@@ -793,7 +915,6 @@ function normalizeHistory(
       ...(typeof item.resolved === "boolean" ? { resolved: item.resolved } : {}),
     }))
   }
-  const normalizedSources = normalizeSourcesList(value.sources)
   if (normalizedSources.length > 0) record.sources = normalizedSources
   if (Array.isArray(value.retrievedSources)) {
     const normalizedRetrieved = normalizeSourcesList(value.retrievedSources)
@@ -1395,7 +1516,11 @@ async function planImport(
 }
 
 function hasRunMetrics(record: HistoryRecord): boolean {
-  return Boolean(record.consensusMetrics || record.critiqueActivity)
+  return Boolean(
+    record.consensusMetrics ||
+      record.critiqueActivity ||
+      (record.claimAssessments && record.claimAssessments.length > 0),
+  )
 }
 
 /** Write the history. If that fails, for example because storage is full, try once without run metrics. */
@@ -1415,6 +1540,7 @@ function withoutRunMetrics(record: HistoryRecord): HistoryRecord {
   const copy = { ...record }
   delete copy.consensusMetrics
   delete copy.critiqueActivity
+  delete copy.claimAssessments
   return copy
 }
 
@@ -1442,12 +1568,64 @@ function fitToSizeLimit(
   ) ?? null
 }
 
+function sourcesMatch(
+  left: SourceData[] | undefined,
+  right: SourceData[] | undefined,
+): boolean {
+  const a = left ?? []
+  const b = right ?? []
+  if (a.length !== b.length) return false
+  return a.every((source, index) => source.url === b[index]?.url)
+}
+
+const PHASE3_VERIFICATION_KEYS = [
+  "sources_cited",
+  "sources_verified",
+  "sources_contradicted",
+  "claims_supported",
+  "claims_contradicted",
+  "claims_insufficient",
+  "claims_not_assessed",
+  "claims_corroborated",
+] as const
+
+function phase3VerificationMatches(
+  left: VerificationSummaryData | undefined,
+  right: VerificationSummaryData | undefined,
+): boolean {
+  if (!left || !right) return false
+  return PHASE3_VERIFICATION_KEYS.every((key) => left[key] === right[key])
+}
+
 /** Keep the stored metrics when a backup from an older version has none for the same answer. */
 function withStoredRunMetrics(backup: HistoryRecord, current: HistoryRecord): HistoryRecord {
   if (backup.answer !== current.answer) return backup
   const merged = { ...backup }
   if (!merged.consensusMetrics && current.consensusMetrics) merged.consensusMetrics = current.consensusMetrics
   if (!merged.critiqueActivity && current.critiqueActivity) merged.critiqueActivity = current.critiqueActivity
+  if (sourcesMatch(merged.sources, current.sources)) {
+    const backupHasPhase3 = hasPhase3Verification(merged.verification)
+    const backupHasAssessments = Boolean(
+      merged.claimAssessments && merged.claimAssessments.length > 0,
+    )
+    const canRestoreAssessments =
+      !backupHasPhase3 || phase3VerificationMatches(merged.verification, current.verification)
+    if (
+      canRestoreAssessments &&
+      !backupHasAssessments &&
+      current.claimAssessments &&
+      current.claimAssessments.length > 0
+    ) {
+      merged.claimAssessments = current.claimAssessments
+    }
+    if (
+      !backupHasPhase3 &&
+      !backupHasAssessments &&
+      hasPhase3Verification(current.verification)
+    ) {
+      merged.verification = { ...merged.verification, ...current.verification }
+    }
+  }
   return merged
 }
 

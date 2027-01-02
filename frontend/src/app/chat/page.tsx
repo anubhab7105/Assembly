@@ -7,17 +7,21 @@ import { globalVault, KeyChangeBlockedError, VaultLockedError, watchSavedKeys, t
 import { ApiClient, type Catalog, type CatalogProvider, type UsageEntry, type RunStreamEvent } from "@/lib/api-client"
 import { getDesktopBackendDisplayUrl, isDesktopMode, isDesktopTauriRuntime } from "@/lib/desktop-auth"
 import {
+  citationMetadata,
   normalizeAgentState,
+  normalizeClaimAssessments,
   normalizeConfidenceLabel,
   normalizeDisagreement,
   normalizeTeamMembers,
+  normalizeVerificationSummary,
   openDisagreement,
   resolveDisagreements,
   type ActivityFeedEntry,
   type AgentStatusData,
+  type ClaimAssessmentData,
   type SourceData,
+  type VerificationSummaryData,
 } from "@/lib/events"
-import { citationMetadata } from "@/lib/events"
 import {
   consensusMetricsFromEvent,
   normalizeCritiqueActivityList,
@@ -704,13 +708,8 @@ function ChatWorkspaceContent() {
     let debateRounds: number | null = null
     let tokens: number | null = null
     let elapsedSeconds: number | null = null
-    let verification: {
-      agents?: number
-      families?: number
-      rounds?: number
-      disagreements_resolved?: number
-      sources_verified?: number
-    } | null = null
+    let verification: VerificationSummaryData | null = null
+    let claimAssessments: ClaimAssessmentData[] = []
     let disagreements: Array<{ id: string; agent_id: string; issue: string; resolved?: boolean }> = []
     let sources: SourceData[] = []
     let retrievedSources: SourceData[] = []
@@ -907,14 +906,8 @@ function ChatWorkspaceContent() {
             degraded?: boolean
             missing_roles?: string[]
             warnings?: string[]
-            verification?: {
-              agents?: number
-              families?: number
-              rounds?: number
-              disagreements_total?: number
-              disagreements_resolved?: number
-              sources_verified?: number
-            }
+            verification?: VerificationSummaryData
+            claim_assessments?: ClaimAssessmentData[]
           } | undefined
           const eventRecord = event.data && typeof event.data === "object"
             ? event.data as Record<string, unknown>
@@ -998,8 +991,10 @@ function ChatWorkspaceContent() {
             confidence = normalizeConfidenceLabel(eventData?.confidence_label)
             agentCount = eventData?.agent_count ?? null
             providers = eventData?.providers_used ?? []
-            verification = eventData?.verification ?? null
-            debateRounds = eventData?.debate_rounds ?? eventData?.verification?.rounds ?? null
+            verification = normalizeVerificationSummary(eventData?.verification) ?? null
+            claimAssessments =
+              normalizeClaimAssessments(eventRecord?.claim_assessments, Number.POSITIVE_INFINITY) ?? []
+            debateRounds = eventData?.debate_rounds ?? verification?.rounds ?? null
             tokens = eventData?.tokens_used ?? null
             elapsedSeconds = eventData?.elapsed_seconds ?? null
             degradedMode = Boolean(eventData?.degraded)
@@ -1191,6 +1186,8 @@ function ChatWorkspaceContent() {
           debateRounds,
           tokens,
           elapsedSeconds: resolvedElapsed,
+          verification: verification ?? undefined,
+          claimAssessments: claimAssessments.length > 0 ? claimAssessments : undefined,
           disagreements,
           sources,
           retrievedSources,
@@ -1228,6 +1225,7 @@ function ChatWorkspaceContent() {
         tokens,
         elapsedSeconds,
         verification: verification ?? undefined,
+        claimAssessments: claimAssessments.length > 0 ? claimAssessments : undefined,
         disagreements,
         sources,
         retrievedSources,
@@ -1272,6 +1270,8 @@ function ChatWorkspaceContent() {
             debateRounds,
             tokens,
             elapsedSeconds: resolvedElapsed,
+            verification: verification ?? undefined,
+            claimAssessments: claimAssessments.length > 0 ? claimAssessments : undefined,
             disagreements,
             sources,
             retrievedSources,

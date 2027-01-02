@@ -717,6 +717,70 @@
     },
     "execution.completed": {
       "$defs": {
+        "ClaimAssessmentPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "claim_id": {
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "Claim Id",
+              "type": "string"
+            },
+            "claim": {
+              "default": "",
+              "maxLength": 500,
+              "title": "Claim",
+              "type": "string"
+            },
+            "source_id": {
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "Source Id",
+              "type": "string"
+            },
+            "citation_number": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Citation Number"
+            },
+            "status": {
+              "default": "not_assessed",
+              "enum": [
+                "not_assessed",
+                "insufficient_evidence",
+                "supported",
+                "contradicted"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "reason": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Reason",
+              "type": "string"
+            },
+            "corroborated": {
+              "default": false,
+              "title": "Corroborated",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "claim_id",
+            "source_id"
+          ],
+          "title": "ClaimAssessmentPayload",
+          "type": "object"
+        },
         "CritiqueActivityPayload": {
           "additionalProperties": false,
           "description": "Agent-to-agent critique calls in one round.\n\nSent when the calls start (completed and failed still 0), as calls end, and\nwith the final counts; a later event replaces the earlier one for the same\nround and kind. ``attempted - completed - failed`` calls have no known\noutcome.",
@@ -875,6 +939,13 @@
           "additionalProperties": true,
           "title": "Verification",
           "type": "object"
+        },
+        "claim_assessments": {
+          "items": {
+            "$ref": "#/$defs/ClaimAssessmentPayload"
+          },
+          "title": "Claim Assessments",
+          "type": "array"
         },
         "critique_activity": {
           "anyOf": [
